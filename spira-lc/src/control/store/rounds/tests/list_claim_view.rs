@@ -1,6 +1,5 @@
 use super::*;
 
-
 #[test_id(txu5hjh)]
 #[test]
 fn list_answers_a_beads_claimability_from_its_prerequisite_when_it_is_read() {
@@ -12,13 +11,23 @@ fn list_answers_a_beads_claimability_from_its_prerequisite_when_it_is_read() {
     r.ok(&["set-claim-inputs", "sp-b", "--block", "sp-a"]);
 
     let b = claim_view_of(&r, "sp-b");
-    assert_eq!((b["verdict"].as_str(), b["blocker"].as_str()), (Some("blocked"), Some("sp-a")));
+    assert_eq!(
+        (b["verdict"].as_str(), b["blocker"].as_str()),
+        (Some("blocked"), Some("sp-a"))
+    );
     assert_eq!(claim_view_of(&r, "sp-a")["verdict"], "claimable");
 
     r.bead_event("sp-a", "READY", "0", r#"{"ContentOnBase":{"proof":"p"}}"#);
     assert_eq!(r.state("sp-a"), BeadState::Landed);
-    assert_eq!(claim_view_of(&r, "sp-b")["verdict"], "claimable", "no write-back stands between the landing and the next list");
-    assert!(claim_view_of(&r, "sp-a").is_null(), "a LANDED record has no claim view");
+    assert_eq!(
+        claim_view_of(&r, "sp-b")["verdict"],
+        "claimable",
+        "no write-back stands between the landing and the next list"
+    );
+    assert!(
+        claim_view_of(&r, "sp-a").is_null(),
+        "a LANDED record has no claim view"
+    );
 }
 
 #[test_id(tuxylj4)]
@@ -39,13 +48,28 @@ fn list_keeps_a_pilgrimage_blocked_while_its_blocker_is_in_delivery_and_claimabl
     open_round(&r);
     assert_eq!(r.state("sp-a"), BeadState::InDelivery);
     r.ok(&["create-bead", "sp-b", "--repo", "spira", "--ready"]);
-    r.ok(&["set-claim-inputs", "sp-b", "--block", "sp-a", "--label", "pilgrimage"]);
+    r.ok(&[
+        "set-claim-inputs",
+        "sp-b",
+        "--block",
+        "sp-a",
+        "--label",
+        "pilgrimage",
+    ]);
 
     let b = claim_view_of(&r, "sp-b");
-    assert_eq!((b["verdict"].as_str(), b["blocker"].as_str()), (Some("blocked"), Some("sp-a")));
+    assert_eq!(
+        (b["verdict"].as_str(), b["blocker"].as_str()),
+        (Some("blocked"), Some("sp-a"))
+    );
     assert_eq!(b["runes"], serde_json::json!([]));
 
-    r.bead_event("sp-a", "IN_DELIVERY", "4", r#"{"ContentOnBase":{"proof":"p"}}"#);
+    r.bead_event(
+        "sp-a",
+        "IN_DELIVERY",
+        "4",
+        r#"{"ContentOnBase":{"proof":"p"}}"#,
+    );
     assert_eq!(r.state("sp-a"), BeadState::Landed);
     assert_eq!(claim_view_of(&r, "sp-b")["verdict"], "claimable");
 }
@@ -58,11 +82,32 @@ fn list_with_unreadable_view_inputs_still_lists_and_each_ready_row_says_it_canno
     r.ok(&["create-bead", "sp-w", "--repo", "spira"]);
     let args: Vec<String> = ["list", "--live"].iter().map(|s| s.to_string()).collect();
     let req = r.req();
-    let (rc, out) = state::run(&r.s, &args, &Call { now: AT, request: &req.id, inputs: &crate::control::claimable::UNREADABLE });
+    let (rc, out) = state::run(
+        &r.s,
+        &args,
+        &Call {
+            now: AT,
+            request: &req.id,
+            inputs: &crate::control::claimable::UNREADABLE,
+        },
+    );
     assert_eq!(rc, 0, "{out}");
     let rows: serde_json::Value = serde_json::from_str(&out).unwrap();
-    let by = |id: &str| rows.as_array().unwrap().iter().find(|r| r["bead_id"] == id).unwrap().clone();
+    let by = |id: &str| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["bead_id"] == id)
+            .unwrap()
+            .clone()
+    };
     assert_eq!(by("sp-a")["claim_view"]["verdict"], "cannot-tell");
-    assert!(by("sp-a")["claim_view"]["error"].as_str().unwrap().contains("SPIRA_STACK_MAX_DEPTH"));
-    assert!(by("sp-w")["claim_view"].is_null(), "a record the view does not cover is untouched");
+    assert!(by("sp-a")["claim_view"]["error"]
+        .as_str()
+        .unwrap()
+        .contains("SPIRA_STACK_MAX_DEPTH"));
+    assert!(
+        by("sp-w")["claim_view"].is_null(),
+        "a record the view does not cover is untouched"
+    );
 }

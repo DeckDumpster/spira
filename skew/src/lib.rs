@@ -16,8 +16,8 @@ pub mod telemetry;
 #[cfg(test)]
 mod tests;
 
-use spira_config::release_tag::{is_release_tag, sort_release_tags};
 use ports::World;
+use spira_config::release_tag::{is_release_tag, sort_release_tags};
 use std::path::{Path, PathBuf};
 
 pub const EXIT_OK: i32 = 0;
@@ -173,12 +173,18 @@ pub fn check(w: &dyn World, escalate_flag: bool) -> i32 {
             }
             return rc;
         }
-        w.err(&format!("skew: no release is activated at {} — cannot determine skew", current_link.display()));
+        w.err(&format!(
+            "skew: no release is activated at {} — cannot determine skew",
+            current_link.display()
+        ));
         return EXIT_CANNOT_CHECK;
     }
 
     let Some(activated_name) = w.readlink(&current_link) else {
-        w.err(&format!("skew: cannot read symlink {}", current_link.display()));
+        w.err(&format!(
+            "skew: cannot read symlink {}",
+            current_link.display()
+        ));
         return EXIT_CANNOT_CHECK;
     };
 
@@ -193,7 +199,10 @@ pub fn check(w: &dyn World, escalate_flag: bool) -> i32 {
         .map(str::trim)
         .unwrap_or("");
     if manifest_commit.is_empty() || !is_sha40(manifest_commit) {
-        w.err(&format!("skew: MANIFEST at {} has no valid commit SHA", manifest.display()));
+        w.err(&format!(
+            "skew: MANIFEST at {} has no valid commit SHA",
+            manifest.display()
+        ));
         return EXIT_CANNOT_CHECK;
     }
 
@@ -212,7 +221,10 @@ pub fn check(w: &dyn World, escalate_flag: bool) -> i32 {
     let repo_path = PathBuf::from(&spira_repo);
 
     let tag_sidecar = releases_dir.join(".tags").join(&activated_name);
-    let mut release_tag = w.read_to_string(&tag_sidecar).map(|s| s.trim().to_string()).unwrap_or_default();
+    let mut release_tag = w
+        .read_to_string(&tag_sidecar)
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
 
     // NOT APPLICABLE, NOT CANNOT-VERIFY — but only here. The sidecar names the release tag
     // with no git at all (artifact mode judges NOT-LATEST from it); a checkout is needed only
@@ -260,7 +272,9 @@ pub fn check(w: &dyn World, escalate_flag: bool) -> i32 {
     }
 
     if !release_tag.is_empty() {
-        let tag_commit = w.rev_parse(&repo_path, &format!("{release_tag}^{{commit}}"), false).unwrap_or_default();
+        let tag_commit = w
+            .rev_parse(&repo_path, &format!("{release_tag}^{{commit}}"), false)
+            .unwrap_or_default();
         if !tag_commit.is_empty() && manifest_commit != tag_commit {
             hard = true;
             cond_mismatch = 1;
@@ -371,8 +385,13 @@ fn resolve_all_tags(w: &dyn World, repo: &Path) -> Result<Vec<String>, i32> {
     }
 
     if all_tags.is_empty() {
-        let named = rel_dir.clone().or(rel_repo.clone()).unwrap_or_else(|| "the checkout".into());
-        w.err(&format!("skew: no release tags found in {named} — cannot determine release currency"));
+        let named = rel_dir
+            .clone()
+            .or(rel_repo.clone())
+            .unwrap_or_else(|| "the checkout".into());
+        w.err(&format!(
+            "skew: no release tags found in {named} — cannot determine release currency"
+        ));
         return Err(EXIT_CANNOT_CHECK);
     }
     Ok(all_tags)
@@ -436,14 +455,23 @@ fn extract_json_string(obj: &str, key: &str) -> Option<String> {
     Some(rest[..end].to_string())
 }
 
-pub fn check_local(w: &dyn World, activated_name: &str, manifest_commit: &str, escalate_flag: bool) -> i32 {
+pub fn check_local(
+    w: &dyn World,
+    activated_name: &str,
+    manifest_commit: &str,
+    escalate_flag: bool,
+) -> i32 {
     let home = w.home_repo();
     let Some(repo) = w.repo_root(&home) else {
-        w.err(&format!("skew: cannot check — repo:{home} has no resolvable git checkout"));
+        w.err(&format!(
+            "skew: cannot check — repo:{home} has no resolvable git checkout"
+        ));
         return EXIT_CANNOT_CHECK;
     };
     if !w.is_git_repo(&repo) {
-        w.err(&format!("skew: cannot check — repo:{home} has no resolvable git checkout"));
+        w.err(&format!(
+            "skew: cannot check — repo:{home} has no resolvable git checkout"
+        ));
         return EXIT_CANNOT_CHECK;
     }
     // BY NAME, NOT BY PATH. `landref` given a path re-derives the name via repo_name_at,
@@ -452,11 +480,16 @@ pub fn check_local(w: &dyn World, activated_name: &str, manifest_commit: &str, e
     // here would only be able to get it wrong (skew.sh's own `spira_landref "$home"`, not
     // `spira_landref "$repo"`).
     let Some(base) = w.landref(Path::new(&home)) else {
-        w.err(&format!("skew: cannot check — cannot resolve the ref repo:{home} lands on"));
+        w.err(&format!(
+            "skew: cannot check — cannot resolve the ref repo:{home} lands on"
+        ));
         return EXIT_CANNOT_CHECK;
     };
     let Some(tip) = w.rev_parse(&repo, &base, false) else {
-        w.err(&format!("skew: cannot check — ref {base} does not resolve in {}", repo.display()));
+        w.err(&format!(
+            "skew: cannot check — ref {base} does not resolve in {}",
+            repo.display()
+        ));
         return EXIT_CANNOT_CHECK;
     };
 
@@ -478,19 +511,27 @@ pub fn check_local(w: &dyn World, activated_name: &str, manifest_commit: &str, e
         hard = true;
         cond_tampered = 1;
         let flat = verify_out.replace('\n', " ");
-        findings.push_str(&format!("LOCAL-TAMPERED release {activated_name} fails verify: {flat}\n"));
+        findings.push_str(&format!(
+            "LOCAL-TAMPERED release {activated_name} fails verify: {flat}\n"
+        ));
     }
 
     if manifest_commit != tip {
         let status = w.release_status();
-        hotfix_line = status.lines().find(|l| l.starts_with("RUNNING UNLANDED ")).unwrap_or("").to_string();
+        hotfix_line = status
+            .lines()
+            .find(|l| l.starts_with("RUNNING UNLANDED "))
+            .unwrap_or("")
+            .to_string();
         let is_recorded = hotfix_line.starts_with(&format!("RUNNING UNLANDED {manifest_commit}:"));
         if !is_recorded {
             if w.is_ancestor(&repo, manifest_commit, &tip) {
                 let behind = w.rev_list_count(&repo, &format!("{manifest_commit}..{tip}"));
                 hard = true;
                 cond_behind = 1;
-                let behind_s = behind.map(|n| n.to_string()).unwrap_or_else(|| "an unresolved number of".into());
+                let behind_s = behind
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "an unresolved number of".into());
                 findings.push_str(&format!(
                     "LOCAL-BEHIND activated {activated_name} ({manifest_commit}) is {behind_s} commit(s) behind {base} ({tip})\n"
                 ));
@@ -504,7 +545,9 @@ pub fn check_local(w: &dyn World, activated_name: &str, manifest_commit: &str, e
 
     if findings.is_empty() {
         if manifest_commit == tip {
-            w.out(&format!("skew: in effect — {activated_name} matches {base} ({tip}); MANIFEST verifies"));
+            w.out(&format!(
+                "skew: in effect — {activated_name} matches {base} ({tip}); MANIFEST verifies"
+            ));
         } else {
             w.out(&format!(
                 "skew: in effect — {activated_name} is a recorded standing hotfix ({hotfix_line}); {base} is at {tip}; MANIFEST verifies"
@@ -534,7 +577,11 @@ pub fn check_local(w: &dyn World, activated_name: &str, manifest_commit: &str, e
 pub fn escalate(w: &dyn World, condition_key: &str, findings: &str) {
     let stamp_key = format!("skew.escalated-{}", cksum(condition_key));
     if let Some(prior) = w.stamp_read(&stamp_key) {
-        let shown = if prior.is_empty() { condition_key.to_string() } else { prior };
+        let shown = if prior.is_empty() {
+            condition_key.to_string()
+        } else {
+            prior
+        };
         w.out(&format!("skew: condition already reported — {shown}"));
         return;
     }
@@ -583,7 +630,10 @@ pub fn cksum(data: &str) -> u64 {
 
 /// `refresh [repo] [--no-fetch]` → (repo, no_fetch); Err names a flag it does not take.
 pub fn refresh_args(args: &[String]) -> Result<(Option<&str>, bool), &str> {
-    let (flags, repos): (Vec<&str>, Vec<&str>) = args.iter().map(String::as_str).partition(|a| a.starts_with("--"));
+    let (flags, repos): (Vec<&str>, Vec<&str>) = args
+        .iter()
+        .map(String::as_str)
+        .partition(|a| a.starts_with("--"));
     match flags.iter().find(|f| **f != "--no-fetch") {
         Some(unknown) => Err(unknown),
         None => Ok((repos.first().copied(), !flags.is_empty())),
@@ -647,15 +697,26 @@ pub fn refresh(w: &dyn World, repo_arg: Option<&str>, no_fetch: bool) -> i32 {
 
     if current_is_symlink && !is_product_repo {
         if !w.is_git_repo(&repo) {
-            return cannot_check(w, &format!("skew: refresh: {} is not a git checkout", repo.display()));
+            return cannot_check(
+                w,
+                &format!("skew: refresh: {} is not a git checkout", repo.display()),
+            );
         }
         let Some(base) = w.landref(&repo) else {
-            return cannot_check(w, &format!("skew: refresh: cannot resolve the ref {} lands on", repo.display()));
+            return cannot_check(
+                w,
+                &format!(
+                    "skew: refresh: cannot resolve the ref {} lands on",
+                    repo.display()
+                ),
+            );
         };
         if !no_fetch {
             fetch_base(w, &repo, &base);
         }
-        let behind = w.rev_list_count(&repo, &format!("HEAD..{base}")).unwrap_or(0);
+        let behind = w
+            .rev_list_count(&repo, &format!("HEAD..{base}"))
+            .unwrap_or(0);
         if behind == 0 {
             w.out(&format!("skew: refresh: release mode — already at {base}"));
             return 0;
@@ -670,27 +731,46 @@ pub fn refresh(w: &dyn World, repo_arg: Option<&str>, no_fetch: bool) -> i32 {
         };
         let releases_dir = PathBuf::from(releases.unwrap());
         if let Err(e) = w.release_build_verify_activate(&sha, &repo, &base, &releases_dir) {
-            let reason = e.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("release gave no output");
-            w.out(&format!("skew: refresh: release build/verify/activate of {sha} failed: {reason}"));
+            let reason = e
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("release gave no output");
+            w.out(&format!(
+                "skew: refresh: release build/verify/activate of {sha} failed: {reason}"
+            ));
             return 1;
         }
-        w.out(&format!("skew: refreshed — new release installed ({behind} commit(s))"));
+        w.out(&format!(
+            "skew: refreshed — new release installed ({behind} commit(s))"
+        ));
         w.overrides_apply(&repo);
         return 0;
     }
 
     if !w.is_git_repo(&repo) {
-        return cannot_check(w, &format!("skew: refresh: {} is not a git checkout", repo.display()));
+        return cannot_check(
+            w,
+            &format!("skew: refresh: {} is not a git checkout", repo.display()),
+        );
     }
     let Some(base) = w.landref(&repo) else {
-        return cannot_check(w, &format!("skew: refresh: cannot resolve the ref {} lands on", repo.display()));
+        return cannot_check(
+            w,
+            &format!(
+                "skew: refresh: cannot resolve the ref {} lands on",
+                repo.display()
+            ),
+        );
     };
     let base_branch = w.ref_branch(&base);
     if !no_fetch {
         fetch_base(w, &repo, &base);
     }
 
-    let behind = w.rev_list_count(&repo, &format!("HEAD..{base}")).unwrap_or(0);
+    let behind = w
+        .rev_list_count(&repo, &format!("HEAD..{base}"))
+        .unwrap_or(0);
     if behind == 0 {
         decline_streak_clear(w, &repo);
         return 0;
@@ -702,7 +782,10 @@ pub fn refresh(w: &dyn World, repo_arg: Option<&str>, no_fetch: bool) -> i32 {
     if !dirty.is_empty() && dirty.lines().all(|l| l.starts_with(" D")) {
         match w.restore_deleted(&repo) {
             Ok(()) => {
-                w.out(&format!("skew: refresh: restored {} deleted tracked file(s)", dirty.lines().count()));
+                w.out(&format!(
+                    "skew: refresh: restored {} deleted tracked file(s)",
+                    dirty.lines().count()
+                ));
                 dirty = w.dirty_tracked(&repo);
             }
             Err(e) => {
@@ -716,7 +799,9 @@ pub fn refresh(w: &dyn World, repo_arg: Option<&str>, no_fetch: bool) -> i32 {
         let stash_tag = format!("skew-refresh-{}", w.now_stamp());
         match w.stash_push(&repo, &stash_tag) {
             Ok(()) => {
-                w.out(&format!("skew: refresh: stashed dirty tracked files (tag: {stash_tag}):"));
+                w.out(&format!(
+                    "skew: refresh: stashed dirty tracked files (tag: {stash_tag}):"
+                ));
                 w.out(&dirty);
             }
             Err(e) => {
@@ -731,8 +816,14 @@ pub fn refresh(w: &dyn World, repo_arg: Option<&str>, no_fetch: bool) -> i32 {
 
     let current = w.current_branch(&repo);
     if current != base_branch {
-        let shown = if current.is_empty() { "a detached HEAD".to_string() } else { current };
-        w.out(&format!("skew: refresh declined — checkout is on {shown}, not {base_branch}"));
+        let shown = if current.is_empty() {
+            "a detached HEAD".to_string()
+        } else {
+            current
+        };
+        w.out(&format!(
+            "skew: refresh declined — checkout is on {shown}, not {base_branch}"
+        ));
         decline_streak_bump(w, &repo, &format!("on {shown}, not {base_branch}"));
         return 1;
     }
@@ -747,19 +838,29 @@ pub fn refresh(w: &dyn World, repo_arg: Option<&str>, no_fetch: bool) -> i32 {
                 Some(content) => {
                     let mode = w.file_mode(&repo, &base, &f);
                     let executable = mode.as_deref() == Some("100755");
-                    if w.write_staged(&repo.join(&f), &content, executable).is_err() {
+                    if w.write_staged(&repo.join(&f), &content, executable)
+                        .is_err()
+                    {
                         err_count += 1;
                     }
                 }
                 None => err_count += 1,
             },
             'A' => {
-                w.mkdir_p(&repo.join(&f).parent().map(Path::to_path_buf).unwrap_or_default());
+                w.mkdir_p(
+                    &repo
+                        .join(&f)
+                        .parent()
+                        .map(Path::to_path_buf)
+                        .unwrap_or_default(),
+                );
                 match w.show_file(&repo, &base, &f) {
                     Some(content) => {
                         let mode = w.file_mode(&repo, &base, &f);
                         let executable = mode.as_deref() == Some("100755");
-                        if w.write_staged(&repo.join(&f), &content, executable).is_err() {
+                        if w.write_staged(&repo.join(&f), &content, executable)
+                            .is_err()
+                        {
                             err_count += 1;
                         }
                     }
@@ -771,7 +872,9 @@ pub fn refresh(w: &dyn World, repo_arg: Option<&str>, no_fetch: bool) -> i32 {
         }
     }
     if err_count > 0 {
-        w.out(&format!("skew: refresh: stage-and-swap failed for {err_count} file(s)"));
+        w.out(&format!(
+            "skew: refresh: stage-and-swap failed for {err_count} file(s)"
+        ));
         return 1;
     }
 
@@ -810,23 +913,39 @@ pub fn decline_streak_clear(w: &dyn World, repo: &Path) {
 
 pub fn decline_streak_bump(w: &dyn World, repo: &Path, what: &str) {
     let key = decline_key(repo);
-    let n = w.stamp_read(&key).and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0) + 1;
+    let n = w
+        .stamp_read(&key)
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(0)
+        + 1;
     w.stamp_write(&key, &n.to_string());
-    if n == DECLINE_ALARM_AFTER || (n > DECLINE_ALARM_AFTER && (n - DECLINE_ALARM_AFTER).is_multiple_of(DECLINE_REALARM_EVERY)) {
+    if n == DECLINE_ALARM_AFTER
+        || (n > DECLINE_ALARM_AFTER
+            && (n - DECLINE_ALARM_AFTER).is_multiple_of(DECLINE_REALARM_EVERY))
+    {
         let lock = stale_lock_note(w, repo);
         w.run_log_append(
             REFRESH_ALARM_LOG,
-            &format!("skew: refresh of {} has declined {n} consecutive passes{lock}; {what}", repo.display()),
+            &format!(
+                "skew: refresh of {} has declined {n} consecutive passes{lock}; {what}",
+                repo.display()
+            ),
         );
     }
 }
 
 fn dirty_files(porcelain: &str) -> String {
-    porcelain.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(", ")
+    porcelain
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn lock_is_stale(w: &dyn World, repo: &Path) -> Option<u64> {
-    w.index_lock_age_secs(repo).filter(|age| *age > STALE_LOCK_SECS && !w.git_running_in(repo))
+    w.index_lock_age_secs(repo)
+        .filter(|age| *age > STALE_LOCK_SECS && !w.git_running_in(repo))
 }
 
 fn clear_stale_index_lock(w: &dyn World, repo: &Path) {
@@ -840,14 +959,19 @@ fn clear_stale_index_lock(w: &dyn World, repo: &Path) {
     match w.remove_index_lock(repo) {
         Ok(()) => {
             w.stamp_write(&key, "0");
-            w.out(&format!("skew: refresh: removed stale index.lock ({age}s old, no live git process)"));
+            w.out(&format!(
+                "skew: refresh: removed stale index.lock ({age}s old, no live git process)"
+            ));
         }
         Err(e) => {
             if w.stamp_read(&key).as_deref() != Some("1") {
                 w.stamp_write(&key, "1");
                 w.run_log_append(
                     REFRESH_ALARM_LOG,
-                    &format!("skew: refresh of {} cannot remove stale index.lock ({age}s old): {e}", repo.display()),
+                    &format!(
+                        "skew: refresh of {} cannot remove stale index.lock ({age}s old): {e}",
+                        repo.display()
+                    ),
                 );
             }
         }
@@ -863,7 +987,9 @@ fn stale_lock_note(w: &dyn World, repo: &Path) -> String {
 
 fn repo_name_for_path(w: &dyn World, path: &Path) -> Option<String> {
     let store = w.repo_store(path)?;
-    w.repo_names().into_iter().find(|n| w.repo_root(n).and_then(|p| w.repo_store(&p)).as_ref() == Some(&store))
+    w.repo_names()
+        .into_iter()
+        .find(|n| w.repo_root(n).and_then(|p| w.repo_store(&p)).as_ref() == Some(&store))
 }
 
 fn refresh_check_only(w: &dyn World, repo: &Path, name: &str) -> i32 {
@@ -871,10 +997,19 @@ fn refresh_check_only(w: &dyn World, repo: &Path, name: &str) -> i32 {
     // for this path, already resolved by the caller; `landref(repo)` would re-derive a
     // weaker guess and can disagree with it (skew.sh's own `spira_landref "$name"`).
     let Some(base) = w.landref(Path::new(name)) else {
-        return cannot_check(w, &format!("skew: refresh: queue.local — cannot resolve the ref {} lands on", repo.display()));
+        return cannot_check(
+            w,
+            &format!(
+                "skew: refresh: queue.local — cannot resolve the ref {} lands on",
+                repo.display()
+            ),
+        );
     };
     let Some(base_sha) = w.rev_parse(repo, &base, false) else {
-        return cannot_check(w, &format!("skew: refresh: queue.local — ref {base} does not resolve"));
+        return cannot_check(
+            w,
+            &format!("skew: refresh: queue.local — ref {base} does not resolve"),
+        );
     };
 
     let releases = match w.env("SPIRA_RELEASES") {
@@ -887,7 +1022,10 @@ fn refresh_check_only(w: &dyn World, repo: &Path, name: &str) -> i32 {
         let current_link = PathBuf::from(r).join("current");
         if !w.is_symlink(&current_link) {
             if !w.is_git_repo(repo) {
-                return cannot_check(w, &format!("skew: refresh: {} is not a git checkout", repo.display()));
+                return cannot_check(
+                    w,
+                    &format!("skew: refresh: {} is not a git checkout", repo.display()),
+                );
             }
             w.rev_parse(repo, "HEAD", false).unwrap_or_default()
         } else {
@@ -901,25 +1039,38 @@ fn refresh_check_only(w: &dyn World, repo: &Path, name: &str) -> i32 {
             match commit {
                 Some(c) if !c.is_empty() => c,
                 _ => {
-                    return cannot_check(w, &format!("skew: refresh: queue.local — MANIFEST missing or unreadable at {}", manifest.display()));
+                    return cannot_check(
+                        w,
+                        &format!(
+                            "skew: refresh: queue.local — MANIFEST missing or unreadable at {}",
+                            manifest.display()
+                        ),
+                    );
                 }
             }
         }
     } else {
         if !w.is_git_repo(repo) {
-            return cannot_check(w, &format!("skew: refresh: {} is not a git checkout", repo.display()));
+            return cannot_check(
+                w,
+                &format!("skew: refresh: {} is not a git checkout", repo.display()),
+            );
         }
         w.rev_parse(repo, "HEAD", false).unwrap_or_default()
     };
 
-
     if running == base_sha {
-        w.out(&format!("skew: refresh: queue.local — running ({running}) matches {base}; nothing to deploy"));
+        w.out(&format!(
+            "skew: refresh: queue.local — running ({running}) matches {base}; nothing to deploy"
+        ));
         return 0;
     }
 
     let status = w.release_status();
-    let hotfix_line = status.lines().find(|l| l.starts_with("RUNNING UNLANDED ")).unwrap_or("");
+    let hotfix_line = status
+        .lines()
+        .find(|l| l.starts_with("RUNNING UNLANDED "))
+        .unwrap_or("");
     if hotfix_line.starts_with(&format!("RUNNING UNLANDED {running}:")) {
         w.out(&format!(
             "skew: refresh: queue.local — running ({running}) is a recorded standing hotfix ({hotfix_line}); refresh never resets it"
@@ -949,24 +1100,45 @@ fn refresh_check_only(w: &dyn World, repo: &Path, name: &str) -> i32 {
 /// (exit code, the one line `check` prints in checkout mode).
 fn gap_line(w: &dyn World, repo: &Path) -> (i32, String) {
     let Some(base) = w.landref(repo) else {
-        return (EXIT_CANNOT_CHECK, format!("skew: gap: cannot resolve the ref {} lands on", repo.display()));
+        return (
+            EXIT_CANNOT_CHECK,
+            format!(
+                "skew: gap: cannot resolve the ref {} lands on",
+                repo.display()
+            ),
+        );
     };
     let remote = w.ref_remote(&base, repo);
     if let Some(r) = &remote {
         if !w.fetch(repo, r) {
-            return (EXIT_CANNOT_CHECK, format!("skew: gap: cannot fetch from {r} — gap is unknown"));
+            return (
+                EXIT_CANNOT_CHECK,
+                format!("skew: gap: cannot fetch from {r} — gap is unknown"),
+            );
         }
     }
     if w.rev_parse(repo, &base, false).is_none() {
-        return (EXIT_CANNOT_CHECK, format!("skew: gap: ref {base} does not resolve — cannot report gap"));
+        return (
+            EXIT_CANNOT_CHECK,
+            format!("skew: gap: ref {base} does not resolve — cannot report gap"),
+        );
     }
     let Some(behind) = w.rev_list_count(repo, &format!("HEAD..{base}")) else {
-        return (EXIT_CANNOT_CHECK, format!("skew: gap: cannot count commits between HEAD and {base}"));
+        return (
+            EXIT_CANNOT_CHECK,
+            format!("skew: gap: cannot count commits between HEAD and {base}"),
+        );
     };
     let current = w.rev_parse_short(repo, "HEAD").unwrap_or_default();
     let base_short = w.rev_parse_short(repo, &base).unwrap_or_default();
     if behind == 0 {
-        return (EXIT_OK, format!("skew: gap: HEAD ({current}) is at {base} — 0 commits behind"));
+        return (
+            EXIT_OK,
+            format!("skew: gap: HEAD ({current}) is at {base} — 0 commits behind"),
+        );
     }
-    (EXIT_FINDING, format!("skew: gap: HEAD ({current}) is {behind} commit(s) behind {base} ({base_short})"))
+    (
+        EXIT_FINDING,
+        format!("skew: gap: HEAD ({current}) is {behind} commit(s) behind {base} ({base_short})"),
+    )
 }

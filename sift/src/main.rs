@@ -8,7 +8,8 @@ use serde_json::{json, Value};
 use sift::machine::Sifted;
 use sift::FileStore;
 
-const USAGE: &str = "usage: sift status [--json] [--run DIR] [<bead>]   (DIR defaults to $SPIRA_RUN)";
+const USAGE: &str =
+    "usage: sift status [--json] [--run DIR] [<bead>]   (DIR defaults to $SPIRA_RUN)";
 
 fn read(store: &FileStore, only: Option<&str>) -> Vec<Sifted> {
     match only {
@@ -19,7 +20,12 @@ fn read(store: &FileStore, only: Option<&str>) -> Vec<Sifted> {
 
 fn line(s: &Sifted) -> String {
     let v = s.status_json();
-    format!("{} {} tip={}", s.id, v["state"].as_str().unwrap_or(""), v["tip"].as_str().unwrap_or(""))
+    format!(
+        "{} {} tip={}",
+        s.id,
+        v["state"].as_str().unwrap_or(""),
+        v["tip"].as_str().unwrap_or("")
+    )
 }
 
 fn run() -> Result<String, (u8, String)> {
@@ -28,7 +34,14 @@ fn run() -> Result<String, (u8, String)> {
         return Err((2, USAGE.into()));
     }
     args.remove(0);
-    let (mut json_out, mut run_dir, mut bead) = (false, spira_config::process::cfg("SPIRA_RUN").ok().filter(|v| !v.is_empty()).map(PathBuf::from), None);
+    let (mut json_out, mut run_dir, mut bead) = (
+        false,
+        spira_config::process::cfg("SPIRA_RUN")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from),
+        None,
+    );
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -38,7 +51,10 @@ fn run() -> Result<String, (u8, String)> {
             _ => bead = Some(a),
         }
     }
-    let run_dir = run_dir.ok_or((2, format!("no run directory: pass --run or set SPIRA_RUN\n{USAGE}")))?;
+    let run_dir = run_dir.ok_or((
+        2,
+        format!("no run directory: pass --run or set SPIRA_RUN\n{USAGE}"),
+    ))?;
     let found = read(&FileStore::new(run_dir.join("sift")), bead.as_deref());
     if let (Some(id), true) = (&bead, found.is_empty()) {
         return Err((1, format!("sift: {id} has no recorded events")));
@@ -55,7 +71,9 @@ fn main() -> ExitCode {
         eprintln!("sift: {e}");
         std::process::exit(2);
     }
-    spira_otel::metrics::process::begin_with("sift", || spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok());
+    spira_otel::metrics::process::begin_with("sift", || {
+        spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok()
+    });
     match run() {
         Ok(out) => {
             if !out.is_empty() {

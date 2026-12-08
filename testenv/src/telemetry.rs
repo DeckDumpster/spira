@@ -80,7 +80,10 @@ pub fn sink() -> MetricsSink {
 /// Records seconds spent waiting for an admission slot of `pool`; pushed with the run's finish.
 pub fn note_queue_wait(pool: &'static str, secs: u64) {
     if secs > 0 {
-        QUEUE_WAITS.lock().unwrap_or_else(|e| e.into_inner()).push((pool, secs));
+        QUEUE_WAITS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((pool, secs));
     }
 }
 
@@ -93,33 +96,76 @@ pub fn red_class(rc: i32) -> &'static str {
     }
 }
 
-pub fn push_finish(sink: &MetricsSink, rc: i32, ran: usize, red: usize, skipped: usize, reason: Option<&str>) {
+pub fn push_finish(
+    sink: &MetricsSink,
+    rc: i32,
+    ran: usize,
+    red: usize,
+    skipped: usize,
+    reason: Option<&str>,
+) {
     let waits = std::mem::take(&mut *QUEUE_WAITS.lock().unwrap_or_else(|e| e.into_inner()));
     push_run(sink, rc, ran, red, skipped, reason, waits);
 }
 
-fn push_run(sink: &MetricsSink, rc: i32, ran: usize, red: usize, skipped: usize, reason: Option<&str>, waits: Vec<(&'static str, u64)>) {
+fn push_run(
+    sink: &MetricsSink,
+    rc: i32,
+    ran: usize,
+    red: usize,
+    skipped: usize,
+    reason: Option<&str>,
+    waits: Vec<(&'static str, u64)>,
+) {
     let base = [("component", "testenv")];
     sink.push(
         &[
-            Point::Count { name: "spira_testenv_suites_run", value: ran as u64 },
-            Point::Count { name: "spira_testenv_suites_skipped", value: skipped as u64 },
+            Point::Count {
+                name: "spira_testenv_suites_run",
+                value: ran as u64,
+            },
+            Point::Count {
+                name: "spira_testenv_suites_skipped",
+                value: skipped as u64,
+            },
         ],
         &base,
     );
     if rc != 0 {
         let class = red_class(rc);
         let value = if rc == 1 { red as u64 } else { 1 };
-        sink.push(&[Point::Count { name: "spira_testenv_reds", value }], &[("component", "testenv"), ("class", class), ("reason", reason.unwrap_or("-"))]);
+        sink.push(
+            &[Point::Count {
+                name: "spira_testenv_reds",
+                value,
+            }],
+            &[
+                ("component", "testenv"),
+                ("class", class),
+                ("reason", reason.unwrap_or("-")),
+            ],
+        );
     }
     for (pool, secs) in waits {
-        sink.push(&[Point::Seconds { name: "spira_testenv_queue_wait_seconds", value: secs as f64 }], &[("component", "testenv"), ("pool", pool)]);
+        sink.push(
+            &[Point::Seconds {
+                name: "spira_testenv_queue_wait_seconds",
+                value: secs as f64,
+            }],
+            &[("component", "testenv"), ("pool", pool)],
+        );
     }
 }
 
 /// An over-cap kill: `tier` is `suite` or `gate`, or `self` for a run that cancelled itself.
 pub fn push_over_cap(sink: &MetricsSink, tier: &str) {
-    sink.push(&[Point::Count { name: "spira_testenv_over_cap_kills", value: 1 }], &[("component", "testenv"), ("tier", tier)]);
+    sink.push(
+        &[Point::Count {
+            name: "spira_testenv_over_cap_kills",
+            value: 1,
+        }],
+        &[("component", "testenv"), ("tier", tier)],
+    );
 }
 
 #[cfg(test)]
@@ -137,10 +183,20 @@ mod tests {
             suites: Default::default(),
             sent: Default::default(),
         };
-        let fin = Finish { rc: 3, reason: Some("container-up"), session: Some("sim"), ..Finish::green(0) };
+        let fin = Finish {
+            rc: 3,
+            reason: Some("container-up"),
+            session: Some("sim"),
+            ..Finish::green(0)
+        };
         let attrs = verdict_attrs(&fin, &of);
         let get = |k: &str| attrs.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
-        for (key, want) in [("verdict", "FAULT"), ("reason", "container-up"), ("session", "sim"), ("tests", "a,b")] {
+        for (key, want) in [
+            ("verdict", "FAULT"),
+            ("reason", "container-up"),
+            ("session", "sim"),
+            ("tests", "a,b"),
+        ] {
             assert_eq!(get(key), Some(Attr::Str(want.into())), "{key}: {attrs:?}");
         }
         assert_eq!(get("suite_s"), None, "an untimed run names no seconds");

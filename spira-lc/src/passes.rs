@@ -2,9 +2,17 @@
 
 use serde_json::{json, Value};
 
-const PASS_EVENTS: [&str; 6] = ["PassStarted", "SuitesStarted", "PassGreen", "PassRed", "PassIncomplete", "PassRebuilt"];
+const PASS_EVENTS: [&str; 6] = [
+    "PassStarted",
+    "SuitesStarted",
+    "PassGreen",
+    "PassRed",
+    "PassIncomplete",
+    "PassRebuilt",
+];
 
-pub const FETCHED: &str = "'PassStarted','SuitesStarted','PassGreen','PassRed','PassIncomplete','PassRebuilt','Eject'";
+pub const FETCHED: &str =
+    "'PassStarted','SuitesStarted','PassGreen','PassRed','PassIncomplete','PassRebuilt','Eject'";
 
 pub fn is_fetched(event: &str) -> bool {
     FETCHED.contains(&format!("'{event}'"))
@@ -93,7 +101,11 @@ mod tests {
         let events = vec![
             ev("PassStarted", json!({"n": 1, "head": "h1"}), 100),
             ev("SuitesStarted", json!({"n": 1}), 130),
-            ev("PassRed", json!({"n": 1, "red_suites": ["test-x.sh"], "suites_s": 90, "build_s": 30}), 220),
+            ev(
+                "PassRed",
+                json!({"n": 1, "red_suites": ["test-x.sh"], "suites_s": 90, "build_s": 30}),
+                220,
+            ),
             ev("Eject", json!({"bead_id": "sp-1", "reason": "r"}), 230),
             ev("PassRebuilt", json!({"head": "h2"}), 240),
             ev("PassStarted", json!({"n": 2, "head": "h2"}), 250),
@@ -102,7 +114,14 @@ mod tests {
         assert_eq!(passes.len(), 2);
         assert_eq!(passes[0]["verdict"], "red");
         assert_eq!(passes[0]["red_suites"], json!(["test-x.sh"]));
-        assert_eq!((passes[0]["build_s"].as_u64(), passes[0]["suites_s"].as_u64(), passes[0]["ejects"].as_u64()), (Some(30), Some(90), Some(1)));
+        assert_eq!(
+            (
+                passes[0]["build_s"].as_u64(),
+                passes[0]["suites_s"].as_u64(),
+                passes[0]["ejects"].as_u64()
+            ),
+            (Some(30), Some(90), Some(1))
+        );
         assert_eq!(passes[1]["verdict"], Value::Null);
         assert_eq!(passes[1]["started_at"], 250);
         assert_eq!(since, Some(250));
@@ -110,11 +129,16 @@ mod tests {
 
     #[test_id(tw2boaz)]
     #[test]
-    fn a_second_pass_in_its_suites_is_the_last_pass_with_no_verdict_and_the_phase_clock_at_its_start() {
+    fn a_second_pass_in_its_suites_is_the_last_pass_with_no_verdict_and_the_phase_clock_at_its_start(
+    ) {
         let events = vec![
             ev("PassStarted", json!({"n": 1, "head": "h1"}), 100),
             ev("SuitesStarted", json!({"n": 1}), 130),
-            ev("PassRed", json!({"n": 1, "red_suites": ["test-x.sh"], "suites_s": 90, "build_s": 30}), 220),
+            ev(
+                "PassRed",
+                json!({"n": 1, "red_suites": ["test-x.sh"], "suites_s": 90, "build_s": 30}),
+                220,
+            ),
             ev("Eject", json!({"bead_id": "sp-1", "reason": "r"}), 230),
             ev("PassRebuilt", json!({"head": "h2"}), 240),
             ev("PassStarted", json!({"n": 2, "head": "h2"}), 250),
@@ -122,9 +146,22 @@ mod tests {
         ];
         let (passes, since) = fold(&events);
         let last = passes.last().unwrap();
-        assert_eq!((last["n"].as_u64(), last["suites_at"].as_i64(), &last["verdict"]), (Some(2), Some(270), &Value::Null));
+        assert_eq!(
+            (
+                last["n"].as_u64(),
+                last["suites_at"].as_i64(),
+                &last["verdict"]
+            ),
+            (Some(2), Some(270), &Value::Null)
+        );
         assert_eq!(since, Some(270));
-        assert_eq!(passes.iter().map(|p| p["ejects"].as_u64().unwrap()).collect::<Vec<_>>(), [1, 0]);
+        assert_eq!(
+            passes
+                .iter()
+                .map(|p| p["ejects"].as_u64().unwrap())
+                .collect::<Vec<_>>(),
+            [1, 0]
+        );
     }
 
     #[test_id(tzbruei)]
@@ -133,9 +170,17 @@ mod tests {
         let runner = json!({"place": "ec2", "why": "host io pressure full avg300 55.0 above 50.0"});
         let events = vec![
             ev("PassStarted", json!({"n": 1, "head": "h"}), 10),
-            ev("PassRed", json!({"n": 1, "red_suites": ["a"], "suites_s": 1, "build_s": 1, "runner": runner}), 20),
+            ev(
+                "PassRed",
+                json!({"n": 1, "red_suites": ["a"], "suites_s": 1, "build_s": 1, "runner": runner}),
+                20,
+            ),
             ev("PassStarted", json!({"n": 2, "head": "h"}), 30),
-            ev("PassGreen", json!({"n": 2, "suites_s": 1, "build_s": 1}), 40),
+            ev(
+                "PassGreen",
+                json!({"n": 2, "suites_s": 1, "build_s": 1}),
+                40,
+            ),
         ];
         let (passes, _) = fold(&events);
         assert_eq!(passes[0]["runner"], runner);
@@ -148,7 +193,11 @@ mod tests {
         let events = vec![
             ev("PassStarted", json!({"n": 1, "head": "h"}), 10),
             ev("SuitesStarted", json!({"n": 1}), 20),
-            ev("PassIncomplete", json!({"n": 1, "reason": "over the cap"}), 30),
+            ev(
+                "PassIncomplete",
+                json!({"n": 1, "reason": "over the cap"}),
+                30,
+            ),
         ];
         let (passes, _) = fold(&events);
         assert_eq!(passes[0]["verdict"], "incomplete");

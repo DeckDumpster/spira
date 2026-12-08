@@ -59,7 +59,9 @@ test-registry stamp --path <file> once its #[test_id] line is deleted."
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![Box::new(TestIdDuplicate { ids: AtomicUsize::new(0) })]
+    vec![Box::new(TestIdDuplicate {
+        ids: AtomicUsize::new(0),
+    })]
 }
 
 #[cfg(test)]
@@ -72,9 +74,20 @@ mod tests {
         for (p, s) in files {
             t.write(p, s);
         }
-        let tree = Tree::from_paths(t.path(), files.iter().map(|f| f.0), std::iter::empty::<&str>());
-        let rule = TestIdDuplicate { ids: AtomicUsize::new(0) };
-        let found = rule.check(&tree).unwrap().iter().map(|f| f.to_string()).collect();
+        let tree = Tree::from_paths(
+            t.path(),
+            files.iter().map(|f| f.0),
+            std::iter::empty::<&str>(),
+        );
+        let rule = TestIdDuplicate {
+            ids: AtomicUsize::new(0),
+        };
+        let found = rule
+            .check(&tree)
+            .unwrap()
+            .iter()
+            .map(|f| f.to_string())
+            .collect();
         (found, rule.checked())
     }
 
@@ -83,11 +96,22 @@ mod tests {
     fn two_sites_with_one_id_are_two_findings_each_naming_the_other() {
         let (got, checked) = run(&[
             ("a/src/lib.rs", "#[test_id(t0aaaaa)]\n#[test]\nfn x() {}\n"),
-            ("b/src/lib.rs", "// pad\n#[test_id(t0aaaaa)]\n#[test]\nfn y() {}\n"),
+            (
+                "b/src/lib.rs",
+                "// pad\n#[test_id(t0aaaaa)]\n#[test]\nfn y() {}\n",
+            ),
         ]);
         assert_eq!(got.len(), 2, "{got:?}");
-        assert!(got[0].starts_with("test-id-duplicate: a/src/lib.rs:1:") && got[0].contains("b/src/lib.rs:2"), "{got:?}");
-        assert!(got[1].starts_with("test-id-duplicate: b/src/lib.rs:2:") && got[1].contains("a/src/lib.rs:1"), "{got:?}");
+        assert!(
+            got[0].starts_with("test-id-duplicate: a/src/lib.rs:1:")
+                && got[0].contains("b/src/lib.rs:2"),
+            "{got:?}"
+        );
+        assert!(
+            got[1].starts_with("test-id-duplicate: b/src/lib.rs:2:")
+                && got[1].contains("a/src/lib.rs:1"),
+            "{got:?}"
+        );
         assert_eq!(checked, Some((2, "ids".into())));
     }
 
@@ -99,6 +123,10 @@ mod tests {
             "#[test_id(t0aaaaa)]\n#[test]\nfn x() {}\n#[test_id(t0bbbbb)]\n#[test]\nfn y() {}\nmacro_rules! m { ($( #[test_id($id:ident)] $n:ident ),*) => { $( #[test_id($id)] #[test] fn $n() {} )* } }\nm!(#[test_id(t0ccccc)] z);\n",
         )]);
         assert!(got.is_empty(), "{got:?}");
-        assert_eq!(checked.map(|c| c.0), Some(3), "a macro argument counts, a $ fragment does not");
+        assert_eq!(
+            checked.map(|c| c.0),
+            Some(3),
+            "a macro argument counts, a $ fragment does not"
+        );
     }
 }

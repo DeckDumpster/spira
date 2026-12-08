@@ -28,7 +28,11 @@ pub struct Heard {
 
 impl Heard {
     pub fn file(name: impl Into<String>) -> Self {
-        Heard { name: name.into(), dir: false, gone: false }
+        Heard {
+            name: name.into(),
+            dir: false,
+            gone: false,
+        }
     }
 }
 
@@ -70,7 +74,11 @@ pub struct ListingWatch {
 
 fn names(dir: &Path) -> Result<BTreeSet<String>, String> {
     let rd = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    Ok(rd.flatten().filter(|e| e.path().is_file()).filter_map(|e| e.file_name().into_string().ok()).collect())
+    Ok(rd
+        .flatten()
+        .filter(|e| e.path().is_file())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect())
 }
 
 /// Reads only: the pool runs a look to the end even when its wait was dropped. Returns the
@@ -99,7 +107,9 @@ impl Watch for ListingWatch {
         Box::pin(async move {
             loop {
                 let seen = self.dirs.clone();
-                let (out, listed) = on_pool("mail.listing", Arc::new(move || look(&seen))).await.map_err(|e| e.to_string())?;
+                let (out, listed) = on_pool("mail.listing", Arc::new(move || look(&seen)))
+                    .await
+                    .map_err(|e| e.to_string())?;
                 // No await from here to the return: a dropped wait records nothing it did not deliver.
                 self.dirs.extend(listed);
                 if !out.is_empty() {
@@ -122,7 +132,11 @@ pub struct InotifyWatch {
 
 /// Every event already queued on `fd`, by directory; ends at `WouldBlock`.
 #[cfg(target_os = "linux")]
-fn drain(fd: &mut inotify::Inotify, buf: &mut [u8], dirs: &BTreeMap<i32, PathBuf>) -> Result<Changes, String> {
+fn drain(
+    fd: &mut inotify::Inotify,
+    buf: &mut [u8],
+    dirs: &BTreeMap<i32, PathBuf>,
+) -> Result<Changes, String> {
     let mut by_dir: BTreeMap<PathBuf, Vec<Heard>> = BTreeMap::new();
     let mut overflow = false;
     loop {
@@ -135,12 +149,28 @@ fn drain(fd: &mut inotify::Inotify, buf: &mut [u8], dirs: &BTreeMap<i32, PathBuf
         for ev in events {
             any = true;
             overflow |= ev.mask.contains(inotify::EventMask::Q_OVERFLOW);
-            let Some(dir) = dirs.get(&ev.wd.get_watch_descriptor_id()) else { continue };
-            let name = ev.name.map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let entry_event = inotify::EventMask::CREATE | inotify::EventMask::DELETE | inotify::EventMask::MOVED_FROM | inotify::EventMask::MOVED_TO;
-            let dir_entry = ev.mask.contains(inotify::EventMask::ISDIR) && ev.mask.intersects(entry_event);
-            let gone = !dir_entry && ev.mask.intersects(inotify::EventMask::DELETE | inotify::EventMask::MOVED_FROM);
-            by_dir.entry(dir.clone()).or_default().push(Heard { name, dir: dir_entry, gone });
+            let Some(dir) = dirs.get(&ev.wd.get_watch_descriptor_id()) else {
+                continue;
+            };
+            let name = ev
+                .name
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let entry_event = inotify::EventMask::CREATE
+                | inotify::EventMask::DELETE
+                | inotify::EventMask::MOVED_FROM
+                | inotify::EventMask::MOVED_TO;
+            let dir_entry =
+                ev.mask.contains(inotify::EventMask::ISDIR) && ev.mask.intersects(entry_event);
+            let gone = !dir_entry
+                && ev
+                    .mask
+                    .intersects(inotify::EventMask::DELETE | inotify::EventMask::MOVED_FROM);
+            by_dir.entry(dir.clone()).or_default().push(Heard {
+                name,
+                dir: dir_entry,
+                gone,
+            });
         }
         if !any {
             break;
@@ -160,8 +190,14 @@ impl InotifyWatch {
         if !dir.is_dir() {
             return Err(format!("{}: not a directory", dir.display()));
         }
-        let wd = self.fd.get_ref().watches().add(dir, mask).map_err(|e| format!("inotify watch {}: {e}", dir.display()))?;
-        self.dirs.insert(wd.get_watch_descriptor_id(), dir.to_path_buf());
+        let wd = self
+            .fd
+            .get_ref()
+            .watches()
+            .add(dir, mask)
+            .map_err(|e| format!("inotify watch {}: {e}", dir.display()))?;
+        self.dirs
+            .insert(wd.get_watch_descriptor_id(), dir.to_path_buf());
         Ok(())
     }
 
@@ -169,24 +205,42 @@ impl InotifyWatch {
     pub fn new() -> Result<Self, String> {
         let fd = inotify::Inotify::init().map_err(|e| format!("inotify: {e}"))?;
         let fd = tokio::io::unix::AsyncFd::new(fd).map_err(|e| format!("inotify: {e}"))?;
-        Ok(InotifyWatch { fd, dirs: BTreeMap::new(), buf: vec![0; 64 * 1024] })
+        Ok(InotifyWatch {
+            fd,
+            dirs: BTreeMap::new(),
+            buf: vec![0; 64 * 1024],
+        })
     }
 }
 
 #[cfg(target_os = "linux")]
 impl Watch for InotifyWatch {
     fn add(&mut self, dir: &Path) -> Result<(), String> {
-        self.add_masked(dir, inotify::WatchMask::CLOSE_WRITE | inotify::WatchMask::MOVED_TO)
+        self.add_masked(
+            dir,
+            inotify::WatchMask::CLOSE_WRITE | inotify::WatchMask::MOVED_TO,
+        )
     }
 
     fn add_all(&mut self, dir: &Path) -> Result<(), String> {
-        self.add_masked(dir, inotify::WatchMask::CLOSE_WRITE | inotify::WatchMask::MOVED_TO | inotify::WatchMask::CREATE | inotify::WatchMask::DELETE | inotify::WatchMask::MOVED_FROM)
+        self.add_masked(
+            dir,
+            inotify::WatchMask::CLOSE_WRITE
+                | inotify::WatchMask::MOVED_TO
+                | inotify::WatchMask::CREATE
+                | inotify::WatchMask::DELETE
+                | inotify::WatchMask::MOVED_FROM,
+        )
     }
 
     fn changed(&mut self) -> Changed<'_> {
         Box::pin(async move {
             loop {
-                let mut ready = self.fd.readable_mut().await.map_err(|e| format!("inotify: {e}"))?;
+                let mut ready = self
+                    .fd
+                    .readable_mut()
+                    .await
+                    .map_err(|e| format!("inotify: {e}"))?;
                 let out = drain(ready.get_inner_mut(), &mut self.buf, &self.dirs)?;
                 ready.clear_ready();
                 if !out.is_empty() {
@@ -215,7 +269,9 @@ mod tests {
     use super::*;
 
     async fn quiet(w: &mut dyn Watch) -> bool {
-        tokio::time::timeout(Duration::from_millis(400), w.changed()).await.is_err()
+        tokio::time::timeout(Duration::from_millis(400), w.changed())
+            .await
+            .is_err()
     }
 
     async fn exercise(mut w: Box<dyn Watch>) {
@@ -226,8 +282,14 @@ mod tests {
         std::fs::write(a.join("old"), "x").unwrap();
         w.add(&a).unwrap();
         w.add(&b).unwrap();
-        assert!(w.add(&dir.path().join("missing")).is_err(), "a missing directory is refused");
-        assert!(quiet(&mut *w).await, "a file there before the watch is not news");
+        assert!(
+            w.add(&dir.path().join("missing")).is_err(),
+            "a missing directory is refused"
+        );
+        assert!(
+            quiet(&mut *w).await,
+            "a file there before the watch is not news"
+        );
         std::fs::write(b.join("m1"), "x").unwrap();
         let got = w.changed().await.unwrap();
         assert_eq!(got, vec![(b.clone(), vec![Heard::file("m1")])]);
@@ -266,10 +328,15 @@ mod tests {
             let waker = std::task::Waker::from(Arc::new(Woken(tx)));
             let spilled = runtime::offload::spilled_total("mail.listing");
             let mut wait = w.changed();
-            match wait.as_mut().poll(&mut std::task::Context::from_waker(&waker)) {
+            match wait
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(&waker))
+            {
                 std::task::Poll::Ready(got) => assert_eq!(got, Ok(m1.clone())),
                 // A refused look waits on this runtime's timer: blocking for its wake would hang.
-                std::task::Poll::Pending if runtime::offload::spilled_total("mail.listing") > spilled => {
+                std::task::Poll::Pending
+                    if runtime::offload::spilled_total("mail.listing") > spilled =>
+                {
                     assert_eq!(wait.await, Ok(m1.clone()));
                 }
                 std::task::Poll::Pending => {
@@ -281,7 +348,10 @@ mod tests {
             }
         }
         let w = dropped.expect("every look finished within its first poll");
-        assert!(!w.dirs[&a].contains("m1"), "the dropped wait recorded a file it never delivered");
+        assert!(
+            !w.dirs[&a].contains("m1"),
+            "the dropped wait recorded a file it never delivered"
+        );
         assert_eq!(look(&w.dirs).0, m1);
     }
 
@@ -301,9 +371,23 @@ mod tests {
         w.add_all(dir.path()).unwrap();
         std::fs::create_dir(dir.path().join("sub")).unwrap();
         let got = w.changed().await.unwrap();
-        assert_eq!(got, vec![(dir.path().to_path_buf(), vec![Heard { name: "sub".into(), dir: true, gone: false }])]);
+        assert_eq!(
+            got,
+            vec![(
+                dir.path().to_path_buf(),
+                vec![Heard {
+                    name: "sub".into(),
+                    dir: true,
+                    gone: false
+                }]
+            )]
+        );
         std::fs::write(dir.path().join("f"), "x").unwrap();
         let got = w.changed().await.unwrap();
-        assert!(got.iter().all(|(_, hs)| !hs.is_empty() && hs.iter().all(|h| h.name == "f" && !h.dir)), "{got:?}");
+        assert!(
+            got.iter()
+                .all(|(_, hs)| !hs.is_empty() && hs.iter().all(|h| h.name == "f" && !h.dir)),
+            "{got:?}"
+        );
     }
 }

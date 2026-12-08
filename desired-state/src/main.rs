@@ -103,7 +103,10 @@ fn apply_spec(body: &serde_json::Value) -> Result<(), String> {
             None if started.elapsed() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("spira-lc section apply-spec passed its {}s deadline", deadline.as_secs()));
+                return Err(format!(
+                    "spira-lc section apply-spec passed its {}s deadline",
+                    deadline.as_secs()
+                ));
             }
             None => std::thread::sleep(std::time::Duration::from_millis(10)),
         }

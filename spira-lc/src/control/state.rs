@@ -136,12 +136,18 @@ fn column(rec: &LifecycleRecord, r: Option<&Readiness>, view: &Value, name: &str
         "sifted_tip" => text(row.sifted_tip.as_deref()),
         "updated_at" => number(Some(rec.updated_at)),
         "repo" => text(rec.repo.as_deref()),
-        "claim" => rec.claim.as_ref().map_or(Value::Null, |c| serde_json::to_value(c).unwrap_or(Value::Null)),
+        "claim" => rec.claim.as_ref().map_or(Value::Null, |c| {
+            serde_json::to_value(c).unwrap_or(Value::Null)
+        }),
         "carried_by" => text(rec.carried_by.as_deref()),
-        "manual_hold" => row.manual_hold.as_ref().map_or(Value::Null, |m| serde_json::to_value(m).unwrap_or(Value::Null)),
+        "manual_hold" => row.manual_hold.as_ref().map_or(Value::Null, |m| {
+            serde_json::to_value(m).unwrap_or(Value::Null)
+        }),
         "ask_since" => number(row.ask_since),
         "red_deny" => text(row.red_deny.as_deref()),
-        "takeover" => row.takeover.as_ref().map_or(Value::Null, |t| serde_json::to_value(t).unwrap_or(Value::Null)),
+        "takeover" => row.takeover.as_ref().map_or(Value::Null, |t| {
+            serde_json::to_value(t).unwrap_or(Value::Null)
+        }),
         "claim_view" => view.clone(),
         "blocked_by" => Value::Array(
             r.map(|r| r.blocked_by.iter().cloned().map(Value::String).collect())
@@ -241,7 +247,12 @@ fn row(rec: &LifecycleRecord, r: Option<&Readiness>, view: &Value, cols: &[&str]
 /// The claim view of each READY or REWORK record in `recs`, asked once for all of them; every
 /// other record has none. When the view's inputs cannot be read, each of those records says it
 /// cannot tell and why, so a reader of `list` still gets its rows.
-fn claim_views<B: Backend>(store: &Store<B>, rev: u64, recs: &[&LifecycleRecord], call: &Call) -> BTreeMap<String, Value> {
+fn claim_views<B: Backend>(
+    store: &Store<B>,
+    rev: u64,
+    recs: &[&LifecycleRecord],
+    call: &Call,
+) -> BTreeMap<String, Value> {
     let cands: Vec<LifecycleRecord> = recs
         .iter()
         .filter(|r| matches!(r.row.state, BeadState::Ready | BeadState::Rework))
@@ -287,12 +298,17 @@ fn show<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, Str
             return Ok(None);
         };
         let rev = store.contract().head().map_err(e)?;
-        let view = claim_views(store, rev, &[&rec.value], call).remove(id).unwrap_or(Value::Null);
+        let view = claim_views(store, rev, &[&rec.value], call)
+            .remove(id)
+            .unwrap_or(Value::Null);
         let readiness = blocking(store.readiness(id).map_err(e)?.map(|r| r.value), |b| {
             Ok(store.record(b)?.map(|r| r.value.row.state))
         })
         .map_err(e)?;
-        let delivery = store.delivery(id).map_err(e)?.map(|d| rounds::delivery_view(&d.value));
+        let delivery = store
+            .delivery(id)
+            .map_err(e)?
+            .map(|d| rounds::delivery_view(&d.value));
         Ok(Some(serde_json::json!({
             "bead": row(&rec.value, readiness.as_ref(), &view, SHOWN),
             "delivery": delivery,
@@ -364,7 +380,11 @@ fn list<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, Str
         (named, _) => Some(
             BEAD_STATES
                 .into_iter()
-                .filter(|s| named.as_ref().is_none_or(|n| n.iter().any(|x| x == s.as_str())))
+                .filter(|s| {
+                    named
+                        .as_ref()
+                        .is_none_or(|n| n.iter().any(|x| x == s.as_str()))
+                })
                 .filter(|s| !live || !s.is_terminal())
                 .collect(),
         ),
@@ -373,17 +393,29 @@ fn list<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, Str
         let e = |e: state_store::Error| e.to_string();
         let rev = store.contract().head().map_err(e)?;
         let records = store
-            .records_page(rev, indexed.as_deref(), ids.as_deref(), after.as_deref(), limit, kept)
+            .records_page(
+                rev,
+                indexed.as_deref(),
+                ids.as_deref(),
+                after.as_deref(),
+                limit,
+                kept,
+            )
             .map_err(e)?;
         let recs: Vec<&LifecycleRecord> = records.iter().map(|r| &r.value).collect();
         if bare {
-            return Ok(recs.iter().map(|r| row(r, None, &Value::Null, LISTED)).collect());
+            return Ok(recs
+                .iter()
+                .map(|r| row(r, None, &Value::Null, LISTED))
+                .collect());
         }
         let mut views = claim_views(store, rev, &recs, call);
         let ids: Vec<&str> = recs.iter().map(|r| r.row.bead_id.as_str()).collect();
         let mut readiness = store.readiness_of(&ids, rev).map_err(e)?;
-        let mut states: std::collections::BTreeMap<String, BeadState> =
-            recs.iter().map(|r| (r.row.bead_id.clone(), r.row.state)).collect();
+        let mut states: std::collections::BTreeMap<String, BeadState> = recs
+            .iter()
+            .map(|r| (r.row.bead_id.clone(), r.row.state))
+            .collect();
         let off_page: std::collections::BTreeSet<&str> = readiness
             .values()
             .flat_map(|r| r.blocked_by.iter().map(String::as_str))
@@ -394,8 +426,14 @@ fn list<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, Str
         let mut rows = Vec::with_capacity(records.len());
         for r in &recs {
             let id = r.row.bead_id.as_str();
-            let ready = blocking(readiness.remove(id), |b| Ok(states.get(b).copied())).map_err(e)?;
-            rows.push(row(r, ready.as_ref(), &views.remove(id).unwrap_or(Value::Null), LISTED));
+            let ready =
+                blocking(readiness.remove(id), |b| Ok(states.get(b).copied())).map_err(e)?;
+            rows.push(row(
+                r,
+                ready.as_ref(),
+                &views.remove(id).unwrap_or(Value::Null),
+                LISTED,
+            ));
         }
         Ok(rows)
     };
@@ -464,7 +502,10 @@ fn answer(outcome: state_store::Result<Outcome>) -> (i32, String) {
             REFUSED,
             format!("refused: blocker {blocker} moved since the claim was judged"),
         ),
-        Ok(Outcome::JudgedUnclaimable { blocked_by, verdict }) => (
+        Ok(Outcome::JudgedUnclaimable {
+            blocked_by,
+            verdict,
+        }) => (
             REFUSED,
             match (blocked_by.is_empty(), verdict) {
                 (false, _) => format!(
@@ -599,16 +640,28 @@ fn stack_adoption_refusal<B: Backend>(
     kind: &BeadEventKind,
 ) -> state_store::Result<Option<lifecycle::Refusal>> {
     use lifecycle::Refusal;
-    let BeadEventKind::StackOn { stack, stack_max_depth, .. } = kind else {
+    let BeadEventKind::StackOn {
+        stack,
+        stack_max_depth,
+        ..
+    } = kind
+    else {
         return Ok(None);
     };
     let own_repo = store.record(key)?.and_then(|r| r.value.repo);
     let (mut stale, mut needed) = (Vec::new(), 1);
     for (prereq, tip) in stack {
         let Some(rec) = store.record(prereq)? else {
-            return Ok(Some(Refusal::StackTarget { prereq: prereq.clone(), why: "it has no lifecycle row".into() }));
+            return Ok(Some(Refusal::StackTarget {
+                prereq: prereq.clone(),
+                why: "it has no lifecycle row".into(),
+            }));
         };
-        if let Some(refusal) = bead::stack_target_refusal(&rec.value.row, rec.value.repo.as_deref(), own_repo.as_deref()) {
+        if let Some(refusal) = bead::stack_target_refusal(
+            &rec.value.row,
+            rec.value.repo.as_deref(),
+            own_repo.as_deref(),
+        ) {
             return Ok(Some(refusal));
         }
         if rec.value.row.tip.as_deref() != Some(tip.as_str()) {
@@ -619,14 +672,28 @@ fn stack_adoption_refusal<B: Backend>(
     if !stale.is_empty() {
         return Ok(Some(Refusal::StackStale { prereqs: stale }));
     }
-    Ok((needed > *stack_max_depth).then_some(Refusal::DepthExceeded { depth: needed, max: *stack_max_depth }))
+    Ok(
+        (needed > *stack_max_depth).then_some(Refusal::DepthExceeded {
+            depth: needed,
+            max: *stack_max_depth,
+        }),
+    )
 }
 
 /// The tip `before` waited at that `after` no longer stands behind: sent back, dropped,
 /// superseded or re-cut.
-fn withdrawn_tip<'a>(before: &'a bead::LifecycleRow, after: &bead::LifecycleRow) -> Option<&'a str> {
-    let waited = matches!(before.state, BeadState::Submitted | BeadState::Certified | BeadState::InDelivery);
-    let gone = matches!(after.state, BeadState::Rework | BeadState::Dropped | BeadState::Superseded) || after.tip != before.tip;
+fn withdrawn_tip<'a>(
+    before: &'a bead::LifecycleRow,
+    after: &bead::LifecycleRow,
+) -> Option<&'a str> {
+    let waited = matches!(
+        before.state,
+        BeadState::Submitted | BeadState::Certified | BeadState::InDelivery
+    );
+    let gone = matches!(
+        after.state,
+        BeadState::Rework | BeadState::Dropped | BeadState::Superseded
+    ) || after.tip != before.tip;
     before.tip.as_deref().filter(|_| waited && gone)
 }
 
@@ -645,10 +712,24 @@ fn withdraw_dependents<B: Backend>(
     let at = ev.at.unwrap_or_default();
     let ran = store
         .plan_base_withdrawn(&before.bead_id, tip, &ev.actor, at)
-        .and_then(|p| store.run_planned(p, &Request::new(&format!("{}/withdraw", req.id), &ev.actor, "lc.base-withdrawn"), "base-withdrawn"));
+        .and_then(|p| {
+            store.run_planned(
+                p,
+                &Request::new(
+                    &format!("{}/withdraw", req.id),
+                    &ev.actor,
+                    "lc.base-withdrawn",
+                ),
+                "base-withdrawn",
+            )
+        });
     match ran {
         Ok(_) => Ok(()),
-        Err(e) => Err(format!("{} left {}; its dependents were not withdrawn: {e}", before.bead_id, before.state.as_str())),
+        Err(e) => Err(format!(
+            "{} left {}; its dependents were not withdrawn: {e}",
+            before.bead_id,
+            before.state.as_str()
+        )),
     }
 }
 
@@ -690,7 +771,10 @@ fn create<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, S
     if !crate::cutover::is_row_key(&prefix, id) {
         return (CANNOT_TELL, format!("create-bead: {id:?} is not a bead id"));
     }
-    if let Some(planning) = ["--title", "--priority"].into_iter().find(|f| args.iter().any(|a| a == f)) {
+    if let Some(planning) = ["--title", "--priority"]
+        .into_iter()
+        .find(|f| args.iter().any(|a| a == f))
+    {
         return (
             REFUSED,
             format!("create-bead: {planning} is a planning-plane field; the lifecycle record keeps none"),
@@ -715,9 +799,17 @@ fn create<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, S
 }
 
 /// A record born without a repo takes the one a later `create-bead` names; one that has a repo keeps it.
-fn fill_missing_repo<B: Backend>(store: &Store<B>, id: &str, repo: Option<&str>, req: &Request) -> state_store::Result<()> {
+fn fill_missing_repo<B: Backend>(
+    store: &Store<B>,
+    id: &str,
+    repo: Option<&str>,
+    req: &Request,
+) -> state_store::Result<()> {
     let Some(repo) = repo else { return Ok(()) };
-    if store.record(id)?.is_some_and(|rec| rec.value.repo.is_none()) {
+    if store
+        .record(id)?
+        .is_some_and(|rec| rec.value.repo.is_none())
+    {
         store.set_repo(id, Some(repo), None, req)?;
     }
     Ok(())
@@ -760,7 +852,10 @@ mod manual_hold_columns {
     fn list_and_show_print_the_takeover_a_record_carries_and_null_otherwise() {
         let mut rec = LifecycleRecord::born("sp-a", Some("spira"), None, 100);
         assert_eq!(listed(&rec, None)["takeover"], Value::Null);
-        rec.row.takeover = Some(lifecycle::bead::Takeover { by: "op".into(), owner: "direct@1.2".into() });
+        rec.row.takeover = Some(lifecycle::bead::Takeover {
+            by: "op".into(),
+            owner: "direct@1.2".into(),
+        });
         let want = serde_json::json!({ "by": "op", "owner": "direct@1.2" });
         assert_eq!(listed(&rec, None)["takeover"], want);
         assert_eq!(row(&rec, None, &Value::Null, SHOWN)["takeover"], want);
@@ -771,7 +866,11 @@ mod manual_hold_columns {
     fn list_and_show_print_the_manual_hold_a_record_carries_and_null_otherwise() {
         let mut rec = LifecycleRecord::born("sp-a", Some("spira"), None, 100);
         assert_eq!(listed(&rec, None)["manual_hold"], Value::Null);
-        rec.row.manual_hold = Some(ManualHold { at: Some(7), cause: HoldCause::SupersedeRequest, detail: Some("sp-b".into()) });
+        rec.row.manual_hold = Some(ManualHold {
+            at: Some(7),
+            cause: HoldCause::SupersedeRequest,
+            detail: Some("sp-b".into()),
+        });
         let want = serde_json::json!({ "at": 7, "cause": "supersede-request", "detail": "sp-b" });
         assert_eq!(listed(&rec, None)["manual_hold"], want);
         assert_eq!(row(&rec, None, &Value::Null, SHOWN)["manual_hold"], want);
@@ -784,7 +883,10 @@ mod manual_hold_columns {
         rec.row.tip = Some("t1".into());
         rec.row.red_deny = Some("d1".into());
         for v in [listed(&rec, None), row(&rec, None, &Value::Null, SHOWN)] {
-            assert_eq!((&v["tip"], &v["red_deny"]), (&Value::String("t1".into()), &Value::String("d1".into())));
+            assert_eq!(
+                (&v["tip"], &v["red_deny"]),
+                (&Value::String("t1".into()), &Value::String("d1".into()))
+            );
         }
     }
 
@@ -792,15 +894,27 @@ mod manual_hold_columns {
     #[test]
     fn list_and_show_print_builder_claims_and_session_ends_from_the_record() {
         let mut rec = LifecycleRecord::born("sp-a", Some("spira"), None, 100);
-        let shown = |rec: &LifecycleRecord| [listed(rec, None), row(rec, None, &Value::Null, SHOWN)];
+        let shown =
+            |rec: &LifecycleRecord| [listed(rec, None), row(rec, None, &Value::Null, SHOWN)];
         for v in shown(&rec) {
-            assert_eq!((&v["builder_claims"], &v["session_ends"]), (&Value::String("0".into()), &serde_json::json!([])));
+            assert_eq!(
+                (&v["builder_claims"], &v["session_ends"]),
+                (&Value::String("0".into()), &serde_json::json!([]))
+            );
         }
         rec.row.builder_claims = 3;
-        rec.row.session_ends = vec![lifecycle::bead::SessionEnd { claim: 3, left: "Submit by d".into(), back: None, at: Some(5) }];
+        rec.row.session_ends = vec![lifecycle::bead::SessionEnd {
+            claim: 3,
+            left: "Submit by d".into(),
+            back: None,
+            at: Some(5),
+        }];
         for v in shown(&rec) {
             assert_eq!(v["builder_claims"], "3");
-            assert_eq!(v["session_ends"], serde_json::json!([{ "claim": 3, "left": "Submit by d", "back": null, "at": 5 }]));
+            assert_eq!(
+                v["session_ends"],
+                serde_json::json!([{ "claim": 3, "left": "Submit by d", "back": null, "at": 5 }])
+            );
         }
     }
 }

@@ -52,7 +52,8 @@ impl Follower {
         let heard = Arc::new(Heard::default());
         let waiting = manager.and_then(|m| {
             let Wake { fd, pending } = m.follow_changes().map_err(|e| e.to_string())?;
-            let fd = AsyncFd::with_interest(fd, Interest::READABLE).map_err(|e| format!("cannot wait on the bus: {e}"))?;
+            let fd = AsyncFd::with_interest(fd, Interest::READABLE)
+                .map_err(|e| format!("cannot wait on the bus: {e}"))?;
             Ok((m, fd, pending))
         });
         let task = match waiting {
@@ -62,37 +63,47 @@ impl Follower {
             }
             Ok((manager, fd, pending)) => {
                 let heard = heard.clone();
-                Some(tokio::spawn(async move {
-                    let why = loop {
-                        // A drain waits for the bus connection, which other callers hold through a round trip.
-                        let draining = manager.clone();
-                        match tokio::task::spawn_blocking(move || draining.drain_changes()).await {
-                            Ok(Ok(true)) => {
-                                heard.count.fetch_add(1, Ordering::AcqRel);
+                Some(
+                    tokio::spawn(async move {
+                        let why = loop {
+                            // A drain waits for the bus connection, which other callers hold through a round trip.
+                            let draining = manager.clone();
+                            match tokio::task::spawn_blocking(move || draining.drain_changes())
+                                .await
+                            {
+                                Ok(Ok(true)) => {
+                                    heard.count.fetch_add(1, Ordering::AcqRel);
+                                }
+                                Ok(Ok(false)) => {}
+                                Ok(Err(e)) => break e.to_string(),
+                                Err(e) => break e.to_string(),
                             }
-                            Ok(Ok(false)) => {}
-                            Ok(Err(e)) => break e.to_string(),
-                            Err(e) => break e.to_string(),
-                        }
-                        tokio::select! {
-                            ready = fd.readable() => match ready {
-                                Ok(mut g) => g.clear_ready(),
-                                Err(e) => break format!("cannot wait on the bus: {e}"),
-                            },
-                            _ = pending.notified() => {}
-                        }
-                    };
-                    eprintln!("loom: no longer following unit changes: {why}");
-                    heard.lose(why);
-                })
-                .abort_handle())
+                            tokio::select! {
+                                ready = fd.readable() => match ready {
+                                    Ok(mut g) => g.clear_ready(),
+                                    Err(e) => break format!("cannot wait on the bus: {e}"),
+                                },
+                                _ = pending.notified() => {}
+                            }
+                        };
+                        eprintln!("loom: no longer following unit changes: {why}");
+                        heard.lose(why);
+                    })
+                    .abort_handle(),
+                )
             }
         };
         Follower { heard, task }
     }
 
     pub fn changes(&self) -> Result<u64, String> {
-        match self.heard.lost.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+        match self
+            .heard
+            .lost
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        {
             Some(why) => Err(why),
             None => Ok(self.heard.count.load(Ordering::Acquire)),
         }
@@ -130,8 +141,19 @@ impl HostUnitsSource {
     }
 
     /// `new`, hearing changes from the manager `manager` opens.
-    pub fn following(cfg: Config, manager: Box<dyn Fn() -> Manager + Send + Sync>) -> HostUnitsSource {
-        HostUnitsSource { cfg, installed: Default::default(), history: Default::default(), listing: Default::default(), syncing: Default::default(), manager, follower: OnceLock::new() }
+    pub fn following(
+        cfg: Config,
+        manager: Box<dyn Fn() -> Manager + Send + Sync>,
+    ) -> HostUnitsSource {
+        HostUnitsSource {
+            cfg,
+            installed: Default::default(),
+            history: Default::default(),
+            listing: Default::default(),
+            syncing: Default::default(),
+            manager,
+            follower: OnceLock::new(),
+        }
     }
 
     /// Tops the execution history up from the store in the background, waiting a bounded moment for it: a store slower than that is served as the history held. True when the top-up finished in time.
@@ -139,7 +161,11 @@ impl HostUnitsSource {
         if self.syncing.swap(true, Ordering::AcqRel) {
             return false;
         }
-        let (endpoint, history, syncing) = (self.cfg.metrics_endpoint.clone(), self.history.clone(), self.syncing.clone());
+        let (endpoint, history, syncing) = (
+            self.cfg.metrics_endpoint.clone(),
+            self.history.clone(),
+            self.syncing.clone(),
+        );
         let task = tokio::spawn(async move {
             units::sync_history(endpoint, &history, crate::now_s()).await;
             syncing.store(false, Ordering::Release);
@@ -151,13 +177,19 @@ impl HostUnitsSource {
     fn built(listing: &units::Listing, synced: bool, history: &units::History) -> Taken {
         let snap = units::snapshot(listing, crate::now_s(), history);
         let settled = synced && snap.errors.is_empty();
-        Taken { snap, settled, history_rev: history.revision() }
+        Taken {
+            snap,
+            settled,
+            history_rev: history.revision(),
+        }
     }
 }
 
 impl UnitsSource for HostUnitsSource {
     fn changes(&self) -> Result<u64, String> {
-        self.follower.get_or_init(|| Follower::start((self.manager)())).changes()
+        self.follower
+            .get_or_init(|| Follower::start((self.manager)()))
+            .changes()
     }
 
     fn take(&self) -> Pin<Box<dyn Future<Output = Taken> + Send + '_>> {
@@ -181,9 +213,14 @@ impl UnitsSource for HostUnitsSource {
     fn recheck(&self, after_rev: u64) -> Pin<Box<dyn Future<Output = Option<Taken>> + Send + '_>> {
         Box::pin(async move {
             let synced = self.sync_history().await;
-            let listing = self.listing.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
+            let listing = self
+                .listing
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()?;
             let history = self.history.lock().await;
-            (!synced || history.revision() > after_rev).then(|| Self::built(&listing, synced, &history))
+            (!synced || history.revision() > after_rev)
+                .then(|| Self::built(&listing, synced, &history))
         })
     }
 }
@@ -206,11 +243,24 @@ mod tests {
 
     impl UnitChanges for Fake {
         fn follow_changes(&self) -> runtime::Result<Wake> {
-            Ok(Wake { fd: self.wire.0.try_clone().map_err(|e| RuntimeError::new(e.to_string()))?.into(), pending: self.pending.clone() })
+            Ok(Wake {
+                fd: self
+                    .wire
+                    .0
+                    .try_clone()
+                    .map_err(|e| RuntimeError::new(e.to_string()))?
+                    .into(),
+                pending: self.pending.clone(),
+            })
         }
 
         fn drain_changes(&self) -> runtime::Result<bool> {
-            let next = self.answers.lock().unwrap().pop_front().unwrap_or(Ok(false));
+            let next = self
+                .answers
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(Ok(false));
             let _ = self.drained.send(());
             next.map_err(RuntimeError::new)
         }
@@ -220,7 +270,12 @@ mod tests {
     #[tokio::test]
     async fn each_signalled_change_is_counted_and_a_failed_drain_loses_the_source_naming_why() {
         let (tx, mut drained) = mpsc::unbounded_channel();
-        let fake = Arc::new(Fake { answers: Default::default(), wire: UnixStream::pair().unwrap(), pending: Arc::default(), drained: tx });
+        let fake = Arc::new(Fake {
+            answers: Default::default(),
+            wire: UnixStream::pair().unwrap(),
+            pending: Arc::default(),
+            drained: tx,
+        });
         let follower = Follower::start(Ok(fake.clone()));
         drained.recv().await.unwrap();
         assert_eq!(follower.changes(), Ok(0));
@@ -231,13 +286,19 @@ mod tests {
             tokio::task::yield_now().await;
         }
         assert_eq!(follower.changes(), Ok(1));
-        fake.answers.lock().unwrap().push_back(Err("bus closed the connection".into()));
+        fake.answers
+            .lock()
+            .unwrap()
+            .push_back(Err("bus closed the connection".into()));
         fake.pending.notify_one();
         drained.recv().await.unwrap();
         while follower.changes().is_ok() {
             tokio::task::yield_now().await;
         }
-        assert!(follower.changes().unwrap_err().contains("bus closed the connection"));
+        assert!(follower
+            .changes()
+            .unwrap_err()
+            .contains("bus closed the connection"));
     }
 
     #[test_id(tn78lfw)]
@@ -249,18 +310,31 @@ mod tests {
         // Real scripts, because a nonexistent program cannot show it was never run. Each fails, so
         // neither answer is held and any second listing would run it again.
         for name in ["systemctl", "units-install"] {
-            testkit::write_exe(d.join(name), &format!("#!/bin/sh\necho {name} >> '{}'\nexit 3\n", starts.display()));
+            testkit::write_exe(
+                d.join(name),
+                &format!("#!/bin/sh\necho {name} >> '{}'\nexit 3\n", starts.display()),
+            );
         }
-        let cfg = Config { systemctl: d.join("systemctl").display().to_string(), units_install: d.join("units-install").display().to_string(), ..crate::in_process_tests::test_config() };
+        let cfg = Config {
+            systemctl: d.join("systemctl").display().to_string(),
+            units_install: d.join("units-install").display().to_string(),
+            ..crate::in_process_tests::test_config()
+        };
         let source = HostUnitsSource::following(cfg, Box::new(|| Err("none".into())));
         let started = || std::fs::read_to_string(&starts).unwrap();
         let taken = source.take().await;
         let by_the_take = started();
-        assert!(by_the_take.contains("systemctl") && by_the_take.contains("units-install"), "{by_the_take}");
+        assert!(
+            by_the_take.contains("systemctl") && by_the_take.contains("units-install"),
+            "{by_the_take}"
+        );
         while source.syncing.load(Ordering::Acquire) {
             tokio::task::yield_now().await;
         }
-        assert!(source.recheck(taken.history_rev).await.is_none(), "the history has not moved");
+        assert!(
+            source.recheck(taken.history_rev).await.is_none(),
+            "the history has not moved"
+        );
         while source.syncing.load(Ordering::Acquire) {
             tokio::task::yield_now().await;
         }
@@ -269,15 +343,29 @@ mod tests {
             history.error = None;
             history.insert(&units::store_row("job.service", crate::now_s()));
         }
-        let again = source.recheck(taken.history_rev).await.expect("the history moved");
+        let again = source
+            .recheck(taken.history_rev)
+            .await
+            .expect("the history moved");
         while source.syncing.load(Ordering::Acquire) {
             tokio::task::yield_now().await;
         }
         let synced = source.history.lock().await.error.clone();
-        assert!(synced.is_some_and(|e| e.starts_with("unit-run:")), "the recheck syncs: with no store configured, a sync records its failure");
+        assert!(
+            synced.is_some_and(|e| e.starts_with("unit-run:")),
+            "the recheck syncs: with no store configured, a sync records its failure"
+        );
         assert_eq!(started(), by_the_take);
         assert!(again.history_rev > taken.history_rev);
-        assert!(again.snap.errors.iter().any(|e| e.starts_with("unit list:")), "the held listing's errors: {:?}", again.snap.errors);
+        assert!(
+            again
+                .snap
+                .errors
+                .iter()
+                .any(|e| e.starts_with("unit list:")),
+            "the held listing's errors: {:?}",
+            again.snap.errors
+        );
     }
 
     #[test_id(tw79qac)]
@@ -285,25 +373,44 @@ mod tests {
     async fn a_host_recheck_whose_top_up_is_unfinished_answers_unsettled_though_nothing_moved() {
         let d = testkit::TempDir::new("loom-units-recheck-unfinished");
         std::fs::create_dir(d.join("desired")).unwrap();
-        let cfg = Config { systemctl: d.join("no-systemctl").display().to_string(), units_install: d.join("no-installer").display().to_string(), ..crate::in_process_tests::test_config() };
+        let cfg = Config {
+            systemctl: d.join("no-systemctl").display().to_string(),
+            units_install: d.join("no-installer").display().to_string(),
+            ..crate::in_process_tests::test_config()
+        };
         let source = HostUnitsSource::following(cfg, Box::new(|| Err("none".into())));
         let taken = source.take().await;
         while source.syncing.load(Ordering::Acquire) {
             tokio::task::yield_now().await;
         }
         // An error-free reading, so only the top-up can leave it unsettled.
-        *source.listing.lock().unwrap() = Some(Arc::new(units::Listing { names: vec![], live: Default::default(), declared: None, errors: vec![] }));
+        *source.listing.lock().unwrap() = Some(Arc::new(units::Listing {
+            names: vec![],
+            live: Default::default(),
+            declared: None,
+            errors: vec![],
+        }));
         {
             let mut history = source.history.lock().await;
             (history.error, history.synced) = (None, true);
         }
         source.syncing.store(true, Ordering::Release);
-        let unfinished = source.recheck(taken.history_rev).await.expect("an unfinished top-up is not nothing new");
-        assert!(unfinished.snap.errors.is_empty(), "{:?}", unfinished.snap.errors);
+        let unfinished = source
+            .recheck(taken.history_rev)
+            .await
+            .expect("an unfinished top-up is not nothing new");
+        assert!(
+            unfinished.snap.errors.is_empty(),
+            "{:?}",
+            unfinished.snap.errors
+        );
         assert!(!unfinished.settled);
         assert_eq!(unfinished.history_rev, taken.history_rev);
         source.syncing.store(false, Ordering::Release);
-        assert!(source.recheck(taken.history_rev).await.is_none(), "a finished top-up over an unmoved history");
+        assert!(
+            source.recheck(taken.history_rev).await.is_none(),
+            "a finished top-up over an unmoved history"
+        );
     }
 
     #[test_id(t2p1009)]

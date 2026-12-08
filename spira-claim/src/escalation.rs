@@ -18,15 +18,23 @@ pub fn standing(rows: &[EventRow]) -> Standing {
         let cause = r.new_value.clone().unwrap_or_default();
         match r.event_type.as_str() {
             "claimed" => (counted, on_stronger) = (false, false),
-            "status_changed" if cause.contains("in_progress") => (counted, on_stronger) = (false, false),
+            "status_changed" if cause.contains("in_progress") => {
+                (counted, on_stronger) = (false, false)
+            }
             "reopen" if classify(&cause) == ReturnClass::Judged && !counted => {
                 counted = true;
                 st.rejections += 1;
                 st.stronger_rejections += usize::from(on_stronger);
             }
-            kind if kind == fact_kind::REJECTION.as_str() => st.history.extend(escalation::parse_all(&[cause])),
-            kind if kind == fact_kind::ESCALATED.as_str() && cause.starts_with("hold") => (st, counted, on_stronger) = (Standing::default(), false, false),
-            kind if kind == fact_kind::ESCALATED.as_str() && cause.starts_with("model=") => on_stronger = true,
+            kind if kind == fact_kind::REJECTION.as_str() => {
+                st.history.extend(escalation::parse_all(&[cause]))
+            }
+            kind if kind == fact_kind::ESCALATED.as_str() && cause.starts_with("hold") => {
+                (st, counted, on_stronger) = (Standing::default(), false, false)
+            }
+            kind if kind == fact_kind::ESCALATED.as_str() && cause.starts_with("model=") => {
+                on_stronger = true
+            }
             _ => {}
         }
     }
@@ -45,7 +53,14 @@ mod tests {
     #[test_id(t0b3222)]
     #[test]
     fn only_judged_reopens_count_and_sequencing_ejects_and_gate_faults_do_not() {
-        let rows = [f("reopen", "eject"), f("reopen", "gate-no-verdict"), f("reopen", "gate-base-red"), f("reopen", "queue-eject"), f("claimed", ""), f("reopen", "eject-red")];
+        let rows = [
+            f("reopen", "eject"),
+            f("reopen", "gate-no-verdict"),
+            f("reopen", "gate-base-red"),
+            f("reopen", "queue-eject"),
+            f("claimed", ""),
+            f("reopen", "eject-red"),
+        ];
         let st = standing(&rows);
         assert_eq!((st.rejections, escalation::tier(&st)), (1, Tier::Normal));
     }
@@ -53,8 +68,16 @@ mod tests {
     #[test_id(tfychck)]
     #[test]
     fn two_rejections_escalate_and_a_recorded_hold_restarts_the_count() {
-        let mut rows = vec![f("claimed", ""), f("reopen", "eject-red"), f("claimed", ""), f("reopen", "gate-red")];
-        rows.push(f("rejection", &Rejection::new("gate-red", "test-x.sh", "t1", "boom").encode()));
+        let mut rows = vec![
+            f("claimed", ""),
+            f("reopen", "eject-red"),
+            f("claimed", ""),
+            f("reopen", "gate-red"),
+        ];
+        rows.push(f(
+            "rejection",
+            &Rejection::new("gate-red", "test-x.sh", "t1", "boom").encode(),
+        ));
         let st = standing(&rows);
         assert_eq!(escalation::tier(&st), Tier::Stronger);
         assert_eq!(st.history.len(), 1);
@@ -65,26 +88,53 @@ mod tests {
     #[test_id(t83zuvk)]
     #[test]
     fn two_plain_rejections_and_one_stronger_do_not_hold_and_the_next_claim_stays_stronger() {
-        let rows = [f("claimed", ""), f("reopen", "eject-red"), f("claimed", ""), f("reopen", "eject-red"), f("claimed", ""), f("escalated", "model=big rejections=2"), f("reopen", "gate-red")];
+        let rows = [
+            f("claimed", ""),
+            f("reopen", "eject-red"),
+            f("claimed", ""),
+            f("reopen", "eject-red"),
+            f("claimed", ""),
+            f("escalated", "model=big rejections=2"),
+            f("reopen", "gate-red"),
+        ];
         let st = standing(&rows);
-        assert_eq!((st.rejections, st.stronger_rejections, escalation::tier(&st)), (3, 1, Tier::Stronger));
+        assert_eq!(
+            (st.rejections, st.stronger_rejections, escalation::tier(&st)),
+            (3, 1, Tier::Stronger)
+        );
     }
 
     #[test_id(teipmq0)]
     #[test]
     fn three_rejections_on_the_stronger_model_hold() {
-        let mut rows = vec![f("claimed", ""), f("reopen", "eject-red"), f("claimed", ""), f("reopen", "eject-red")];
+        let mut rows = vec![
+            f("claimed", ""),
+            f("reopen", "eject-red"),
+            f("claimed", ""),
+            f("reopen", "eject-red"),
+        ];
         for _ in 0..3 {
-            rows.extend([f("claimed", ""), f("escalated", "model=big rejections=2"), f("reopen", "gate-red")]);
+            rows.extend([
+                f("claimed", ""),
+                f("escalated", "model=big rejections=2"),
+                f("reopen", "gate-red"),
+            ]);
         }
         let st = standing(&rows);
-        assert_eq!((st.stronger_rejections, escalation::tier(&st)), (3, Tier::Hold));
+        assert_eq!(
+            (st.stronger_rejections, escalation::tier(&st)),
+            (3, Tier::Hold)
+        );
     }
 
     #[test_id(t0os83l)]
     #[test]
     fn an_eject_and_a_batch_close_of_the_same_red_count_once() {
-        let rows = [f("claimed", ""), f("reopen", "eject-red"), f("reopen", "gate-red")];
+        let rows = [
+            f("claimed", ""),
+            f("reopen", "eject-red"),
+            f("reopen", "gate-red"),
+        ];
         assert_eq!(standing(&rows).rejections, 1);
     }
 }

@@ -16,7 +16,11 @@ pub fn slots_line(snap: &Snapshot) -> String {
     };
     let pending = match snap.get("SP_SLOTS_PENDING").filter(|p| !p.is_empty()) {
         Some(p) => {
-            let waits = snap.get("SP_SLOTS_WAITS").filter(|w| !w.is_empty()).map(|w| format!(", waiting for {w}")).unwrap_or_default();
+            let waits = snap
+                .get("SP_SLOTS_WAITS")
+                .filter(|w| !w.is_empty())
+                .map(|w| format!(", waiting for {w}"))
+                .unwrap_or_default();
             format!("  {WARN}config {p} pending{waits}{RST}")
         }
         None => String::new(),
@@ -33,7 +37,11 @@ pub fn slots_line(snap: &Snapshot) -> String {
         Some("0") | Some("") | None => String::new(),
         Some("?") => format!("  {WARN}(holds unreadable){RST}"),
         Some(n) => {
-            let since = snap.get("SP_SLOTS_HELD_SINCE").and_then(|t| t.trim().parse::<i64>().ok()).map(|t| format!(" since {}", ctx_meter::fmt::local_hhmm(t))).unwrap_or_default();
+            let since = snap
+                .get("SP_SLOTS_HELD_SINCE")
+                .and_then(|t| t.trim().parse::<i64>().ok())
+                .map(|t| format!(" since {}", ctx_meter::fmt::local_hhmm(t)))
+                .unwrap_or_default();
             format!("  {WARN}({n} held by an overload slay{since}){RST}")
         }
     };
@@ -43,7 +51,6 @@ pub fn slots_line(snap: &Snapshot) -> String {
         snap.q("SP_SLOTS_CEILING"),
     )
 }
-
 
 /// One dwarf as NOW reads it from the snapshot: the single source for the pane's rows and
 /// Loom's Dwarves page.
@@ -71,7 +78,11 @@ pub struct DwarfRow {
 
 pub fn dwarf_row(snap: &Snapshot, i: usize, working: &[(String, String)]) -> DwarfRow {
     let g = |k: &str| snap.q(&format!("SP_DWARF{i}_{k}")).to_string();
-    let o = |k: &str| snap.get(&format!("SP_DWARF{i}_{k}")).unwrap_or("").to_string();
+    let o = |k: &str| {
+        snap.get(&format!("SP_DWARF{i}_{k}"))
+            .unwrap_or("")
+            .to_string()
+    };
     let md = g("MODEL");
     let fm = g("RUNE_MODEL");
     let mut model = model_short(&md);
@@ -82,7 +93,11 @@ pub fn dwarf_row(snap: &Snapshot, i: usize, working: &[(String, String)]) -> Dwa
         model.push_str(" (toml)");
     }
     let bead = g("BEAD");
-    let phase = working.iter().find(|(b, _)| *b == bead).map_or("?", |(_, p)| p.as_str()).to_string();
+    let phase = working
+        .iter()
+        .find(|(b, _)| *b == bead)
+        .map_or("?", |(_, p)| p.as_str())
+        .to_string();
     let mut trail = Vec::new();
     while !o(&format!("ACT{}", trail.len())).is_empty() {
         trail.push(o(&format!("ACT{}", trail.len())));
@@ -110,7 +125,10 @@ pub fn dwarf_row(snap: &Snapshot, i: usize, working: &[(String, String)]) -> Dwa
 
 /// Every dwarf in the snapshot, in the order NOW draws them.
 pub fn dwarf_rows(snap: &Snapshot, working: &[(String, String)]) -> Vec<DwarfRow> {
-    let n: usize = snap.get("SP_DWARF_N").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let n: usize = snap
+        .get("SP_DWARF_N")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     (0..n).map(|i| dwarf_row(snap, i, working)).collect()
 }
 
@@ -120,31 +138,41 @@ mod tests {
 
     const BASE: &str = "SP_SLOTS_LIVE='4'\nSP_SLOTS_CEILING='5'\n";
 
-    
     #[test_id(tfkhvcf)]
     #[test]
     fn a_standing_hold_shows_its_count_and_oldest_time_beside_a_free_that_leaves_it_out() {
-        let line = slots_line(&Snapshot::parse(&format!("{BASE}SP_SLOTS_FREE='0'\nSP_SLOTS_HELD='1'\nSP_SLOTS_HELD_SINCE='1764847080'\n")));
+        let line = slots_line(&Snapshot::parse(&format!(
+            "{BASE}SP_SLOTS_FREE='0'\nSP_SLOTS_HELD='1'\nSP_SLOTS_HELD_SINCE='1764847080'\n"
+        )));
         let at = ctx_meter::fmt::local_hhmm(1764847080);
-        assert!(line.contains(&format!("(1 held by an overload slay since {at})")), "{line}");
+        assert!(
+            line.contains(&format!("(1 held by an overload slay since {at})")),
+            "{line}"
+        );
         assert!(at.ends_with(":18"), "1764847080 is 11:18 UTC; {at}");
         assert!(line.contains("0 free"), "{line}");
         assert!(line.contains(WARN), "{line}");
     }
 
-    
     #[test_id(tvp8peh)]
     #[test]
     fn with_no_hold_standing_the_line_reads_as_before() {
         let plain = slots_line(&Snapshot::parse(&format!("{BASE}SP_SLOTS_FREE='1'\n")));
-        assert_eq!(slots_line(&Snapshot::parse(&format!("{BASE}SP_SLOTS_FREE='1'\nSP_SLOTS_HELD='0'\nSP_SLOTS_HELD_SINCE=''\n"))), plain);
+        assert_eq!(
+            slots_line(&Snapshot::parse(&format!(
+                "{BASE}SP_SLOTS_FREE='1'\nSP_SLOTS_HELD='0'\nSP_SLOTS_HELD_SINCE=''\n"
+            ))),
+            plain
+        );
         assert!(!plain.contains("held"), "{plain}");
     }
 
     #[test_id(t21cnl3)]
     #[test]
     fn an_unreadable_hold_count_says_so_instead_of_showing_no_hold() {
-        let line = slots_line(&Snapshot::parse(&format!("{BASE}SP_SLOTS_FREE='?'\nSP_SLOTS_HELD='?'\n")));
+        let line = slots_line(&Snapshot::parse(&format!(
+            "{BASE}SP_SLOTS_FREE='?'\nSP_SLOTS_HELD='?'\n"
+        )));
         assert!(line.contains("(holds unreadable)"), "{line}");
     }
 }

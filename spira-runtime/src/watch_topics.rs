@@ -77,7 +77,11 @@ const ORPHAN: &str = "orphan/";
 /// The condition of a maintenance, begun at `since`, whose owner is gone: its own, beside the
 /// BLIND a row pages for a store it cannot read, so neither says the other's remedy.
 pub fn orphan(since: u64, line: String) -> Standing {
-    Standing { id: format!("{ORPHAN}{since}"), subject: "all".into(), line }
+    Standing {
+        id: format!("{ORPHAN}{since}"),
+        subject: "all".into(),
+        line,
+    }
 }
 
 /// Drops every [`orphan`] but the one begun at `still`.
@@ -89,10 +93,18 @@ pub fn drop_orphans(held: &mut Vec<Standing>, still: Option<u64>) {
 /// The pass over a row whose subjects may hold several conditions: each subject's lines are
 /// joined in the order of `held`. Moves `published` on, and returns the effect that takes the
 /// broker there, if anything changed.
-pub fn stand(row: &str, published: &mut Published, held: &[Standing], now_ms: u64) -> Option<EffectSpec> {
+pub fn stand(
+    row: &str,
+    published: &mut Published,
+    held: &[Standing],
+    now_ms: u64,
+) -> Option<EffectSpec> {
     let mut lines: BTreeMap<String, String> = BTreeMap::new();
     for c in held {
-        lines.entry(c.subject.clone()).and_modify(|text| *text = format!("{text}; {}", c.line)).or_insert_with(|| c.line.clone());
+        lines
+            .entry(c.subject.clone())
+            .and_modify(|text| *text = format!("{text}; {}", c.line))
+            .or_insert_with(|| c.line.clone());
     }
     let (next, change) = settle(row, published, lines, now_ms);
     *published = next;
@@ -114,7 +126,11 @@ pub struct Watched {
 impl Watched {
     /// The condition `id` on `subject`: with the line it is already held with, else `line`.
     pub fn kept(&self, id: &str, subject: &str, line: impl FnOnce() -> String) -> Standing {
-        self.find(id, subject).cloned().unwrap_or_else(|| Standing { id: id.into(), subject: subject.into(), line: line() })
+        self.find(id, subject).cloned().unwrap_or_else(|| Standing {
+            id: id.into(),
+            subject: subject.into(),
+            line: line(),
+        })
     }
 
     /// The condition `id` on `subject` if it is already held.
@@ -143,7 +159,10 @@ pub(crate) const LINE_BYTES: usize = 1024;
 
 pub(crate) fn cut(line: &mut String, most: usize) {
     if line.len() > most {
-        let end = (0..=most).rev().find(|i| line.is_char_boundary(*i)).unwrap_or(0);
+        let end = (0..=most)
+            .rev()
+            .find(|i| line.is_char_boundary(*i))
+            .unwrap_or(0);
         line.truncate(end);
         line.push('…');
     }
@@ -172,31 +191,59 @@ pub(crate) fn bounded(held: Vec<Standing>) -> Vec<Standing> {
         }
     }
     if let Some(first) = over.first() {
-        let subject = if over.iter().all(|c| c.subject == first.subject) { first.subject.clone() } else { "all".into() };
+        let subject = if over.iter().all(|c| c.subject == first.subject) {
+            first.subject.clone()
+        } else {
+            "all".into()
+        };
         let n: usize = over.iter().map(|c| counted(c).unwrap_or(1)).sum();
-        kept.push(Standing { id: format!("{MORE}{n}"), subject, line: format!("and {n} more") });
+        kept.push(Standing {
+            id: format!("{MORE}{n}"),
+            subject,
+            line: format!("and {n} more"),
+        });
     }
     kept
 }
 
 /// A stamped line less its leading `<iso>` stamp and `[tag]`, whichever it has.
 pub fn unstamped(line: &str) -> &str {
-    let stamped = line.split_once(' ').filter(|(first, _)| first.ends_with('Z') && first.starts_with(|c: char| c.is_ascii_digit()));
+    let stamped = line.split_once(' ').filter(|(first, _)| {
+        first.ends_with('Z') && first.starts_with(|c: char| c.is_ascii_digit())
+    });
     let line = stamped.map_or(line, |(_, rest)| rest);
-    line.strip_prefix('[').and_then(|l| l.split_once("] ")).map_or(line, |(_, rest)| rest)
+    line.strip_prefix('[')
+        .and_then(|l| l.split_once("] "))
+        .map_or(line, |(_, rest)| rest)
 }
 
 /// The effect that publishes `line` once to `watch/<row>/event`.
 pub fn report(row: &str, line: &str, now_ms: u64) -> EffectSpec {
     let event = Report::new(line, now_ms / 1000);
-    effect(&Change { prefix: prefix(row), set: Published::new(), clear: vec![], seq: 0, event: Some(event) }, now_ms)
+    effect(
+        &Change {
+            prefix: prefix(row),
+            set: Published::new(),
+            clear: vec![],
+            seq: 0,
+            event: Some(event),
+        },
+        now_ms,
+    )
 }
 
 /// The effect that says again whatever of `published` the publisher does not hold, for a row
 /// with no observe to carry it. `None` with nothing published.
 pub fn say_again(row: &str, published: &Published, now_ms: u64) -> Option<EffectSpec> {
     let input = carried(row, published);
-    (!input.is_empty()).then(|| EffectSpec::keyed(WATCH_PUBLISH, format!("watch/{row}/{now_ms}/held"), input, PUBLISH_DEADLINE_MS))
+    (!input.is_empty()).then(|| {
+        EffectSpec::keyed(
+            WATCH_PUBLISH,
+            format!("watch/{row}/{now_ms}/held"),
+            input,
+            PUBLISH_DEADLINE_MS,
+        )
+    })
 }
 
 /// The input of one publish: the values to retain and the subjects to forget under `prefix`.
@@ -227,29 +274,60 @@ struct Carried<V> {
 /// The pass at `now_ms` over `row`'s current conditions (subject → line): what the row has
 /// published after it, and the change that takes the broker there, if any. A condition whose
 /// line is unchanged keeps its value, `at` included.
-pub fn settle(row: &str, published: &Published, conditions: BTreeMap<String, String>, now_ms: u64) -> (Published, Option<Change>) {
-    let conditions = conditions.into_iter().map(|(subject, text)| (subject, (level(&text).to_string(), text))).collect();
+pub fn settle(
+    row: &str,
+    published: &Published,
+    conditions: BTreeMap<String, String>,
+    now_ms: u64,
+) -> (Published, Option<Change>) {
+    let conditions = conditions
+        .into_iter()
+        .map(|(subject, text)| (subject, (level(&text).to_string(), text)))
+        .collect();
     settle_levelled(row, published, conditions, now_ms)
 }
 
 /// [`settle`] for a row whose lines name priorities that are not the condition's: subject →
 /// (level, line).
-pub fn settle_levelled(row: &str, published: &Published, conditions: BTreeMap<String, (String, String)>, now_ms: u64) -> (Published, Option<Change>) {
+pub fn settle_levelled(
+    row: &str,
+    published: &Published,
+    conditions: BTreeMap<String, (String, String)>,
+    now_ms: u64,
+) -> (Published, Option<Change>) {
     let now = now_ms / 1000;
-    let (mut next, mut change) = (Published::new(), Change { prefix: prefix(row), set: Published::new(), clear: Vec::new(), seq: 0, event: None });
+    let (mut next, mut change) = (
+        Published::new(),
+        Change {
+            prefix: prefix(row),
+            set: Published::new(),
+            clear: Vec::new(),
+            seq: 0,
+            event: None,
+        },
+    );
     for (subject, (level, text)) in conditions {
         let held = published.get(&subject);
         let value = match held {
             Some(held) if held.text == text => held.clone(),
             _ => {
-                let value = Condition { level, since: held.map_or(now, |h| h.since), at: now, text };
+                let value = Condition {
+                    level,
+                    since: held.map_or(now, |h| h.since),
+                    at: now,
+                    text,
+                };
                 change.set.insert(subject.clone(), value.clone());
                 value
             }
         };
         next.insert(subject, value);
     }
-    change.clear = published.keys().filter(|s| !next.contains_key(*s)).cloned().collect();
+    change.clear = published
+        .keys()
+        .filter(|s| !next.contains_key(*s))
+        .cloned()
+        .collect();
     let changed = !change.set.is_empty() || !change.clear.is_empty();
     (next, changed.then_some(change))
 }
@@ -258,7 +336,12 @@ pub fn settle_levelled(row: &str, published: &Published, conditions: BTreeMap<St
 /// engine refuse a change while an earlier one is in flight, with the carry already past it.
 pub fn effect(change: &Change, now_ms: u64) -> EffectSpec {
     let input = serde_json::to_string(change).unwrap_or_default();
-    EffectSpec::keyed(WATCH_PUBLISH, key(&change.prefix, &input, now_ms), input, PUBLISH_DEADLINE_MS)
+    EffectSpec::keyed(
+        WATCH_PUBLISH,
+        key(&change.prefix, &input, now_ms),
+        input,
+        PUBLISH_DEADLINE_MS,
+    )
 }
 
 /// The idempotency key of the publish of `input` under `prefix`.
@@ -271,7 +354,13 @@ pub fn split<V: Serialize>(change: Change<V>) -> Vec<Change<V>> {
     fn bytes(v: &impl Serialize) -> usize {
         serde_json::to_string(v).map_or(0, |s| s.len()) + 1
     }
-    let empty = || Change { prefix: change.prefix.clone(), set: BTreeMap::new(), clear: vec![], seq: change.seq, event: None };
+    let empty = || Change {
+        prefix: change.prefix.clone(),
+        set: BTreeMap::new(),
+        clear: vec![],
+        seq: change.seq,
+        event: None,
+    };
     let (mut out, mut part, mut spent) = (vec![], empty(), 0);
     part.event.clone_from(&change.event);
     let mut room_for = |part: &mut Change<V>, cost: usize| {
@@ -295,18 +384,26 @@ pub fn split<V: Serialize>(change: Change<V>) -> Vec<Change<V>> {
 
 /// [`effect`] for each part of `change`'s [`split`].
 pub fn effects(change: Change, now_ms: u64) -> Vec<EffectSpec> {
-    split(change).iter().map(|part| effect(part, now_ms)).collect()
+    split(change)
+        .iter()
+        .map(|part| effect(part, now_ms))
+        .collect()
 }
 
 /// The effect again when `ev` says a `watch.publish` was lost with a stopping process, less
 /// whatever `published` has moved past. A lost clear is in no carry, so nothing else resends it.
 pub fn again(view: &Projection, ev: &Event, published: &Published) -> Option<EffectSpec> {
-    let lost = answered_spec(view, ev).filter(|s| s.name == WATCH_PUBLISH && lost_at_restart(ev))?;
+    let lost =
+        answered_spec(view, ev).filter(|s| s.name == WATCH_PUBLISH && lost_at_restart(ev))?;
     let mut change: Change = serde_json::from_str(&lost.input).ok()?;
     // A report is chatter: a lost one is not said twice.
     change.event = None;
-    change.set.retain(|subject, value| published.get(subject) == Some(value));
-    change.clear.retain(|subject| !published.contains_key(subject));
+    change
+        .set
+        .retain(|subject, value| published.get(subject) == Some(value));
+    change
+        .clear
+        .retain(|subject| !published.contains_key(subject));
     (!change.set.is_empty() || !change.clear.is_empty()).then(|| effect(&change, ev.at))
 }
 
@@ -324,7 +421,11 @@ pub fn carried_under<V: Serialize>(prefix: &str, published: BTreeMap<String, V>)
     if published.is_empty() {
         return String::new();
     }
-    serde_json::to_string(&Carried { prefix: prefix.to_string(), published }).unwrap_or_default()
+    serde_json::to_string(&Carried {
+        prefix: prefix.to_string(),
+        published,
+    })
+    .unwrap_or_default()
 }
 
 /// The observe input `input` of a row that also takes parameters, carrying what the row last
@@ -390,24 +491,37 @@ impl WatchTopics {
                 let _ = again.clear(cleared);
             }
         });
-        WatchTopics { publisher, state, asked_to_connect: AtomicBool::new(false), sending: Mutex::new(()) }
+        WatchTopics {
+            publisher,
+            state,
+            asked_to_connect: AtomicBool::new(false),
+            sending: Mutex::new(()),
+        }
     }
 
     /// Takes the carried state an observe was asked with. Whatever of it this process has never
     /// said is published, so a restarted process says it again.
     pub fn track(&self, input: &str) {
-        let Ok(Carried { prefix, published }) = serde_json::from_str::<Carried<Value>>(input) else { return };
+        let Ok(Carried { prefix, published }) = serde_json::from_str::<Carried<Value>>(input)
+        else {
+            return;
+        };
         let _turn = self.turn();
         let unsaid: Vec<(String, Value)> = {
             let state = lock(&self.state);
-            published.into_iter().filter(|(s, _)| !state.touched.contains_key(&topic(&prefix, s))).collect()
+            published
+                .into_iter()
+                .filter(|(s, _)| !state.touched.contains_key(&topic(&prefix, s)))
+                .collect()
         };
         if !unsaid.is_empty() && !self.asked_to_connect.swap(true, Ordering::SeqCst) {
             // A failure is logged by the publisher, which connects when the broker appears.
             let _ = self.publisher.connect();
         }
         for (subject, value) in &unsaid {
-            let _ = self.publisher.publish(Class::State, &topic(&prefix, subject), value);
+            let _ = self
+                .publisher
+                .publish(Class::State, &topic(&prefix, subject), value);
         }
         // Held only after the publishes: the connect hook takes this lock while they wait.
         let mut state = lock(&self.state);
@@ -431,9 +545,18 @@ impl WatchTopics {
             self.track(input);
             return Ok("held again".to_string());
         }
-        let Change { prefix, mut set, mut clear, seq, event } = serde_json::from_str::<Change<Value>>(input).map_err(|e| e.to_string())?;
+        let Change {
+            prefix,
+            mut set,
+            mut clear,
+            seq,
+            event,
+        } = serde_json::from_str::<Change<Value>>(input).map_err(|e| e.to_string())?;
         if let Some(event) = event {
-            let sent = self.publisher.publish(Class::Chatter, &event_topic(&prefix), &json!(event)).is_ok();
+            let sent = self
+                .publisher
+                .publish(Class::Chatter, &event_topic(&prefix), &json!(event))
+                .is_ok();
             if set.is_empty() && clear.is_empty() {
                 return Ok(format!("published {} report", u8::from(sent)));
             }
@@ -445,7 +568,12 @@ impl WatchTopics {
             let mut state = lock(&self.state);
             if seq != 0 {
                 // Effects pending together run in no order, so a late one must undo nothing.
-                let current = |s: &String| state.touched.get(&topic(&prefix, s)).is_none_or(|told| *told <= seq);
+                let current = |s: &String| {
+                    state
+                        .touched
+                        .get(&topic(&prefix, s))
+                        .is_none_or(|told| *told <= seq)
+                };
                 set.retain(|s, _| current(s));
                 clear.retain(|s| current(s));
             }
@@ -458,12 +586,29 @@ impl WatchTopics {
             for subject in set.keys() {
                 state.uncleared.remove(&topic(&prefix, subject));
             }
-            state.touched.extend(set.keys().chain(&clear).map(|s| (topic(&prefix, s), seq)));
+            state
+                .touched
+                .extend(set.keys().chain(&clear).map(|s| (topic(&prefix, s), seq)));
         }
-        let sent = set.iter().filter(|(s, v)| self.publisher.publish(Class::State, &topic(&prefix, s), v).is_ok()).count();
-        let said = format!("published {sent} of {} value(s), {} clear(s)", set.len(), clear.len());
+        let sent = set
+            .iter()
+            .filter(|(s, v)| {
+                self.publisher
+                    .publish(Class::State, &topic(&prefix, s), v)
+                    .is_ok()
+            })
+            .count();
+        let said = format!(
+            "published {sent} of {} value(s), {} clear(s)",
+            set.len(),
+            clear.len()
+        );
         // Held only after the publishes: the connect hook takes this lock while they wait.
-        lock(&self.state).held.entry(prefix).or_default().extend(set);
+        lock(&self.state)
+            .held
+            .entry(prefix)
+            .or_default()
+            .extend(set);
         self.send_clears();
         Ok(said)
     }
@@ -471,7 +616,10 @@ impl WatchTopics {
     /// Sends every clear not yet seen to arrive, and forgets those the broker then takes.
     fn send_clears(&self) {
         let owed: Vec<String> = lock(&self.state).uncleared.iter().cloned().collect();
-        let queued: Vec<&String> = owed.iter().filter(|t| self.publisher.clear(t).is_ok()).collect();
+        let queued: Vec<&String> = owed
+            .iter()
+            .filter(|t| self.publisher.clear(t).is_ok())
+            .collect();
         if queued.is_empty() || self.publisher.flush(CLEAR_DEADLINE).is_err() {
             return;
         }
@@ -490,13 +638,24 @@ impl WatchTopics {
 /// The changes a rig's row has asked `watch.publish` for, in order.
 #[cfg(test)]
 pub(crate) fn asked(rig: &runtime::taskrig::TaskRig) -> Vec<Change> {
-    rig.requested().iter().filter(|q| q.name == WATCH_PUBLISH).map(|q| serde_json::from_str(&q.input).unwrap()).collect()
+    rig.requested()
+        .iter()
+        .filter(|q| q.name == WATCH_PUBLISH)
+        .map(|q| serde_json::from_str(&q.input).unwrap())
+        .collect()
 }
 
 /// A rig on `registration`, whose `observe` answers `world`, after the boot tick.
 #[cfg(test)]
-pub(crate) fn fired(registration: runtime::event::Registration, boot: (&str, &str, runtime::event::EventKind), observe: &str, world: String) -> runtime::taskrig::TaskRig {
-    let mut rig = runtime::taskrig::TaskRig::new(1, registration).unwrap().double(observe, move |_| Ok(world.clone()));
+pub(crate) fn fired(
+    registration: runtime::event::Registration,
+    boot: (&str, &str, runtime::event::EventKind),
+    observe: &str,
+    world: String,
+) -> runtime::taskrig::TaskRig {
+    let mut rig = runtime::taskrig::TaskRig::new(1, registration)
+        .unwrap()
+        .double(observe, move |_| Ok(world.clone()));
     rig.tick(boot.1, boot.2).unwrap();
     rig
 }
@@ -504,7 +663,11 @@ pub(crate) fn fired(registration: runtime::event::Registration, boot: (&str, &st
 /// Requires the next observe `rig`'s task asks for to carry what `change` set, which is what a
 /// new process says it again from.
 #[cfg(test)]
-pub(crate) fn assert_next_observe_carries(rig: &mut runtime::taskrig::TaskRig, observe: &str, change: &Change) {
+pub(crate) fn assert_next_observe_carries(
+    rig: &mut runtime::taskrig::TaskRig,
+    observe: &str,
+    change: &Change,
+) {
     let seen = rig.requested().len();
     // One timer at a time: a fixture may tick every millisecond. A row with no own-tick timer is reached by its boot tick, again.
     for _ in 0..2000 {
@@ -514,7 +677,12 @@ pub(crate) fn assert_next_observe_carries(rig: &mut runtime::taskrig::TaskRig, o
         }
         if let Some(next) = rig.requested()[seen..].iter().find(|q| q.name == observe) {
             let input: Value = serde_json::from_str(&next.input).unwrap_or_default();
-            assert_eq!((&input["prefix"], &input["published"]), (&json!(change.prefix), &json!(change.set)), "{observe}: {}", next.input);
+            assert_eq!(
+                (&input["prefix"], &input["published"]),
+                (&json!(change.prefix), &json!(change.set)),
+                "{observe}: {}",
+                next.input
+            );
             return;
         }
         if rig.engine().next_timer_at().is_none() && rig.requested().len() == seen {
@@ -528,11 +696,33 @@ pub(crate) fn assert_next_observe_carries(rig: &mut runtime::taskrig::TaskRig, o
 pub fn declared() -> Vec<crate::compose::Declared> {
     use crate::compose::{Declared, Delivery};
     let drive = |hosted: &crate::compose::Hosted, _: &crate::compose::Drive| {
-        let condition = Condition { level: "warn".into(), text: "probe".into(), since: 1, at: 1 };
-        let change = Change { prefix: "watch/probe".into(), set: [("one".to_string(), condition)].into(), clear: vec![], seq: 0, event: None };
-        hosted.run(WATCH_PUBLISH, &serde_json::to_string(&change).map_err(|e| e.to_string())?).map(|_| ())
+        let condition = Condition {
+            level: "warn".into(),
+            text: "probe".into(),
+            since: 1,
+            at: 1,
+        };
+        let change = Change {
+            prefix: "watch/probe".into(),
+            set: [("one".to_string(), condition)].into(),
+            clear: vec![],
+            seq: 0,
+            event: None,
+        };
+        hosted
+            .run(
+                WATCH_PUBLISH,
+                &serde_json::to_string(&change).map_err(|e| e.to_string())?,
+            )
+            .map(|_| ())
     };
-    vec![Declared { delivers: Delivery::Topic { family: "watch/<row>/<subject>", sample: "watch/probe/one" }, drive }]
+    vec![Declared {
+        delivers: Delivery::Topic {
+            family: "watch/<row>/<subject>",
+            sample: "watch/probe/one",
+        },
+        drive,
+    }]
 }
 
 #[cfg(test)]
@@ -546,8 +736,19 @@ mod tests {
         fn interests(&self) -> &[runtime::event::EventKindTag] {
             &["notimer.tick"]
         }
-        fn handle(&self, _: &runtime::event::Ctx, _: &runtime::event::Projection, _: &runtime::event::Event) -> Vec<runtime::event::Command> {
-            vec![runtime::event::Command::Probe(runtime::event::EffectSpec::probe("notimer.look", json!({"prefix": "p", "published": {}}).to_string(), 100))]
+        fn handle(
+            &self,
+            _: &runtime::event::Ctx,
+            _: &runtime::event::Projection,
+            _: &runtime::event::Event,
+        ) -> Vec<runtime::event::Command> {
+            vec![runtime::event::Command::Probe(
+                runtime::event::EffectSpec::probe(
+                    "notimer.look",
+                    json!({"prefix": "p", "published": {}}).to_string(),
+                    100,
+                ),
+            )]
         }
     }
 
@@ -555,23 +756,54 @@ mod tests {
     #[test]
     fn the_next_observe_of_a_row_with_no_own_tick_timer_is_reached_by_its_boot_tick_again() {
         let reg = runtime::event::Registration::new("notimer", NoTimer);
-        let mut rig = fired(reg, ("notimer/boot", "notimer", runtime::event::EventKind::new("notimer.tick", "")), "notimer.look", String::new());
+        let mut rig = fired(
+            reg,
+            (
+                "notimer/boot",
+                "notimer",
+                runtime::event::EventKind::new("notimer.tick", ""),
+            ),
+            "notimer.look",
+            String::new(),
+        );
         assert_eq!(rig.engine().next_timer_at(), None);
-        assert_next_observe_carries(&mut rig, "notimer.look", &Change { prefix: "p".into(), set: Published::new(), clear: vec![], seq: 0, event: None });
+        assert_next_observe_carries(
+            &mut rig,
+            "notimer.look",
+            &Change {
+                prefix: "p".into(),
+                set: Published::new(),
+                clear: vec![],
+                seq: 0,
+                event: None,
+            },
+        );
     }
 
     #[test_id(trtmpm8)]
     #[test]
     fn a_change_past_one_effects_bound_is_split_and_loses_nothing() {
-        let lines = (0..300).map(|n| (format!("sp-{n}"), "x".repeat(200))).collect();
+        let lines = (0..300)
+            .map(|n| (format!("sp-{n}"), "x".repeat(200)))
+            .collect();
         let (_, change) = settle("r", &Published::new(), lines, 1000);
         let mut whole = change.unwrap();
         whole.clear = (0..2000).map(|n| format!("sp-gone-{n:020}")).collect();
         let specs = effects(whole.clone(), 1000);
-        assert!(specs.len() > 1 && specs.iter().all(|s| s.input.len() <= CHANGE_BYTES + 100), "{}", specs.len());
+        assert!(
+            specs.len() > 1 && specs.iter().all(|s| s.input.len() <= CHANGE_BYTES + 100),
+            "{}",
+            specs.len()
+        );
         let keys: BTreeSet<&str> = specs.iter().map(|s| s.key.as_str()).collect();
         assert_eq!(keys.len(), specs.len());
-        let mut back = Change { prefix: whole.prefix.clone(), set: Published::new(), clear: vec![], seq: 0, event: None };
+        let mut back = Change {
+            prefix: whole.prefix.clone(),
+            set: Published::new(),
+            clear: vec![],
+            seq: 0,
+            event: None,
+        };
         for s in &specs {
             let part: Change = serde_json::from_str(&s.input).unwrap();
             back.set.extend(part.set);
@@ -583,8 +815,14 @@ mod tests {
     #[test_id(t5pm5ay)]
     #[test]
     fn a_line_loses_its_stamp_and_tag_and_nothing_else() {
-        assert_eq!(unstamped("2026-10-28T05:45:43Z [watch:x] CLEAR: y [z]"), "CLEAR: y [z]");
-        assert_eq!(unstamped("2026-10-28T05:45:43Z testenv over-cap killed"), "testenv over-cap killed");
+        assert_eq!(
+            unstamped("2026-10-28T05:45:43Z [watch:x] CLEAR: y [z]"),
+            "CLEAR: y [z]"
+        );
+        assert_eq!(
+            unstamped("2026-10-28T05:45:43Z testenv over-cap killed"),
+            "testenv over-cap killed"
+        );
         assert_eq!(unstamped("[persona.ops] the sweep"), "the sweep");
         assert_eq!(unstamped("OVER r: 3"), "OVER r: 3");
     }
@@ -592,15 +830,37 @@ mod tests {
     #[test_id(t329bzl)]
     #[test]
     fn conditions_past_the_byte_bound_are_counted_and_the_carry_stays_inside_the_column() {
-        let many: Vec<Standing> = (0..2000).map(|i| Standing { id: format!("sp-{i}"), subject: format!("sp-{i}"), line: "é".repeat(2000) }).collect();
+        let many: Vec<Standing> = (0..2000)
+            .map(|i| Standing {
+                id: format!("sp-{i}"),
+                subject: format!("sp-{i}"),
+                line: "é".repeat(2000),
+            })
+            .collect();
         let mut watch = Watched::default();
         let change = watch.pass("r", many, 1000).expect("a change");
         let carried = serde_json::to_string(&watch).unwrap().len();
-        assert!(carried < 40_000 && change.input.len() < 40_000, "{carried} {}", change.input.len());
+        assert!(
+            carried < 40_000 && change.input.len() < 40_000,
+            "{carried} {}",
+            change.input.len()
+        );
         let last = watch.held.last().unwrap();
-        assert_eq!((last.subject.as_str(), last.line.starts_with("and 19")), ("all", true), "{last:?}");
-        let few = vec![Standing { id: "a".into(), subject: "r".into(), line: "x".into() }];
-        assert_eq!(bounded(few.clone()), few, "under the bound nothing is touched");
+        assert_eq!(
+            (last.subject.as_str(), last.line.starts_with("and 19")),
+            ("all", true),
+            "{last:?}"
+        );
+        let few = vec![Standing {
+            id: "a".into(),
+            subject: "r".into(),
+            line: "x".into(),
+        }];
+        assert_eq!(
+            bounded(few.clone()),
+            few,
+            "under the bound nothing is touched"
+        );
     }
 
     #[test_id(tk2kbpc)]

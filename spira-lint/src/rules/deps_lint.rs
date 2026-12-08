@@ -16,18 +16,78 @@ pub const MANIFEST: &str = "spira/deps.toml";
 /// Standard system utilities and shell functions probed with `command -v` that are not
 /// harness dependencies. A standard utility is added here, not to the manifest.
 pub const SYSTEM_ALLOW: &[&str] = &[
-    "bash", "sh", "dash", "env", "true", "false", "sort", "cut", "awk", "gawk", "sed", "grep", "find", "cat",
-    "echo", "printf", "date", "kill", "sleep", "wait", "read", "test", "mkdir", "rmdir", "rm", "mv", "cp", "ln", "df",
-    "stat", "sha256sum", "wc", "tr", "head", "tail", "tee", "diff", "patch", "timeout", "curl", "gcc", "nc", "ps",
-    "dirname", "basename", "ionice", "nice",
-    "setsid", "pgrep", "fuser", "script", "systemctl", "systemd-run", "systemd-cat", "stty", "loginctl", "id", "getent", "install",
+    "bash",
+    "sh",
+    "dash",
+    "env",
+    "true",
+    "false",
+    "sort",
+    "cut",
+    "awk",
+    "gawk",
+    "sed",
+    "grep",
+    "find",
+    "cat",
+    "echo",
+    "printf",
+    "date",
+    "kill",
+    "sleep",
+    "wait",
+    "read",
+    "test",
+    "mkdir",
+    "rmdir",
+    "rm",
+    "mv",
+    "cp",
+    "ln",
+    "df",
+    "stat",
+    "sha256sum",
+    "wc",
+    "tr",
+    "head",
+    "tail",
+    "tee",
+    "diff",
+    "patch",
+    "timeout",
+    "curl",
+    "gcc",
+    "nc",
+    "ps",
+    "dirname",
+    "basename",
+    "ionice",
+    "nice",
+    "setsid",
+    "pgrep",
+    "fuser",
+    "script",
+    "systemctl",
+    "systemd-run",
+    "systemd-cat",
+    "stty",
+    "loginctl",
+    "id",
+    "getent",
+    "install",
     "nodejs", // an alternate name for node on some platforms
-    "gate_meter", "yield_note", "rune_names", // shell functions, not programs
+    "gate_meter",
+    "yield_note",
+    "rune_names", // shell functions, not programs
 ];
 
 /// The declared program names. An unreadable, malformed or empty manifest is a refusal.
 pub fn declared(text: Option<String>) -> Result<BTreeSet<String>, LintError> {
-    let bad = |reason: String| LintError::BadAllow { file: MANIFEST.into(), line: 0, reason };
+    let bad = |reason: String| LintError::BadAllow {
+        file: MANIFEST.into(),
+        line: 0,
+        reason,
+    };
     let text = text.ok_or_else(|| bad("not found — refusing to report clean".into()))?;
     let m = spira_config::deps::parse(&text).map_err(|e| bad(format!("does not parse: {e}")))?;
     let names: BTreeSet<String> = m.deps.into_iter().map(|d| d.name).collect();
@@ -39,7 +99,9 @@ pub fn declared(text: Option<String>) -> Result<BTreeSet<String>, LintError> {
 
 fn cv_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"command\s+-v\s+([a-z][a-z0-9_.-]*[a-z0-9_-])").expect("static regex"))
+    RE.get_or_init(|| {
+        Regex::new(r"command\s+-v\s+([a-z][a-z0-9_.-]*[a-z0-9_-])").expect("static regex")
+    })
 }
 
 fn rust_re() -> &'static Regex {
@@ -94,7 +156,8 @@ impl Rule for DepsLint {
 
     /// `spira/*.sh` directly in spira/, and every `*.rs`.
     fn applies_to(&self, e: &Entry) -> bool {
-        e.path.ends_with(".rs") || direct_child(&e.path, "spira").is_some_and(|b| b.ends_with(".sh"))
+        e.path.ends_with(".rs")
+            || direct_child(&e.path, "spira").is_some_and(|b| b.ends_with(".sh"))
     }
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
@@ -128,9 +191,7 @@ system utility goes in deps-lint's SYSTEM_ALLOW instead."
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(DepsLint),
-    ]
+    vec![Box::new(DepsLint)]
 }
 
 #[cfg(test)]
@@ -144,7 +205,9 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        DepsLint.check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        DepsLint
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     #[test_id(tqb9x3z)]
@@ -152,10 +215,16 @@ mod tests {
     fn a_planted_shell_probe_is_caught_then_clears() {
         let t = TempDir::new("deps-sh");
         t.write(MANIFEST, DEPS);
-        t.write("spira/planted.sh", &format!("#!/bin/sh\ncommand -v {PLANT} >/dev/null\ncommand -v bd\ncommand -v sed\n"));
+        t.write(
+            "spira/planted.sh",
+            &format!("#!/bin/sh\ncommand -v {PLANT} >/dev/null\ncommand -v bd\ncommand -v sed\n"),
+        );
         let got = run(&t, &[MANIFEST, "spira/planted.sh"]).unwrap();
         assert_eq!(got.len(), 1, "{got:?}");
-        assert!(got[0].starts_with(&format!("deps-lint: spira/planted.sh:2: {PLANT}:")), "{got:?}");
+        assert!(
+            got[0].starts_with(&format!("deps-lint: spira/planted.sh:2: {PLANT}:")),
+            "{got:?}"
+        );
         t.write("spira/planted.sh", "#!/bin/sh\ncommand -v bd\n");
         assert!(run(&t, &[MANIFEST, "spira/planted.sh"]).unwrap().is_empty());
     }
@@ -165,19 +234,34 @@ mod tests {
     fn a_planted_rust_spawn_is_caught_then_clears() {
         let t = TempDir::new("deps-rs");
         t.write(MANIFEST, DEPS);
-        t.write("src/main.rs", &format!("fn main() {{ let _ = std::process::Command::new(\"{PLANT}\"); }}\n"));
+        t.write(
+            "src/main.rs",
+            &format!("fn main() {{ let _ = std::process::Command::new(\"{PLANT}\"); }}\n"),
+        );
         let got = run(&t, &[MANIFEST, "src/main.rs"]).unwrap();
         assert_eq!(got.len(), 1, "{got:?}");
-        assert!(got[0].starts_with(&format!("deps-lint: src/main.rs:1: {PLANT}:")), "{got:?}");
-        t.write("src/main.rs", "fn main() { let _ = std::process::Command::new(\"git\"); }\n");
+        assert!(
+            got[0].starts_with(&format!("deps-lint: src/main.rs:1: {PLANT}:")),
+            "{got:?}"
+        );
+        t.write(
+            "src/main.rs",
+            "fn main() { let _ = std::process::Command::new(\"git\"); }\n",
+        );
         assert!(run(&t, &[MANIFEST, "src/main.rs"]).unwrap().is_empty());
     }
 
     #[test_id(tvnw1lq)]
     #[test]
     fn a_spira_script_probe_is_not_an_external_program() {
-        assert!(shell_probes("if command -v land-build-ensure.sh >/dev/null; then :; fi\ncommand -v x.py\n").is_empty());
-        assert_eq!(shell_probes("command -v spira-config >/dev/null\n"), vec![(1, "spira-config".to_string())]);
+        assert!(shell_probes(
+            "if command -v land-build-ensure.sh >/dev/null; then :; fi\ncommand -v x.py\n"
+        )
+        .is_empty());
+        assert_eq!(
+            shell_probes("command -v spira-config >/dev/null\n"),
+            vec![(1, "spira-config".to_string())]
+        );
     }
 
     #[test_id(tqt1cqr)]
@@ -185,7 +269,10 @@ mod tests {
     fn comments_and_quoted_probes_are_not_probes() {
         let text = format!("# command -v {PLANT}\necho \"try command -v {PLANT}\"\n");
         assert!(shell_probes(&text).is_empty());
-        assert_eq!(shell_probes(&format!("x && command -v {PLANT}\n")), vec![(1, PLANT.to_string())]);
+        assert_eq!(
+            shell_probes(&format!("x && command -v {PLANT}\n")),
+            vec![(1, PLANT.to_string())]
+        );
     }
 
     #[test_id(twvnly7)]
@@ -195,7 +282,9 @@ mod tests {
         t.write(MANIFEST, DEPS);
         t.write("spira/hooks/x.sh", &format!("command -v {PLANT}\n"));
         t.write("spira/y.sh", "true\n");
-        assert!(run(&t, &[MANIFEST, "spira/hooks/x.sh", "spira/y.sh"]).unwrap().is_empty());
+        assert!(run(&t, &[MANIFEST, "spira/hooks/x.sh", "spira/y.sh"])
+            .unwrap()
+            .is_empty());
     }
 
     #[test_id(tj1ig7l)]
@@ -203,10 +292,19 @@ mod tests {
     fn a_missing_or_empty_manifest_refuses_to_report_clean() {
         let t = TempDir::new("deps-none");
         t.write("spira/y.sh", "true\n");
-        assert!(matches!(run(&t, &["spira/y.sh"]), Err(LintError::BadAllow { .. })));
+        assert!(matches!(
+            run(&t, &["spira/y.sh"]),
+            Err(LintError::BadAllow { .. })
+        ));
         t.write(MANIFEST, "# nothing\n");
-        assert!(matches!(run(&t, &[MANIFEST, "spira/y.sh"]), Err(LintError::BadAllow { .. })));
+        assert!(matches!(
+            run(&t, &[MANIFEST, "spira/y.sh"]),
+            Err(LintError::BadAllow { .. })
+        ));
         t.write(MANIFEST, "[[dep]\n");
-        assert!(matches!(run(&t, &[MANIFEST, "spira/y.sh"]), Err(LintError::BadAllow { .. })));
+        assert!(matches!(
+            run(&t, &[MANIFEST, "spira/y.sh"]),
+            Err(LintError::BadAllow { .. })
+        ));
     }
 }

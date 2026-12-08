@@ -28,17 +28,35 @@ fn comment_marker(path: &str) -> Option<&'static str> {
     }
 }
 
-pub fn count(tree: &dyn SourceTree, re: &Regex, paths: &[String], exclude: &[String], limit: usize) -> Result<Count, String> {
+pub fn count(
+    tree: &dyn SourceTree,
+    re: &Regex,
+    paths: &[String],
+    exclude: &[String],
+    limit: usize,
+) -> Result<Count, String> {
     let commit = tree.commit()?;
     let mut files = tree.files()?;
     files.sort();
-    let mut c = Count { commit, total: 0, files: 0, searched: 0, skipped_comments: 0, sites: vec![], more: 0 };
+    let mut c = Count {
+        commit,
+        total: 0,
+        files: 0,
+        searched: 0,
+        skipped_comments: 0,
+        sites: vec![],
+        more: 0,
+    };
     for path in files {
-        let Some(marker) = comment_marker(&path) else { continue };
+        let Some(marker) = comment_marker(&path) else {
+            continue;
+        };
         if glob::any(exclude, &path) || !(paths.is_empty() || glob::any(paths, &path)) {
             continue;
         }
-        let bytes = tree.read(&path).ok_or_else(|| format!("cannot read {path} at commit {}", c.commit))?;
+        let bytes = tree
+            .read(&path)
+            .ok_or_else(|| format!("cannot read {path} at commit {}", c.commit))?;
         c.searched += 1;
         let text = String::from_utf8_lossy(&bytes);
         let mut hit = false;
@@ -53,7 +71,11 @@ pub fn count(tree: &dyn SourceTree, re: &Regex, paths: &[String], exclude: &[Str
             hit = true;
             c.total += 1;
             if c.sites.len() < limit {
-                c.sites.push(Site { path: path.clone(), line: i as u32 + 1, text: line.trim().to_string() });
+                c.sites.push(Site {
+                    path: path.clone(),
+                    line: i as u32 + 1,
+                    text: line.trim().to_string(),
+                });
             }
         }
         c.files += usize::from(hit);

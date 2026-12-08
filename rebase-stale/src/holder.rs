@@ -31,7 +31,9 @@ pub enum Holder {
 /// The pid recorded in a pidfile, if that process is alive.
 fn live_pid(pidfile: &Path) -> Option<u32> {
     let pid: u32 = std::fs::read_to_string(pidfile).ok()?.trim().parse().ok()?;
-    Path::new(&format!("{}/{pid}", system_paths::PROC)).is_dir().then_some(pid)
+    Path::new(&format!("{}/{pid}", system_paths::PROC))
+        .is_dir()
+        .then_some(pid)
 }
 
 /// Witnesses that somebody is working bead `id`; Some(why) when any says so.
@@ -50,7 +52,8 @@ pub fn witness_with(run: &Path, id: &str, status: &dyn Fn(&str) -> BeadStatus) -
         let suffix = format!("-{id}.pid");
         for e in rd.flatten() {
             let n = e.file_name().to_string_lossy().into_owned();
-            if n.starts_with("dwarf-") && n.ends_with(&suffix) && hel::reap::dwarf_alive(&e.path()) {
+            if n.starts_with("dwarf-") && n.ends_with(&suffix) && hel::reap::dwarf_alive(&e.path())
+            {
                 return Some(format!("{n} holds a running identity lease"));
             }
         }
@@ -73,7 +76,13 @@ pub fn classify(repo: &Git, branch: &str, id: &str, run: &Path, seam: &dyn Seam)
 }
 
 /// [`classify`] for a caller that has the lifecycle machine's answer but no [`Seam`].
-pub fn classify_with(repo: &Git, branch: &str, id: &str, run: &Path, status: &dyn Fn(&str) -> BeadStatus) -> Holder {
+pub fn classify_with(
+    repo: &Git,
+    branch: &str,
+    id: &str,
+    run: &Path,
+    status: &dyn Fn(&str) -> BeadStatus,
+) -> Holder {
     let Some(path) = worktree_of(repo, branch) else {
         return Holder::None;
     };
@@ -113,10 +122,12 @@ pub fn classify_with(repo: &Git, branch: &str, id: &str, run: &Path, status: &dy
             path,
             why: "its status cannot be read".into(),
         },
-        Some(s) if !s.trim().is_empty() && !is_behind_its_branch(&wt, branch, &s) => Holder::Dirty {
-            path,
-            why: "it has uncommitted changes".into(),
-        },
+        Some(s) if !s.trim().is_empty() && !is_behind_its_branch(&wt, branch, &s) => {
+            Holder::Dirty {
+                path,
+                why: "it has uncommitted changes".into(),
+            }
+        }
         Some(_) => Holder::Leftover { path },
     }
 }
@@ -125,7 +136,10 @@ pub fn classify_with(repo: &Git, branch: &str, id: &str, run: &Path, status: &dy
 /// untracked files, files equal to the index, and an index tree equal to that of a commit
 /// reachable from the branch tip. Anything it cannot settle is false.
 fn is_behind_its_branch(wt: &Git, branch: &str, porcelain: &str) -> bool {
-    if porcelain.lines().any(|l| l.starts_with("??") || l.starts_with("!!")) {
+    if porcelain
+        .lines()
+        .any(|l| l.starts_with("??") || l.starts_with("!!"))
+    {
         return false;
     }
     if !wt.ok(["diff", "--quiet"]) {
@@ -171,7 +185,11 @@ mod tests {
         let tmp = testkit::TempDir::new("rebase-stale-holder");
         let seam = Fixed(BeadStatus::Known("DONE".into()));
         assert_eq!(witness(tmp.path(), "sp-x", &seam), None);
-        std::fs::write(tmp.path().join("hold-sp-x.pid"), std::process::id().to_string()).unwrap();
+        std::fs::write(
+            tmp.path().join("hold-sp-x.pid"),
+            std::process::id().to_string(),
+        )
+        .unwrap();
         let w = witness(tmp.path(), "sp-x", &seam).expect("a hold pidfile is a witness");
         assert!(w.contains("hold-sp-x.pid"), "{w}");
     }

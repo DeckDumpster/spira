@@ -14,28 +14,47 @@ pub struct Real {
 impl Real {
     pub fn from_env() -> Result<Real, String> {
         let home = spira_config::resolve::locate_home_for_process()?;
-        Ok(Real { reg: Registry::from_env_checkout(std::env::vars().collect(), &home), cached_shell: false })
+        Ok(Real {
+            reg: Registry::from_env_checkout(std::env::vars().collect(), &home),
+            cached_shell: false,
+        })
     }
 
     /// With `cached_shell`, a landing-ref dev shell that is not already realised is not
     /// realised here: no worktree is cut and nix does not run.
     pub fn cached_shell(self, cached_shell: bool) -> Real {
-        Real { cached_shell, ..self }
+        Real {
+            cached_shell,
+            ..self
+        }
     }
 
     pub fn root(&self, repo: &str) -> Result<PathBuf, String> {
-        self.reg.root(repo).map(PathBuf::from).ok_or_else(|| format!("{repo} is not in the repo registry"))
+        self.reg
+            .root(repo)
+            .map(PathBuf::from)
+            .ok_or_else(|| format!("{repo} is not in the repo registry"))
     }
 
     pub fn land(&self, repo: &str) -> Result<String, String> {
-        repos::landref(&self.reg, repo).ok_or_else(|| format!("{repo}'s landing ref does not resolve"))
+        repos::landref(&self.reg, repo)
+            .ok_or_else(|| format!("{repo}'s landing ref does not resolve"))
     }
 
     fn git(&self, repo: &str, args: &[&str]) -> Result<std::process::Output, String> {
-        spira_config::bounded::bounded("git").args(args).current_dir(self.root(repo)?).output().map_err(|e| format!("git: {e}"))
+        spira_config::bounded::bounded("git")
+            .args(args)
+            .current_dir(self.root(repo)?)
+            .output()
+            .map_err(|e| format!("git: {e}"))
     }
 
-    fn in_tree<T>(&self, repo: &str, tree: Option<&Path>, f: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
+    fn in_tree<T>(
+        &self,
+        repo: &str,
+        tree: Option<&Path>,
+        f: impl FnOnce(&Path) -> Result<T, String>,
+    ) -> Result<T, String> {
         match tree {
             Some(t) => f(t),
             None => {
@@ -61,7 +80,10 @@ impl Ports for Real {
         }
         let out = self.git(repo, &["show", &spec])?;
         if !out.status.success() {
-            return Err(format!("git show {spec}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+            return Err(format!(
+                "git show {spec}: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
         }
         Ok(Some(String::from_utf8_lossy(&out.stdout).into_owned()))
     }
@@ -69,7 +91,9 @@ impl Ports for Real {
     fn shell_env(&self, repo: &str, tree: Option<&Path>) -> Result<shell::DevShell, String> {
         let cache = shell::cache_dir()?;
         if tree.is_none() {
-            let Some(flake_nix) = self.read(repo, None, "flake.nix")? else { return Ok(shell::DevShell::Undeclared) };
+            let Some(flake_nix) = self.read(repo, None, "flake.nix")? else {
+                return Ok(shell::DevShell::Undeclared);
+            };
             if !shell::declares_dev_shell(flake_nix.as_bytes()) {
                 return Ok(shell::DevShell::Undeclared);
             }
@@ -88,11 +112,22 @@ impl Ports for Real {
 
     fn on_path(&self, env: &ShellEnv, program: &str) -> bool {
         use std::os::unix::fs::PermissionsExt;
-        env.path_dirs().iter().any(|d| d.join(program).metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+        env.path_dirs().iter().any(|d| {
+            d.join(program)
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
     }
 
     fn landing_pieces(&self, repo: &str) -> Vec<Piece> {
-        spira_config::repo_admin::check(&self.reg, repo).into_iter().map(|p| Piece { name: p.name.into(), detail: p.detail, ok: p.ok }).collect()
+        spira_config::repo_admin::check(&self.reg, repo)
+            .into_iter()
+            .map(|p| Piece {
+                name: p.name.into(),
+                detail: p.detail,
+                ok: p.ok,
+            })
+            .collect()
     }
 
     fn land_mode(&self, repo: &str) -> String {
@@ -109,9 +144,15 @@ impl Ports for Real {
         let spec = format!("{}:{}/", self.land(repo)?, crate::clause::WORKFLOWS);
         let out = self.git(repo, &["ls-tree", "--name-only", &spec])?;
         if !out.status.success() {
-            return Err(format!("git ls-tree {spec}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+            return Err(format!(
+                "git ls-tree {spec}: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
         }
-        Ok(String::from_utf8_lossy(&out.stdout).lines().map(|l| l.rsplit('/').next().unwrap_or(l).to_string()).collect())
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|l| l.rsplit('/').next().unwrap_or(l).to_string())
+            .collect())
     }
 
     fn product_repos(&self) -> Vec<String> {

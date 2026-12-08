@@ -6,28 +6,119 @@ fn the_store_sweep_expires_an_overdue_mending_row_and_leaves_a_live_one() {
     use state_store::{Config, Contract, MemBackend, Ports};
     const AT: i64 = 1_767_225_600;
     let clock = runtime::ports::VirtualClock::new(AT as u64 * 1_000);
-    let contract = Contract::open(MemBackend::new(), Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: 1_000 }).unwrap();
+    let contract = Contract::open(
+        MemBackend::new(),
+        Ports::virtual_clock(&clock),
+        Config {
+            min_lock_ttl_ms: 1_000,
+        },
+    )
+    .unwrap();
     let store = crate::control::store::Store::new(contract, 1_000);
     let tip = "1".repeat(40);
     let run = |argv: &[&str]| lc(&store, argv, AT);
     run(&["create-bead", "sp-a", "--repo", "spira", "--ready"]);
-    run(&["event", "bead", "sp-a", "--expect", "READY", "--version", "0", "--actor", "t", "--kind", r#"{"Claim":{"holder":"dwarf-1","lease_until":1767229200}}"#]);
-    run(&["event", "bead", "sp-a", "--expect", "WORKING", "--version", "1", "--actor", "t", "--kind", &format!(r#"{{"Submit":{{"tip":"{tip}"}}}}"#)]);
-    run(&["cut", "b-1", "--repo", "spira", "--head", "H", "--base", "B", "--members", &format!("sp-a:{tip}"), "--actor", "t"]);
-    let round = |expect: &str, v: u64, kind: &str| run(&["event", "batch", "b-1", "--expect", expect, "--version", &v.to_string(), "--actor", "t", "--kind", kind]);
+    run(&[
+        "event",
+        "bead",
+        "sp-a",
+        "--expect",
+        "READY",
+        "--version",
+        "0",
+        "--actor",
+        "t",
+        "--kind",
+        r#"{"Claim":{"holder":"dwarf-1","lease_until":1767229200}}"#,
+    ]);
+    run(&[
+        "event",
+        "bead",
+        "sp-a",
+        "--expect",
+        "WORKING",
+        "--version",
+        "1",
+        "--actor",
+        "t",
+        "--kind",
+        &format!(r#"{{"Submit":{{"tip":"{tip}"}}}}"#),
+    ]);
+    run(&[
+        "cut",
+        "b-1",
+        "--repo",
+        "spira",
+        "--head",
+        "H",
+        "--base",
+        "B",
+        "--members",
+        &format!("sp-a:{tip}"),
+        "--actor",
+        "t",
+    ]);
+    let round = |expect: &str, v: u64, kind: &str| {
+        run(&[
+            "event",
+            "batch",
+            "b-1",
+            "--expect",
+            expect,
+            "--version",
+            &v.to_string(),
+            "--actor",
+            "t",
+            "--kind",
+            kind,
+        ])
+    };
     round("OPEN", 1, r#"{"PassStarted":{"n":1,"head":"H"}}"#);
     round("CI_RUNNING", 2, r#"{"SuitesStarted":{"n":1}}"#);
     round("CI_RUNNING", 3, r#"{"Failed":{"suite":"test-a.sh","n":1}}"#);
     round("CI_RUNNING", 4, r#"{"Failed":{"suite":"test-b.sh","n":1}}"#);
     for (suite, secs) in [("test-a.sh", "60"), ("test-b.sh", "3600")] {
-        run(&["mending", "pickup", "b-1", "--pass", "1", "--suite", suite, "--deadline-secs", secs, "--actor", "mender"]);
+        run(&[
+            "mending",
+            "pickup",
+            "b-1",
+            "--pass",
+            "1",
+            "--suite",
+            suite,
+            "--deadline-secs",
+            secs,
+            "--actor",
+            "mender",
+        ]);
     }
-    let state = |suite: &str| store.mending("b-1", 1, suite).unwrap().unwrap().row.state.as_str().to_string();
-    assert_eq!(super::store_sweep(&store, AT), Ok(0), "nothing is overdue yet");
+    let state = |suite: &str| {
+        store
+            .mending("b-1", 1, suite)
+            .unwrap()
+            .unwrap()
+            .row
+            .state
+            .as_str()
+            .to_string()
+    };
+    assert_eq!(
+        super::store_sweep(&store, AT),
+        Ok(0),
+        "nothing is overdue yet"
+    );
     assert_eq!(super::store_sweep(&store, AT + 61), Ok(1));
     assert_eq!(state("test-a.sh"), "RETURNED", "the overdue row expired");
-    assert_eq!(state("test-b.sh"), "MENDING", "the row within its deadline is left");
-    assert_eq!(super::store_sweep(&store, AT + 61), Ok(0), "a second sweep finds nothing overdue");
+    assert_eq!(
+        state("test-b.sh"),
+        "MENDING",
+        "the row within its deadline is left"
+    );
+    assert_eq!(
+        super::store_sweep(&store, AT + 61),
+        Ok(0),
+        "a second sweep finds nothing overdue"
+    );
 }
 
 #[test_id(tjnghcv)]
@@ -41,12 +132,32 @@ fn the_journal_sweep_finishes_over_many_steps_each_bounded() {
     let counter = Arc::new(AtomicUsize::new(0));
     let backend = Counting::new(MemBackend::new(), counter.clone());
     let ports = || Ports::virtual_clock(&runtime::ports::VirtualClock::new(1_000));
-    let raw = Contract::open(backend.clone(), ports(), Config { min_lock_ttl_ms: 1_000 }).unwrap();
-    let store = Arc::new(crate::control::store::Store::new(Contract::open(backend, ports(), Config { min_lock_ttl_ms: 1_000 }).unwrap(), 1_000));
+    let raw = Contract::open(
+        backend.clone(),
+        ports(),
+        Config {
+            min_lock_ttl_ms: 1_000,
+        },
+    )
+    .unwrap();
+    let store = Arc::new(crate::control::store::Store::new(
+        Contract::open(
+            backend,
+            ports(),
+            Config {
+                min_lock_ttl_ms: 1_000,
+            },
+        )
+        .unwrap(),
+        1_000,
+    ));
     let key = |table: &str, id: &str| crate::control::keys::runtime(table, &[id]);
     let mut writes: Vec<(String, Value)> = Vec::new();
     for n in 0..2_500 {
-        writes.push((key("schedule", &format!("carried{n:05}")), json!({"at": 0, "stream": "s"})));
+        writes.push((
+            key("schedule", &format!("carried{n:05}")),
+            json!({"at": 0, "stream": "s"}),
+        ));
     }
     for n in 0..2_000 {
         writes.push((key("resolved", &format!("ghost{n:05}")), json!({})));
@@ -55,14 +166,23 @@ fn the_journal_sweep_finishes_over_many_steps_each_bounded() {
         writes.push((key("schedule", &format!("old{n}")), json!({"id": format!("old{n}"), "at": 1, "stream": "s", "kind": {"tag": "t", "body": "b"}, "cause": null, "correlation": "c"})));
         writes.push((key("fired", &format!("old{n}")), json!({})));
         let effect = |id: String| json!({"task": "t", "ekey": format!("e{id}"), "request_id": id, "stream": "s", "spec": {}, "requested_at": 1, "deadline_at": 2});
-        writes.push((crate::control::keys::runtime("effect", &["t", &format!("edone{n}")]), effect(format!("done{n}"))));
+        writes.push((
+            crate::control::keys::runtime("effect", &["t", &format!("edone{n}")]),
+            effect(format!("done{n}")),
+        ));
         writes.push((key("resolved", &format!("done{n}")), json!({})));
     }
     writes.push((key("schedule", "live"), json!({"id": "live", "at": 1, "stream": "s", "kind": {"tag": "t", "body": "b"}, "cause": null, "correlation": "c"})));
     writes.push((crate::control::keys::runtime("effect", &["t", "eopen"]), json!({"task": "t", "ekey": "eopen", "request_id": "open", "stream": "s", "spec": {}, "requested_at": 1, "deadline_at": 2})));
     for (n, chunk) in writes.chunks(100).enumerate() {
-        let txn = chunk.iter().fold(Txn::new(), |t, (k, v)| t.put(k, Object::new(v.clone())));
-        assert!(raw.txn(&txn, &Request::new(&format!("seed-{n}"), "test", "seed")).unwrap().succeeded);
+        let txn = chunk
+            .iter()
+            .fold(Txn::new(), |t, (k, v)| t.put(k, Object::new(v.clone())));
+        assert!(
+            raw.txn(&txn, &Request::new(&format!("seed-{n}"), "test", "seed"))
+                .unwrap()
+                .succeeded
+        );
     }
     let step = |argv: &[&str]| {
         let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
@@ -86,13 +206,23 @@ fn the_journal_sweep_finishes_over_many_steps_each_bounded() {
             assert_eq!(code, 0, "{out}");
             steps += 1;
             let asked = counter.load(Ordering::SeqCst);
-            assert!(asked <= bound, "one step asked the backend for {asked} keys (bound {bound})");
+            assert!(
+                asked <= bound,
+                "one step asked the backend for {asked} keys (bound {bound})"
+            );
             let v: Value = serde_json::from_str(&out).unwrap();
-            totals = (totals.0 + v["idless_schedules"].as_u64().unwrap(), totals.1 + v["indexed_schedules"].as_u64().unwrap(), totals.2 + v["indexed_effects"].as_u64().unwrap());
+            totals = (
+                totals.0 + v["idless_schedules"].as_u64().unwrap(),
+                totals.1 + v["indexed_schedules"].as_u64().unwrap(),
+                totals.2 + v["indexed_effects"].as_u64().unwrap(),
+            );
             match v["next"].as_str() {
                 Some(c) => cursor = Some(c.to_string()),
                 None => {
-                    assert!(steps >= 3, "{steps} steps: the per-step bound was checked over one step");
+                    assert!(
+                        steps >= 3,
+                        "{steps} steps: the per-step bound was checked over one step"
+                    );
                     return totals;
                 }
             }
@@ -100,20 +230,48 @@ fn the_journal_sweep_finishes_over_many_steps_each_bounded() {
     };
     let exists = |k: &str| raw.get(k).unwrap().is_some();
     let indexed = crate::control::keys::runtime("journal-meta", &["indexed"]);
-    let count = |table: &str| raw.list(&[crate::control::keys::runtime_table(table).as_str()], &state_store::Selector::Everything).unwrap().0.len();
-    let tables = || ["schedule", "pending", "open-effect", "resolved", "journal-meta"].map(count);
+    let count = |table: &str| {
+        raw.list(
+            &[crate::control::keys::runtime_table(table).as_str()],
+            &state_store::Selector::Everything,
+        )
+        .unwrap()
+        .0
+        .len()
+    };
+    let tables = || {
+        [
+            "schedule",
+            "pending",
+            "open-effect",
+            "resolved",
+            "journal-meta",
+        ]
+        .map(count)
+    };
     let before = tables();
     assert_eq!(sweep(true), (2_500, 1, 1));
-    assert!(tables() == before && !exists(&indexed), "a dry run writes nothing");
+    assert!(
+        tables() == before && !exists(&indexed),
+        "a dry run writes nothing"
+    );
     assert_eq!(sweep(false), (2_500, 1, 1));
-    assert!(exists(&indexed) && !exists(&key("schedule", "carried00000")) && count("resolved") == 0);
-    assert!(exists(&key("pending", "live")) && exists(&key("open-effect", "open")), "the open rows are indexed");
+    assert!(
+        exists(&indexed) && !exists(&key("schedule", "carried00000")) && count("resolved") == 0
+    );
+    assert!(
+        exists(&key("pending", "live")) && exists(&key("open-effect", "open")),
+        "the open rows are indexed"
+    );
     for (argv, wanted) in [(["open-effects"], "open"), (["due"], "live")] {
         counter.store(0, Ordering::SeqCst);
         let (code, out) = step(&argv);
         let rows: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(code, 0, "{out}");
-        assert!(rows.as_array().unwrap().len() == 1 && out.contains(wanted), "{argv:?}: {out}");
+        assert!(
+            rows.as_array().unwrap().len() == 1 && out.contains(wanted),
+            "{argv:?}: {out}"
+        );
         let asked = counter.load(Ordering::SeqCst);
         assert!(asked <= 8, "{argv:?} asked the backend for {asked} keys");
     }
@@ -135,30 +293,90 @@ mod idle {
     impl Rig {
         fn new() -> Rig {
             let clock = runtime::ports::VirtualClock::new(AT as u64 * 1_000);
-            let contract = Contract::open(Counting::default(), Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: 1_000 }).unwrap();
-            Rig { store: Store::new(contract, 1_000), clock }
+            let contract = Contract::open(
+                Counting::default(),
+                Ports::virtual_clock(&clock),
+                Config {
+                    min_lock_ttl_ms: 1_000,
+                },
+            )
+            .unwrap();
+            Rig {
+                store: Store::new(contract, 1_000),
+                clock,
+            }
         }
 
         fn run(&self, argv: &[&str], now: i64) {
             let args: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
             let request = crate::control::served::request_id();
-            let (code, out) = crate::control::state::run(&self.store, &args, &crate::control::state::Call { now, request: &request, inputs: &crate::control::claimable::FIXED });
+            let (code, out) = crate::control::state::run(
+                &self.store,
+                &args,
+                &crate::control::state::Call {
+                    now,
+                    request: &request,
+                    inputs: &crate::control::claimable::FIXED,
+                },
+            );
             assert_eq!(code, 0, "{argv:?}: {out}");
         }
 
         /// Audited commits the folds count: a claim and a refused claim.
         fn busy(&self, id: &str, now: i64) {
             self.run(&["create-bead", id, "--repo", "spira", "--ready"], now);
-            self.run(&["event", "bead", id, "--expect", "READY", "--version", "0", "--actor", "t", "--kind", r#"{"Claim":{"holder":"dwarf-1","lease_until":1767229200}}"#], now);
-            let again: Vec<String> = ["event", "bead", id, "--expect", "READY", "--version", "0", "--actor", "u", "--kind", r#"{"Claim":{"holder":"dwarf-2","lease_until":1767229200}}"#].map(String::from).to_vec();
+            self.run(
+                &[
+                    "event",
+                    "bead",
+                    id,
+                    "--expect",
+                    "READY",
+                    "--version",
+                    "0",
+                    "--actor",
+                    "t",
+                    "--kind",
+                    r#"{"Claim":{"holder":"dwarf-1","lease_until":1767229200}}"#,
+                ],
+                now,
+            );
+            let again: Vec<String> = [
+                "event",
+                "bead",
+                id,
+                "--expect",
+                "READY",
+                "--version",
+                "0",
+                "--actor",
+                "u",
+                "--kind",
+                r#"{"Claim":{"holder":"dwarf-2","lease_until":1767229200}}"#,
+            ]
+            .map(String::from)
+            .to_vec();
             let request = crate::control::served::request_id();
-            let (code, out) = crate::control::state::run(&self.store, &again, &crate::control::state::Call { now, request: &request, inputs: &crate::control::claimable::FIXED });
+            let (code, out) = crate::control::state::run(
+                &self.store,
+                &again,
+                &crate::control::state::Call {
+                    now,
+                    request: &request,
+                    inputs: &crate::control::claimable::FIXED,
+                },
+            );
             assert_eq!(code, crate::REFUSED, "{out}");
         }
 
         /// The rows under a tally's prefix, its cursor aside.
         fn tallied(&self, prefix: &str) -> usize {
-            let held = self.store.contract().list(&[prefix], &state_store::Selector::Everything).unwrap().0;
+            let held = self
+                .store
+                .contract()
+                .list(&[prefix], &state_store::Selector::Everything)
+                .unwrap()
+                .0;
             held.iter().filter(|i| !i.key.ends_with("/cursor")).count()
         }
 
@@ -179,14 +397,77 @@ mod idle {
             let tip = "1".repeat(40);
             let run = |argv: &[&str]| self.run(argv, AT);
             run(&["create-bead", "sp-m", "--repo", "spira", "--ready"]);
-            run(&["event", "bead", "sp-m", "--expect", "READY", "--version", "0", "--actor", "t", "--kind", r#"{"Claim":{"holder":"dwarf-1","lease_until":1767229200}}"#]);
-            run(&["event", "bead", "sp-m", "--expect", "WORKING", "--version", "1", "--actor", "t", "--kind", &format!(r#"{{"Submit":{{"tip":"{tip}"}}}}"#)]);
-            run(&["cut", "b-1", "--repo", "spira", "--head", "H", "--base", "B", "--members", &format!("sp-m:{tip}"), "--actor", "t"]);
-            let round = |expect: &str, v: u64, kind: &str| run(&["event", "batch", "b-1", "--expect", expect, "--version", &v.to_string(), "--actor", "t", "--kind", kind]);
+            run(&[
+                "event",
+                "bead",
+                "sp-m",
+                "--expect",
+                "READY",
+                "--version",
+                "0",
+                "--actor",
+                "t",
+                "--kind",
+                r#"{"Claim":{"holder":"dwarf-1","lease_until":1767229200}}"#,
+            ]);
+            run(&[
+                "event",
+                "bead",
+                "sp-m",
+                "--expect",
+                "WORKING",
+                "--version",
+                "1",
+                "--actor",
+                "t",
+                "--kind",
+                &format!(r#"{{"Submit":{{"tip":"{tip}"}}}}"#),
+            ]);
+            run(&[
+                "cut",
+                "b-1",
+                "--repo",
+                "spira",
+                "--head",
+                "H",
+                "--base",
+                "B",
+                "--members",
+                &format!("sp-m:{tip}"),
+                "--actor",
+                "t",
+            ]);
+            let round = |expect: &str, v: u64, kind: &str| {
+                run(&[
+                    "event",
+                    "batch",
+                    "b-1",
+                    "--expect",
+                    expect,
+                    "--version",
+                    &v.to_string(),
+                    "--actor",
+                    "t",
+                    "--kind",
+                    kind,
+                ])
+            };
             round("OPEN", 1, r#"{"PassStarted":{"n":1,"head":"H"}}"#);
             round("CI_RUNNING", 2, r#"{"SuitesStarted":{"n":1}}"#);
             round("CI_RUNNING", 3, r#"{"Failed":{"suite":"test-a.sh","n":1}}"#);
-            run(&["mending", "pickup", "b-1", "--pass", "1", "--suite", "test-a.sh", "--deadline-secs", secs, "--actor", "mender"]);
+            run(&[
+                "mending",
+                "pickup",
+                "b-1",
+                "--pass",
+                "1",
+                "--suite",
+                "test-a.sh",
+                "--deadline-secs",
+                secs,
+                "--actor",
+                "mender",
+            ]);
         }
     }
 
@@ -197,7 +478,10 @@ mod idle {
         rig.busy("sp-a", AT);
         rig.calls();
         rig.sweep(AT + 5);
-        assert!(!rig.calls().is_empty(), "the first sweep reads: the matcher can see a call");
+        assert!(
+            !rig.calls().is_empty(),
+            "the first sweep reads: the matcher can see a call"
+        );
         rig.sweep(AT + 10);
         assert_eq!(rig.calls(), vec![]);
         rig.sweep(AT + 15);
@@ -214,13 +498,38 @@ mod idle {
         let seen = rig.head();
         rig.busy("sp-b", AT + 11);
         rig.calls();
-        rig.store.contract().backend().afters.lock().unwrap().clear();
+        rig.store
+            .contract()
+            .backend()
+            .afters
+            .lock()
+            .unwrap()
+            .clear();
         rig.sweep(AT + 15);
-        let events: Vec<Option<String>> = rig.store.contract().backend().afters.lock().unwrap().iter().filter(|(p, _)| p == EVENTS_PREFIX).map(|(_, a)| a.clone()).collect();
+        let events: Vec<Option<String>> = rig
+            .store
+            .contract()
+            .backend()
+            .afters
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(p, _)| p == EVENTS_PREFIX)
+            .map(|(_, a)| a.clone())
+            .collect();
         assert!(!events.is_empty(), "the new commit is read");
-        assert!(events.iter().all(|a| a.as_ref().is_some_and(|a| *a >= events_key(seen))), "an events/ read before revision {seen}: {events:?}");
+        assert!(
+            events
+                .iter()
+                .all(|a| a.as_ref().is_some_and(|a| *a >= events_key(seen))),
+            "an events/ read before revision {seen}: {events:?}"
+        );
         match rig.store.edge_tally(AT + 15).unwrap() {
-            crate::control::edges::EdgeTally::Ready(c) => assert_eq!(c.applied.values().map(|v| v.1).sum::<u64>(), 2, "both claims counted once"),
+            crate::control::edges::EdgeTally::Ready(c) => assert_eq!(
+                c.applied.values().map(|v| v.1).sum::<u64>(),
+                2,
+                "both claims counted once"
+            ),
             other => panic!("{other:?}"),
         }
     }
@@ -233,8 +542,14 @@ mod idle {
         rig.sweep(AT + 5);
         rig.sweep(AT + 10);
         rig.calls();
-        let held = || [crate::control::keys::EDGES, crate::control::keys::REFUSALS].map(|p| rig.tallied(p));
-        assert!(held().iter().all(|n| *n > 0), "there are minutes to age out: {:?}", held());
+        let held = || {
+            [crate::control::keys::EDGES, crate::control::keys::REFUSALS].map(|p| rig.tallied(p))
+        };
+        assert!(
+            held().iter().all(|n| *n > 0),
+            "there are minutes to age out: {:?}",
+            held()
+        );
         rig.calls();
         rig.sweep(AT + DAY - 60);
         assert_eq!(rig.calls(), vec![], "nothing is due inside the day");
@@ -259,7 +574,16 @@ mod idle {
         assert_eq!(rig.calls(), vec![]);
         rig.clock.advance(61_000);
         assert_eq!(sweep(AT + 61), Ok(1));
-        assert_eq!(rig.store.mending("b-1", 1, "test-a.sh").unwrap().unwrap().row.state.as_str(), "RETURNED");
+        assert_eq!(
+            rig.store
+                .mending("b-1", 1, "test-a.sh")
+                .unwrap()
+                .unwrap()
+                .row
+                .state
+                .as_str(),
+            "RETURNED"
+        );
     }
 
     #[test_id(tlhio17)]
@@ -294,26 +618,49 @@ mod idle {
             }),
         ];
         for (key, fold) in folds {
-            let stored = || s.contract().get(key).unwrap().unwrap().value.data["rev"].as_u64().unwrap();
+            let stored = || {
+                s.contract().get(key).unwrap().unwrap().value.data["rev"]
+                    .as_u64()
+                    .unwrap()
+            };
             fold(1_000);
             let first = stored();
             let written: Vec<u64> = (0..PAGE - 1)
                 .map(|n| {
-                    let put = state_store::Txn::new().put(&format!("unrelated/{key}/{n}"), state_store::Object::new(serde_json::json!(1)));
-                    s.contract().txn(&put, &state_store::Request::new(&format!("{key}-{n}"), "t", "t")).unwrap();
+                    let put = state_store::Txn::new().put(
+                        &format!("unrelated/{key}/{n}"),
+                        state_store::Object::new(serde_json::json!(1)),
+                    );
+                    s.contract()
+                        .txn(
+                            &put,
+                            &state_store::Request::new(&format!("{key}-{n}"), "t", "t"),
+                        )
+                        .unwrap();
                     fold(PAGE);
                     stored()
                 })
                 .collect();
-            assert_eq!(written[..PAGE - 2], [first; PAGE - 2], "{key}: nothing is written inside a page");
-            assert_eq!(written[PAGE - 2], rig.head() - 1, "{key}: written once a page ahead");
+            assert_eq!(
+                written[..PAGE - 2],
+                [first; PAGE - 2],
+                "{key}: nothing is written inside a page"
+            );
+            assert_eq!(
+                written[PAGE - 2],
+                rig.head() - 1,
+                "{key}: written once a page ahead"
+            );
         }
     }
 }
 
 mod priced {
     use runtime::ports::VirtualClock;
-    use state_store::{Backend, Config, Contract, Error, LogEntry, MemBackend, Object, Ports, Request, Result, Txn, Version, Write};
+    use state_store::{
+        Backend, Config, Contract, Error, LogEntry, MemBackend, Object, Ports, Request, Result,
+        Txn, Version, Write,
+    };
     use std::sync::{Arc, Mutex};
 
     const MAX_READ_MS: u64 = 100;
@@ -340,7 +687,10 @@ mod priced {
     }
 
     fn ended() -> Error {
-        Error::Backend(format!("{} (100 ms; 0 ms at the gate)", state_store::READ_ENDED))
+        Error::Backend(format!(
+            "{} (100 ms; 0 ms at the gate)",
+            state_store::READ_ENDED
+        ))
     }
 
     impl Priced {
@@ -365,7 +715,10 @@ mod priced {
             let refused = {
                 let mut seen = self.seen.lock().unwrap();
                 seen.get_manys += 1;
-                if let (false, Some((page, _))) = (keys.iter().any(|k| k.contains("journal-meta")), seen.ranges.last().copied()) {
+                if let (false, Some((page, _))) = (
+                    keys.iter().any(|k| k.contains("journal-meta")),
+                    seen.ranges.last().copied(),
+                ) {
                     seen.lookups.push((at, page));
                 }
                 seen.refuse_get_many == Some(seen.get_manys)
@@ -377,7 +730,13 @@ mod priced {
             self.charge(v.iter().flatten().map(|v| v.value.len()).sum())?;
             Ok(v)
         }
-        fn range(&self, prefix: &str, after: Option<&str>, limit: usize, at: u64) -> Result<Vec<(String, Version)>> {
+        fn range(
+            &self,
+            prefix: &str,
+            after: Option<&str>,
+            limit: usize,
+            at: u64,
+        ) -> Result<Vec<(String, Version)>> {
             let head = self.inner.head()?;
             let refused = {
                 let mut seen = self.seen.lock().unwrap();
@@ -391,7 +750,13 @@ mod priced {
             self.charge(rows.iter().map(|r| r.1.value.len()).sum())?;
             Ok(rows)
         }
-        fn owned_by(&self, owner: &str, after: Option<&str>, limit: usize, at: u64) -> Result<Vec<String>> {
+        fn owned_by(
+            &self,
+            owner: &str,
+            after: Option<&str>,
+            limit: usize,
+            at: u64,
+        ) -> Result<Vec<String>> {
             self.inner.owned_by(owner, after, limit, at)
         }
         fn due(&self, now: u64, limit: usize, at: u64) -> Result<Vec<String>> {
@@ -418,21 +783,40 @@ mod priced {
         /// `rows` closed effects, each padded by `pad` bytes of spec and named by its marker.
         pub(super) fn closed_effects(rows: usize, pad: usize) -> Self {
             let (inner, clock) = (MemBackend::new(), VirtualClock::new(1_000));
-            let config = || Config { min_lock_ttl_ms: 1_000 };
-            let raw = Contract::open(inner.clone(), Ports::virtual_clock(&clock), config()).unwrap();
+            let config = || Config {
+                min_lock_ttl_ms: 1_000,
+            };
+            let raw =
+                Contract::open(inner.clone(), Ports::virtual_clock(&clock), config()).unwrap();
             let seen: Arc<Mutex<Seen>> = Default::default();
-            let backend = Priced { inner, clock: clock.clone(), seen: seen.clone() };
-            let store = crate::control::store::Store::new(Contract::open(backend, Ports::virtual_clock(&clock), config()).unwrap(), 1_000);
+            let backend = Priced {
+                inner,
+                clock: clock.clone(),
+                seen: seen.clone(),
+            };
+            let store = crate::control::store::Store::new(
+                Contract::open(backend, Ports::virtual_clock(&clock), config()).unwrap(),
+                1_000,
+            );
             let mut writes = Vec::new();
             for n in 0..rows {
                 let id = format!("r{n:05}");
                 let row = serde_json::json!({"task": "t", "ekey": format!("e{n:05}"), "request_id": id, "stream": "s", "spec": "x".repeat(pad), "requested_at": 1, "deadline_at": 2});
                 writes.push((Self::effect_key(n), row));
-                writes.push((crate::control::keys::runtime("resolved", &[&id]), serde_json::json!({})));
+                writes.push((
+                    crate::control::keys::runtime("resolved", &[&id]),
+                    serde_json::json!({}),
+                ));
             }
             for (n, chunk) in writes.chunks(100).enumerate() {
-                let txn = chunk.iter().fold(Txn::new(), |t, (k, v)| t.put(k, Object::new(v.clone())));
-                assert!(raw.txn(&txn, &Request::new(&format!("seed-{n}"), "test", "seed")).unwrap().succeeded);
+                let txn = chunk
+                    .iter()
+                    .fold(Txn::new(), |t, (k, v)| t.put(k, Object::new(v.clone())));
+                assert!(
+                    raw.txn(&txn, &Request::new(&format!("seed-{n}"), "test", "seed"))
+                        .unwrap()
+                        .succeeded
+                );
             }
             Fixture { store, raw, seen }
         }
@@ -447,7 +831,11 @@ mod priced {
 
         /// Forgets what was seen so far and ends the numbered calls from here on.
         pub(super) fn arm(&self, refuse_range: Option<usize>, refuse_get_many: Option<usize>) {
-            *self.seen.lock().unwrap() = Seen { refuse_range, refuse_get_many, ..Seen::default() };
+            *self.seen.lock().unwrap() = Seen {
+                refuse_range,
+                refuse_get_many,
+                ..Seen::default()
+            };
         }
 
         pub(super) fn dry_effect_step(&self) -> (i32, String) {
@@ -455,7 +843,14 @@ mod priced {
         }
 
         pub(super) fn keys_under(&self, table: &str) -> usize {
-            self.raw.list(&[crate::control::keys::runtime_table(table).as_str()], &state_store::Selector::Everything).unwrap().0.len()
+            self.raw
+                .list(
+                    &[crate::control::keys::runtime_table(table).as_str()],
+                    &state_store::Selector::Everything,
+                )
+                .unwrap()
+                .0
+                .len()
         }
     }
 }
@@ -476,9 +871,16 @@ fn the_journal_sweep_completes_when_a_read_is_priced_by_the_bytes_it_returns() {
     let (code, out) = crate::journal::sweep_until_done(&mut step, true, None);
     assert_eq!(code, 0, "{out}");
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-    assert_eq!((v["complete"].as_bool(), v["deleted_effects"].as_u64()), (Some(true), Some(200)), "{out}");
+    assert_eq!(
+        (v["complete"].as_bool(), v["deleted_effects"].as_u64()),
+        (Some(true), Some(200)),
+        "{out}"
+    );
     let (_, before_last) = effect_steps.split_last().unwrap();
-    assert!(!before_last.is_empty() && before_last.iter().all(|pages| *pages > 1), "pages per effect step: {effect_steps:?}");
+    assert!(
+        !before_last.is_empty() && before_last.iter().all(|pages| *pages > 1),
+        "pages per effect step: {effect_steps:?}"
+    );
     let (code, out) = crate::journal::sweep_until_done(&mut |argv| f.call(argv), false, None);
     assert_eq!(code, 0, "{out}");
     assert_eq!((f.keys_under("effect"), f.keys_under("resolved")), (0, 0));
@@ -500,17 +902,31 @@ fn each_sweep_page_is_read_at_the_head_current_when_it_is_asked() {
     let (code, out) = crate::journal::sweep_until_done(&mut |argv| f.call(argv), false, None);
     assert_eq!(code, 0, "{out}");
     let seen = f.seen.lock().unwrap();
-    let split: Vec<&(u64, u64)> = seen.lookups.iter().filter(|(at, page)| at != page).collect();
-    assert!(seen.lookups.len() > 2 && split.is_empty(), "(lookup, page) revisions that differ: {split:?}");
+    let split: Vec<&(u64, u64)> = seen
+        .lookups
+        .iter()
+        .filter(|(at, page)| at != page)
+        .collect();
+    assert!(
+        seen.lookups.len() > 2 && split.is_empty(),
+        "(lookup, page) revisions that differ: {split:?}"
+    );
     let stale: Vec<&(u64, u64)> = seen.ranges.iter().filter(|(at, head)| at != head).collect();
-    assert!(seen.ranges.len() > 2 && stale.is_empty(), "(asked, head) of the stale reads: {stale:?}");
+    assert!(
+        seen.ranges.len() > 2 && stale.is_empty(),
+        "(asked, head) of the stale reads: {stale:?}"
+    );
 }
 
 fn assert_kept_the_first_page((code, out): &(i32, String)) {
     assert_eq!(*code, 0, "{out}");
     let v: serde_json::Value = serde_json::from_str(out).unwrap();
     assert_eq!(v["deleted_effects"].as_u64(), Some(4), "{out}");
-    assert_eq!(v["next"].as_str(), Some(format!("effect:{}", priced::Fixture::effect_key(3)).as_str()), "{out}");
+    assert_eq!(
+        v["next"].as_str(),
+        Some(format!("effect:{}", priced::Fixture::effect_key(3)).as_str()),
+        "{out}"
+    );
 }
 
 #[test_id(tf80wq4)]
@@ -529,6 +945,9 @@ fn a_sweep_step_whose_first_page_read_is_ended_answers_the_error() {
         let f = priced::Fixture::closed_effects(60, 900);
         f.arm(range, get_many);
         let (code, out) = f.dry_effect_step();
-        assert!(code != 0 && out.contains(state_store::READ_ENDED), "range {range:?}, get_many {get_many:?}: {code} {out}");
+        assert!(
+            code != 0 && out.contains(state_store::READ_ENDED),
+            "range {range:?}, get_many {get_many:?}: {code} {out}"
+        );
     }
 }

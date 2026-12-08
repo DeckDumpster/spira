@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use crate::rows::escape;
 use crate::admin_login::Dolt;
 use crate::db::Conn;
+use crate::rows::escape;
 use crate::{CANNOT_TELL, REFUSED};
 
 pub(crate) const SUBCOMMANDS: &str = "check | ping | config get|set <types.custom|status.custom> [value] | sql [--json] (statement on stdin)";
@@ -27,7 +27,10 @@ pub(crate) enum Ask {
     ConfigSet(String, String),
 }
 
-pub(crate) fn ask_of(args: &[String], stdin: &mut dyn FnMut() -> Result<String, String>) -> Result<Ask, String> {
+pub(crate) fn ask_of(
+    args: &[String],
+    stdin: &mut dyn FnMut() -> Result<String, String>,
+) -> Result<Ask, String> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
         ["check"] => Ok(Ask::Check),
@@ -43,11 +46,18 @@ pub(crate) fn ask_of(args: &[String], stdin: &mut dyn FnMut() -> Result<String, 
             let statement = stdin()?;
             let statement = statement.trim();
             if statement.is_empty() {
-                return Err("admin-store sql: the statement is read from stdin and was empty".into());
+                return Err(
+                    "admin-store sql: the statement is read from stdin and was empty".into(),
+                );
             }
-            Ok(Ask::Sql { statement: statement.to_string(), json: words.len() == 2 })
+            Ok(Ask::Sql {
+                statement: statement.to_string(),
+                json: words.len() == 2,
+            })
         }
-        _ => Err(format!("admin-store: not a subcommand of the closed list: {SUBCOMMANDS}")),
+        _ => Err(format!(
+            "admin-store: not a subcommand of the closed list: {SUBCOMMANDS}"
+        )),
     }
 }
 
@@ -58,9 +68,13 @@ fn statuses(value: &str) -> Result<BTreeMap<&str, &str>, String> {
         .map(str::trim)
         .filter(|e| !e.is_empty())
         .map(|entry| {
-            let (name, category) = entry.split_once(':').map_or((entry, "unspecified"), |(n, c)| (n.trim(), c.trim()));
+            let (name, category) = entry
+                .split_once(':')
+                .map_or((entry, "unspecified"), |(n, c)| (n.trim(), c.trim()));
             if name.is_empty() || category.is_empty() {
-                return Err(format!("admin-store: status.custom entry '{entry}' has an empty name or category"));
+                return Err(format!(
+                    "admin-store: status.custom entry '{entry}' has an empty name or category"
+                ));
             }
             Ok((name, category))
         })
@@ -72,19 +86,38 @@ fn render(rows: &[Value], json: bool) -> String {
     if json {
         return format!("{}\n", Value::from(rows.to_vec()));
     }
-    let Some(Value::Object(first)) = rows.first() else { return String::new() };
-    let line = |cells: Vec<&str>| format!("{}\n", cells.iter().map(|c| c.replace(['\r', '\n'], " ")).collect::<Vec<_>>().join(" | "));
+    let Some(Value::Object(first)) = rows.first() else {
+        return String::new();
+    };
+    let line = |cells: Vec<&str>| {
+        format!(
+            "{}\n",
+            cells
+                .iter()
+                .map(|c| c.replace(['\r', '\n'], " "))
+                .collect::<Vec<_>>()
+                .join(" | ")
+        )
+    };
     let mut out = line(first.keys().map(String::as_str).collect());
     out.push_str(&vec!["---"; first.len()].join("+"));
     out.push('\n');
     for row in rows {
-        out.push_str(&line(first.keys().map(|c| row[c.as_str()].as_str().unwrap_or_default()).collect()));
+        out.push_str(&line(
+            first
+                .keys()
+                .map(|c| row[c.as_str()].as_str().unwrap_or_default())
+                .collect(),
+        ));
     }
     out
 }
 
 fn config_get(admin: &Conn, db: &str, key: &str) -> Result<String, String> {
-    let rows = admin.rows(&format!("SELECT value FROM {db}.config WHERE `key` = '{}'", escape(key)))?;
+    let rows = admin.rows(&format!(
+        "SELECT value FROM {db}.config WHERE `key` = '{}'",
+        escape(key)
+    ))?;
     Ok(match rows.first().and_then(|r| r["value"].as_str()) {
         Some(v) => format!("{v}\n"),
         None => format!("{key} (not set)\n"),
@@ -94,13 +127,35 @@ fn config_get(admin: &Conn, db: &str, key: &str) -> Result<String, String> {
 /// The store reads `types.custom` from the `custom_types` table and `status.custom` from
 /// `custom_statuses` where it has them, so each is written in one transaction with its `config` row.
 fn config_set(admin: &Conn, db: &str, key: &str, value: &str) -> Result<String, String> {
-    let mut script = vec!["START TRANSACTION".to_string(), format!("REPLACE INTO {db}.config (`key`, value) VALUES ('{}', '{}')", escape(key), escape(value))];
+    let mut script = vec![
+        "START TRANSACTION".to_string(),
+        format!(
+            "REPLACE INTO {db}.config (`key`, value) VALUES ('{}', '{}')",
+            escape(key),
+            escape(value)
+        ),
+    ];
     let (table, columns, rows): (&str, &str, Vec<String>) = match key {
         "types.custom" => {
-            let names: BTreeSet<&str> = value.split(',').map(str::trim).filter(|n| !n.is_empty()).collect();
-            ("custom_types", "name", names.iter().map(|n| format!("('{}')", escape(n))).collect())
+            let names: BTreeSet<&str> = value
+                .split(',')
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .collect();
+            (
+                "custom_types",
+                "name",
+                names.iter().map(|n| format!("('{}')", escape(n))).collect(),
+            )
         }
-        "status.custom" => ("custom_statuses", "name, category", statuses(value)?.iter().map(|(n, c)| format!("('{}', '{}')", escape(n), escape(c))).collect()),
+        "status.custom" => (
+            "custom_statuses",
+            "name, category",
+            statuses(value)?
+                .iter()
+                .map(|(n, c)| format!("('{}', '{}')", escape(n), escape(c)))
+                .collect(),
+        ),
         _ => return Err(format!("admin-store: no table for config key {key}")),
     };
     let schema = db.trim_matches('`');
@@ -108,7 +163,10 @@ fn config_set(admin: &Conn, db: &str, key: &str, value: &str) -> Result<String, 
     if !present.is_empty() {
         script.push(format!("DELETE FROM {db}.{table}"));
         if !rows.is_empty() {
-            script.push(format!("INSERT INTO {db}.{table} ({columns}) VALUES {}", rows.join(", ")));
+            script.push(format!(
+                "INSERT INTO {db}.{table} ({columns}) VALUES {}",
+                rows.join(", ")
+            ));
         }
     }
     script.push("COMMIT".to_string());
@@ -157,10 +215,17 @@ fn check(mut admin: Conn, db: &str) -> i32 {
     match store_gaps(&admin, db) {
         Ok(gaps) => {
             gaps.iter().for_each(|g| println!("{g}"));
-            if gaps.is_empty() { 0 } else { GAPS }
+            if gaps.is_empty() {
+                0
+            } else {
+                GAPS
+            }
         }
         Err(e) => {
-            eprintln!("admin-store: the beads store is unreachable at {}:{}: {e}", admin.host, admin.port);
+            eprintln!(
+                "admin-store: the beads store is unreachable at {}:{}: {e}",
+                admin.host, admin.port
+            );
             CANNOT_TELL
         }
     }
@@ -207,7 +272,9 @@ fn on_server(ask: &Ask) -> i32 {
 pub fn run(args: &[String]) -> i32 {
     let mut stdin = || {
         let mut t = String::new();
-        std::io::Read::read_to_string(&mut std::io::stdin(), &mut t).map(|_| t).map_err(|e| e.to_string())
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut t)
+            .map(|_| t)
+            .map_err(|e| e.to_string())
     };
     match ask_of(args, &mut stdin) {
         Ok(ask) => on_server(&ask),
@@ -241,7 +308,10 @@ mod tests {
         for entry in ["retired:", ":active"] {
             let args = words(&["config", "set", "status.custom", entry]);
             let refused = ask_of(&args, &mut || Err("no stdin".to_string()));
-            assert!(refused.as_ref().is_err_and(|e| e.contains(entry)), "{entry}: {refused:?}");
+            assert!(
+                refused.as_ref().is_err_and(|e| e.contains(entry)),
+                "{entry}: {refused:?}"
+            );
             assert_eq!(run(&args), 2, "{entry}");
         }
     }
@@ -250,7 +320,10 @@ mod tests {
     #[test]
     fn the_subcommands_that_asked_bd_are_not_on_the_closed_list() {
         for gone in ["migrate", "migrate-status", "version", "dolt-start", "init"] {
-            assert!(ask_of(&words(&[gone]), &mut || Err("no stdin".to_string())).is_err(), "{gone}");
+            assert!(
+                ask_of(&words(&[gone]), &mut || Err("no stdin".to_string())).is_err(),
+                "{gone}"
+            );
         }
     }
 
@@ -260,9 +333,18 @@ mod tests {
         let files: [(&str, &str); 5] = [
             ("spira/deploy.sh", include_str!("../../spira/deploy.sh")),
             ("spira/schema.sh", include_str!("../../spira/schema.sh")),
-            ("spira/pre-activate.sh", include_str!("../../spira/pre-activate.sh")),
-            ("env_bootstrap.rs", include_str!("../../spira-config/src/env_bootstrap.rs")),
-            ("tsd-lifecycle-export", include_str!("../../tsd-lifecycle-export/src/main.rs")),
+            (
+                "spira/pre-activate.sh",
+                include_str!("../../spira/pre-activate.sh"),
+            ),
+            (
+                "env_bootstrap.rs",
+                include_str!("../../spira-config/src/env_bootstrap.rs"),
+            ),
+            (
+                "tsd-lifecycle-export",
+                include_str!("../../tsd-lifecycle-export/src/main.rs"),
+            ),
         ];
         for (name, text) in files {
             let hits = bd_command_words(text);
@@ -271,8 +353,21 @@ mod tests {
     }
 
     fn bd_command_words(text: &str) -> Vec<&str> {
-        let banned = ["bd -C", "\"$OUT\" -C", "\"${SPIRA_BD:", "command -v bd", "Command::new(\"bd-embedded\")", "bounded::bounded(&bd)"];
-        text.lines().filter(|l| banned.iter().any(|b| l.contains(b)) && !l.trim_start().starts_with("//") && !l.trim_start().starts_with('#')).collect()
+        let banned = [
+            "bd -C",
+            "\"$OUT\" -C",
+            "\"${SPIRA_BD:",
+            "command -v bd",
+            "Command::new(\"bd-embedded\")",
+            "bounded::bounded(&bd)",
+        ];
+        text.lines()
+            .filter(|l| {
+                banned.iter().any(|b| l.contains(b))
+                    && !l.trim_start().starts_with("//")
+                    && !l.trim_start().starts_with('#')
+            })
+            .collect()
     }
 
     #[test_id(tkqoib6)]
@@ -286,7 +381,11 @@ mod tests {
     #[test]
     fn only_the_servers_own_error_is_a_refusal_and_a_lost_answer_cannot_tell() {
         assert_eq!(exit_of("Error 1146 (HY000): table not found: t"), REFUSED);
-        for lost in ["connecting to 127.0.0.1:1: Connection refused", crate::db::DEADLINE_MESSAGE, "a statement lost a race"] {
+        for lost in [
+            "connecting to 127.0.0.1:1: Connection refused",
+            crate::db::DEADLINE_MESSAGE,
+            "a statement lost a race",
+        ] {
             assert_eq!(exit_of(lost), CANNOT_TELL, "{lost}");
         }
     }

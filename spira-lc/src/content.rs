@@ -100,7 +100,10 @@ fn update_flags(flags: &[&str]) -> Result<Kind, String> {
         return Err("update takes --force only with --assignee".into());
     }
     if forced && !body {
-        return Err(format!("update takes {} only with --body-file - (a claimed description edit)", bead::claimdesc::FORCE_FLAG));
+        return Err(format!(
+            "update takes {} only with --body-file - (a claimed description edit)",
+            bead::claimdesc::FORCE_FLAG
+        ));
     }
     Ok(Kind::Write { body })
 }
@@ -115,13 +118,23 @@ fn create_flags(args: &[&str]) -> Result<Kind, String> {
             "--silent" | "--json" | "--no-inherit-labels" => {}
             "--body-file" => match it.next() {
                 Some((_, &"-")) => body = true,
-                _ => return Err("create takes its body only as --body-file - (the request body)".into()),
+                _ => {
+                    return Err(
+                        "create takes its body only as --body-file - (the request body)".into(),
+                    )
+                }
             },
-            "--title" | "--type" | "-t" | "--status" | "--priority" | "-p" | "--labels" | "--label" | "-l" | "--external-ref" | "--parent" | "--deps" | "--description" | "-d" | "--assignee" | "--id" => match it.next() {
+            "--title" | "--type" | "-t" | "--status" | "--priority" | "-p" | "--labels"
+            | "--label" | "-l" | "--external-ref" | "--parent" | "--deps" | "--description"
+            | "-d" | "--assignee" | "--id" => match it.next() {
                 Some((_, v)) if !v.is_empty() => titled |= *f == "--title",
                 _ => return Err(format!("create: `{f}` needs a value")),
             },
-            _ => return Err(format!("create takes only a title and the filing flags, not `{f}`")),
+            _ => {
+                return Err(format!(
+                    "create takes only a title and the filing flags, not `{f}`"
+                ))
+            }
         }
     }
     if !titled {
@@ -136,7 +149,9 @@ const TICK_DRIVEN: &[&str] = &["spira-runtime", "cockpit-collect"];
 
 /// Refuses `content list --all --limit 0` (exit 3) from a scheduler task or the cockpit collector.
 pub fn refuse_whole_history(args: &[String], caller: &str) -> Option<Answer> {
-    let argv: Vec<&str> = std::iter::once("content").chain(args.iter().map(String::as_str)).collect();
+    let argv: Vec<&str> = std::iter::once("content")
+        .chain(args.iter().map(String::as_str))
+        .collect();
     let program = caller.split('/').next().unwrap_or("");
     if !spira_store::lc_call::reads_whole_history(&argv) || !TICK_DRIVEN.contains(&program) {
         return None;
@@ -189,18 +204,36 @@ pub struct Forced {
 /// text. An input the guards cannot read (the ask label, the incident label, the filing
 /// policy) is no refusal: exit 2.
 /// `Ok` carries the lines to log (an overridden state write).
-pub fn guard(args: &mut Vec<String>, body: &mut Option<String>, g: &Guards, m: &mut dyn crate::callers::Machine) -> Result<String, Answer> {
+pub fn guard(
+    args: &mut Vec<String>,
+    body: &mut Option<String>,
+    g: &Guards,
+    m: &mut dyn crate::callers::Machine,
+) -> Result<String, Answer> {
     let rows = std::cell::RefCell::new(m);
-    let row = |id: &str| match rows.borrow_mut().call(&["show".to_string(), id.to_string()]) {
+    let row = |id: &str| match rows
+        .borrow_mut()
+        .call(&["show".to_string(), id.to_string()])
+    {
         (0, out) => spira_store::lc_state::parse_show(&out).ok().flatten(),
         _ => None,
     };
     let vars = |k: &str| g.caller.get(k).cloned();
-    let ctx = bead::guard::Ctx { who: "spira-lc content", vars: &vars, rows: &row, now: g.now, ask_label: g.ask_label, registry: g.registry };
+    let ctx = bead::guard::Ctx {
+        who: "spira-lc content",
+        vars: &vars,
+        rows: &row,
+        now: g.now,
+        ask_label: g.ask_label,
+        registry: g.registry,
+    };
     blocks_edge(args, g)?;
     own_parent_wait(args, g);
     let mut log = match bead::guard::write(args, body.as_deref(), &ctx) {
-        Ok(bead::guard::Admit { claim: bead::guard::Claim::Free, log }) => {
+        Ok(bead::guard::Admit {
+            claim: bead::guard::Claim::Free,
+            log,
+        }) => {
             if args.first().map(String::as_str) == Some("update") {
                 let rest = bead::claimdesc::parse_update_args(&args[1..]).passthrough;
                 args.truncate(1);
@@ -208,14 +241,23 @@ pub fn guard(args: &mut Vec<String>, body: &mut Option<String>, g: &Guards, m: &
             }
             log
         }
-        Ok(bead::guard::Admit { claim: bead::guard::Claim::Forced { id, claim, reason }, log }) => {
+        Ok(bead::guard::Admit {
+            claim: bead::guard::Claim::Forced { id, claim, reason },
+            log,
+        }) => {
             let rest = bead::claimdesc::parse_update_args(&args[1..]).passthrough;
             args.truncate(1);
             args.extend(rest);
             *g.forced.borrow_mut() = Some(Forced { id, claim, reason });
             log
         }
-        Err(r) => return Err(Answer { code: r.code, stderr: r.text, ..Default::default() }),
+        Err(r) => {
+            return Err(Answer {
+                code: r.code,
+                stderr: r.text,
+                ..Default::default()
+            })
+        }
     };
     if args.first().map(String::as_str) == Some("remember") {
         args.extend(body.take());
@@ -223,7 +265,14 @@ pub fn guard(args: &mut Vec<String>, body: &mut Option<String>, g: &Guards, m: &
     if !filed_with_contract(args) {
         return Ok(log);
     }
-    let policy = (g.policy)().map_err(|e| Answer { code: CANNOT_TELL, stderr: format!("spira-lc content: the filing policy cannot be read: {}\n", e.trim_end()), ..Default::default() })?;
+    let policy = (g.policy)().map_err(|e| Answer {
+        code: CANNOT_TELL,
+        stderr: format!(
+            "spira-lc content: the filing policy cannot be read: {}\n",
+            e.trim_end()
+        ),
+        ..Default::default()
+    })?;
     let shown = if bead::bdq::is_create(args) {
         bead::filing::create(args, body, &policy, &vars)
     } else if args.first().map(String::as_str) == Some("label") {
@@ -232,7 +281,15 @@ pub fn guard(args: &mut Vec<String>, body: &mut Option<String>, g: &Guards, m: &
         bead::filing::amend_text(args, body, g.repo_of, &policy, &vars)
     }
     // Only a check still running is "cannot tell" on the wire; the contract's own refusal code would read as one.
-    .map_err(|r| Answer { code: if r.code == bead::filing::STILL_RUNNING { CANNOT_TELL } else { bead::guard::REFUSED }, stderr: r.text, ..Default::default() })?;
+    .map_err(|r| Answer {
+        code: if r.code == bead::filing::STILL_RUNNING {
+            CANNOT_TELL
+        } else {
+            bead::guard::REFUSED
+        },
+        stderr: r.text,
+        ..Default::default()
+    })?;
     log.push_str(&shown);
     Ok(log)
 }
@@ -248,9 +305,22 @@ fn blocks_edge(args: &[String], g: &Guards) -> Result<(), Answer> {
     if !bead::is_blocks_type(t) {
         return Ok(());
     }
-    let refuse = |text: String| Answer { code: bead::guard::REFUSED, stderr: format!("{text}\n"), ..Default::default() };
-    let incident = (g.incident_label)().map_err(|e| Answer { code: CANNOT_TELL, stderr: format!("spira-lc content: the incident label cannot be read: {}\n", e.trim_end()), ..Default::default() })?;
-    let Some(target) = (g.target_of)(dep) else { return Ok(()) };
+    let refuse = |text: String| Answer {
+        code: bead::guard::REFUSED,
+        stderr: format!("{text}\n"),
+        ..Default::default()
+    };
+    let incident = (g.incident_label)().map_err(|e| Answer {
+        code: CANNOT_TELL,
+        stderr: format!(
+            "spira-lc content: the incident label cannot be read: {}\n",
+            e.trim_end()
+        ),
+        ..Default::default()
+    })?;
+    let Some(target) = (g.target_of)(dep) else {
+        return Ok(());
+    };
     if target.issue_type == "epic" {
         return Err(refuse(bead::epic_blocks_refusal(id, dep)));
     }
@@ -298,10 +368,19 @@ const ROW_ATTEMPTS: u32 = 3;
 /// the same request: a row for every bead a create's `stdout` names, a terminal row for a
 /// closed bead. bd's write stands whatever happens; a lifecycle write that fails is reported
 /// (the returned stderr lines), never swallowed and never a reason to repeat the bd write.
-pub fn after(args: &[String], stdout: &str, m: &mut dyn crate::callers::Machine, bd: &mut dyn crate::callers::Bd, backoff_ms: u64) -> String {
+pub fn after(
+    args: &[String],
+    stdout: &str,
+    m: &mut dyn crate::callers::Machine,
+    bd: &mut dyn crate::callers::Bd,
+    backoff_ms: u64,
+) -> String {
     let (mut report, rowed) = rows_after(args, stdout, m, bd, backoff_ms);
     report.push_str(&mirror_after(args, m));
-    let ids: Vec<String> = spira_store::planning::claim_inputs_changed(args, stdout).into_iter().filter(|i| rowed.as_ref().is_none_or(|ok| ok.contains(i))).collect();
+    let ids: Vec<String> = spira_store::planning::claim_inputs_changed(args, stdout)
+        .into_iter()
+        .filter(|i| rowed.as_ref().is_none_or(|ok| ok.contains(i)))
+        .collect();
     if !ids.is_empty() {
         let ans = crate::settle::sync_claims(&ids, false, m, bd);
         if ans.code != 0 {
@@ -330,20 +409,47 @@ fn mirror_after(args: &[String], m: &mut dyn crate::callers::Machine) -> String 
 }
 
 /// A forced edit bd applied: its acknowledgment, through the door's own reads and writes.
-pub fn acknowledge(forced: Forced, read: &dyn Fn(&[String]) -> Result<String, crate::composed::ReadError>, write: Write<'_>, run: &str, mail: &str) {
-    let show = |id: &str| read(&["show".to_string(), id.to_string(), "--json".to_string()]).unwrap_or_default();
+pub fn acknowledge(
+    forced: Forced,
+    read: &dyn Fn(&[String]) -> Result<String, crate::composed::ReadError>,
+    write: Write<'_>,
+    run: &str,
+    mail: &str,
+) {
+    let show = |id: &str| {
+        read(&["show".to_string(), id.to_string(), "--json".to_string()]).unwrap_or_default()
+    };
     let mut put = |a: &[&str]| {
         let argv: Vec<String> = a.iter().map(|s| s.to_string()).collect();
         let _ = write(&argv, None);
     };
-    let actor = ["BEADS_ACTOR", "USER"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty())).unwrap_or_else(|| "unknown".into());
-    bead::claimdesc::acknowledge_forced_edit(&show, &mut put, &actor, &forced.id, &forced.claim, &forced.reason, (run, mail));
+    let actor = ["BEADS_ACTOR", "USER"]
+        .iter()
+        .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
+        .unwrap_or_else(|| "unknown".into());
+    bead::claimdesc::acknowledge_forced_edit(
+        &show,
+        &mut put,
+        &actor,
+        &forced.id,
+        &forced.claim,
+        &forced.reason,
+        (run, mail),
+    );
 }
 
 /// The lifecycle half of [`after`]: its report, and, for a create, the ids whose row now exists.
-fn rows_after(args: &[String], stdout: &str, m: &mut dyn crate::callers::Machine, bd: &mut dyn crate::callers::Bd, backoff_ms: u64) -> (String, Option<Vec<String>>) {
+fn rows_after(
+    args: &[String],
+    stdout: &str,
+    m: &mut dyn crate::callers::Machine,
+    bd: &mut dyn crate::callers::Bd,
+    backoff_ms: u64,
+) -> (String, Option<Vec<String>>) {
     match bead::guard::after(args) {
-        bead::guard::After::Nothing if bead::bdq::creates_beads(args) => (String::new(), Some(Vec::new())),
+        bead::guard::After::Nothing if bead::bdq::creates_beads(args) => {
+            (String::new(), Some(Vec::new()))
+        }
         bead::guard::After::Nothing => (String::new(), None),
         bead::guard::After::Rows => {
             let ids = spira_store::lifecycle_row::created_ids(stdout);
@@ -362,11 +468,18 @@ fn rows_after(args: &[String], stdout: &str, m: &mut dyn crate::callers::Machine
                     std::thread::sleep(std::time::Duration::from_millis(backoff_ms * u64::from(n)));
                     last = m.call(&argv);
                 }
-                if last.0 != 0 && state_store::phases::deadline_passed() && crate::settle::owe_row(id, repo.as_deref()) {
+                if last.0 != 0
+                    && state_store::phases::deadline_passed()
+                    && crate::settle::owe_row(id, repo.as_deref())
+                {
                     continue;
                 }
                 if last.0 != 0 {
-                    errs.push(format!("create-bead {id} --ready exited {}: {}", last.0, last.1.trim()));
+                    errs.push(format!(
+                        "create-bead {id} --ready exited {}: {}",
+                        last.0,
+                        last.1.trim()
+                    ));
                 } else {
                     rowed.push(id.clone());
                 }
@@ -392,7 +505,8 @@ fn rows_after(args: &[String], stdout: &str, m: &mut dyn crate::callers::Machine
 
 /// A content write's guards: `Ok` is the lines to log, `Err` the refusal answered instead of
 /// the write. Given the write's argv and its request body.
-pub type Guard<'a> = &'a mut dyn FnMut(&mut Vec<String>, &mut Option<String>) -> Result<String, Answer>;
+pub type Guard<'a> =
+    &'a mut dyn FnMut(&mut Vec<String>, &mut Option<String>) -> Result<String, Answer>;
 /// What a write bd applied owes the lifecycle machine: the lines reporting any that failed.
 pub type After<'a> = &'a mut dyn FnMut(&[String], &str) -> String;
 
@@ -413,25 +527,46 @@ pub fn run(
     }
     let kind = match check(args) {
         Ok(k) => k,
-        Err(e) => return Answer { code: REFUSED, stderr: format!("spira-lc content: {e}\n"), ..Default::default() },
+        Err(e) => {
+            return Answer {
+                code: REFUSED,
+                stderr: format!("spira-lc content: {e}\n"),
+                ..Default::default()
+            }
+        }
     };
     let mut body = match kind {
         Kind::Read => {
             return match read(args) {
-                Err(e) if e.cannot_tell => Answer { code: CANNOT_TELL, stderr: format!("spira-lc content: cannot tell: {}\n", e.text.trim_end()), ..Default::default() },
+                Err(e) if e.cannot_tell => Answer {
+                    code: CANNOT_TELL,
+                    stderr: format!("spira-lc content: cannot tell: {}\n", e.text.trim_end()),
+                    ..Default::default()
+                },
                 res => answer_of(res.map_err(|e| e.text), String::new()),
             }
         }
         Kind::Write { body: false } => None,
         Kind::Write { body: true } => match stdin() {
             Ok(b) => Some(b),
-            Err(e) => return Answer { code: CANNOT_TELL, stderr: format!("spira-lc content: stdin: {e}\n"), ..Default::default() },
+            Err(e) => {
+                return Answer {
+                    code: CANNOT_TELL,
+                    stderr: format!("spira-lc content: stdin: {e}\n"),
+                    ..Default::default()
+                }
+            }
         },
     };
     let mut args = args.to_vec();
     let log = match guard(&mut args, &mut body) {
         Ok(log) => log,
-        Err(refused) => return Answer { rejudge: true, ..refused },
+        Err(refused) => {
+            return Answer {
+                rejudge: true,
+                ..refused
+            }
+        }
     };
     let res = write(&args, body.as_deref());
     let report = match &res {
@@ -446,7 +581,10 @@ pub fn run(
                 Failure::Request(_) => bead::guard::REFUSED,
                 Failure::Store(_) => CANNOT_TELL,
             };
-            Answer { code, ..answer_of(Err(f.text().to_string()), stderr) }
+            Answer {
+                code,
+                ..answer_of(Err(f.text().to_string()), stderr)
+            }
         }
     };
     if ans.code == 0 && report.contains(NOT_MIRRORED) {
@@ -457,8 +595,16 @@ pub fn run(
 
 fn answer_of(res: Result<String, String>, stderr: String) -> Answer {
     match res {
-        Ok(out) => Answer { stdout: out, stderr, ..Default::default() },
-        Err(e) => Answer { code: 1, stderr: format!("{stderr}{}\n", e.trim_end()), ..Default::default() },
+        Ok(out) => Answer {
+            stdout: out,
+            stderr,
+            ..Default::default()
+        },
+        Err(e) => Answer {
+            code: 1,
+            stderr: format!("{stderr}{}\n", e.trim_end()),
+            ..Default::default()
+        },
     }
 }
 
@@ -481,12 +627,25 @@ pub fn purge_alerts(
     let apply = match args {
         [] => false,
         [a] if a == "--apply" => true,
-        _ => return Answer { code: CANNOT_TELL, stderr: "usage: spira-lc content purge-alerts [--apply]\n".into(), ..Default::default() },
+        _ => {
+            return Answer {
+                code: CANNOT_TELL,
+                stderr: "usage: spira-lc content purge-alerts [--apply]\n".into(),
+                ..Default::default()
+            }
+        }
     };
-    let cannot = |why: String| Answer { code: CANNOT_TELL, stderr: format!("spira-lc content purge-alerts: {why}\n"), ..Default::default() };
+    let cannot = |why: String| Answer {
+        code: CANNOT_TELL,
+        stderr: format!("spira-lc content purge-alerts: {why}\n"),
+        ..Default::default()
+    };
     let mut items: Vec<serde_json::Value> = Vec::new();
     for label in ALERT_LABELS {
-        let argv: Vec<String> = ["list", "--all", "--limit", "0", "--label", label, "--json"].iter().map(|s| s.to_string()).collect();
+        let argv: Vec<String> = ["list", "--all", "--limit", "0", "--label", label, "--json"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let out = match bd(&argv) {
             Ok(o) => o,
             Err(e) => return cannot(format!("bd list --label {label} failed: {}", e.trim())),
@@ -498,29 +657,55 @@ pub fn purge_alerts(
             _ => return cannot(format!("bd list --label {label} printed no JSON list")),
         };
         for r in rows {
-            if r.get("id").and_then(|i| i.as_str()).is_some() && !items.iter().any(|x| x["id"] == r["id"]) {
+            if r.get("id").and_then(|i| i.as_str()).is_some()
+                && !items.iter().any(|x| x["id"] == r["id"])
+            {
                 items.push(r);
             }
         }
     }
-    let ids: Vec<String> = items.iter().filter_map(|r| r["id"].as_str().map(str::to_string)).collect();
+    let ids: Vec<String> = items
+        .iter()
+        .filter_map(|r| r["id"].as_str().map(str::to_string))
+        .collect();
     if !apply || ids.is_empty() {
-        let note = if apply { "" } else { " (dry run; --apply to export and delete)" };
-        return Answer { stdout: format!("purge-alerts: {} bd alert item(s){note}", ids.len()), ..Default::default() };
+        let note = if apply {
+            ""
+        } else {
+            " (dry run; --apply to export and delete)"
+        };
+        return Answer {
+            stdout: format!("purge-alerts: {} bd alert item(s){note}", ids.len()),
+            ..Default::default()
+        };
     }
     let file = export_dir.join(format!("purge-alerts-{now}.jsonl"));
     let lines: String = items.iter().map(|r| format!("{r}\n")).collect();
     let fs = crate::disk::fs();
-    let written = fs.create_dir(export_dir).and_then(|()| fs.create_new(&file, lines.as_bytes())).and_then(|()| fs.sync_file(&file));
+    let written = fs
+        .create_dir(export_dir)
+        .and_then(|()| fs.create_new(&file, lines.as_bytes()))
+        .and_then(|()| fs.sync_file(&file));
     if let Err(e) = written {
         return cannot(format!("{}: {e} — nothing deleted", file.display()));
     }
     for chunk in ids.chunks(DELETE_CHUNK) {
         if let Err(e) = delete(chunk) {
-            return cannot(format!("delete failed after exporting to {}: {} — re-run to finish", file.display(), e.trim()));
+            return cannot(format!(
+                "delete failed after exporting to {}: {} — re-run to finish",
+                file.display(),
+                e.trim()
+            ));
         }
     }
-    Answer { stdout: format!("purge-alerts: exported {} bd alert item(s) to {} and deleted them", ids.len(), file.display()), ..Default::default() }
+    Answer {
+        stdout: format!(
+            "purge-alerts: exported {} bd alert item(s) to {} and deleted them",
+            ids.len(),
+            file.display()
+        ),
+        ..Default::default()
+    }
 }
 
 #[cfg(test)]
@@ -533,9 +718,36 @@ mod tests {
     #[test]
     fn a_filing_under_a_parent_or_of_a_closed_insight_is_served() {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(check(&a(&["create", "T", "-l", "x", "--parent", "sp-p", "--no-inherit-labels", "--silent"])), Ok(Kind::Write { body: false }));
-        assert_eq!(check(&a(&["create", "T", "--type", "insight", "--status", "closed", "--body-file", "-"])), Ok(Kind::Write { body: true }));
-        assert!(check(&a(&["create", "T", "--status"])).is_err(), "a status flag needs its value");
+        assert_eq!(
+            check(&a(&[
+                "create",
+                "T",
+                "-l",
+                "x",
+                "--parent",
+                "sp-p",
+                "--no-inherit-labels",
+                "--silent"
+            ])),
+            Ok(Kind::Write { body: false })
+        );
+        assert_eq!(
+            check(&a(&[
+                "create",
+                "T",
+                "--type",
+                "insight",
+                "--status",
+                "closed",
+                "--body-file",
+                "-"
+            ])),
+            Ok(Kind::Write { body: true })
+        );
+        assert!(
+            check(&a(&["create", "T", "--status"])).is_err(),
+            "a status flag needs its value"
+        );
     }
 
     /// A bd holding items by label; `delete` removes them.
@@ -546,9 +758,22 @@ mod tests {
             Bd(RefCell::new(items.iter().map(|(id, l)| (id.to_string(), (l.to_string(), serde_json::json!({"id": id, "labels": [l], "title": format!("{id} fired")})))).collect()))
         }
         fn list(&self, a: &[String]) -> Result<String, String> {
-            let label = a.iter().position(|x| x == "--label").map(|i| a[i + 1].clone()).unwrap();
-            let rows: Vec<serde_json::Value> = self.0.borrow().values().filter(|(l, _)| *l == label).map(|(_, r)| r.clone()).collect();
-            Ok(format!("note: bd says hello\n{}", serde_json::Value::Array(rows)))
+            let label = a
+                .iter()
+                .position(|x| x == "--label")
+                .map(|i| a[i + 1].clone())
+                .unwrap();
+            let rows: Vec<serde_json::Value> = self
+                .0
+                .borrow()
+                .values()
+                .filter(|(l, _)| *l == label)
+                .map(|(_, r)| r.clone())
+                .collect();
+            Ok(format!(
+                "note: bd says hello\n{}",
+                serde_json::Value::Array(rows)
+            ))
         }
         fn delete(&self, ids: &[String]) -> Result<(), String> {
             for i in ids {
@@ -566,10 +791,19 @@ mod tests {
     #[test]
     fn a_tick_driven_caller_is_refused_the_whole_history_with_exit_3_named() {
         let whole = argv(&["list", "--all", "--limit", "0", "--json"]);
-        for caller in ["spira-runtime", "spira-runtime/list", "cockpit-collect/list"] {
-            let r = refuse_whole_history(&whole, caller).unwrap_or_else(|| panic!("{caller} was served the whole history"));
+        for caller in [
+            "spira-runtime",
+            "spira-runtime/list",
+            "cockpit-collect/list",
+        ] {
+            let r = refuse_whole_history(&whole, caller)
+                .unwrap_or_else(|| panic!("{caller} was served the whole history"));
             assert_eq!(r.code, REFUSED);
-            assert!(r.stderr.contains("exit 3") && r.stderr.contains(caller), "{}", r.stderr);
+            assert!(
+                r.stderr.contains("exit 3") && r.stderr.contains(caller),
+                "{}",
+                r.stderr
+            );
         }
     }
 
@@ -577,39 +811,108 @@ mod tests {
     #[test]
     fn other_callers_and_bounded_reads_are_not_refused() {
         let whole = argv(&["list", "--all", "--limit", "0", "--json"]);
-        assert!(refuse_whole_history(&whole, "spira-lc").is_none(), "an operator's own read stands");
-        for bounded in [&["list", "--limit", "0", "--json"][..], &["list", "--all", "--limit", "0", "--id", "sp-a"], &["list", "--all", "--limit", "0", "--parent", "sp-e"], &["list", "--all", "--limit", "0", "--closed-after", "2026-11-01"], &["list", "--all", "--json"]] {
-            assert!(refuse_whole_history(&argv(bounded), "spira-runtime/list").is_none(), "{bounded:?}");
+        assert!(
+            refuse_whole_history(&whole, "spira-lc").is_none(),
+            "an operator's own read stands"
+        );
+        for bounded in [
+            &["list", "--limit", "0", "--json"][..],
+            &["list", "--all", "--limit", "0", "--id", "sp-a"],
+            &["list", "--all", "--limit", "0", "--parent", "sp-e"],
+            &[
+                "list",
+                "--all",
+                "--limit",
+                "0",
+                "--closed-after",
+                "2026-11-01",
+            ],
+            &["list", "--all", "--json"],
+        ] {
+            assert!(
+                refuse_whole_history(&argv(bounded), "spira-runtime/list").is_none(),
+                "{bounded:?}"
+            );
         }
-        assert!(refuse_whole_history(&argv(&["list", "--all", "--limit", "0", "--label-any", "x"]), "spira-runtime").is_some(), "a label can match every bead");
+        assert!(
+            refuse_whole_history(
+                &argv(&["list", "--all", "--limit", "0", "--label-any", "x"]),
+                "spira-runtime"
+            )
+            .is_some(),
+            "a label can match every bead"
+        );
     }
 
     #[test_id(tdz7i4e)]
     #[test]
     fn purge_alerts_reports_dry_then_exports_before_deleting_and_a_second_run_changes_nothing() {
         let dir = testkit::TempDir::new("purge-alerts");
-        let bd = Bd::new(&[("sp-a1", "alert"), ("sp-a2", "alert"), ("sp-p", "heimdall:probe"), ("sp-w", "plan")]);
+        let bd = Bd::new(&[
+            ("sp-a1", "alert"),
+            ("sp-a2", "alert"),
+            ("sp-p", "heimdall:probe"),
+            ("sp-w", "plan"),
+        ]);
         let deleted = RefCell::new(Vec::new());
         let del = |ids: &[String]| {
-            assert!(std::fs::read_dir(dir.path()).unwrap().count() == 1, "exported before any delete");
+            assert!(
+                std::fs::read_dir(dir.path()).unwrap().count() == 1,
+                "exported before any delete"
+            );
             deleted.borrow_mut().extend(ids.iter().cloned());
             bd.delete(ids)
         };
-        let dry = purge_alerts(&[], &|a| bd.list(a), &|_| panic!("a dry run deletes nothing"), dir.path(), 7);
-        assert_eq!((dry.code, dry.stdout.contains("3 bd alert item(s) (dry run")), (0, true), "{dry:?}");
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "a dry run writes nothing");
+        let dry = purge_alerts(
+            &[],
+            &|a| bd.list(a),
+            &|_| panic!("a dry run deletes nothing"),
+            dir.path(),
+            7,
+        );
+        assert_eq!(
+            (dry.code, dry.stdout.contains("3 bd alert item(s) (dry run")),
+            (0, true),
+            "{dry:?}"
+        );
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            0,
+            "a dry run writes nothing"
+        );
 
         let applied = purge_alerts(&v(&["--apply"]), &|a| bd.list(a), &del, dir.path(), 7);
         assert_eq!(applied.code, 0, "{applied:?}");
         let export = std::fs::read_to_string(dir.join("purge-alerts-7.jsonl")).unwrap();
-        let ids: Vec<String> = export.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["id"].as_str().unwrap().to_string()).collect();
+        let ids: Vec<String> = export
+            .lines()
+            .map(|l| {
+                serde_json::from_str::<serde_json::Value>(l).unwrap()["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
         assert_eq!(ids, ["sp-a1", "sp-a2", "sp-p"]);
         assert_eq!(*deleted.borrow(), ids);
-        assert!(bd.0.borrow().contains_key("sp-w"), "a work bead is never touched");
+        assert!(
+            bd.0.borrow().contains_key("sp-w"),
+            "a work bead is never touched"
+        );
 
-        let again = purge_alerts(&v(&["--apply"]), &|a| bd.list(a), &|_| panic!("nothing left to delete"), dir.path(), 8);
+        let again = purge_alerts(
+            &v(&["--apply"]),
+            &|a| bd.list(a),
+            &|_| panic!("nothing left to delete"),
+            dir.path(),
+            8,
+        );
         assert!(again.stdout.contains("0 bd alert item(s)"), "{again:?}");
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "a second run writes nothing");
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "a second run writes nothing"
+        );
     }
 
     #[test_id(t5fkjs8)]
@@ -618,19 +921,48 @@ mod tests {
         let dir = testkit::TempDir::new("purge-alerts-exists");
         std::fs::write(dir.join("purge-alerts-7.jsonl"), "earlier export\n").unwrap();
         let bd = Bd::new(&[("sp-a1", "alert")]);
-        let a = purge_alerts(&v(&["--apply"]), &|a| bd.list(a), &|_| panic!("must not delete"), dir.path(), 7);
+        let a = purge_alerts(
+            &v(&["--apply"]),
+            &|a| bd.list(a),
+            &|_| panic!("must not delete"),
+            dir.path(),
+            7,
+        );
         assert_eq!(a.code, CANNOT_TELL, "{a:?}");
-        assert!(a.stderr.contains("nothing deleted") || a.stdout.contains("nothing deleted"), "{a:?}");
-        assert_eq!(std::fs::read_to_string(dir.join("purge-alerts-7.jsonl")).unwrap(), "earlier export\n", "the earlier export is not overwritten");
+        assert!(
+            a.stderr.contains("nothing deleted") || a.stdout.contains("nothing deleted"),
+            "{a:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("purge-alerts-7.jsonl")).unwrap(),
+            "earlier export\n",
+            "the earlier export is not overwritten"
+        );
     }
 
     #[test_id(tsnm452)]
     #[test]
     fn purge_alerts_deletes_nothing_when_bd_cannot_be_read() {
         let dir = testkit::TempDir::new("purge-alerts-down");
-        let a = purge_alerts(&v(&["--apply"]), &|_| Err("down".into()), &|_| panic!("must not delete"), dir.path(), 1);
+        let a = purge_alerts(
+            &v(&["--apply"]),
+            &|_| Err("down".into()),
+            &|_| panic!("must not delete"),
+            dir.path(),
+            1,
+        );
         assert_eq!(a.code, CANNOT_TELL);
-        assert_eq!(purge_alerts(&v(&["--force"]), &|_| panic!(), &|_| panic!(), dir.path(), 1).code, CANNOT_TELL);
+        assert_eq!(
+            purge_alerts(
+                &v(&["--force"]),
+                &|_| panic!(),
+                &|_| panic!(),
+                dir.path(),
+                1
+            )
+            .code,
+            CANNOT_TELL
+        );
     }
 
     fn v(s: &[&str]) -> Vec<String> {
@@ -649,44 +981,138 @@ mod tests {
             (&["state", "sp-a", "rune"], Kind::Read),
             (&["memories", "--json"], Kind::Read),
             (&["search", "merge queue", "--json"], Kind::Read),
-            (&["dep", "list", "sp-a", "--direction=up", "--json"], Kind::Read),
+            (
+                &["dep", "list", "sp-a", "--direction=up", "--json"],
+                Kind::Read,
+            ),
             (&["label", "list", "sp-a", "--json"], Kind::Read),
             (&["events", "--id", "sp-a,sp-b"], Kind::Read),
-            (&["comments", "add", "sp-a", "text"], Kind::Write { body: false }),
-            (&["update", "sp-a", "--add-label", "x", "--remove-label", "y"], Kind::Write { body: false }),
-            (&["update", "sp-a", "--set-metadata", "k=v", "--add-label", "x"], Kind::Write { body: false }),
+            (
+                &["comments", "add", "sp-a", "text"],
+                Kind::Write { body: false },
+            ),
+            (
+                &["update", "sp-a", "--add-label", "x", "--remove-label", "y"],
+                Kind::Write { body: false },
+            ),
+            (
+                &[
+                    "update",
+                    "sp-a",
+                    "--set-metadata",
+                    "k=v",
+                    "--add-label",
+                    "x",
+                ],
+                Kind::Write { body: false },
+            ),
             (&["label", "add", "sp-a", "x"], Kind::Write { body: false }),
-            (&["label", "remove", "sp-a", "x"], Kind::Write { body: false }),
+            (
+                &["label", "remove", "sp-a", "x"],
+                Kind::Write { body: false },
+            ),
             (&["note", "sp-a", "text"], Kind::Write { body: false }),
             (&["note", "sp-a", "--stdin"], Kind::Write { body: true }),
             (&["close", "sp-a"], Kind::Write { body: false }),
-            (&["close", "sp-a", "--reason", "r"], Kind::Write { body: false }),
+            (
+                &["close", "sp-a", "--reason", "r"],
+                Kind::Write { body: false },
+            ),
             (&["dep", "add", "sp-a", "sp-b"], Kind::Write { body: false }),
-            (&["dep", "add", "sp-a", "sp-b", "--type", "blocks"], Kind::Write { body: false }),
-            (&["dep", "remove", "sp-a", "sp-b"], Kind::Write { body: false }),
-            (&["dep", "relate", "sp-a", "sp-b"], Kind::Write { body: false }),
-            (&["set-state", "sp-a", "branch=spira/sp-a"], Kind::Write { body: false }),
-            (&["set-state", "sp-a", "lane=builder"], Kind::Write { body: false }),
-            (&["update", "sp-a", "--priority", "1"], Kind::Write { body: false }),
+            (
+                &["dep", "add", "sp-a", "sp-b", "--type", "blocks"],
+                Kind::Write { body: false },
+            ),
+            (
+                &["dep", "remove", "sp-a", "sp-b"],
+                Kind::Write { body: false },
+            ),
+            (
+                &["dep", "relate", "sp-a", "sp-b"],
+                Kind::Write { body: false },
+            ),
+            (
+                &["set-state", "sp-a", "branch=spira/sp-a"],
+                Kind::Write { body: false },
+            ),
+            (
+                &["set-state", "sp-a", "lane=builder"],
+                Kind::Write { body: false },
+            ),
+            (
+                &["update", "sp-a", "--priority", "1"],
+                Kind::Write { body: false },
+            ),
             (&["update", "sp-a", "-p", "2"], Kind::Write { body: false }),
-            (&["update", "sp-a", "--body-file", "-", "--force-claimed", "why"], Kind::Write { body: true }),
-            (&["update", "sp-a", "--assignee", ""], Kind::Write { body: false }),
-            (&["update", "sp-a", "--assignee", "dwarf-1", "--force"], Kind::Write { body: false }),
-            (&["duplicate", "sp-a", "--of", "sp-b"], Kind::Write { body: false }),
+            (
+                &[
+                    "update",
+                    "sp-a",
+                    "--body-file",
+                    "-",
+                    "--force-claimed",
+                    "why",
+                ],
+                Kind::Write { body: true },
+            ),
+            (
+                &["update", "sp-a", "--assignee", ""],
+                Kind::Write { body: false },
+            ),
+            (
+                &["update", "sp-a", "--assignee", "dwarf-1", "--force"],
+                Kind::Write { body: false },
+            ),
+            (
+                &["duplicate", "sp-a", "--of", "sp-b"],
+                Kind::Write { body: false },
+            ),
             (&["recompute-blocked"], Kind::Write { body: false }),
-            (&["gate", "check", "--type", "gh:run"], Kind::Write { body: false }),
-            (&["gate", "check", "--type=gh:run"], Kind::Write { body: false }),
+            (
+                &["gate", "check", "--type", "gh:run"],
+                Kind::Write { body: false },
+            ),
+            (
+                &["gate", "check", "--type=gh:run"],
+                Kind::Write { body: false },
+            ),
             (&["gate", "resolve", "sp-g"], Kind::Write { body: false }),
             (&["kv", "get", "spira.watch.sp-e"], Kind::Read),
             (&["kv", "get", "spira.watch.sp-e", "--json"], Kind::Read),
-            (&["kv", "set", "spira.watch.sp-e", "a@b"], Kind::Write { body: false }),
-            (&["kv", "clear", "spira.watch.sp-e"], Kind::Write { body: false }),
+            (
+                &["kv", "set", "spira.watch.sp-e", "a@b"],
+                Kind::Write { body: false },
+            ),
+            (
+                &["kv", "clear", "spira.watch.sp-e"],
+                Kind::Write { body: false },
+            ),
             (&["remember", "--key", "sop-x"], Kind::Write { body: true }),
             (&["forget", "sop-x"], Kind::Write { body: false }),
             (&["recall", "sop-x"], Kind::Read),
             (&["create", "t"], Kind::Write { body: false }),
-            (&["create", "T", "-t", "bug", "-p", "2", "--labels", "a,b", "--external-ref", "gh-1", "--body-file", "-", "--silent"], Kind::Write { body: true }),
-            (&["create", "--parent", "sp-e", "--silent", "--title", "T"], Kind::Write { body: false }),
+            (
+                &[
+                    "create",
+                    "T",
+                    "-t",
+                    "bug",
+                    "-p",
+                    "2",
+                    "--labels",
+                    "a,b",
+                    "--external-ref",
+                    "gh-1",
+                    "--body-file",
+                    "-",
+                    "--silent",
+                ],
+                Kind::Write { body: true },
+            ),
+            (
+                &["create", "--parent", "sp-e", "--silent", "--title", "T"],
+                Kind::Write { body: false },
+            ),
         ] {
             assert_eq!(check(&v(ok)), Ok(kind), "{ok:?}");
         }
@@ -759,9 +1185,16 @@ mod tests {
 
     impl crate::callers::Machine for Rows {
         fn call(&mut self, args: &[String]) -> (i32, String) {
-            assert_eq!(args.first().map(String::as_str), Some("show"), "the guard only reads a row: {args:?}");
+            assert_eq!(
+                args.first().map(String::as_str),
+                Some("show"),
+                "the guard only reads a row: {args:?}"
+            );
             match &self.0 {
-                Some(r) => (0, serde_json::json!({"bead": r, "delivery": null}).to_string()),
+                Some(r) => (
+                    0,
+                    serde_json::json!({"bead": r, "delivery": null}).to_string(),
+                ),
                 None => (1, String::new()),
             }
         }
@@ -770,7 +1203,10 @@ mod tests {
     const NOW: i64 = 1_800_000_000;
 
     fn caller(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     /// A write's verdict: admitted, or refused with an exit code and its text.
@@ -792,39 +1228,87 @@ mod tests {
 
     fn registry() -> spira_config::repos::Registry {
         let map = "# name|root|base|gate\nspira|r/spira|main|gate.sh\ndeck|r/deck|main|gate.sh\nkiln|r/kiln|main|gate.sh\nmist|r/mist|main|gate.sh\n";
-        spira_config::repos::Registry::new(Some(map), &BTreeMap::new(), std::path::Path::new("r/spira"))
+        spira_config::repos::Registry::new(
+            Some(map),
+            &BTreeMap::new(),
+            std::path::Path::new("r/spira"),
+        )
     }
 
     fn row_of(row: Option<&serde_json::Value>) -> Option<spira_store::lc_state::Row> {
-        row.and_then(|r| spira_store::lc_state::parse_show(&serde_json::json!({"bead": r}).to_string()).ok().flatten())
+        row.and_then(|r| {
+            spira_store::lc_state::parse_show(&serde_json::json!({"bead": r}).to_string())
+                .ok()
+                .flatten()
+        })
     }
 
     /// `bead::guard`'s fences called one by one, in order: the create-time fences, the
     /// ask-label write fence and the state-verb fence; then the czar fence; then the
     /// claimed-description check — on the caller's environment and the row.
-    fn through_guards(args: &[String], body: Option<&str>, env: &BTreeMap<String, String>, row: Option<&serde_json::Value>) -> Verdict {
+    fn through_guards(
+        args: &[String],
+        body: Option<&str>,
+        env: &BTreeMap<String, String>,
+        row: Option<&serde_json::Value>,
+    ) -> Verdict {
         let vars = |k: &str| env.get(k).cloned();
         let rows = |_: &str| row_of(row);
         let ask = || Ok::<_, String>(ASK.to_string());
-        let ctx = bead::guard::Ctx { who: "bdq", vars: &vars, rows: &|_| None, now: 0, ask_label: &ask, registry: &registry };
+        let ctx = bead::guard::Ctx {
+            who: "bdq",
+            vars: &vars,
+            rows: &|_| None,
+            now: 0,
+            ask_label: &ask,
+            registry: &registry,
+        };
         let err = |r: bead::guard::Refusal| (r.code, r.text);
         bead::guard::create(args, body, &ctx).map_err(err)?;
         bead::guard::ask_label_write(args, &ctx).map_err(err)?;
         bead::guard::state_verb(args, &vars, "bdq").map_err(err)?;
         bead::guard::czar(args, &vars).map_err(err)?;
-        bead::guard::claim(args, &rows, NOW).map(|_| ()).map_err(err)
+        bead::guard::claim(args, &rows, NOW)
+            .map(|_| ())
+            .map_err(err)
     }
 
     /// The content door's guard, as the server runs it: the caller's variables off the request,
     /// the row off the machine.
-    fn through_content(args: &[String], body: Option<&str>, env: &BTreeMap<String, String>, row: Option<&serde_json::Value>) -> Verdict {
+    fn through_content(
+        args: &[String],
+        body: Option<&str>,
+        env: &BTreeMap<String, String>,
+        row: Option<&serde_json::Value>,
+    ) -> Verdict {
         let ask = || Ok::<_, String>(ASK.to_string());
-        let g = Guards { caller: env, ask_label: &ask, registry: &registry, policy: &no_policy, repo_of: &|_| None, target_of: &|_| None, incident_label: &incident, now: NOW, forced: Default::default() };
-        guard(&mut args.to_vec(), &mut body.map(str::to_string), &g, &mut Rows(row.cloned())).map(|_| ()).map_err(|a| (a.code, a.stderr))
+        let g = Guards {
+            caller: env,
+            ask_label: &ask,
+            registry: &registry,
+            policy: &no_policy,
+            repo_of: &|_| None,
+            target_of: &|_| None,
+            incident_label: &incident,
+            now: NOW,
+            forced: Default::default(),
+        };
+        guard(
+            &mut args.to_vec(),
+            &mut body.map(str::to_string),
+            &g,
+            &mut Rows(row.cloned()),
+        )
+        .map(|_| ())
+        .map_err(|a| (a.code, a.stderr))
     }
 
     fn czar(stage: Option<&str>) -> BTreeMap<String, String> {
-        let mut c = caller(&[("SPIRA_RUNE", "czar"), ("SPIRA_CZAR_CLASS", "loop-stalled"), ("SPIRA_CZAR_TRIGGER_BEAD", "sp-t")]);
+        let mut c = caller(&[
+            ("SPIRA_RUNE", "czar"),
+            ("SPIRA_CZAR_CLASS", "loop-stalled"),
+            ("SPIRA_CZAR_TRIGGER_BEAD", "sp-t"),
+        ]);
         if let Some(s) = stage {
             c.insert("SPIRA_CZAR_STAGE_LOOP_STALLED".into(), s.into());
         }
@@ -843,10 +1327,19 @@ mod tests {
         let contexts = [
             ("no rune", caller(&[])),
             ("state override", with_override(caller(&[]))),
-            ("builder", caller(&[("SPIRA_RUNE", "builder"), ("SPIRA_CZAR_CLASS", "loop-stalled")])),
+            (
+                "builder",
+                caller(&[
+                    ("SPIRA_RUNE", "builder"),
+                    ("SPIRA_CZAR_CLASS", "loop-stalled"),
+                ]),
+            ),
             ("czar, class unset", caller(&[("SPIRA_RUNE", "czar")])),
             ("czar shadow (unset)", czar(None)),
-            ("czar shadow, state override", with_override(czar(Some("shadow")))),
+            (
+                "czar shadow, state override",
+                with_override(czar(Some("shadow"))),
+            ),
             ("czar act, state override", with_override(czar(Some("act")))),
             ("czar unknown stage", czar(Some("loud"))),
         ];
@@ -876,13 +1369,57 @@ mod tests {
             (&["create", "T", "--type", "task"], None),
             (&["create", "T", "--labels", "repo:deck"], None),
             (&["create", "T", "--labels", "repo:nowhere"], None),
-            (&["create", "Stop it", "--description", "run world.sh stop first"], None),
-            (&["create", "Stop it", "--labels", ASK, "--description", "run world.sh stop first"], None),
+            (
+                &[
+                    "create",
+                    "Stop it",
+                    "--description",
+                    "run world.sh stop first",
+                ],
+                None,
+            ),
+            (
+                &[
+                    "create",
+                    "Stop it",
+                    "--labels",
+                    ASK,
+                    "--description",
+                    "run world.sh stop first",
+                ],
+                None,
+            ),
             (&["create", "Pick", "--labels", ASK], None),
-            (&["create", "Pick", "--labels", ASK, "--body-file", "-"], Some(WHOLE_ASK)),
-            (&["create", "Pick", "--labels", ASK, "--description", "x", "--body-file", "-"], Some(WHOLE_ASK)),
-            (&["create", "Body", "--body-file", "-"], Some("run world.sh stop first")),
-            (&["create", "Fix", "--description", "DELETE FROM schema_migrations"], None),
+            (
+                &["create", "Pick", "--labels", ASK, "--body-file", "-"],
+                Some(WHOLE_ASK),
+            ),
+            (
+                &[
+                    "create",
+                    "Pick",
+                    "--labels",
+                    ASK,
+                    "--description",
+                    "x",
+                    "--body-file",
+                    "-",
+                ],
+                Some(WHOLE_ASK),
+            ),
+            (
+                &["create", "Body", "--body-file", "-"],
+                Some("run world.sh stop first"),
+            ),
+            (
+                &[
+                    "create",
+                    "Fix",
+                    "--description",
+                    "DELETE FROM schema_migrations",
+                ],
+                None,
+            ),
             (&["reopen", "sp-a"], None),
         ];
         let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
@@ -890,7 +1427,10 @@ mod tests {
             for row in rows {
                 for (w, body) in writes {
                     let args = v(w);
-                    let (library, content) = (through_guards(&args, *body, env, row), through_content(&args, *body, env, row));
+                    let (library, content) = (
+                        through_guards(&args, *body, env, row),
+                        through_content(&args, *body, env, row),
+                    );
                     assert_eq!(content, library, "{name}, row {row:?}: {w:?} body {body:?}");
                     let kind = match &library {
                         Ok(()) => "admitted",
@@ -899,7 +1439,9 @@ mod tests {
                         Err((1, t)) if t.starts_with("spira: bdq refuses") => "state",
                         Err((1, t)) if t.starts_with("spira: refusing to add") => "ask-label",
                         Err((1, t)) if t.contains("is not in the repo map") => "repo-label",
-                        Err((1, t)) if t.contains("DELETE FROM schema_migrations") => "schema-delete",
+                        Err((1, t)) if t.contains("DELETE FROM schema_migrations") => {
+                            "schema-delete"
+                        }
                         Err((1, t)) if t.contains(ASK) => "ask-shape",
                         Err(other) => panic!("a refusal no guard gives: {other:?}"),
                     };
@@ -908,12 +1450,34 @@ mod tests {
             }
         }
         let kinds: Vec<&str> = seen.keys().copied().collect();
-        assert_eq!(kinds, ["admitted", "ask-label", "ask-shape", "claim", "czar", "repo-label", "schema-delete", "state"], "every guard refuses somewhere in the table: {seen:?}");
+        assert_eq!(
+            kinds,
+            [
+                "admitted",
+                "ask-label",
+                "ask-shape",
+                "claim",
+                "czar",
+                "repo-label",
+                "schema-delete",
+                "state"
+            ],
+            "every guard refuses somewhere in the table: {seen:?}"
+        );
         assert_eq!(
             through_content(&v(&["update", "sp-a", "--add-label", "x"]), None, &czar(None), None),
             Err((1, "czar-fence: loop-stalled is shadow — mutation refused (SPIRA_CZAR_STAGE_LOOP_STALLED=act to enable)\n".into()))
         );
-        assert_eq!(through_content(&v(&["update", "sp-t", "--add-label", "x"]), None, &czar(None), None), Ok(()), "the trigger bead itself passes");
+        assert_eq!(
+            through_content(
+                &v(&["update", "sp-t", "--add-label", "x"]),
+                None,
+                &czar(None),
+                None
+            ),
+            Ok(()),
+            "the trigger bead itself passes"
+        );
     }
 
     use bead::filing::{CheckRun, Contract, Persona, Policy, Statutes};
@@ -945,46 +1509,112 @@ mod tests {
         }
     }
 
-    fn filing_guard(args: &[String], body: Option<&str>, env: &BTreeMap<String, String>) -> (Verdict, Vec<String>, Option<String>) {
+    fn filing_guard(
+        args: &[String],
+        body: Option<&str>,
+        env: &BTreeMap<String, String>,
+    ) -> (Verdict, Vec<String>, Option<String>) {
         let ask = || Ok::<_, String>(ASK.to_string());
         let policy = || Ok(filing_policy());
-        let g = Guards { caller: env, ask_label: &ask, registry: &registry, policy: &policy, repo_of: &|id| (id == "sp-a").then(|| "spira".to_string()), target_of: &|_| None, incident_label: &incident, now: NOW, forced: Default::default() };
+        let g = Guards {
+            caller: env,
+            ask_label: &ask,
+            registry: &registry,
+            policy: &policy,
+            repo_of: &|id| (id == "sp-a").then(|| "spira".to_string()),
+            target_of: &|_| None,
+            incident_label: &incident,
+            now: NOW,
+            forced: Default::default(),
+        };
         let (mut args, mut body) = (args.to_vec(), body.map(str::to_string));
-        let verdict = guard(&mut args, &mut body, &g, &mut Rows(None)).map(|_| ()).map_err(|a| (a.code, a.stderr));
+        let verdict = guard(&mut args, &mut body, &g, &mut Rows(None))
+            .map(|_| ())
+            .map_err(|a| (a.code, a.stderr));
         (verdict, args, body)
     }
 
     /// A filing as `bead.sh file --for <persona> --repo <repo>` judges it, in `cmd_file`'s order:
     /// identity, statute, the repo it requires, then the persona's build spec and lane.
-    fn through_beadsh(persona: &str, repo: Option<&str>, title: &str, body: &str, env: &BTreeMap<String, String>, fix: bool) -> Verdict {
+    fn through_beadsh(
+        persona: &str,
+        repo: Option<&str>,
+        title: &str,
+        body: &str,
+        env: &BTreeMap<String, String>,
+        fix: bool,
+    ) -> Verdict {
         let policy = filing_policy();
         let vars = |k: &str| env.get(k).cloned();
         let err = |r: bead::guard::Refusal| (r.code, r.text);
         let persona = policy.personas.iter().find(|p| p.name == persona).unwrap();
         if let Some(repo) = repo {
-            bead::filing::identity_guard(&policy.identity, repo, &format!("{title}\n{body}"), &vars).map_err(err)?;
+            bead::filing::identity_guard(
+                &policy.identity,
+                repo,
+                &format!("{title}\n{body}"),
+                &vars,
+            )
+            .map_err(err)?;
         }
-        bead::filing::statute_guard(&policy.statutes, &format!("{title}\n{body}"), &vars).map_err(err)?;
+        bead::filing::statute_guard(&policy.statutes, &format!("{title}\n{body}"), &vars)
+            .map_err(err)?;
         if let Some(why) = &persona.unresolved {
             return Err((2, format!("bead: {why}\n")));
         }
-        let Some(repo) = repo else { return Err((2, "bead: --repo <name> required\n".into())) };
+        let Some(repo) = repo else {
+            return Err((2, "bead: --repo <name> required\n".into()));
+        };
         bead::filing::persona_guards(persona, repo, body, &policy.repos, false).map_err(err)?;
-        let labels = bead::with_contract_fix(format!("repo:{repo}"), fix).split(',').map(str::to_string).collect::<Vec<_>>();
+        let labels = bead::with_contract_fix(format!("repo:{repo}"), fix)
+            .split(',')
+            .map(str::to_string)
+            .collect::<Vec<_>>();
         bead::filing::contract_guard(repo, &labels, &policy.contract, &vars).map_err(err)?;
         Ok(())
     }
 
-    fn through_the_door(persona: &str, repo: Option<&str>, title: &str, body: &str, env: &BTreeMap<String, String>, fix: bool) -> Verdict {
+    fn through_the_door(
+        persona: &str,
+        repo: Option<&str>,
+        title: &str,
+        body: &str,
+        env: &BTreeMap<String, String>,
+        fix: bool,
+    ) -> Verdict {
         let policy = filing_policy();
-        let mut labels = policy.personas.iter().find(|p| p.name == persona).unwrap().labels.clone();
+        let mut labels = policy
+            .personas
+            .iter()
+            .find(|p| p.name == persona)
+            .unwrap()
+            .labels
+            .clone();
         labels.extend(repo.map(|r| format!("repo:{r}")));
         labels.extend(fix.then(|| spira_config::scoped_stop::CONTRACT_FIX_LABEL.to_string()));
-        filing_guard(&v(&["create", title, "--labels", &labels.join(","), "--body-file", "-"]), Some(body), env).0
+        filing_guard(
+            &v(&[
+                "create",
+                title,
+                "--labels",
+                &labels.join(","),
+                "--body-file",
+                "-",
+            ]),
+            Some(body),
+            env,
+        )
+        .0
     }
 
     /// A case: its name, persona, repo, body and the caller's variables.
-    type Filing<'a> = (&'a str, &'a str, Option<&'a str>, String, BTreeMap<String, String>);
+    type Filing<'a> = (
+        &'a str,
+        &'a str,
+        Option<&'a str>,
+        String,
+        BTreeMap<String, String>,
+    );
 
     #[test_id(t3hfwau)]
     #[test]
@@ -992,62 +1622,225 @@ mod tests {
         const SPEC: &str = "## Build\nthe artifact, and where\n";
         let over = |k: &str, v: &str| caller(&[(k, v)]);
         let cases: Vec<Filing> = vec![
-            ("no build spec", "builder", Some("deck"), "just an outcome".into(), caller(&[])),
-            ("empty build section", "builder", Some("deck"), "## Build\n\n## Notes\nx".into(), caller(&[])),
-            ("build spec", "builder", Some("deck"), SPEC.into(), caller(&[])),
-            ("lane not admitted", "scout", Some("deck"), "x".into(), caller(&[])),
-            ("lane not admitted, override set", "scout", Some("deck"), "x".into(), over("SPIRA_BEAD_LANE_OVERRIDE", "1")),
-            ("lane admitted", "scout", Some("spira"), "x".into(), caller(&[])),
+            (
+                "no build spec",
+                "builder",
+                Some("deck"),
+                "just an outcome".into(),
+                caller(&[]),
+            ),
+            (
+                "empty build section",
+                "builder",
+                Some("deck"),
+                "## Build\n\n## Notes\nx".into(),
+                caller(&[]),
+            ),
+            (
+                "build spec",
+                "builder",
+                Some("deck"),
+                SPEC.into(),
+                caller(&[]),
+            ),
+            (
+                "lane not admitted",
+                "scout",
+                Some("deck"),
+                "x".into(),
+                caller(&[]),
+            ),
+            (
+                "lane not admitted, override set",
+                "scout",
+                Some("deck"),
+                "x".into(),
+                over("SPIRA_BEAD_LANE_OVERRIDE", "1"),
+            ),
+            (
+                "lane admitted",
+                "scout",
+                Some("spira"),
+                "x".into(),
+                caller(&[]),
+            ),
             ("no repo", "builder", None, SPEC.into(), caller(&[])),
-            ("foreign identity", "builder", Some("spira"), format!("{SPEC}uses pokedex"), caller(&[])),
-            ("foreign identity, overridden", "builder", Some("spira"), format!("{SPEC}uses pokedex"), over("BEAD_CROSS_REPO_CONSIDERED", "shared kit")),
-            ("own identity", "builder", Some("deck"), format!("{SPEC}uses pokedex"), caller(&[])),
-            ("contradicted statute", "builder", Some("deck"), format!("{SPEC}forbidden plan"), caller(&[])),
-            ("contradicted statute, overridden", "builder", Some("deck"), format!("{SPEC}forbidden plan"), over("BEAD_STATUTE_CONSIDERED", "it does not apply")),
-            ("touched statute", "builder", Some("deck"), format!("{SPEC}the allocator"), caller(&[])),
-            ("identity before statute", "builder", Some("spira"), format!("{SPEC}pokedex forbidden plan"), caller(&[])),
-            ("statute before build spec", "builder", Some("deck"), "forbidden plan".into(), caller(&[])),
-            ("unresolved persona", "broken", Some("deck"), "x".into(), caller(&[])),
-            ("contract not met", "builder", Some("kiln"), SPEC.into(), caller(&[])),
-            ("contract not met, contract-fix", "builder", Some("kiln"), SPEC.into(), caller(&[])),
-            ("contract cannot tell", "builder", Some("mist"), SPEC.into(), caller(&[])),
+            (
+                "foreign identity",
+                "builder",
+                Some("spira"),
+                format!("{SPEC}uses pokedex"),
+                caller(&[]),
+            ),
+            (
+                "foreign identity, overridden",
+                "builder",
+                Some("spira"),
+                format!("{SPEC}uses pokedex"),
+                over("BEAD_CROSS_REPO_CONSIDERED", "shared kit"),
+            ),
+            (
+                "own identity",
+                "builder",
+                Some("deck"),
+                format!("{SPEC}uses pokedex"),
+                caller(&[]),
+            ),
+            (
+                "contradicted statute",
+                "builder",
+                Some("deck"),
+                format!("{SPEC}forbidden plan"),
+                caller(&[]),
+            ),
+            (
+                "contradicted statute, overridden",
+                "builder",
+                Some("deck"),
+                format!("{SPEC}forbidden plan"),
+                over("BEAD_STATUTE_CONSIDERED", "it does not apply"),
+            ),
+            (
+                "touched statute",
+                "builder",
+                Some("deck"),
+                format!("{SPEC}the allocator"),
+                caller(&[]),
+            ),
+            (
+                "identity before statute",
+                "builder",
+                Some("spira"),
+                format!("{SPEC}pokedex forbidden plan"),
+                caller(&[]),
+            ),
+            (
+                "statute before build spec",
+                "builder",
+                Some("deck"),
+                "forbidden plan".into(),
+                caller(&[]),
+            ),
+            (
+                "unresolved persona",
+                "broken",
+                Some("deck"),
+                "x".into(),
+                caller(&[]),
+            ),
+            (
+                "contract not met",
+                "builder",
+                Some("kiln"),
+                SPEC.into(),
+                caller(&[]),
+            ),
+            (
+                "contract not met, contract-fix",
+                "builder",
+                Some("kiln"),
+                SPEC.into(),
+                caller(&[]),
+            ),
+            (
+                "contract cannot tell",
+                "builder",
+                Some("mist"),
+                SPEC.into(),
+                caller(&[]),
+            ),
         ];
         let mut refused = 0;
         for (name, persona, repo, body, env) in &cases {
             let fix = name.ends_with("contract-fix");
-            let (beadsh, door) = (through_beadsh(persona, *repo, "T", body, env, fix), through_the_door(persona, *repo, "T", body, env, fix));
+            let (beadsh, door) = (
+                through_beadsh(persona, *repo, "T", body, env, fix),
+                through_the_door(persona, *repo, "T", body, env, fix),
+            );
             let text = |v: &Verdict| v.clone().map_err(|r| r.1);
             assert_eq!(text(&door), text(&beadsh), "{name}");
             if let Err((code, _)) = door {
                 assert_eq!(code, bead::guard::REFUSED, "{name}");
-                assert_ne!(code, spira_store::lc_call::CANNOT_TELL, "{name}: a refusal must not read as a lost write");
+                assert_ne!(
+                    code,
+                    spira_store::lc_call::CANNOT_TELL,
+                    "{name}: a refusal must not read as a lost write"
+                );
             }
             refused += usize::from(beadsh.is_err());
         }
-        assert_eq!(refused, 12, "the table refuses where it should: an unrefused filing proves nothing");
-        let refusal = |name: &str| through_the_door(cases.iter().find(|c| c.0 == name).unwrap().1, cases.iter().find(|c| c.0 == name).unwrap().2, "T", &cases.iter().find(|c| c.0 == name).unwrap().3, &cases.iter().find(|c| c.0 == name).unwrap().4, false).unwrap_err();
-        assert_eq!(refusal("no repo"), (bead::guard::REFUSED, "bead: --repo <name> required\n".to_string()));
-        assert!(refusal("no build spec").1.starts_with("bead: refusing: a bead for builder must name what to build under a `## Build` heading"));
+        assert_eq!(
+            refused, 12,
+            "the table refuses where it should: an unrefused filing proves nothing"
+        );
+        let refusal = |name: &str| {
+            through_the_door(
+                cases.iter().find(|c| c.0 == name).unwrap().1,
+                cases.iter().find(|c| c.0 == name).unwrap().2,
+                "T",
+                &cases.iter().find(|c| c.0 == name).unwrap().3,
+                &cases.iter().find(|c| c.0 == name).unwrap().4,
+                false,
+            )
+            .unwrap_err()
+        };
+        assert_eq!(
+            refusal("no repo"),
+            (
+                bead::guard::REFUSED,
+                "bead: --repo <name> required\n".to_string()
+            )
+        );
+        assert!(refusal("no build spec").1.starts_with(
+            "bead: refusing: a bead for builder must name what to build under a `## Build` heading"
+        ));
         // literal-ok: the override's name is bead.sh's refusal text
         assert!(refusal("lane not admitted").1.contains("bead: repo:deck does not admit lane mimir-sweep — refused by its admitted lanes (plan,incident,groom,spike)\nbead: override: SPIRA_BEAD_LANE_OVERRIDE=1"));
-        assert!(refusal("foreign identity").1.contains("\"pokedex\" belongs to deck"));
+        assert!(refusal("foreign identity")
+            .1
+            .contains("\"pokedex\" belongs to deck"));
         assert!(refusal("contradicted statute").1.contains("law-x"));
-        assert!(refusal("contract not met").1.contains("not met submit-checks: .spira/checks.toml does not exist"));
+        assert!(refusal("contract not met")
+            .1
+            .contains("not met submit-checks: .spira/checks.toml does not exist"));
         assert!(refusal("contract cannot tell").1.contains("cannot tell"));
     }
 
     #[test_id(tcrkbg3)]
     #[test]
     fn an_admitted_override_is_recorded_ahead_of_the_filings_body() {
-        let env = caller(&[("BEAD_CROSS_REPO_CONSIDERED", "shared kit"), ("BEAD_STATUTE_CONSIDERED", "n/a")]);
-        let args = v(&["create", "T", "--labels", "builder-lane,repo:spira", "--body-file", "-"]);
-        let (verdict, _, body) = filing_guard(&args, Some("## Build\nx\npokedex forbidden plan"), &env);
+        let env = caller(&[
+            ("BEAD_CROSS_REPO_CONSIDERED", "shared kit"),
+            ("BEAD_STATUTE_CONSIDERED", "n/a"),
+        ]);
+        let args = v(&[
+            "create",
+            "T",
+            "--labels",
+            "builder-lane,repo:spira",
+            "--body-file",
+            "-",
+        ]);
+        let (verdict, _, body) =
+            filing_guard(&args, Some("## Build\nx\npokedex forbidden plan"), &env);
         assert_eq!(verdict, Ok(()));
         assert_eq!(body.as_deref(), Some("Statute check: law-x (override: n/a)\n\nCross-repo considered: shared kit\n\n## Build\nx\npokedex forbidden plan"), "statute line first, as bead.sh puts it");
-        let args = v(&["create", "T", "--labels", "builder-lane,repo:spira", "--description", "## Build\nx\nthe allocator"]);
+        let args = v(&[
+            "create",
+            "T",
+            "--labels",
+            "builder-lane,repo:spira",
+            "--description",
+            "## Build\nx\nthe allocator",
+        ]);
         let (verdict, args, body) = filing_guard(&args, None, &caller(&[]));
         assert_eq!((verdict, body), (Ok(()), None));
-        assert!(args.last().unwrap().starts_with("Statute check: law-y\n\n## Build"), "{args:?}");
+        assert!(
+            args.last()
+                .unwrap()
+                .starts_with("Statute check: law-y\n\n## Build"),
+            "{args:?}"
+        );
     }
 
     #[test_id(t2j14eb)]
@@ -1057,7 +1850,11 @@ mod tests {
         for labels in ["repo:spira", "other,repo:deck"] {
             let args = v(&["create", "T", "--labels", labels, "--body-file", "-"]);
             let (verdict, _, body) = filing_guard(&args, Some("pokedex forbidden plan"), &env);
-            assert_eq!((verdict, body.as_deref()), (Ok(()), Some("pokedex forbidden plan")), "{labels}");
+            assert_eq!(
+                (verdict, body.as_deref()),
+                (Ok(()), Some("pokedex forbidden plan")),
+                "{labels}"
+            );
         }
     }
 
@@ -1067,9 +1864,18 @@ mod tests {
         let parts = filing_policy().partitions();
         assert_eq!(parts, ["builder-lane", "scout-lane", MIMIR, "broken-lane"]);
         let mut refused = 0;
-        for (verb, label) in [("add", "builder-lane"), ("remove", "builder-lane"), ("add", "rune:builder"), ("add", MIMIR), ("add", "kit-bump"), ("remove", "kit-bump")] {
-            let through_beadsh = bead::filing::partition_label(verb, label, &parts).map_err(|r| (r.code, r.text));
-            let through_door = filing_guard(&v(&["label", verb, "sp-a", label]), None, &caller(&[])).0;
+        for (verb, label) in [
+            ("add", "builder-lane"),
+            ("remove", "builder-lane"),
+            ("add", "rune:builder"),
+            ("add", MIMIR),
+            ("add", "kit-bump"),
+            ("remove", "kit-bump"),
+        ] {
+            let through_beadsh =
+                bead::filing::partition_label(verb, label, &parts).map_err(|r| (r.code, r.text));
+            let through_door =
+                filing_guard(&v(&["label", verb, "sp-a", label]), None, &caller(&[])).0;
             assert_eq!(through_door, through_beadsh, "{verb} {label}");
             refused += usize::from(through_beadsh.is_err());
         }
@@ -1084,23 +1890,53 @@ mod tests {
     #[test]
     fn text_written_onto_a_bead_meets_its_repos_identity_and_the_statutes() {
         let none = caller(&[]);
-        let refused = |args: &[&str], body: Option<&str>| filing_guard(&v(args), body, &none).0.unwrap_err().1;
-        assert!(refused(&["note", "sp-a", "see pokedex"], None).contains("\"pokedex\" belongs to deck"));
-        assert!(refused(&["note", "sp-a", "--stdin"], Some("see pokedex")).contains("\"pokedex\" belongs to deck"));
-        assert!(refused(&["update", "sp-a", "--body-file", "-"], Some("pokedex")).contains("belongs to deck"));
+        let refused = |args: &[&str], body: Option<&str>| {
+            filing_guard(&v(args), body, &none).0.unwrap_err().1
+        };
+        assert!(
+            refused(&["note", "sp-a", "see pokedex"], None).contains("\"pokedex\" belongs to deck")
+        );
+        assert!(refused(&["note", "sp-a", "--stdin"], Some("see pokedex"))
+            .contains("\"pokedex\" belongs to deck"));
+        assert!(
+            refused(&["update", "sp-a", "--body-file", "-"], Some("pokedex"))
+                .contains("belongs to deck")
+        );
         assert!(refused(&["note", "sp-a", "forbidden plan"], None).contains("law-x"));
-        assert_eq!(filing_guard(&v(&["note", "sp-a", "spira-only is fine"]), None, &none).0, Ok(()));
+        assert_eq!(
+            filing_guard(&v(&["note", "sp-a", "spira-only is fine"]), None, &none).0,
+            Ok(())
+        );
         let admitted = filing_guard(&v(&["note", "sp-a", "the allocator"]), None, &none);
-        assert_eq!((admitted.0, admitted.1[2].as_str()), (Ok(()), "Statute check: law-y\n\nthe allocator"));
-        let overridden = filing_guard(&v(&["update", "sp-a", "--body-file", "-"]), Some("pokedex"), &caller(&[("BEAD_CROSS_REPO_CONSIDERED", "kit")]));
-        assert_eq!((overridden.0, overridden.2.as_deref()), (Ok(()), Some("Cross-repo considered: kit\n\npokedex")));
+        assert_eq!(
+            (admitted.0, admitted.1[2].as_str()),
+            (Ok(()), "Statute check: law-y\n\nthe allocator")
+        );
+        let overridden = filing_guard(
+            &v(&["update", "sp-a", "--body-file", "-"]),
+            Some("pokedex"),
+            &caller(&[("BEAD_CROSS_REPO_CONSIDERED", "kit")]),
+        );
+        assert_eq!(
+            (overridden.0, overridden.2.as_deref()),
+            (Ok(()), Some("Cross-repo considered: kit\n\npokedex"))
+        );
     }
 
     #[test_id(t6bhfjc)]
     #[test]
     fn the_door_serves_a_description_replacement_only_from_the_request_body() {
-        assert_eq!(check(&v(&["update", "sp-a", "--body-file", "-"])), Ok(Kind::Write { body: true }));
-        assert!(check(&v(&["update", "sp-a", "--body-file", system_paths::ETC_PASSWD])).is_err());
+        assert_eq!(
+            check(&v(&["update", "sp-a", "--body-file", "-"])),
+            Ok(Kind::Write { body: true })
+        );
+        assert!(check(&v(&[
+            "update",
+            "sp-a",
+            "--body-file",
+            system_paths::ETC_PASSWD
+        ]))
+        .is_err());
         assert!(takes_body(&v(&["update", "sp-a", "--body-file", "-"])));
     }
 
@@ -1108,15 +1944,34 @@ mod tests {
     #[test]
     fn a_claimed_bead_refuses_a_description_replacement_through_the_door() {
         let held = serde_json::json!({"bead_id": "sp-a", "state": "WORKING", "holder": "dwarf-sp-a", "lease_until": NOW + 600});
-        let verdict = through_content(&v(&["update", "sp-a", "--body-file", "-"]), Some("x"), &caller(&[]), Some(&held));
+        let verdict = through_content(
+            &v(&["update", "sp-a", "--body-file", "-"]),
+            Some("x"),
+            &caller(&[]),
+            Some(&held),
+        );
         assert!(verdict.unwrap_err().1.contains("is claimed by dwarf-sp-a"));
     }
 
-    fn blocks_edge_guard(args: &[&str], target: serde_json::Value, bd_ran: &std::cell::Cell<bool>) -> Answer {
+    fn blocks_edge_guard(
+        args: &[&str],
+        target: serde_json::Value,
+        bd_ran: &std::cell::Cell<bool>,
+    ) -> Answer {
         let env = caller(&[]);
         let ask = || Ok::<_, String>(ASK.to_string());
         let shown = |_: &str| bead::parse_show_row(&target.to_string());
-        let g = Guards { caller: &env, ask_label: &ask, registry: &registry, policy: &no_policy, repo_of: &|_| None, target_of: &shown, incident_label: &incident, now: NOW, forced: Default::default() };
+        let g = Guards {
+            caller: &env,
+            ask_label: &ask,
+            registry: &registry,
+            policy: &no_policy,
+            repo_of: &|_| None,
+            target_of: &shown,
+            incident_label: &incident,
+            now: NOW,
+            forced: Default::default(),
+        };
         let mut gd = |a: &mut Vec<String>, b: &mut Option<String>| guard(a, b, &g, &mut Rows(None));
         let ran = |_: &[String], _: Option<&str>| -> Result<String, Failure> {
             bd_ran.set(true);
@@ -1124,7 +1979,14 @@ mod tests {
         };
         let mut no_after = |_: &[String], _: &str| String::new();
         let mut body = || Ok::<String, String>(String::new());
-        run(&v(args), &mut body, &mut gd, &mut no_after, &|_| Ok(String::new()), &ran)
+        run(
+            &v(args),
+            &mut body,
+            &mut gd,
+            &mut no_after,
+            &|_| Ok(String::new()),
+            &ran,
+        )
     }
 
     fn parent_wait_guard(
@@ -1247,14 +2109,41 @@ mod tests {
         let ran = std::cell::Cell::new(false);
         let epic = serde_json::json!({"id": "sp-b", "issue_type": "epic", "labels": []});
         let alarm = serde_json::json!({"id": "sp-b", "issue_type": "task", "labels": [INCIDENT]});
-        for args in [&["dep", "add", "sp-a", "sp-b"][..], &["dep", "add", "sp-a", "sp-b", "--type", "blocks"]] {
+        for args in [
+            &["dep", "add", "sp-a", "sp-b"][..],
+            &["dep", "add", "sp-a", "sp-b", "--type", "blocks"],
+        ] {
             let ans = blocks_edge_guard(args, epic.clone(), &ran);
-            assert_eq!((ans.code, ans.stderr), (1, format!("{}\n", bead::epic_blocks_refusal("sp-a", "sp-b"))), "{args:?}");
+            assert_eq!(
+                (ans.code, ans.stderr),
+                (
+                    1,
+                    format!("{}\n", bead::epic_blocks_refusal("sp-a", "sp-b"))
+                ),
+                "{args:?}"
+            );
             let ans = blocks_edge_guard(args, alarm.clone(), &ran);
-            assert_eq!((ans.code, ans.stderr), (1, format!("{}\n", bead::incident_blocks_refusal("sp-a", "sp-b", INCIDENT))), "{args:?}");
+            assert_eq!(
+                (ans.code, ans.stderr),
+                (
+                    1,
+                    format!(
+                        "{}\n",
+                        bead::incident_blocks_refusal("sp-a", "sp-b", INCIDENT)
+                    )
+                ),
+                "{args:?}"
+            );
         }
-        for args in [&["dep", "add", "sp-a", "sp-b", "--type", "parent-child"][..], &["dep", "add", "sp-a", "sp-b", "--type", "relates-to"]] {
-            assert_eq!(blocks_edge_guard(args, epic.clone(), &ran).code, 0, "{args:?}: only a blocks edge is refused");
+        for args in [
+            &["dep", "add", "sp-a", "sp-b", "--type", "parent-child"][..],
+            &["dep", "add", "sp-a", "sp-b", "--type", "relates-to"],
+        ] {
+            assert_eq!(
+                blocks_edge_guard(args, epic.clone(), &ran).code,
+                0,
+                "{args:?}: only a blocks edge is refused"
+            );
         }
         assert!(ran.get(), "the non-blocks edges reached bd");
         ran.set(false);
@@ -1266,14 +2155,39 @@ mod tests {
     #[test]
     fn a_dep_add_through_the_door_is_mirrored_to_the_lifecycle_store() {
         let mut m = Recorder(Vec::new());
-        assert_eq!(after(&v(&["dep", "add", "sp-a", "sp-b", "--type", "blocks"]), "", &mut m, &mut NoBd, 0), "");
+        assert_eq!(
+            after(
+                &v(&["dep", "add", "sp-a", "sp-b", "--type", "blocks"]),
+                "",
+                &mut m,
+                &mut NoBd,
+                0
+            ),
+            ""
+        );
         assert_eq!(m.0[0], v(&["dep-add", "sp-a", "sp-b", "--type", "blocks"]));
         let mut m = Recorder(Vec::new());
-        after(&v(&["dep", "remove", "sp-a", "sp-b"]), "", &mut m, &mut NoBd, 0);
+        after(
+            &v(&["dep", "remove", "sp-a", "sp-b"]),
+            "",
+            &mut m,
+            &mut NoBd,
+            0,
+        );
         assert_eq!(m.0[0], v(&["dep-remove", "sp-a", "sp-b"]));
         let mut m = Recorder(Vec::new());
-        after(&v(&["dep", "relate", "sp-a", "sp-b"]), "", &mut m, &mut NoBd, 0);
-        assert!(m.0.iter().all(|c| !c[0].starts_with("dep-")), "a relate is no lifecycle edge: {:?}", m.0);
+        after(
+            &v(&["dep", "relate", "sp-a", "sp-b"]),
+            "",
+            &mut m,
+            &mut NoBd,
+            0,
+        );
+        assert!(
+            m.0.iter().all(|c| !c[0].starts_with("dep-")),
+            "a relate is no lifecycle edge: {:?}",
+            m.0
+        );
     }
 
     #[test_id(ti183ag)]
@@ -1285,9 +2199,26 @@ mod tests {
                 (1, "store down".into())
             }
         }
-        let report = after(&v(&["dep", "add", "sp-a", "sp-b"]), "", &mut Down, &mut NoBd, 0);
-        assert!(report.contains("dep-add sp-a -> sp-b is in bd but was not mirrored") && report.contains("store down"), "{report}");
-        let ans = run(&v(&["dep", "add", "sp-a", "sp-b"]), &mut || Ok(String::new()), &mut |_, _| Ok(String::new()), &mut |a, _| after(a, "", &mut Down, &mut NoBd, 0), &|_| Ok(String::new()), &|_, _| Ok("Added".into()));
+        let report = after(
+            &v(&["dep", "add", "sp-a", "sp-b"]),
+            "",
+            &mut Down,
+            &mut NoBd,
+            0,
+        );
+        assert!(
+            report.contains("dep-add sp-a -> sp-b is in bd but was not mirrored")
+                && report.contains("store down"),
+            "{report}"
+        );
+        let ans = run(
+            &v(&["dep", "add", "sp-a", "sp-b"]),
+            &mut || Ok(String::new()),
+            &mut |_, _| Ok(String::new()),
+            &mut |a, _| after(a, "", &mut Down, &mut NoBd, 0),
+            &|_| Ok(String::new()),
+            &|_, _| Ok("Added".into()),
+        );
         assert_eq!(ans.code, CANNOT_TELL, "{ans:?}");
     }
 
@@ -1297,26 +2228,75 @@ mod tests {
         let held = serde_json::json!({"bead_id": "sp-a", "state": "WORKING", "holder": "dwarf-sp-a", "lease_until": NOW + 600});
         let env = caller(&[]);
         let ask = || Ok::<_, String>(ASK.to_string());
-        let g = Guards { caller: &env, ask_label: &ask, registry: &registry, policy: &no_policy, repo_of: &|_| None, target_of: &|_| None, incident_label: &incident, now: NOW, forced: Default::default() };
+        let g = Guards {
+            caller: &env,
+            ask_label: &ask,
+            registry: &registry,
+            policy: &no_policy,
+            repo_of: &|_| None,
+            target_of: &|_| None,
+            incident_label: &incident,
+            now: NOW,
+            forced: Default::default(),
+        };
         let wrote = std::cell::RefCell::new(Vec::<String>::new());
         let write = |a: &[String], body: Option<&str>| -> Result<String, Failure> {
-            wrote.borrow_mut().push(format!("{} <<{}", a.join(" "), body.unwrap_or("")));
+            wrote
+                .borrow_mut()
+                .push(format!("{} <<{}", a.join(" "), body.unwrap_or("")));
             Ok(String::new())
         };
-        let read = |_: &[String]| -> Result<String, crate::composed::ReadError> { Ok("[{\"description\": \"new\"}]".into()) };
-        let mut gd = |a: &mut Vec<String>, b: &mut Option<String>| guard(a, b, &g, &mut Rows(Some(held.clone())));
+        let read = |_: &[String]| -> Result<String, crate::composed::ReadError> {
+            Ok("[{\"description\": \"new\"}]".into())
+        };
+        let mut gd = |a: &mut Vec<String>, b: &mut Option<String>| {
+            guard(a, b, &g, &mut Rows(Some(held.clone())))
+        };
         let mut after = |_: &[String], _: &str| {
-            acknowledge(g.forced.take().expect("the guard admitted a forced edit"), &read, &write, "", "");
+            acknowledge(
+                g.forced.take().expect("the guard admitted a forced edit"),
+                &read,
+                &write,
+                "",
+                "",
+            );
             String::new()
         };
         let mut body = || Ok::<String, String>("new".into());
-        let ans = run(&v(&["update", "sp-a", "--body-file", "-", "--force-claimed", "why"]), &mut body, &mut gd, &mut after, &read, &write);
+        let ans = run(
+            &v(&[
+                "update",
+                "sp-a",
+                "--body-file",
+                "-",
+                "--force-claimed",
+                "why",
+            ]),
+            &mut body,
+            &mut gd,
+            &mut after,
+            &read,
+            &write,
+        );
         assert_eq!(ans.code, 0, "{ans:?}");
         let wrote = wrote.into_inner();
-        assert_eq!(wrote[0], "update sp-a --body-file - <<new", "bd never sees spira's own flag");
+        assert_eq!(
+            wrote[0], "update sp-a --body-file - <<new",
+            "bd never sees spira's own flag"
+        );
         let hash = bead::claimdesc::desc_hash("[{\"description\": \"new\"}]").unwrap();
-        assert_eq!(wrote[1], format!("update sp-a --set-metadata {}={hash} <<", bead::claimdesc::HASH_KEY));
-        assert!(wrote[2].starts_with("note sp-a ") && wrote[2].contains("why"), "{}", wrote[2]);
+        assert_eq!(
+            wrote[1],
+            format!(
+                "update sp-a --set-metadata {}={hash} <<",
+                bead::claimdesc::HASH_KEY
+            )
+        );
+        assert!(
+            wrote[2].starts_with("note sp-a ") && wrote[2].contains("why"),
+            "{}",
+            wrote[2]
+        );
         assert_eq!(wrote.len(), 3);
     }
 
@@ -1325,8 +2305,25 @@ mod tests {
     fn a_force_flag_on_an_unheld_bead_never_reaches_bd() {
         let env = caller(&[]);
         let ask = || Ok::<_, String>(ASK.to_string());
-        let g = Guards { caller: &env, ask_label: &ask, registry: &registry, policy: &no_policy, repo_of: &|_| None, target_of: &|_| None, incident_label: &incident, now: NOW, forced: Default::default() };
-        let mut args = v(&["update", "sp-a", "--body-file", "-", "--force-claimed", "why"]);
+        let g = Guards {
+            caller: &env,
+            ask_label: &ask,
+            registry: &registry,
+            policy: &no_policy,
+            repo_of: &|_| None,
+            target_of: &|_| None,
+            incident_label: &incident,
+            now: NOW,
+            forced: Default::default(),
+        };
+        let mut args = v(&[
+            "update",
+            "sp-a",
+            "--body-file",
+            "-",
+            "--force-claimed",
+            "why",
+        ]);
         let mut body = Some("new".to_string());
         guard(&mut args, &mut body, &g, &mut Rows(None)).expect("an unheld bead admits the edit");
         assert_eq!(args, v(&["update", "sp-a", "--body-file", "-"]));
@@ -1337,7 +2334,10 @@ mod tests {
     #[test]
     fn every_variable_the_filing_contract_reads_reaches_the_service() {
         for var in bead::filing::VARS {
-            assert!(spira_store::lc_call::GUARD_VARS.contains(var), "{var} is read by the contract but never sent");
+            assert!(
+                spira_store::lc_call::GUARD_VARS.contains(var),
+                "{var} is read by the contract but never sent"
+            );
         }
     }
 
@@ -1346,7 +2346,17 @@ mod tests {
     fn an_overridden_state_write_is_admitted_and_logged() {
         let env = caller(&[("SPIRA_BDQ_STATE_WRITE", "landing")]);
         let ask = || Ok::<_, String>(ASK.to_string());
-        let g = Guards { caller: &env, ask_label: &ask, registry: &registry, policy: &no_policy, repo_of: &|_| None, target_of: &|_| None, incident_label: &incident, now: NOW, forced: Default::default() };
+        let g = Guards {
+            caller: &env,
+            ask_label: &ask,
+            registry: &registry,
+            policy: &no_policy,
+            repo_of: &|_| None,
+            target_of: &|_| None,
+            incident_label: &incident,
+            now: NOW,
+            forced: Default::default(),
+        };
         assert_eq!(
             guard(&mut v(&["close", "sp-a"]), &mut None, &g, &mut Rows(None)).map_err(|a| a.stderr),
             Ok("spira-lc content: STATE WRITE OVERRIDE (close sp-a) — bd's status moved outside the lifecycle machine: landing\n".into())
@@ -1356,34 +2366,94 @@ mod tests {
     #[test_id(tz0xzkq)]
     #[test]
     fn a_guard_refusal_is_the_answer_and_bd_never_runs() {
-        let never_w = |_: &[String], _: Option<&str>| -> Result<String, Failure> { panic!("bd must not run") };
-        let never = |_: &[String]| -> Result<String, crate::composed::ReadError> { panic!("bd must not run") };
+        let never_w = |_: &[String], _: Option<&str>| -> Result<String, Failure> {
+            panic!("bd must not run")
+        };
+        let never = |_: &[String]| -> Result<String, crate::composed::ReadError> {
+            panic!("bd must not run")
+        };
         let env = caller(&[("SPIRA_RUNE", "czar"), ("SPIRA_CZAR_CLASS", "deadlock")]);
         let ask = || Ok::<_, String>(ASK.to_string());
-        let g = Guards { caller: &env, ask_label: &ask, registry: &registry, policy: &no_policy, repo_of: &|_| None, target_of: &|_| None, incident_label: &incident, now: NOW, forced: Default::default() };
+        let g = Guards {
+            caller: &env,
+            ask_label: &ask,
+            registry: &registry,
+            policy: &no_policy,
+            repo_of: &|_| None,
+            target_of: &|_| None,
+            incident_label: &incident,
+            now: NOW,
+            forced: Default::default(),
+        };
         let mut machine = Rows(None);
         let mut gd = |a: &mut Vec<String>, b: &mut Option<String>| guard(a, b, &g, &mut machine);
         let mut no_after = |_: &[String], _: &str| -> String { panic!("nothing was written") };
         let mut body = || Ok::<String, String>("never read".into());
-        let ans = run(&v(&["update", "sp-a", "--add-label", "x"]), &mut body, &mut gd, &mut no_after, &never, &never_w);
+        let ans = run(
+            &v(&["update", "sp-a", "--add-label", "x"]),
+            &mut body,
+            &mut gd,
+            &mut no_after,
+            &never,
+            &never_w,
+        );
         assert_eq!((ans.code, ans.stderr.as_str()), (1, "czar-fence: deadlock is shadow — mutation refused (SPIRA_CZAR_STAGE_DEADLOCK=act to enable)\n"));
         let mut gd = |a: &mut Vec<String>, b: &mut Option<String>| guard(a, b, &g, &mut Rows(None));
         let mut ask_body = || Ok::<String, String>("no shape at all".into());
-        let ans = run(&v(&["create", "Pick", "--labels", ASK, "--body-file", "-"]), &mut ask_body, &mut gd, &mut no_after, &never, &never_w);
-        assert_eq!(ans.code, 1, "the request body is judged as the ask's description: {ans:?}");
-        let mut refuse_all = |_: &mut Vec<String>, _: &mut Option<String>| Err(Answer { code: 1, stderr: "no\n".into(), ..Default::default() });
-        let ans = run(&v(&["show", "sp-a"]), &mut body, &mut refuse_all, &mut no_after, &|_| Ok("read".into()), &never_w);
-        assert_eq!((ans.code, ans.stdout.as_str()), (0, "read"), "a read is never guarded");
+        let ans = run(
+            &v(&["create", "Pick", "--labels", ASK, "--body-file", "-"]),
+            &mut ask_body,
+            &mut gd,
+            &mut no_after,
+            &never,
+            &never_w,
+        );
+        assert_eq!(
+            ans.code, 1,
+            "the request body is judged as the ask's description: {ans:?}"
+        );
+        let mut refuse_all = |_: &mut Vec<String>, _: &mut Option<String>| {
+            Err(Answer {
+                code: 1,
+                stderr: "no\n".into(),
+                ..Default::default()
+            })
+        };
+        let ans = run(
+            &v(&["show", "sp-a"]),
+            &mut body,
+            &mut refuse_all,
+            &mut no_after,
+            &|_| Ok("read".into()),
+            &never_w,
+        );
+        assert_eq!(
+            (ans.code, ans.stdout.as_str()),
+            (0, "read"),
+            "a read is never guarded"
+        );
     }
 
     #[test_id(t4j1yzx)]
     #[test]
     fn a_claimed_beads_assignee_clear_is_judged_as_bdq_judges_it() {
         let held = serde_json::json!({"bead_id": "sp-a", "state": "WORKING", "holder": "dwarf-sp-a", "lease_until": NOW + 600});
-        for env in [caller(&[]), czar(None), czar(Some("act")), caller(&[("SPIRA_RUNE", "builder")])] {
-            for args in [&["update", "sp-a", "--assignee", ""][..], &["update", "sp-a", "--assignee", "", "--force"]] {
+        for env in [
+            caller(&[]),
+            czar(None),
+            czar(Some("act")),
+            caller(&[("SPIRA_RUNE", "builder")]),
+        ] {
+            for args in [
+                &["update", "sp-a", "--assignee", ""][..],
+                &["update", "sp-a", "--assignee", "", "--force"],
+            ] {
                 for row in [None, Some(&held)] {
-                    assert_eq!(through_content(&v(args), None, &env, row), through_guards(&v(args), None, &env, row), "{args:?} {env:?}");
+                    assert_eq!(
+                        through_content(&v(args), None, &env, row),
+                        through_guards(&v(args), None, &env, row),
+                        "{args:?} {env:?}"
+                    );
                 }
             }
         }
@@ -1395,31 +2465,77 @@ mod tests {
         let mut args = v(&["remember", "--key", "k"]);
         let mut body = Some("the text".to_string());
         let ask = || Ok::<_, String>(ASK.to_string());
-        let g = Guards { caller: &caller(&[]), ask_label: &ask, registry: &registry, policy: &no_policy, repo_of: &|_| None, target_of: &|_| None, incident_label: &incident, now: NOW, forced: Default::default() };
+        let g = Guards {
+            caller: &caller(&[]),
+            ask_label: &ask,
+            registry: &registry,
+            policy: &no_policy,
+            repo_of: &|_| None,
+            target_of: &|_| None,
+            incident_label: &incident,
+            now: NOW,
+            forced: Default::default(),
+        };
         guard(&mut args, &mut body, &g, &mut Rows(None)).unwrap();
-        assert_eq!((args, body), (v(&["remember", "--key", "k", "the text"]), None));
-        assert!(check(&v(&["kv", "set", crate::plan::KV_KEY, "1"])).unwrap_err().contains("planning watermark"));
+        assert_eq!(
+            (args, body),
+            (v(&["remember", "--key", "k", "the text"]), None)
+        );
+        assert!(check(&v(&["kv", "set", crate::plan::KV_KEY, "1"]))
+            .unwrap_err()
+            .contains("planning watermark"));
     }
 
     #[test_id(tot8gfj)]
     #[test]
     fn the_new_writes_reach_bd_with_bdqs_argv_and_a_remembered_body_last() {
         let ask = || Ok::<_, String>(ASK.to_string());
-        let g = Guards { caller: &caller(&[]), ask_label: &ask, registry: &registry, policy: &no_policy, repo_of: &|_| None, target_of: &|_| None, incident_label: &incident, now: NOW, forced: Default::default() };
+        let g = Guards {
+            caller: &caller(&[]),
+            ask_label: &ask,
+            registry: &registry,
+            policy: &no_policy,
+            repo_of: &|_| None,
+            target_of: &|_| None,
+            incident_label: &incident,
+            now: NOW,
+            forced: Default::default(),
+        };
         let ran: RefCell<Vec<Vec<String>>> = RefCell::new(Vec::new());
         let write = |a: &[String], _: Option<&str>| -> Result<String, Failure> {
             ran.borrow_mut().push(a.to_vec());
             Ok(String::new())
         };
-        let never = |_: &[String]| -> Result<String, crate::composed::ReadError> { panic!("not a read") };
+        let never =
+            |_: &[String]| -> Result<String, crate::composed::ReadError> { panic!("not a read") };
         let mut no_after = |_: &[String], _: &str| String::new();
         let mut body = || Ok::<String, String>("the text".into());
         let mut gd = |a: &mut Vec<String>, b: &mut Option<String>| guard(a, b, &g, &mut Rows(None));
-        for args in [&["remember", "--key", "k"][..], &["forget", "k"], &["kv", "set", "k", "1"], &["recompute-blocked"], &["duplicate", "sp-a", "--of", "sp-b"], &["update", "sp-a", "--assignee", ""]] {
-            assert_eq!(run(&v(args), &mut body, &mut gd, &mut no_after, &never, &write).code, 0, "{args:?}");
+        for args in [
+            &["remember", "--key", "k"][..],
+            &["forget", "k"],
+            &["kv", "set", "k", "1"],
+            &["recompute-blocked"],
+            &["duplicate", "sp-a", "--of", "sp-b"],
+            &["update", "sp-a", "--assignee", ""],
+        ] {
+            assert_eq!(
+                run(&v(args), &mut body, &mut gd, &mut no_after, &never, &write).code,
+                0,
+                "{args:?}"
+            );
         }
         assert_eq!(ran.borrow()[0], v(&["remember", "--key", "k", "the text"]));
-        assert_eq!(ran.borrow()[1..].to_vec(), [v(&["forget", "k"]), v(&["kv", "set", "k", "1"]), v(&["recompute-blocked"]), v(&["duplicate", "sp-a", "--of", "sp-b"]), v(&["update", "sp-a", "--assignee", ""])]);
+        assert_eq!(
+            ran.borrow()[1..].to_vec(),
+            [
+                v(&["forget", "k"]),
+                v(&["kv", "set", "k", "1"]),
+                v(&["recompute-blocked"]),
+                v(&["duplicate", "sp-a", "--of", "sp-b"]),
+                v(&["update", "sp-a", "--assignee", ""])
+            ]
+        );
     }
 
     struct Recorder(Vec<Vec<String>>);
@@ -1465,7 +2581,11 @@ mod tests {
             unreachable!("a create owes no bd read")
         }
         fn claim_read(&mut self, _: &str) -> Result<Option<crate::claim_sync::ClaimRead>, String> {
-            Ok(Some(crate::claim_sync::ClaimRead { parent: None, labels: vec![], edges: vec![] }))
+            Ok(Some(crate::claim_sync::ClaimRead {
+                parent: None,
+                labels: vec![],
+                edges: vec![],
+            }))
         }
     }
 
@@ -1479,9 +2599,16 @@ mod tests {
     #[test]
     fn a_created_beads_row_carries_the_repo_its_labels_name() {
         let named = rows_written_after(&["create", "T", "--labels", "plan,repo:deck,x"]);
-        assert_eq!(named, [v(&["create-bead", "sp-new", "--ready", "--repo", "deck"])]);
+        assert_eq!(
+            named,
+            [v(&["create-bead", "sp-new", "--ready", "--repo", "deck"])]
+        );
         let bare = rows_written_after(&["create", "T", "--labels", "plan"]);
-        assert_eq!(bare, [v(&["create-bead", "sp-new", "--ready"])], "no repo label, no repo");
+        assert_eq!(
+            bare,
+            [v(&["create-bead", "sp-new", "--ready"])],
+            "no repo label, no repo"
+        );
     }
 
     #[test_id(t1jb2wl)]
@@ -1489,63 +2616,157 @@ mod tests {
     fn a_lifecycle_write_that_fails_after_bd_applied_is_reported_with_bds_answer() {
         let w = |_: &[String], _: Option<&str>| Ok::<_, Failure>("sp-new\n".to_string());
         let mut admit = |_: &mut Vec<String>, _: &mut Option<String>| Ok(String::new());
-        let mut failed = |_: &[String], out: &str| format!("LIFECYCLE: {} has no row\n", out.trim());
+        let mut failed =
+            |_: &[String], out: &str| format!("LIFECYCLE: {} has no row\n", out.trim());
         let mut body = || Err::<String, String>("none".into());
-        let ans = run(&v(&["create", "T", "--silent"]), &mut body, &mut admit, &mut failed, &|_| panic!(), &w);
-        assert_eq!((ans.code, ans.stdout.as_str(), ans.stderr.as_str()), (0, "sp-new\n", "LIFECYCLE: sp-new has no row\n"), "bd's write stands; the failure is on stderr");
-        let bad = |_: &[String], _: Option<&str>| Err::<String, Failure>(Failure::Store("bd: down".into()));
+        let ans = run(
+            &v(&["create", "T", "--silent"]),
+            &mut body,
+            &mut admit,
+            &mut failed,
+            &|_| panic!(),
+            &w,
+        );
+        assert_eq!(
+            (ans.code, ans.stdout.as_str(), ans.stderr.as_str()),
+            (0, "sp-new\n", "LIFECYCLE: sp-new has no row\n"),
+            "bd's write stands; the failure is on stderr"
+        );
+        let bad = |_: &[String], _: Option<&str>| {
+            Err::<String, Failure>(Failure::Store("bd: down".into()))
+        };
         let mut never_after = |_: &[String], _: &str| -> String { panic!("bd did not apply it") };
-        let ans = run(&v(&["create", "T", "--silent"]), &mut body, &mut admit, &mut never_after, &|_| panic!(), &bad);
+        let ans = run(
+            &v(&["create", "T", "--silent"]),
+            &mut body,
+            &mut admit,
+            &mut never_after,
+            &|_| panic!(),
+            &bad,
+        );
         assert_eq!((ans.code, ans.stderr.as_str()), (CANNOT_TELL, "bd: down\n"));
     }
 
     #[test_id(tth9gpv)]
     #[test]
     fn a_guard_input_that_cannot_be_read_is_cannot_tell_and_not_a_refusal() {
-        let edge = verdict_with_unread_input(&["dep", "add", "sp-a", "sp-b", "--type", "blocks"], false, true);
-        assert_eq!((edge.code, edge.stderr.as_str()), (CANNOT_TELL, "spira-lc content: the incident label cannot be read: unset\n"));
+        let edge = verdict_with_unread_input(
+            &["dep", "add", "sp-a", "sp-b", "--type", "blocks"],
+            false,
+            true,
+        );
+        assert_eq!(
+            (edge.code, edge.stderr.as_str()),
+            (
+                CANNOT_TELL,
+                "spira-lc content: the incident label cannot be read: unset\n"
+            )
+        );
     }
 
     #[test_id(tzozvp2)]
     #[test]
     fn an_unreadable_ask_label_is_cannot_tell_and_not_a_refusal() {
         let label = verdict_with_unread_input(&["label", "add", "sp-a", "x"], true, false);
-        assert_eq!((label.code, label.stderr.as_str()), (CANNOT_TELL, "spira-lc content: unset\n"));
+        assert_eq!(
+            (label.code, label.stderr.as_str()),
+            (CANNOT_TELL, "spira-lc content: unset\n")
+        );
     }
 
     fn verdict_with_unread_input(args: &[&str], ask_down: bool, incident_down: bool) -> Answer {
         let env = caller(&[]);
         let down = || Err::<String, String>("unset".into());
-        let ask = || if ask_down { down() } else { Ok(ASK.to_string()) };
+        let ask = || {
+            if ask_down {
+                down()
+            } else {
+                Ok(ASK.to_string())
+            }
+        };
         let incident_label = || if incident_down { down() } else { incident() };
-        let g = Guards { caller: &env, ask_label: &ask, registry: &registry, policy: &no_policy, repo_of: &|_| None, target_of: &|_| None, incident_label: &incident_label, now: NOW, forced: Default::default() };
+        let g = Guards {
+            caller: &env,
+            ask_label: &ask,
+            registry: &registry,
+            policy: &no_policy,
+            repo_of: &|_| None,
+            target_of: &|_| None,
+            incident_label: &incident_label,
+            now: NOW,
+            forced: Default::default(),
+        };
         guard(&mut v(args), &mut None, &g, &mut Rows(None)).unwrap_err()
     }
 
     #[test_id(tqzghof)]
     #[test]
     fn a_write_the_store_refuses_as_a_request_answers_the_refusal_code() {
-        let refused = |_: &[String], _: Option<&str>| Err::<String, Failure>(Failure::Request("sp-a cannot depend on itself".into()));
+        let refused = |_: &[String], _: Option<&str>| {
+            Err::<String, Failure>(Failure::Request("sp-a cannot depend on itself".into()))
+        };
         let mut admit = |_: &mut Vec<String>, _: &mut Option<String>| Ok(String::new());
         let mut never_after = |_: &[String], _: &str| -> String { panic!("nothing was written") };
         let mut body = || Err::<String, String>("none".into());
-        let ans = run(&v(&["dep", "add", "sp-a", "sp-a"]), &mut body, &mut admit, &mut never_after, &|_| panic!(), &refused);
-        assert_eq!((ans.code, ans.stderr.as_str(), ans.rejudge), (bead::guard::REFUSED, "sp-a cannot depend on itself\n", false));
+        let ans = run(
+            &v(&["dep", "add", "sp-a", "sp-a"]),
+            &mut body,
+            &mut admit,
+            &mut never_after,
+            &|_| panic!(),
+            &refused,
+        );
+        assert_eq!(
+            (ans.code, ans.stderr.as_str(), ans.rejudge),
+            (
+                bead::guard::REFUSED,
+                "sp-a cannot depend on itself\n",
+                false
+            )
+        );
     }
 
     #[test_id(t6zwirf)]
     #[test]
     fn run_refuses_before_calling_bd() {
-        let never = |_: &[String]| -> Result<String, crate::composed::ReadError> { panic!("bd must not run") };
-        let never_w = |_: &[String], _: Option<&str>| -> Result<String, Failure> { panic!("bd must not run") };
+        let never = |_: &[String]| -> Result<String, crate::composed::ReadError> {
+            panic!("bd must not run")
+        };
+        let never_w = |_: &[String], _: Option<&str>| -> Result<String, Failure> {
+            panic!("bd must not run")
+        };
         let mut no_stdin = || Err::<String, String>("nothing was sent".into());
         let mut admit = |_: &mut Vec<String>, _: &mut Option<String>| Ok(String::new());
         let mut no_after = |_: &[String], _: &str| String::new();
-        let ans = run(&v(&["delete", "sp-a"]), &mut no_stdin, &mut admit, &mut no_after, &never, &never_w);
+        let ans = run(
+            &v(&["delete", "sp-a"]),
+            &mut no_stdin,
+            &mut admit,
+            &mut no_after,
+            &never,
+            &never_w,
+        );
         assert_eq!(ans.code, REFUSED);
-        let ans = run(&v(&["note", "sp-a", "--stdin"]), &mut no_stdin, &mut admit, &mut no_after, &never, &never_w);
-        assert_eq!((ans.code, ans.stderr.as_str()), (CANNOT_TELL, "spira-lc content: stdin: nothing was sent\n"));
-        let ans = run(&v(&["show", "sp-a"]), &mut no_stdin, &mut admit, &mut no_after, &|a| Ok(format!("ran {}", a.join(" "))), &never_w);
+        let ans = run(
+            &v(&["note", "sp-a", "--stdin"]),
+            &mut no_stdin,
+            &mut admit,
+            &mut no_after,
+            &never,
+            &never_w,
+        );
+        assert_eq!(
+            (ans.code, ans.stderr.as_str()),
+            (CANNOT_TELL, "spira-lc content: stdin: nothing was sent\n")
+        );
+        let ans = run(
+            &v(&["show", "sp-a"]),
+            &mut no_stdin,
+            &mut admit,
+            &mut no_after,
+            &|a| Ok(format!("ran {}", a.join(" "))),
+            &never_w,
+        );
         assert_eq!((ans.code, ans.stdout.as_str()), (0, "ran show sp-a"));
     }
 }

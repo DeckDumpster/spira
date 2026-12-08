@@ -26,7 +26,10 @@ mod tests {
     fn the_retired_kit_bump_files_are_removed_and_nothing_else_is() {
         let d = testkit::TempDir::new("kit-bump-retired");
         let names = || {
-            let mut n: Vec<_> = std::fs::read_dir(d.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+            let mut n: Vec<_> = std::fs::read_dir(d.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
             n.sort();
             n
         };

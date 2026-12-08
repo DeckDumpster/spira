@@ -19,14 +19,21 @@ pub struct TestenvResultReaders {
 
 impl Default for TestenvResultReaders {
     fn default() -> Self {
-        TestenvResultReaders { checked: Cell::new(None) }
+        TestenvResultReaders {
+            checked: Cell::new(None),
+        }
     }
 }
 
 const NAME: &str = "testenv-result-readers";
 const ALLOW_FILE: &str = "spira-lint/testenv-result-readers-allow";
 
-const SCOPE: [&str; 4] = ["cockpit/*", "cockpit-collect/*", "spira-world/*", "watchtower/*"];
+const SCOPE: [&str; 4] = [
+    "cockpit/*",
+    "cockpit-collect/*",
+    "spira-world/*",
+    "watchtower/*",
+];
 
 fn pattern() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -55,7 +62,8 @@ impl Rule for TestenvResultReaders {
     }
 
     fn applies_to(&self, e: &Entry) -> bool {
-        SCOPE.iter().any(|s| pathspec_match(s, &e.path)) && (e.path.ends_with(".rs") || e.path.ends_with(".sh"))
+        SCOPE.iter().any(|s| pathspec_match(s, &e.path))
+            && (e.path.ends_with(".rs") || e.path.ends_with(".sh"))
     }
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
@@ -80,7 +88,12 @@ impl Rule for TestenvResultReaders {
                 if allow.iter().any(|(_, p)| p == &e.path) {
                     continue;
                 }
-                out.push(Finding { rule: NAME, path: e.path.clone(), line: Some(line), message: text });
+                out.push(Finding {
+                    rule: NAME,
+                    path: e.path.clone(),
+                    line: Some(line),
+                    message: text,
+                });
             }
         }
         for (line, p) in &allow {
@@ -110,9 +123,7 @@ Never read the per-suite result files or the batch.meta under a results director
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(TestenvResultReaders::default()),
-    ]
+    vec![Box::new(TestenvResultReaders::default())]
 }
 
 #[cfg(test)]
@@ -122,18 +133,38 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        TestenvResultReaders::default().check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        TestenvResultReaders::default()
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     #[test_id(tjlzt5p)]
     #[test]
     fn a_planted_result_read_is_caught() {
         let t = TempDir::new("trr");
-        t.write("cockpit/a.rs", "let l = fs::read_to_string(dir.join(format!(\"{s}.result\")));\n");
-        t.write("cockpit-collect/x.sh", "for f in \"$R\"/*.result; do :; done\n");
-        t.write("spira-world/src/b.rs", "let m = fs::read_to_string(r.join(\"batch.meta\"));\n");
+        t.write(
+            "cockpit/a.rs",
+            "let l = fs::read_to_string(dir.join(format!(\"{s}.result\")));\n",
+        );
+        t.write(
+            "cockpit-collect/x.sh",
+            "for f in \"$R\"/*.result; do :; done\n",
+        );
+        t.write(
+            "spira-world/src/b.rs",
+            "let m = fs::read_to_string(r.join(\"batch.meta\"));\n",
+        );
         t.write("watchtower/d.sh", "cat \"$R/test-a.sh.result\"\n");
-        let got = run(&t, &["cockpit/a.rs", "cockpit-collect/x.sh", "spira-world/src/b.rs", "watchtower/d.sh"]).unwrap();
+        let got = run(
+            &t,
+            &[
+                "cockpit/a.rs",
+                "cockpit-collect/x.sh",
+                "spira-world/src/b.rs",
+                "watchtower/d.sh",
+            ],
+        )
+        .unwrap();
         assert_eq!(got.len(), 4, "{got:?}");
     }
 
@@ -145,7 +176,19 @@ mod tests {
         t.write("batcher-cut/y.rs", "let p = \"a.result\";\n");
         t.write("spira-world/old.rs", "*.result\n");
         t.write(ALLOW_FILE, "spira-world/old.rs\n");
-        assert_eq!(run(&t, &["watchtower/p.rs", "batcher-cut/y.rs", "spira-world/old.rs", ALLOW_FILE]).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            run(
+                &t,
+                &[
+                    "watchtower/p.rs",
+                    "batcher-cut/y.rs",
+                    "spira-world/old.rs",
+                    ALLOW_FILE
+                ]
+            )
+            .unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     #[test_id(tcnjzof)]

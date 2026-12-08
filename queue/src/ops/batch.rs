@@ -201,7 +201,10 @@ pub fn eject(
             return bead_resolves(w, id);
         }
         let tip = st.as_ref().and_then(|s| s.tip.clone()).unwrap_or_default();
-        let forced = gate::forced::forced(suites, w.git.file_at(&path, &tip, gate::def::PATH).as_deref());
+        let forced = gate::forced::forced(
+            suites,
+            w.git.file_at(&path, &tip, gate::def::PATH).as_deref(),
+        );
         let suites = forced.as_str();
         let reopened = w.lib.bead_reopen(id, cause.as_str(), suites);
         if !reopened {
@@ -221,7 +224,9 @@ pub fn eject(
         comment
             .push_str("\n\nWithdrawn from the queue. Recertify the branch before it can rejoin.");
         if !suites.is_empty() {
-            comment.push_str(&format!("\n\nThe resubmit is held to proving these failing checks: {suites}"));
+            comment.push_str(&format!(
+                "\n\nThe resubmit is held to proving these failing checks: {suites}"
+            ));
         }
         w.lib.comment(id, &comment);
         if !returned {
@@ -247,10 +252,7 @@ pub fn eject(
         w.out(format!("dry-run: would close PR {pr}"));
         if !survivors.is_empty() {
             let s: Vec<&str> = survivors.iter().map(|m| m.id.as_str()).collect();
-            w.out(format!(
-                "dry-run: would requeue survivors: {}",
-                s.join(" ")
-            ));
+            w.out(format!("dry-run: would requeue survivors: {}", s.join(" ")));
         }
         return bead_resolves(w, id);
     }
@@ -314,7 +316,9 @@ pub fn eject(
             }
             Err((rc, out)) => {
                 failed = true;
-                w.err(format!("queue eject: spira-lc abandon-batch refused for {batch_id} (rc={rc}): {out}"));
+                w.err(format!(
+                    "queue eject: spira-lc abandon-batch refused for {batch_id} (rc={rc}): {out}"
+                ));
             }
         }
     }
@@ -579,9 +583,7 @@ fn abandon_locked(
         match lc_abandon(w, &batch_id, "queue", &r) {
             Ok(()) => {
                 abandoned = true;
-                w.out(format!(
-                    "queue {label}: {batch_id} abandoned on spira-lc"
-                ));
+                w.out(format!("queue {label}: {batch_id} abandoned on spira-lc"));
                 super::round::retire_menders(w, c, &batch_id, &r);
             }
             Err((rc, out)) => w.err(format!(
@@ -622,9 +624,7 @@ fn abandon_locked(
     archived.push("reason", &reason_clean);
     archived.push("actor", actor);
     if let Err(e) = open.archive(w, c, &archived, &archive, "abandoned") {
-        w.err(format!(
-            "queue {label}: failed to archive open record: {e}"
-        ));
+        w.err(format!("queue {label}: failed to archive open record: {e}"));
         return FAIL;
     }
     landing_log(
@@ -883,7 +883,11 @@ pub fn open_batch(w: &World, a: &OpenArgs) -> i32 {
             }
         };
         // Provisional members rank after every certified one, so the cap drops them first.
-        let marked: Vec<_> = submitted_rows.iter().filter(|r| row_certifies_nothing(r)).cloned().collect();
+        let marked: Vec<_> = submitted_rows
+            .iter()
+            .filter(|r| row_certifies_nothing(r))
+            .cloned()
+            .collect();
         let unjudged = super::helpers::rows_with_branch(&marked, &branches);
         for group in [&certs, &unjudged] {
             if group.is_empty() {
@@ -1011,25 +1015,48 @@ pub fn open_batch(w: &World, a: &OpenArgs) -> i32 {
             let base_paths = w.git.base_conflict_paths(&path, &base_sha, &tip);
             let (onto, onto_label) = match base_paths {
                 Some(_) => (base_sha.clone(), base.clone()),
-                None => (w.git.rev_parse(&wt, "HEAD").unwrap_or_else(|| base_sha.clone()), "the batch".to_string()),
+                None => (
+                    w.git
+                        .rev_parse(&wt, "HEAD")
+                        .unwrap_or_else(|| base_sha.clone()),
+                    "the batch".to_string(),
+                ),
             };
-            let m = Member { id: id.clone(), tip: tip.clone() };
-            let resolution = super::round::resolve_member(w, &c, &path, &m, &onto, &onto_label, &name);
+            let m = Member {
+                id: id.clone(),
+                tip: tip.clone(),
+            };
+            let resolution =
+                super::round::resolve_member(w, &c, &path, &m, &onto, &onto_label, &name);
             match resolution {
-                super::round::Resolution::Resolved { tip: resolved, files }
-                    if super::round::merge_member(w, &c, &wt, &id, &resolved) =>
-                {
-                    resolutions.push(super::round::Resolved { id: id.clone(), from: tip.clone(), tip: resolved, label: onto_label, files });
+                super::round::Resolution::Resolved {
+                    tip: resolved,
+                    files,
+                } if super::round::merge_member(w, &c, &wt, &id, &resolved) => {
+                    resolutions.push(super::round::Resolved {
+                        id: id.clone(),
+                        from: tip.clone(),
+                        tip: resolved,
+                        label: onto_label,
+                        files,
+                    });
                     members.push(m);
                 }
                 super::round::Resolution::Resolved { .. } => {
                     w.git.merge_abort(&wt);
-                    skips.push(format!("{id}: conflicts with batch — its resolution does not merge into the batch"));
+                    skips.push(format!(
+                        "{id}: conflicts with batch — its resolution does not merge into the batch"
+                    ));
                 }
                 super::round::Resolution::Unresolved(files) => {
-                    w.lib.comment(&id, &rebase_stale::merge_into::unresolved_note(&id, &onto_label, &files));
+                    w.lib.comment(
+                        &id,
+                        &rebase_stale::merge_into::unresolved_note(&id, &onto_label, &files),
+                    );
                     let why = match base_paths {
-                        Some(paths) if paths.is_empty() => "conflicts with base — paths: unknown".to_string(),
+                        Some(paths) if paths.is_empty() => {
+                            "conflicts with base — paths: unknown".to_string()
+                        }
                         Some(paths) => format!("conflicts with base — paths: {}", paths.join(" ")),
                         None => "conflicts with batch".to_string(),
                     };
@@ -1098,13 +1125,19 @@ fn publish(
     // lint-certified text leaves it nothing to judge.
     let by_lint: Vec<&str> = members
         .iter()
-        .filter(|m| !provisional.contains(&m.id) && super::simple::lint_certified(w, c, path, &m.tip))
+        .filter(|m| {
+            !provisional.contains(&m.id) && super::simple::lint_certified(w, c, path, &m.tip)
+        })
         .map(|m| m.id.as_str())
         .collect();
     let skip_pf = !a.skip_pregate && (!provisional.is_empty() || by_lint.len() == members.len());
     let skip_for_provisional = skip_pf && !provisional.is_empty();
     let by_lint = by_lint.join(" ");
-    let certifies = if provisional.len() == 1 { "certifies" } else { "certify" };
+    let certifies = if provisional.len() == 1 {
+        "certifies"
+    } else {
+        "certify"
+    };
     let provisional = provisional.join(" ");
 
     if a.dry_run {
@@ -1136,13 +1169,13 @@ fn publish(
         drop_wt();
         return FAIL;
     }
-    super::saying(w, name, path, &format!("refs/heads/{batch_br}"), || w.git.branch_set(path, &batch_br, head, true));
+    super::saying(w, name, path, &format!("refs/heads/{batch_br}"), || {
+        w.git.branch_set(path, &batch_br, head, true)
+    });
     drop_wt();
 
     if a.skip_pregate {
-        w.out(
-            "queue open-batch: pre-flight gate skipped (--skip-pregate) — CI is the authority",
-        );
+        w.out("queue open-batch: pre-flight gate skipped (--skip-pregate) — CI is the authority");
     } else if skip_pf {
         if skip_for_provisional {
             w.out(format!("queue open-batch: pre-flight gate not run — {provisional} {certifies} nothing at their tips; the batch PR's CI is their check"));
@@ -1279,9 +1312,15 @@ const DENY_LIST_READ: &str = "vars.SPIRA_TEST_DENY_LIST";
 
 /// Whether a YAML file under `.github` at `head` reads the list outside a comment line.
 fn reads_deny_list(w: &World, path: &std::path::Path, head: &str) -> Result<bool, String> {
-    for file in w.git.grep_files(path, head, DENY_LIST_READ, ".github/**/*.y*ml")? {
+    for file in w
+        .git
+        .grep_files(path, head, DENY_LIST_READ, ".github/**/*.y*ml")?
+    {
         let text = w.git.read_at(path, head, &file)?.unwrap_or_default();
-        if text.lines().any(|l| !l.trim_start().starts_with('#') && l.contains(DENY_LIST_READ)) {
+        if text
+            .lines()
+            .any(|l| !l.trim_start().starts_with('#') && l.contains(DENY_LIST_READ))
+        {
             return Ok(true);
         }
     }
@@ -1291,16 +1330,31 @@ fn reads_deny_list(w: &World, path: &std::path::Path, head: &str) -> Result<bool
 /// Run before any push of a batch head: when `head`'s workflows read the deny list, the
 /// repository variable they read is set to the snapshot as of now. Err: nothing may be pushed.
 /// DESIGN.md "The deny-list variable".
-pub(super) fn write_deny_list_variable(w: &World, c: &super::Ctx, path: &std::path::Path, head: &str) -> Result<(), String> {
+pub(super) fn write_deny_list_variable(
+    w: &World,
+    c: &super::Ctx,
+    path: &std::path::Path,
+    head: &str,
+) -> Result<(), String> {
     let name = spira_config::unit_tier::DENY_LIST_ENV;
-    let failed = |e: String| format!("could not write repository variable {name} for {}: {e}", c.r.name);
+    let failed = |e: String| {
+        format!(
+            "could not write repository variable {name} for {}: {e}",
+            c.r.name
+        )
+    };
     if !reads_deny_list(w, path, head).map_err(failed)? {
         return Ok(());
     }
     let at = w.clock.now();
     let list = w.scripts.deny_list(at).map_err(failed)?;
-    w.forge.variable_set(&c.s.forge, path, name, &list).map_err(failed)?;
-    w.out(format!("queue: wrote repository variable {name} for {} (deny-list --at {at})", c.r.name));
+    w.forge
+        .variable_set(&c.s.forge, path, name, &list)
+        .map_err(failed)?;
+    w.out(format!(
+        "queue: wrote repository variable {name} for {} (deny-list --at {at})",
+        c.r.name
+    ));
     Ok(())
 }
 
@@ -1394,16 +1448,8 @@ fn open_on_store(
     use super::forge_batch::{ARMED, OPEN, OPENING, PHASE};
     let name = c.r.name.as_str();
     rec.push(PHASE, OPENING);
-    if let Err((rc, out)) = cut_settled(
-        w,
-        lc_id,
-        name,
-        p.head,
-        base_sha,
-        csv,
-        "queue",
-        Some(&rec),
-    ) {
+    if let Err((rc, out)) = cut_settled(w, lc_id, name, p.head, base_sha, csv, "queue", Some(&rec))
+    {
         cut_failed(w, p, lc_id, rc, &out);
         return Err(());
     }
@@ -1727,7 +1773,10 @@ pub(super) fn sweep_opening(
                         }
                     }
                     Err((code, out)) => {
-                        w.err(format!("queue {LABEL}: the release of batch {} was refused (rc={code}): {out}", b.id));
+                        w.err(format!(
+                            "queue {LABEL}: the release of batch {} was refused (rc={code}): {out}",
+                            b.id
+                        ));
                         rc = FAIL;
                     }
                 }

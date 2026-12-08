@@ -27,7 +27,10 @@ pub fn read_record(run: &Path) -> Option<Record> {
     let text = std::fs::read_to_string(run.join(RECORD)).ok()?;
     let mut lines = text.lines();
     let id = lines.next()?.trim().to_string();
-    (!id.is_empty()).then(|| Record { id, cwd: lines.next().unwrap_or_default().trim().to_string() })
+    (!id.is_empty()).then(|| Record {
+        id,
+        cwd: lines.next().unwrap_or_default().trim().to_string(),
+    })
 }
 
 /// The first file called `name` in `dir` or below it.
@@ -94,7 +97,9 @@ pub fn acked_seq(line: &[u8]) -> Result<Option<u64>, serde_json::Error> {
         },
         _ => return Ok(None),
     };
-    let ours = origin.is_some_and(|o| o.kind.as_deref() == Some("channel") && o.server.as_deref() == Some(SERVER));
+    let ours = origin.is_some_and(|o| {
+        o.kind.as_deref() == Some("channel") && o.server.as_deref() == Some(SERVER)
+    });
     Ok(match content {
         Some(Content::Text(text)) if ours => tag_seq(&text),
         _ => None,
@@ -153,8 +158,19 @@ pub struct Watching {
 
 impl Watching {
     pub fn new(run: PathBuf, projects: PathBuf) -> Result<Watching, String> {
-        let inotify = Inotify::init().map_err(|e| format!("cannot watch the transcript: inotify: {e}"))?;
-        Ok(Watching { run, projects, inotify, pending: BTreeSet::new(), reading: None, watches: HashSet::new(), run_watch: None, unrecorded: false, noted: HashSet::new() })
+        let inotify =
+            Inotify::init().map_err(|e| format!("cannot watch the transcript: inotify: {e}"))?;
+        Ok(Watching {
+            run,
+            projects,
+            inotify,
+            pending: BTreeSet::new(),
+            reading: None,
+            watches: HashSet::new(),
+            run_watch: None,
+            unrecorded: false,
+            noted: HashSet::new(),
+        })
     }
 
     /// Readable when [`Watching::look`] has something to look at; the same for this value's life.
@@ -191,7 +207,8 @@ impl Watching {
             let mut any = false;
             for event in events {
                 any = true;
-                let elsewhere = Some(&event.wd) == self.run_watch.as_ref() && event.name.is_some_and(|n| n != RECORD);
+                let elsewhere = Some(&event.wd) == self.run_watch.as_ref()
+                    && event.name.is_some_and(|n| n != RECORD);
                 ours |= !elsewhere;
             }
             if !any {
@@ -229,7 +246,11 @@ impl Watching {
     }
 
     /// Starts watching each of these, leaving every other watch alone.
-    fn add(&mut self, wanted: &[(PathBuf, WatchMask)], note: &mut impl FnMut(&str)) -> HashSet<WatchDescriptor> {
+    fn add(
+        &mut self,
+        wanted: &[(PathBuf, WatchMask)],
+        note: &mut impl FnMut(&str),
+    ) -> HashSet<WatchDescriptor> {
         let mut added = HashSet::new();
         for (path, mask) in wanted {
             match self.inotify.watches().add(path, *mask) {
@@ -246,27 +267,50 @@ impl Watching {
     /// Follows the session recorded now, which a `/clear` changes, and watches what will say
     /// that its transcript, or the record, has changed.
     fn resolve(&mut self, from: From, note: &mut impl FnMut(&str)) {
-        let record = (self.run.clone(), WatchMask::CLOSE_WRITE | WatchMask::MOVED_TO);
+        let record = (
+            self.run.clone(),
+            WatchMask::CLOSE_WRITE | WatchMask::MOVED_TO,
+        );
         // Watched before it is read, so a change made meanwhile is not missed.
-        self.run_watch = self.add(std::slice::from_ref(&record), note).into_iter().next();
+        self.run_watch = self
+            .add(std::slice::from_ref(&record), note)
+            .into_iter()
+            .next();
         let Some(session) = read_record(&self.run) else {
             if !std::mem::replace(&mut self.unrecorded, true) {
-                note(&format!("no session recorded in {}; deliveries stay unacked", self.run.join(RECORD).display()));
+                note(&format!(
+                    "no session recorded in {}; deliveries stay unacked",
+                    self.run.join(RECORD).display()
+                ));
             }
             self.keep(&[record], note);
             return;
         };
         self.unrecorded = false;
         let name = format!("{}.jsonl", session.id);
-        let current = self.reading.as_ref().map(|r| r.path.clone()).filter(|p| p.file_name().is_some_and(|n| *n == *name) && p.exists());
-        let Some(path) = current.or_else(|| find_file(&self.projects, &name)).or_else(|| {
-            let appearing = WatchMask::CREATE | WatchMask::MOVED_TO;
-            let mut wanted = vec![record.clone(), (self.projects.clone(), appearing)];
-            let children = std::fs::read_dir(&self.projects).into_iter().flatten().flatten();
-            wanted.extend(children.filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| (e.path(), appearing)));
-            self.keep(&wanted, note);
-            find_file(&self.projects, &name)
-        }) else {
+        let current = self
+            .reading
+            .as_ref()
+            .map(|r| r.path.clone())
+            .filter(|p| p.file_name().is_some_and(|n| *n == *name) && p.exists());
+        let Some(path) = current
+            .or_else(|| find_file(&self.projects, &name))
+            .or_else(|| {
+                let appearing = WatchMask::CREATE | WatchMask::MOVED_TO;
+                let mut wanted = vec![record.clone(), (self.projects.clone(), appearing)];
+                let children = std::fs::read_dir(&self.projects)
+                    .into_iter()
+                    .flatten()
+                    .flatten();
+                wanted.extend(
+                    children
+                        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                        .map(|e| (e.path(), appearing)),
+                );
+                self.keep(&wanted, note);
+                find_file(&self.projects, &name)
+            })
+        else {
             return;
         };
         // Added before the read that follows, so no row falls between them.
@@ -283,7 +327,9 @@ impl Watching {
     /// Reads the whole lines added since the last read.
     fn take_rows(&mut self, note: &mut impl FnMut(&str)) -> Vec<u64> {
         let mut acked = Vec::new();
-        let Some(reading) = self.reading.as_mut() else { return acked };
+        let Some(reading) = self.reading.as_mut() else {
+            return acked;
+        };
         let mut added = Vec::new();
         let read = std::fs::File::open(&reading.path).and_then(|mut file| {
             if file.metadata()?.len() < reading.offset {
@@ -342,13 +388,23 @@ mod tests {
     const RECORDED: &str = include_str!("../tests/fixtures/channel-row.json");
 
     fn recorded(seq: u64) -> Value {
-        serde_json::from_str(&RECORDED.replace("@SEQ@", &seq.to_string()).replace("@SESSION@", "a")).unwrap()
+        serde_json::from_str(
+            &RECORDED
+                .replace("@SEQ@", &seq.to_string())
+                .replace("@SESSION@", "a"),
+        )
+        .unwrap()
     }
 
     const QUEUED: &str = include_str!("../tests/fixtures/queued-command-row.json");
 
     fn queued(seq: u64) -> Value {
-        serde_json::from_str(&QUEUED.replace("@SEQ@", &seq.to_string()).replace("@SESSION@", "a")).unwrap()
+        serde_json::from_str(
+            &QUEUED
+                .replace("@SEQ@", &seq.to_string())
+                .replace("@SESSION@", "a"),
+        )
+        .unwrap()
     }
 
     fn acked(row: &Value) -> Option<u64> {
@@ -369,13 +425,22 @@ mod tests {
 
     #[test_id(tpkzx05)]
     #[test]
-    fn only_a_queued_command_attachment_of_this_channel_with_the_tag_first_acks_a_mid_turn_delivery() {
+    fn only_a_queued_command_attachment_of_this_channel_with_the_tag_first_acks_a_mid_turn_delivery(
+    ) {
         type Change = fn(&mut Value);
         let cases: [(&str, Change); 4] = [
-            ("typed mid-turn", |r| r["attachment"]["origin"] = json!({"kind": "human"})),
-            ("another server", |r| r["attachment"]["origin"]["server"] = json!("plugin:other:other")),
-            ("another attachment", |r| r["attachment"]["type"] = json!("task-notification")),
-            ("the tag is quoted later", |r| r["attachment"]["prompt"] = json!("see <channel seq=\"7\">")),
+            ("typed mid-turn", |r| {
+                r["attachment"]["origin"] = json!({"kind": "human"})
+            }),
+            ("another server", |r| {
+                r["attachment"]["origin"]["server"] = json!("plugin:other:other")
+            }),
+            ("another attachment", |r| {
+                r["attachment"]["type"] = json!("task-notification")
+            }),
+            ("the tag is quoted later", |r| {
+                r["attachment"]["prompt"] = json!("see <channel seq=\"7\">")
+            }),
         ];
         for (why, change) in cases {
             let mut row = queued(7);
@@ -383,7 +448,8 @@ mod tests {
             assert_eq!(acked(&row), None, "{why}");
         }
         // Written for every delivery, before the session takes it.
-        let content = "<channel source=\"plugin:spira-sub:spira-sub\" seq=\"7\" sub=\"s127\">\nx\n</channel>";
+        let content =
+            "<channel source=\"plugin:spira-sub:spira-sub\" seq=\"7\" sub=\"s127\">\nx\n</channel>";
         let enqueue = json!({"type": "queue-operation", "operation": "enqueue", "sessionId": "a", "content": content});
         let remove = json!({"type": "queue-operation", "operation": "remove", "sessionId": "a", "content": content, "reason": "absorbed_mid_turn"});
         assert_eq!(acked(&enqueue), None, "enqueue");
@@ -397,20 +463,36 @@ mod tests {
         let cases: [(&str, Change); 7] = [
             ("typed", |r| r["origin"] = json!({"kind": "human"})),
             ("no origin", |r| r["origin"] = Value::Null),
-            ("another server", |r| r["origin"]["server"] = json!("plugin:other:other")),
+            ("another server", |r| {
+                r["origin"]["server"] = json!("plugin:other:other")
+            }),
             ("not a user row", |r| r["type"] = json!("assistant")),
-            ("the tag is quoted later", |r| r["message"]["content"] = json!("see <channel seq=\"7\">")),
-            ("the seq is in the body", |r| r["message"]["content"] = json!("<channel source=\"s\">\nseq=\"7\"\n</channel>")),
-            ("another attribute ends in seq", |r| r["message"]["content"] = json!("<channel subseq=\"7\">\n</channel>")),
+            ("the tag is quoted later", |r| {
+                r["message"]["content"] = json!("see <channel seq=\"7\">")
+            }),
+            ("the seq is in the body", |r| {
+                r["message"]["content"] = json!("<channel source=\"s\">\nseq=\"7\"\n</channel>")
+            }),
+            ("another attribute ends in seq", |r| {
+                r["message"]["content"] = json!("<channel subseq=\"7\">\n</channel>")
+            }),
         ];
         for (why, change) in cases {
             let mut row = recorded(7);
             change(&mut row);
             assert_eq!(acked(&row), None, "{why}");
         }
-        assert_eq!(acked(&json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "hi"}]}})), None);
+        assert_eq!(
+            acked(
+                &json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "hi"}]}})
+            ),
+            None
+        );
         assert!(acked_seq(b"not JSON\n").is_err());
-        assert!(acked_seq(br#"{"origin":"channel"}"#).is_err(), "a changed shape is not a row");
+        assert!(
+            acked_seq(br#"{"origin":"channel"}"#).is_err(),
+            "a changed shape is not a row"
+        );
     }
 
     #[test_id(taln637)]
@@ -430,8 +512,12 @@ mod tests {
 
         assert!(watching.expect(7, &mut note).is_empty());
         assert!(!watching.watches.is_empty());
-        let mut file = std::fs::OpenOptions::new().append(true).open(&transcript).unwrap();
-        std::io::Write::write_all(&mut file, format!("\"x\"}}\n{}\n", recorded(7)).as_bytes()).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&transcript)
+            .unwrap();
+        std::io::Write::write_all(&mut file, format!("\"x\"}}\n{}\n", recorded(7)).as_bytes())
+            .unwrap();
 
         assert_eq!(watching.look(&mut note), [7]);
         assert!(watching.watches.is_empty());
@@ -448,7 +534,11 @@ mod tests {
         std::fs::write(run.join(RECORD), "a\n/x\n").unwrap();
         let mut watching = Watching::new(run, projects.clone()).unwrap();
         let woken = |watching: &Watching| {
-            let mut poll = libc::pollfd { fd: watching.fd(), events: libc::POLLIN, revents: 0 };
+            let mut poll = libc::pollfd {
+                fd: watching.fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
             // SAFETY: one pollfd that lives across the call, not waited on.
             unsafe { libc::poll(&mut poll, 1, 0) == 1 }
         };
@@ -466,7 +556,8 @@ mod tests {
 
     #[test_id(tk56vqe)]
     #[test]
-    fn another_files_write_in_the_run_directory_is_not_looked_at_and_a_missing_record_is_said_once() {
+    fn another_files_write_in_the_run_directory_is_not_looked_at_and_a_missing_record_is_said_once()
+    {
         let dir = TempDir::new("sub-transcript-run");
         let run = dir.join("run");
         std::fs::create_dir_all(&run).unwrap();
@@ -483,7 +574,10 @@ mod tests {
         std::fs::write(run.join(RECORD), "\n").unwrap();
         watching.look(&mut note);
 
-        let said = notes.iter().filter(|n| n.contains("no session recorded")).count();
+        let said = notes
+            .iter()
+            .filter(|n| n.contains("no session recorded"))
+            .count();
         assert_eq!(said, 1, "{notes:?}");
     }
 }

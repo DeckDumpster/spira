@@ -113,7 +113,13 @@ impl FsStore {
             };
             check_resource(&raw).map_err(|e| format!("{}: {e}", found.path.display()))?;
             let key = (raw.kind.clone(), raw.metadata.name.clone());
-            resources.insert(key, ComposedResource { raw, producer: r.producer });
+            resources.insert(
+                key,
+                ComposedResource {
+                    raw,
+                    producer: r.producer,
+                },
+            );
         }
         Ok(Some(Composite { resources }))
     }
@@ -149,7 +155,9 @@ impl FsStore {
         let latest = self.latest()?;
         if let Some(latest) = &latest {
             if latest.content_hash == content_hash {
-                return Ok(MaterializeOutcome::Unchanged { version: latest.version });
+                return Ok(MaterializeOutcome::Unchanged {
+                    version: latest.version,
+                });
             }
         }
         let next_version = latest.map(|v| v.version + 1).unwrap_or(1);
@@ -180,11 +188,15 @@ impl FsStore {
         let path = self.version_path(next_version);
         fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
 
-        let tmp = self.root.join(format!(".current.new.{}", std::process::id()));
+        let tmp = self
+            .root
+            .join(format!(".current.new.{}", std::process::id()));
         fs::write(&tmp, format!("{next_version}\n")).map_err(|e| e.to_string())?;
         fs::rename(&tmp, self.current_pointer()).map_err(|e| e.to_string())?;
 
-        Ok(MaterializeOutcome::NewVersion { version: next_version })
+        Ok(MaterializeOutcome::NewVersion {
+            version: next_version,
+        })
     }
 }
 
@@ -240,7 +252,9 @@ mod tests {
             resources: vec![RawResource {
                 api_version: crate::resource::API_VERSION.to_string(),
                 kind: "Fleet".to_string(),
-                metadata: Metadata { name: "fleet".to_string() },
+                metadata: Metadata {
+                    name: "fleet".to_string(),
+                },
                 spec: toml::Value::Table(spec),
             }],
         }
@@ -284,7 +298,10 @@ mod tests {
             .write_version(&composite, &[], "2026-09-25T00:00:00Z")
             .unwrap();
 
-        let read_back = store.read_current().unwrap().expect("a composite was written");
+        let read_back = store
+            .read_current()
+            .unwrap()
+            .expect("a composite was written");
         let key = ("Fleet".to_string(), "fleet".to_string());
         let resource = &read_back.resources[&key];
         assert_eq!(resource.producer, "operator");
@@ -314,10 +331,14 @@ mod tests {
         let dir = tempdir();
         let store = FsStore::new(dir.path());
         let v1 = compose(&[fleet_fragment("operator", 8)]).unwrap();
-        store.write_version(&v1, &[], "2026-09-25T00:00:00Z").unwrap();
+        store
+            .write_version(&v1, &[], "2026-09-25T00:00:00Z")
+            .unwrap();
 
         let v2 = compose(&[fleet_fragment("operator", 9)]).unwrap();
-        let outcome = store.write_version(&v2, &[], "2026-09-25T01:00:00Z").unwrap();
+        let outcome = store
+            .write_version(&v2, &[], "2026-09-25T01:00:00Z")
+            .unwrap();
         assert_eq!(outcome, MaterializeOutcome::NewVersion { version: 2 });
 
         assert!(dir.path().join("versions").join("000001.toml").exists());

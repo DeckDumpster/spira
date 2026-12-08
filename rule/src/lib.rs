@@ -26,7 +26,9 @@ pub fn inventory_refusal(text: &str) -> Option<String> {
         Ok(re) => re,
         Err(e) => return Some(format!("rule: refusing — spira-lint's inventory patterns do not compile ({e}), so the text cannot be checked against the fence.")),
     };
-    let hit = spira_lint::rules::inventory::scan(text.as_bytes(), &re).into_iter().next()?;
+    let hit = spira_lint::rules::inventory::scan(text.as_bytes(), &re)
+        .into_iter()
+        .next()?;
     Some(format!("rule: refusing — the text holds {hit:?}, which spira-lint's inventory fence refuses in the shipped book. Cite the mechanism, not the case: drop the provenance, then enact again."))
 }
 
@@ -123,7 +125,8 @@ fn is_bead_id(s: &str) -> bool {
     let (p, rest) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
     !p.is_empty()
         && !rest.is_empty()
-        && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.')
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.')
 }
 
 const TOOL_REFUSAL: &str = "rule: refusing — a statute must name what can comply with it. Pass --tool \"<command or component that performs it>\", or --mechanism <bead-id> (the bead filed to build it). A statute that only constrains judgement passes --tool none --reason \"<why no action is prescribed>\".";
@@ -149,7 +152,9 @@ pub fn parse_enact_args(rest: &[String]) -> Result<EnactArgs, EnactError> {
     while let Some(arg) = it.next() {
         if matches!(arg.as_str(), "--tool" | "--mechanism" | "--reason") {
             let Some(v) = it.next().filter(|v| !v.starts_with("--")) else {
-                return Err(EnactError::Message(format!("rule: enact: {arg} needs a value")));
+                return Err(EnactError::Message(format!(
+                    "rule: enact: {arg} needs a value"
+                )));
             };
             let slot = match arg.as_str() {
                 "--tool" => &mut tool,
@@ -157,14 +162,24 @@ pub fn parse_enact_args(rest: &[String]) -> Result<EnactArgs, EnactError> {
                 _ => &mut reason,
             };
             if slot.replace(v.clone()).is_some() {
-                return Err(EnactError::Message(format!("rule: enact: {arg} given twice")));
+                return Err(EnactError::Message(format!(
+                    "rule: enact: {arg} given twice"
+                )));
             }
         } else if arg == "--part" {
-            let Some(v) = it.next().and_then(|v| v.parse::<u32>().ok()).filter(|n| *n > 0) else {
-                return Err(EnactError::Message("rule: enact: --part needs a Part number".to_string()));
+            let Some(v) = it
+                .next()
+                .and_then(|v| v.parse::<u32>().ok())
+                .filter(|n| *n > 0)
+            else {
+                return Err(EnactError::Message(
+                    "rule: enact: --part needs a Part number".to_string(),
+                ));
             };
             if part.replace(v).is_some() {
-                return Err(EnactError::Message("rule: enact: --part given twice".to_string()));
+                return Err(EnactError::Message(
+                    "rule: enact: --part given twice".to_string(),
+                ));
             }
         } else if arg == "--dry-run" {
             dry_run = true;
@@ -190,16 +205,27 @@ pub fn parse_enact_args(rest: &[String]) -> Result<EnactArgs, EnactError> {
         (Some(t), None) if t.trim().is_empty() => return refuse(TOOL_REFUSAL),
         (Some(t), None) if t == "none" => match reason.as_deref().map(str::trim) {
             Some(r) if !r.is_empty() => ToolDecl::None(r.to_string()),
-            _ => return refuse("rule: --tool none needs --reason \"<why no action is prescribed>\""),
+            _ => {
+                return refuse("rule: --tool none needs --reason \"<why no action is prescribed>\"")
+            }
         },
         (Some(t), None) => ToolDecl::Tool(t),
         (None, Some(m)) if is_bead_id(&m) => ToolDecl::Mechanism(m),
-        (None, Some(m)) => return Err(EnactError::Message(format!("rule: --mechanism '{m}' is not a bead id"))),
+        (None, Some(m)) => {
+            return Err(EnactError::Message(format!(
+                "rule: --mechanism '{m}' is not a bead id"
+            )))
+        }
     };
     if reason.is_some() && !matches!(tool, ToolDecl::None(_)) {
         return refuse("rule: --reason belongs to --tool none");
     }
-    Ok(EnactArgs { dry_run, text, tool, part })
+    Ok(EnactArgs {
+        dry_run,
+        text,
+        tool,
+        part,
+    })
 }
 
 /// The three-line refusal for a statute over the word budget (unchanged text from `rule.sh`).
@@ -266,7 +292,6 @@ impl CommitOutcome {
     }
 }
 
-
 /// The on-disk statute mirror: one `<key>.txt` per statute, whose whole content is the text.
 /// Every read of the book goes here so a slow or stopped store cannot make law unreadable.
 pub mod mirror {
@@ -279,19 +304,29 @@ pub mod mirror {
 
     /// Makes `dir` hold exactly `book`: each statute written atomically, any other `.txt` removed.
     pub fn sync(dir: &Path, book: &BTreeMap<String, serde_json::Value>) -> Result<(), String> {
-        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
         for (key, v) in book {
-            let (Some(text), true) = (v.as_str(), storable(key)) else { continue };
+            let (Some(text), true) = (v.as_str(), storable(key)) else {
+                continue;
+            };
             let tmp = dir.join(format!(".tmp-{key}-{}", std::process::id()));
-            std::fs::write(&tmp, text).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+            std::fs::write(&tmp, text)
+                .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
             std::fs::rename(&tmp, dir.join(format!("{key}.txt")))
                 .map_err(|e| format!("cannot place {key}: {e}"))?;
         }
-        for entry in std::fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?.flatten() {
+        for entry in std::fs::read_dir(dir)
+            .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
+            .flatten()
+        {
             let name = entry.file_name().to_string_lossy().into_owned();
-            let Some(key) = name.strip_suffix(".txt") else { continue };
+            let Some(key) = name.strip_suffix(".txt") else {
+                continue;
+            };
             if !book.get(key).is_some_and(|v| v.is_string()) {
-                std::fs::remove_file(entry.path()).map_err(|e| format!("cannot remove {name}: {e}"))?;
+                std::fs::remove_file(entry.path())
+                    .map_err(|e| format!("cannot remove {name}: {e}"))?;
             }
         }
         Ok(())
@@ -302,7 +337,9 @@ pub mod mirror {
         let mut book = BTreeMap::new();
         for entry in std::fs::read_dir(dir).ok()?.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            let Some(key) = name.strip_suffix(".txt") else { continue };
+            let Some(key) = name.strip_suffix(".txt") else {
+                continue;
+            };
             if let Ok(text) = std::fs::read_to_string(entry.path()) {
                 book.insert(key.to_string(), serde_json::Value::String(text));
             }
@@ -324,7 +361,10 @@ mod tests {
             ("law-b".to_string(), json!("other")),
         ]
         .into();
-        assert_eq!(find_duplicate(&m, "law-new", "same text"), Some("law-a".into()));
+        assert_eq!(
+            find_duplicate(&m, "law-new", "same text"),
+            Some("law-a".into())
+        );
         assert_eq!(find_duplicate(&m, "law-a", "same text"), None);
         assert_eq!(find_duplicate(&m, "law-new", "novel"), None);
     }
@@ -367,14 +407,21 @@ mod tests {
     #[test_id(tvn6y2q)]
     #[test]
     fn text_with_a_per_name_date_provenance_is_refused_naming_the_fence() {
-        let m = inventory_refusal(&format!("Never skip the gate. (per {}, {}-09-01)", "Alice", 2025)).expect("the fence refuses this text");
+        let m = inventory_refusal(&format!(
+            "Never skip the gate. (per {}, {}-09-01)",
+            "Alice", 2025
+        ))
+        .expect("the fence refuses this text");
         assert!(m.contains("inventory fence"), "{m}");
     }
 
     #[test_id(t7dviq7)]
     #[test]
     fn text_that_states_only_the_mechanism_passes_the_fence_pre_check() {
-        assert_eq!(inventory_refusal("Never skip the gate; it fails closed."), None);
+        assert_eq!(
+            inventory_refusal("Never skip the gate; it fails closed."),
+            None
+        );
     }
 
     #[test_id(txfg6n1)]
@@ -388,7 +435,14 @@ mod tests {
     #[test]
     fn tool_none_needs_a_reason() {
         assert!(refusal(&["text", "--tool", "none"]).contains("--reason"));
-        let ok = parse_enact_args(&a(&["text", "--tool", "none", "--reason", "judgement only"])).unwrap();
+        let ok = parse_enact_args(&a(&[
+            "text",
+            "--tool",
+            "none",
+            "--reason",
+            "judgement only",
+        ]))
+        .unwrap();
         assert_eq!(ok.tool, ToolDecl::None("judgement only".to_string()));
     }
 
@@ -418,7 +472,8 @@ mod tests {
     #[test_id(tzeuvan)]
     #[test]
     fn parse_enact_args_dry_run_flag() {
-        let got = parse_enact_args(&a(&["--dry-run", "some text", "--mechanism", "sp-abc12"])).unwrap();
+        let got =
+            parse_enact_args(&a(&["--dry-run", "some text", "--mechanism", "sp-abc12"])).unwrap();
         assert!(got.dry_run);
         assert_eq!(got.text, "some text");
     }
@@ -508,7 +563,8 @@ mod tests {
             "Commit wiki/notes/common-law.md to replicate it off this box."
         );
         assert_eq!(
-            CommitOutcome::Failed("hook said no; run: wiki-commit.sh w m".to_string()).message("enact", "law-x"),
+            CommitOutcome::Failed("hook said no; run: wiki-commit.sh w m".to_string())
+                .message("enact", "law-x"),
             "rule: law-x is in force, wiki sync failed: hook said no; run: wiki-commit.sh w m"
         );
     }
@@ -520,7 +576,10 @@ mod mirror_tests {
     use std::collections::BTreeMap;
 
     fn book(pairs: &[(&str, &str)]) -> BTreeMap<String, serde_json::Value> {
-        pairs.iter().map(|(k, v)| (k.to_string(), serde_json::Value::String(v.to_string()))).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), serde_json::Value::String(v.to_string())))
+            .collect()
     }
 
     #[test_id(to95t4b)]
@@ -530,7 +589,10 @@ mod mirror_tests {
         let d = t.path().to_path_buf();
         assert!(mirror::read(&d).is_none());
         mirror::sync(&d, &book(&[("law-a", "Alpha."), ("law-b", "Beta.")])).unwrap();
-        assert_eq!(mirror::read(&d).unwrap(), book(&[("law-a", "Alpha."), ("law-b", "Beta.")]));
+        assert_eq!(
+            mirror::read(&d).unwrap(),
+            book(&[("law-a", "Alpha."), ("law-b", "Beta.")])
+        );
     }
 
     #[test_id(ti8ca52)]
@@ -540,7 +602,9 @@ mod mirror_tests {
         let d = t.path().to_path_buf();
         mirror::sync(&d, &book(&[("law-a", "Alpha."), ("law-b", "Beta.")])).unwrap();
         mirror::sync(&d, &book(&[("law-a", "Alpha amended.")])).unwrap();
-        assert_eq!(mirror::read(&d).unwrap(), book(&[("law-a", "Alpha amended.")]));
+        assert_eq!(
+            mirror::read(&d).unwrap(),
+            book(&[("law-a", "Alpha amended.")])
+        );
     }
 }
-

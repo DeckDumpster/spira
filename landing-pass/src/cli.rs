@@ -6,27 +6,48 @@ pub enum Cmd {
     Pr,
     /// `land`: the gated pass.
     Land,
-    Halt { reason: Reason, dry_run: bool },
+    Halt {
+        reason: Reason,
+        dry_run: bool,
+    },
     /// `noverdict <id> <branch> <repo> <reason> <outcome>`: `spira_land_noverdict` alone,
     /// stdin = the gate output (sp-31hjr) — the real-sender suites' way to drive the
     /// native counting/escalation without a whole pass.
-    Noverdict { id: String, branch: String, repo: String, reason: String, outcome: String },
+    Noverdict {
+        id: String,
+        branch: String,
+        repo: String,
+        reason: String,
+        outcome: String,
+    },
     /// `ask-rebase-loop <id> <branch> <repo> <n> <conflicts> <others> [<repo-dir> <base>]`:
     /// `spira_ask_rebase_loop` alone (sp-31hjr).
     AskRebaseLoop(Vec<String>),
     /// `land-subject <id>`: lib.sh `land_subject` alone (sp-81t4d).
-    LandSubject { id: String },
+    LandSubject {
+        id: String,
+    },
     /// `pr-merged <repo> <branch>`: lib.sh `pr_merged` alone (sp-81t4d).
-    PrMerged { repo: String, branch: String },
+    PrMerged {
+        repo: String,
+        branch: String,
+    },
     /// `conflict-note <repo> <branch> <base> <name> <conflicts> <actor> [rq_n]`: lib.sh
     /// `conflict_reopen_note` alone (sp-81t4d). `rq_n` defaults to `1`.
     ConflictNote(Vec<String>),
     /// `other-beads <repo> <branch> <base> <files>`: lib.sh `other_beads_on_conflicts`
     /// alone (sp-81t4d).
-    OtherBeads { repo: String, branch: String, base: String, files: String },
+    OtherBeads {
+        repo: String,
+        branch: String,
+        base: String,
+        files: String,
+    },
     /// `is-work-type <type>`: lib.sh `bead_is_work_type` alone (sp-81t4d). Exit 0 matches,
     /// 1 does not.
-    IsWorkType { ty: String },
+    IsWorkType {
+        ty: String,
+    },
     Help,
 }
 
@@ -84,7 +105,11 @@ fn parse_halt(a: &[String]) -> Result<Cmd, (i32, String)> {
                 let Some(v) = a.get(i + 1) else {
                     return Err((2, format!("landing halt: {x} requires an argument")));
                 };
-                reason = if x == "--reason" { Reason::Text(v.clone()) } else { Reason::File(v.clone()) };
+                reason = if x == "--reason" {
+                    Reason::Text(v.clone())
+                } else {
+                    Reason::File(v.clone())
+                };
                 i += 2;
             }
             "--dry-run" => {
@@ -99,7 +124,9 @@ fn parse_halt(a: &[String]) -> Result<Cmd, (i32, String)> {
                 reason = Reason::File(x["--reason-file=".len()..].to_string());
                 i += 1;
             }
-            _ if x.starts_with("--") => return Err((2, format!("landing halt: unknown option: {x}"))),
+            _ if x.starts_with("--") => {
+                return Err((2, format!("landing halt: unknown option: {x}")))
+            }
             _ => return Err((2, format!("landing halt: unexpected argument: {x}"))),
         }
     }
@@ -121,17 +148,45 @@ mod tests {
         assert_eq!(parse(&v(&["land"])), Ok(Cmd::Land));
         assert_eq!(
             parse(&v(&["halt", "--reason", "x y", "--dry-run"])),
-            Ok(Cmd::Halt { reason: Reason::Text("x y".into()), dry_run: true })
+            Ok(Cmd::Halt {
+                reason: Reason::Text("x y".into()),
+                dry_run: true
+            })
         );
-        assert_eq!(parse(&v(&["halt", "--reason=z"])), Ok(Cmd::Halt { reason: Reason::Text("z".into()), dry_run: false }));
-        assert_eq!(parse(&v(&["halt", "--reason-file", "-"])), Ok(Cmd::Halt { reason: Reason::File("-".into()), dry_run: false }));
+        assert_eq!(
+            parse(&v(&["halt", "--reason=z"])),
+            Ok(Cmd::Halt {
+                reason: Reason::Text("z".into()),
+                dry_run: false
+            })
+        );
+        assert_eq!(
+            parse(&v(&["halt", "--reason-file", "-"])),
+            Ok(Cmd::Halt {
+                reason: Reason::File("-".into()),
+                dry_run: false
+            })
+        );
         assert_eq!(parse(&v(&["halt", "--reason"])).unwrap_err().0, 2);
-        assert_eq!(parse(&v(&["halt", "--bogus"])).unwrap_err().1, "landing halt: unknown option: --bogus");
-        assert_eq!(parse(&v(&["halt", "x"])).unwrap_err().1, "landing halt: unexpected argument: x");
+        assert_eq!(
+            parse(&v(&["halt", "--bogus"])).unwrap_err().1,
+            "landing halt: unknown option: --bogus"
+        );
+        assert_eq!(
+            parse(&v(&["halt", "x"])).unwrap_err().1,
+            "landing halt: unexpected argument: x"
+        );
         assert_eq!(parse(&v(&[])).unwrap_err().0, 2);
         assert_eq!(parse(&v(&["land", "extra"])).unwrap_err().0, 2);
         assert_eq!(
-            parse(&v(&["noverdict", "sp-a", "spira/sp-a", "spira", "lock", "NO_VERDICT"])),
+            parse(&v(&[
+                "noverdict",
+                "sp-a",
+                "spira/sp-a",
+                "spira",
+                "lock",
+                "NO_VERDICT"
+            ])),
             Ok(Cmd::Noverdict {
                 id: "sp-a".into(),
                 branch: "spira/sp-a".into(),
@@ -142,8 +197,23 @@ mod tests {
         );
         assert_eq!(parse(&v(&["noverdict", "sp-a"])).unwrap_err().0, 2);
         assert_eq!(
-            parse(&v(&["ask-rebase-loop", "sp-a", "spira/sp-a", "spira", "3", "foo.sh", ""])),
-            Ok(Cmd::AskRebaseLoop(v(&["sp-a", "spira/sp-a", "spira", "3", "foo.sh", ""])))
+            parse(&v(&[
+                "ask-rebase-loop",
+                "sp-a",
+                "spira/sp-a",
+                "spira",
+                "3",
+                "foo.sh",
+                ""
+            ])),
+            Ok(Cmd::AskRebaseLoop(v(&[
+                "sp-a",
+                "spira/sp-a",
+                "spira",
+                "3",
+                "foo.sh",
+                ""
+            ])))
         );
         assert_eq!(parse(&v(&["ask-rebase-loop", "sp-a"])).unwrap_err().0, 2);
     }
@@ -153,34 +223,103 @@ mod tests {
     fn the_landstate_and_landed_oracle_verbs_are_gone() {
         // sp-2c1n0: the landstate ledger and the subject/notes oracles are deleted; the
         // lifecycle record (spira-lc) is the one answer. Each name is now an unknown verb.
-        for verb in ["mark", "state", "landed", "cited-commit", "close-on-land", "landstate"] {
-            assert_eq!(parse(&v(&[verb, "sp-a", "x", "y"])).unwrap_err().0, 2, "{verb}");
-            assert!(!USAGE.contains(&format!("| {verb} ")), "{verb} still in USAGE");
+        for verb in [
+            "mark",
+            "state",
+            "landed",
+            "cited-commit",
+            "close-on-land",
+            "landstate",
+        ] {
+            assert_eq!(
+                parse(&v(&[verb, "sp-a", "x", "y"])).unwrap_err().0,
+                2,
+                "{verb}"
+            );
+            assert!(
+                !USAGE.contains(&format!("| {verb} ")),
+                "{verb} still in USAGE"
+            );
         }
     }
 
     #[test_id(thiyuff)]
     #[test]
     fn family_r_verbs() {
-        assert_eq!(parse(&v(&["land-subject", "sp-a"])), Ok(Cmd::LandSubject { id: "sp-a".into() }));
+        assert_eq!(
+            parse(&v(&["land-subject", "sp-a"])),
+            Ok(Cmd::LandSubject { id: "sp-a".into() })
+        );
         assert_eq!(parse(&v(&["land-subject"])).unwrap_err().0, 2);
-        assert_eq!(parse(&v(&["pr-merged", "repo", "spira/sp-a"])), Ok(Cmd::PrMerged { repo: "repo".into(), branch: "spira/sp-a".into() }));
+        assert_eq!(
+            parse(&v(&["pr-merged", "repo", "spira/sp-a"])),
+            Ok(Cmd::PrMerged {
+                repo: "repo".into(),
+                branch: "spira/sp-a".into()
+            })
+        );
         assert_eq!(parse(&v(&["pr-merged", "repo"])).unwrap_err().0, 2);
         assert_eq!(
-            parse(&v(&["conflict-note", "repo", "spira/sp-a", "origin/main", "spira", "f.txt", "sentinel", "2"])),
-            Ok(Cmd::ConflictNote(v(&["repo", "spira/sp-a", "origin/main", "spira", "f.txt", "sentinel", "2"])))
+            parse(&v(&[
+                "conflict-note",
+                "repo",
+                "spira/sp-a",
+                "origin/main",
+                "spira",
+                "f.txt",
+                "sentinel",
+                "2"
+            ])),
+            Ok(Cmd::ConflictNote(v(&[
+                "repo",
+                "spira/sp-a",
+                "origin/main",
+                "spira",
+                "f.txt",
+                "sentinel",
+                "2"
+            ])))
         );
         assert_eq!(
-            parse(&v(&["conflict-note", "repo", "spira/sp-a", "origin/main", "spira", "f.txt", "sentinel"])),
-            Ok(Cmd::ConflictNote(v(&["repo", "spira/sp-a", "origin/main", "spira", "f.txt", "sentinel"])))
+            parse(&v(&[
+                "conflict-note",
+                "repo",
+                "spira/sp-a",
+                "origin/main",
+                "spira",
+                "f.txt",
+                "sentinel"
+            ])),
+            Ok(Cmd::ConflictNote(v(&[
+                "repo",
+                "spira/sp-a",
+                "origin/main",
+                "spira",
+                "f.txt",
+                "sentinel"
+            ])))
         );
         assert_eq!(parse(&v(&["conflict-note", "repo"])).unwrap_err().0, 2);
         assert_eq!(
-            parse(&v(&["other-beads", "repo", "spira/sp-a", "origin/main", "f.txt"])),
-            Ok(Cmd::OtherBeads { repo: "repo".into(), branch: "spira/sp-a".into(), base: "origin/main".into(), files: "f.txt".into() })
+            parse(&v(&[
+                "other-beads",
+                "repo",
+                "spira/sp-a",
+                "origin/main",
+                "f.txt"
+            ])),
+            Ok(Cmd::OtherBeads {
+                repo: "repo".into(),
+                branch: "spira/sp-a".into(),
+                base: "origin/main".into(),
+                files: "f.txt".into()
+            })
         );
         assert_eq!(parse(&v(&["other-beads", "repo"])).unwrap_err().0, 2);
-        assert_eq!(parse(&v(&["is-work-type", "bug"])), Ok(Cmd::IsWorkType { ty: "bug".into() }));
+        assert_eq!(
+            parse(&v(&["is-work-type", "bug"])),
+            Ok(Cmd::IsWorkType { ty: "bug".into() })
+        );
         assert_eq!(parse(&v(&["is-work-type"])).unwrap_err().0, 2);
     }
 }

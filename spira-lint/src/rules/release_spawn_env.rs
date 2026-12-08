@@ -39,8 +39,10 @@ impl Rule for ReleaseSpawnEnv {
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         static SPAWN: OnceLock<Regex> = OnceLock::new();
         let files = crate::scope(tree, self)?;
-        let shapes: Vec<(&Entry, Shape)> =
-            files.iter().filter_map(|e| tree.content(e).map(|c| (*e, shape(c)))).collect();
+        let shapes: Vec<(&Entry, Shape)> = files
+            .iter()
+            .filter_map(|e| tree.content(e).map(|c| (*e, shape(c))))
+            .collect();
         let whole = whole_test_files(tree, &shapes);
         let allow: Vec<(usize, String)> = tree
             .read_text(ALLOW_FILE)
@@ -56,13 +58,19 @@ impl Rule for ReleaseSpawnEnv {
         let mut out = Vec::new();
         let mut offenders = BTreeSet::new();
         for (e, s) in &shapes {
-            if whole.contains(&e.path) || e.path.contains("/tests/") || e.path.ends_with("/tests.rs") {
+            if whole.contains(&e.path)
+                || e.path.contains("/tests/")
+                || e.path.ends_with("/tests.rs")
+            {
                 continue;
             }
             let Some(src) = tree.content(e) else { continue };
             let cl = rust::classify(src);
             let text = cl.without_comments();
-            if text.windows(b"child_path_env".len()).any(|w| w == b"child_path_env") {
+            if text
+                .windows(b"child_path_env".len())
+                .any(|w| w == b"child_path_env")
+            {
                 continue;
             }
             for m in spawn.find_iter(&text) {
@@ -102,9 +110,7 @@ first on PATH, SPIRA_RELEASE set). spira-lint/release-spawn-env-allow only shrin
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(ReleaseSpawnEnv),
-    ]
+    vec![Box::new(ReleaseSpawnEnv)]
 }
 
 #[cfg(test)]
@@ -114,7 +120,12 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Vec<String> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        ReleaseSpawnEnv.check(&tree).unwrap().iter().map(|f| f.to_string()).collect()
+        ReleaseSpawnEnv
+            .check(&tree)
+            .unwrap()
+            .iter()
+            .map(|f| f.to_string())
+            .collect()
     }
 
     #[test_id(tiu7i3d)]
@@ -122,11 +133,28 @@ mod tests {
     fn a_planted_bare_spawn_is_caught_and_the_routed_one_passes() {
         let t = TempDir::new("rse");
         t.write(ALLOW_FILE, "");
-        t.write("a/src/main.rs", "fn f() { let _ = std::process::Command::new(\"incident.sh\").status(); }\n");
-        t.write("b/src/main.rs", "fn f() { let _ = Command::new(home.join(\"x.sh\")).status(); }\n");
-        t.write("c/src/main.rs", "fn f() { Command::new(\"bash\").envs(child_path_env_for_process()).status(); }\n");
+        t.write(
+            "a/src/main.rs",
+            "fn f() { let _ = std::process::Command::new(\"incident.sh\").status(); }\n",
+        );
+        t.write(
+            "b/src/main.rs",
+            "fn f() { let _ = Command::new(home.join(\"x.sh\")).status(); }\n",
+        );
+        t.write(
+            "c/src/main.rs",
+            "fn f() { Command::new(\"bash\").envs(child_path_env_for_process()).status(); }\n",
+        );
         t.write("d/src/main.rs", "fn f() { Command::new(\"git\").status(); }\n// Command::new(\"bash\")\n#[cfg(test)]\nmod t { fn g() { Command::new(\"bash\"); } }\n");
-        let got = run(&t, &["a/src/main.rs", "b/src/main.rs", "c/src/main.rs", "d/src/main.rs"]);
+        let got = run(
+            &t,
+            &[
+                "a/src/main.rs",
+                "b/src/main.rs",
+                "c/src/main.rs",
+                "d/src/main.rs",
+            ],
+        );
         assert_eq!(got.len(), 2, "{got:?}");
         assert!(got[0].starts_with("release-spawn-env: a/src/main.rs:1:"));
         assert!(got[1].starts_with("release-spawn-env: b/src/main.rs:1:"));

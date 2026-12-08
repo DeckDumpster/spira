@@ -23,14 +23,21 @@ fn exempt_path(path: &str) -> bool {
     path.starts_with("spira-lint/")
         || path.ends_with(".md")
         || path.ends_with(".txt")
-        || path.split('/').any(|c| matches!(c, "tests" | "testlib" | "docs" | "fixtures" | "target") || c.starts_with("test-"))
+        || path.split('/').any(|c| {
+            matches!(c, "tests" | "testlib" | "docs" | "fixtures" | "target")
+                || c.starts_with("test-")
+        })
 }
 
 fn parse_allow(tree: &Tree) -> Result<BTreeMap<String, ()>, LintError> {
     let mut m = BTreeMap::new();
     for (path, bead) in crate::allow_dir(tree, ALLOW_FILE) {
         if !bead.starts_with("sp-") || bead.contains(char::is_whitespace) {
-            return Err(LintError::BadAllow { file: format!("{ALLOW_FILE}/{path}"), line: 1, reason: format!("want the converting bead id, got `{bead}`") });
+            return Err(LintError::BadAllow {
+                file: format!("{ALLOW_FILE}/{path}"),
+                line: 1,
+                reason: format!("want the converting bead id, got `{bead}`"),
+            });
         }
         m.insert(path, ());
     }
@@ -41,7 +48,10 @@ fn first_hit(src: &[u8], regions: &[(usize, usize)], whole: bool) -> Option<usiz
     if whole {
         return None;
     }
-    reader().find_iter(src).map(|m| m.start()).find(|at| !regions.iter().any(|(a, b)| a <= at && at < b))
+    reader()
+        .find_iter(src)
+        .map(|m| m.start())
+        .find(|at| !regions.iter().any(|(a, b)| a <= at && at < b))
 }
 
 impl Rule for JournalReads {
@@ -61,15 +71,25 @@ impl Rule for JournalReads {
         let files = crate::scope(tree, self)?;
         let allow = parse_allow(tree)?;
         let prior = crate::allow_dir_at(tree, ALLOW_FILE);
-        let shapes: Vec<(&Entry, crate::rust_test::Shape)> =
-            files.iter().filter(|e| e.path.ends_with(".rs")).filter_map(|e| tree.content(e).map(|c| (*e, shape(c)))).collect();
+        let shapes: Vec<(&Entry, crate::rust_test::Shape)> = files
+            .iter()
+            .filter(|e| e.path.ends_with(".rs"))
+            .filter_map(|e| tree.content(e).map(|c| (*e, shape(c))))
+            .collect();
         let whole = whole_test_files(tree, &shapes);
         let mut by: BTreeMap<String, (usize, usize)> = BTreeMap::new();
         for e in &files {
             let Some(src) = tree.content(e) else { continue };
-            let regions = shapes.iter().find(|(x, _)| x.path == e.path).map(|(_, s)| s.regions.clone()).unwrap_or_default();
+            let regions = shapes
+                .iter()
+                .find(|(x, _)| x.path == e.path)
+                .map(|(_, s)| s.regions.clone())
+                .unwrap_or_default();
             if let Some(at) = first_hit(src, &regions, whole.contains(&e.path)) {
-                by.insert(e.path.clone(), (src[..at].iter().filter(|b| **b == b'\n').count() + 1, at));
+                by.insert(
+                    e.path.clone(),
+                    (src[..at].iter().filter(|b| **b == b'\n').count() + 1, at),
+                );
             }
         }
         let mut out = Vec::new();
@@ -133,19 +153,35 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        JournalReads.check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        JournalReads
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     #[test_id(t1b5gif)]
     #[test]
     fn a_journalctl_call_in_a_non_allowlisted_file_is_flagged() {
         let t = TempDir::new("jr-fail");
-        t.write("spira/probe.sh", "#!/bin/bash\njournalctl --user -u x -n 5\n");
-        t.write("a/src/lib.rs", "pub fn f() {\n    let _ = std::process::Command::new(\"journalctl\");\n}\n");
+        t.write(
+            "spira/probe.sh",
+            "#!/bin/bash\njournalctl --user -u x -n 5\n",
+        );
+        t.write(
+            "a/src/lib.rs",
+            "pub fn f() {\n    let _ = std::process::Command::new(\"journalctl\");\n}\n",
+        );
         let got = run(&t, &["spira/probe.sh", "a/src/lib.rs"]).unwrap();
         assert_eq!(got.len(), 2, "{got:?}");
-        assert!(got[0].starts_with("journal-reads: a/src/lib.rs:2: reads the journal (law-nothing-reads-the-journal)"), "{got:?}");
-        assert!(got[1].starts_with("journal-reads: spira/probe.sh:2:"), "{got:?}");
+        assert!(
+            got[0].starts_with(
+                "journal-reads: a/src/lib.rs:2: reads the journal (law-nothing-reads-the-journal)"
+            ),
+            "{got:?}"
+        );
+        assert!(
+            got[1].starts_with("journal-reads: spira/probe.sh:2:"),
+            "{got:?}"
+        );
     }
 
     #[test_id(tghdmrs)]
@@ -158,7 +194,13 @@ mod tests {
         t.write("a/tests/t.rs", "fn t() { let _ = \"journalctl\"; }\n");
         t.write("docs/j.md", "journalctl\n");
         t.write("a/src/lib.rs", "pub fn f() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { let _ = \"journalctl\"; }\n}\n");
-        let mut files = vec!["spira/old.sh", "spira/test-x.sh", "a/tests/t.rs", "docs/j.md", "a/src/lib.rs"];
+        let mut files = vec![
+            "spira/old.sh",
+            "spira/test-x.sh",
+            "a/tests/t.rs",
+            "docs/j.md",
+            "a/src/lib.rs",
+        ];
         files.extend(a.iter().map(String::as_str));
         assert_eq!(run(&t, &files).unwrap(), Vec::<String>::new());
     }

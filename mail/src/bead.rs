@@ -16,10 +16,18 @@ pub struct BdOut {
 
 impl BdOut {
     pub fn ok(stdout: impl Into<String>) -> BdOut {
-        BdOut { code: 0, stdout: stdout.into(), stderr: String::new() }
+        BdOut {
+            code: 0,
+            stdout: stdout.into(),
+            stderr: String::new(),
+        }
     }
     pub fn fail(code: i32, stderr: impl Into<String>) -> BdOut {
-        BdOut { code, stdout: String::new(), stderr: stderr.into() }
+        BdOut {
+            code,
+            stdout: String::new(),
+            stderr: stderr.into(),
+        }
     }
     /// stdout if present, else stderr — mail.sh's own `2>&1` capture of `bd close`'s output.
     pub fn combined(&self) -> String {
@@ -66,10 +74,17 @@ pub fn door(args: &[String], stdin: Option<&str>) -> Result<Door, String> {
     match (words.as_slice(), stdin) {
         (["show" | "list", ..], None) => Ok(Door(args.to_vec(), None)),
         (["create", ..], body) => Ok(Door(args.to_vec(), body.map(str::to_string))),
-        (["note", id, text], None) if !id.starts_with('-') => Ok(Door(s(&["note", id, "--stdin"]), Some(text.to_string()))),
+        (["note", id, text], None) if !id.starts_with('-') => {
+            Ok(Door(s(&["note", id, "--stdin"]), Some(text.to_string())))
+        }
         (["dep", "add" | "list", ..], None) => Ok(Door(args.to_vec(), None)),
-        (["history", id, "--events", "--json"], None) => Ok(Door(s(&["events", "--id", id, "--json"]), None)),
-        _ => Err(format!("mail: `{}` is not a content verb", words.first().copied().unwrap_or(""))),
+        (["history", id, "--events", "--json"], None) => {
+            Ok(Door(s(&["events", "--id", id, "--json"]), None))
+        }
+        _ => Err(format!(
+            "mail: `{}` is not a content verb",
+            words.first().copied().unwrap_or("")
+        )),
     }
 }
 
@@ -85,7 +100,11 @@ pub fn send(lc: &spira_store::lc_call::LcClient, args: &[String], stdin: Option<
         None => lc.call(&argv),
     };
     match reply {
-        Ok(r) => BdOut { code: r.code, stdout: r.out, stderr: r.err },
+        Ok(r) => BdOut {
+            code: r.code,
+            stdout: r.out,
+            stderr: r.err,
+        },
         Err(e) => BdOut::fail(2, e.to_string()),
     }
 }
@@ -106,7 +125,12 @@ impl Bd for BdCli {
         let mut last = BdOut::default();
         for t in 1..=tries {
             last = send(&lc, args, stdin);
-            if !bead::bdq::should_retry(last.code, t, tries, last.stderr.contains("invalid connection")) {
+            if !bead::bdq::should_retry(
+                last.code,
+                t,
+                tries,
+                last.stderr.contains("invalid connection"),
+            ) {
                 break;
             }
         }
@@ -146,7 +170,10 @@ fn render_from_json(json_text: &str) -> Option<String> {
     if d.get("error").is_some() {
         return None;
     }
-    let real_id = d.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty())?;
+    let real_id = d
+        .get("id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())?;
     let title = d.get("title").and_then(|v| v.as_str()).unwrap_or("");
     let status = d.get("status").and_then(|v| v.as_str()).unwrap_or("");
     let priority = number_or_string(d.get("priority"));
@@ -154,16 +181,34 @@ fn render_from_json(json_text: &str) -> Option<String> {
     let labels: Vec<String> = d
         .get("labels")
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default();
-    let repo = labels.iter().find_map(|l| l.strip_prefix("repo:")).unwrap_or("");
-    let branch = labels.iter().find_map(|l| l.strip_prefix("branch:")).unwrap_or("");
+    let repo = labels
+        .iter()
+        .find_map(|l| l.strip_prefix("repo:"))
+        .unwrap_or("");
+    let branch = labels
+        .iter()
+        .find_map(|l| l.strip_prefix("branch:"))
+        .unwrap_or("");
 
-    let mut reason = d.get("close_reason").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let mut reason = d
+        .get("close_reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     if reason.is_empty() {
         let notes = d.get("notes");
         let last: Option<String> = match notes {
-            Some(Value::String(s)) => s.lines().rfind(|l| !l.trim().is_empty()).map(str::to_string),
+            Some(Value::String(s)) => s
+                .lines()
+                .rfind(|l| !l.trim().is_empty())
+                .map(str::to_string),
             Some(Value::Array(arr)) => arr
                 .iter()
                 .filter_map(|n| match n {
@@ -239,7 +284,11 @@ pub fn suit_reason(kind: &str, first_para: &str) -> String {
     if lc.starts_with("amend") {
         let rest = &first_para[5.min(first_para.len())..];
         let trimmed = rest.trim_start_matches([':', ' ']);
-        return if trimmed.is_empty() { "amended".to_string() } else { trimmed.to_string() };
+        return if trimmed.is_empty() {
+            "amended".to_string()
+        } else {
+            trimmed.to_string()
+        };
     }
     first_para.to_string()
 }
@@ -255,7 +304,14 @@ const CANNOT_TELL_EXIT: i32 = 2;
 /// as a `work-bead:<id>` label, so a path that answers or closes the ASK BEAD rather than
 /// replying to the mail — the cockpit pane's verdict, `resolve`, `verify-asks` — can still
 /// find the work bead whose `ask` hold the answer lifts (sp-v62vn follow-up).
-pub fn create_tracking_bead(bd: &dyn Bd, db_configured: bool, subject: &str, body: &str, ask_label: &str, work_bead: &str) -> Result<Option<String>, String> {
+pub fn create_tracking_bead(
+    bd: &dyn Bd,
+    db_configured: bool,
+    subject: &str,
+    body: &str,
+    ask_label: &str,
+    work_bead: &str,
+) -> Result<Option<String>, String> {
     if !db_configured {
         return Ok(None);
     }
@@ -263,7 +319,20 @@ pub fn create_tracking_bead(bd: &dyn Bd, db_configured: bool, subject: &str, bod
     if !work_bead.is_empty() {
         labels.push_str(&format!(",{WORK_BEAD_LABEL}{work_bead}"));
     }
-    let out = bd.run(&a(&["create", subject, "-l", &labels, "--type", "decision", "--body-file", "-", "--silent"]), Some(body));
+    let out = bd.run(
+        &a(&[
+            "create",
+            subject,
+            "-l",
+            &labels,
+            "--type",
+            "decision",
+            "--body-file",
+            "-",
+            "--silent",
+        ]),
+        Some(body),
+    );
     let read_back;
     let id = if out.code == 0 && !out.stdout.trim().is_empty() {
         out.stdout.trim()
@@ -297,7 +366,9 @@ pub fn retry_until_deadline<T>(mut f: impl FnMut() -> Result<T, String>) -> Resu
     loop {
         match f() {
             Ok(v) => return Ok(v),
-            Err(e) if attempt >= 2 && start.elapsed().as_millis() as u64 >= RETRY_DEADLINE_MS => return Err(e),
+            Err(e) if attempt >= 2 && start.elapsed().as_millis() as u64 >= RETRY_DEADLINE_MS => {
+                return Err(e)
+            }
             Err(_) => {
                 attempt += 1;
                 std::thread::sleep(std::time::Duration::from_millis(RETRY_PAUSE_MS));
@@ -327,7 +398,9 @@ pub fn abandon_bead(bd: &dyn Bd, id: &str, why: &str) -> String {
 pub const WORK_BEAD_LABEL: &str = "work-bead:";
 
 pub fn dep_add(bd: &dyn Bd, from: &str, to: &str, dep_type: &str) -> bool {
-    bd.run(&a(&["dep", "add", from, to, "--type", dep_type]), None).code == 0
+    bd.run(&a(&["dep", "add", from, to, "--type", dep_type]), None)
+        .code
+        == 0
 }
 
 fn ids_from_json_array(text: &str) -> Vec<String> {
@@ -340,7 +413,10 @@ fn ids_from_json_array(text: &str) -> Vec<String> {
         obj @ Value::Object(_) => vec![obj],
         _ => return Vec::new(),
     };
-    arr.iter().filter_map(|x| x.get("id").and_then(|i| i.as_str()).map(str::to_string)).filter(|s| !s.is_empty()).collect()
+    arr.iter()
+        .filter_map(|x| x.get("id").and_then(|i| i.as_str()).map(str::to_string))
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
 pub fn dep_list_up_ids(bd: &dyn Bd, db_configured: bool, bead: &str) -> Vec<String> {
@@ -368,21 +444,38 @@ pub fn note(bd: &dyn Bd, id: &str, text: &str) -> Result<(), String> {
 /// question/decision) notes every upstream work bead with the verdict. A close failure is
 /// fatal to the caller; a note failure is only printed (mail.sh: `printf ... >&2`, loop
 /// continues) — reported here as a side channel so callers can surface it the same way.
-pub fn sendmail_close_bead(bd: &dyn Bd, db_configured: bool, bead: &str, kind: &str, first_para: &str, body: &str) -> Result<Vec<String>, LcError> {
+pub fn sendmail_close_bead(
+    bd: &dyn Bd,
+    db_configured: bool,
+    bead: &str,
+    kind: &str,
+    first_para: &str,
+    body: &str,
+) -> Result<Vec<String>, LcError> {
     if !db_configured {
         return Ok(Vec::new());
     }
     let reason = suit_reason(kind, first_para);
     close(bd, bead, &reason).map_err(|e| match e {
-        LcError::Refused(m) => LcError::Refused(format!("mail.sh: bead close refused for {bead}: {m}")),
+        LcError::Refused(m) => {
+            LcError::Refused(format!("mail.sh: bead close refused for {bead}: {m}"))
+        }
         LcError::Fault(m) => LcError::Fault(format!("mail.sh: bead close failed for {bead}: {m}")),
-        LcError::ReadEnded(m) => LcError::ReadEnded(format!("mail.sh: bead close failed for {bead}: {m}")),
-        LcError::NotRunning(m) => LcError::NotRunning(format!("mail.sh: bead close failed for {bead}: {m}")),
+        LcError::ReadEnded(m) => {
+            LcError::ReadEnded(format!("mail.sh: bead close failed for {bead}: {m}"))
+        }
+        LcError::NotRunning(m) => {
+            LcError::NotRunning(format!("mail.sh: bead close failed for {bead}: {m}"))
+        }
     })?;
     let mut warnings = Vec::new();
     if kind == "question" || kind == "decision" {
         for wid in dep_list_up_ids(bd, db_configured, bead) {
-            if let Err(e) = note(bd, &wid, &format!("Operator verdict on decision bead {bead}: {}", body)) {
+            if let Err(e) = note(
+                bd,
+                &wid,
+                &format!("Operator verdict on decision bead {bead}: {}", body),
+            ) {
                 warnings.push(format!("mail.sh: note failed for {wid}: {e}"));
             }
         }
@@ -435,8 +528,16 @@ pub fn bd_failure_detail(out: &BdOut) -> String {
 /// not answer (law-a-control-that-cannot-check-must-refuse) — distinct from a real `[]`.
 pub fn open_ask_ids(bd: &dyn Bd, ask_label: &str) -> Result<Vec<String>, String> {
     // An ask is not a work bead: bd's status is its whole state (spira_config::nonwork, sp-mve9i).
-    let [flag, live] = spira_config::nonwork::status_args(spira_config::nonwork::Kind::Ask, spira_config::nonwork::Which::Live);
-    let out = bd.run(&a(&["list", &flag, &live, "--label", ask_label, "--limit", "0", "--brief", "--json"]), None);
+    let [flag, live] = spira_config::nonwork::status_args(
+        spira_config::nonwork::Kind::Ask,
+        spira_config::nonwork::Which::Live,
+    );
+    let out = bd.run(
+        &a(&[
+            "list", &flag, &live, "--label", ask_label, "--limit", "0", "--brief", "--json",
+        ]),
+        None,
+    );
     match serde_json::from_str::<Value>(&out.stdout) {
         Ok(v) => {
             let arr = match v {
@@ -444,18 +545,39 @@ pub fn open_ask_ids(bd: &dyn Bd, ask_label: &str) -> Result<Vec<String>, String>
                 obj @ Value::Object(_) => vec![obj],
                 _ => Vec::new(),
             };
-            Ok(arr.iter().filter_map(|x| x.get("id").and_then(|i| i.as_str()).map(str::to_string)).filter(|s| !s.is_empty()).collect())
+            Ok(arr
+                .iter()
+                .filter_map(|x| x.get("id").and_then(|i| i.as_str()).map(str::to_string))
+                .filter(|s| !s.is_empty())
+                .collect())
         }
-        Err(_) => Err(format!("bead store query failed {} — refusing to move any mail", bd_failure_detail(&out))),
+        Err(_) => Err(format!(
+            "bead store query failed {} — refusing to move any mail",
+            bd_failure_detail(&out)
+        )),
     }
 }
 
 /// The open ask a new operator ask duplicates: one about the same work bead, or carrying
 /// the same normalized subject. `Err` when the store cannot answer.
-pub fn open_duplicate_ask(bd: &dyn Bd, ask_label: &str, subject: &str, work_bead: &str) -> Result<Option<String>, String> {
-    let [flag, live] = spira_config::nonwork::status_args(spira_config::nonwork::Kind::Ask, spira_config::nonwork::Which::Live);
-    let out = bd.run(&a(&["list", &flag, &live, "--label", ask_label, "--limit", "0", "--json"]), None);
-    let v: Value = serde_json::from_str(&out.stdout).map_err(|_| format!("bead store query failed {}", bd_failure_detail(&out)))?;
+pub fn open_duplicate_ask(
+    bd: &dyn Bd,
+    ask_label: &str,
+    subject: &str,
+    work_bead: &str,
+) -> Result<Option<String>, String> {
+    let [flag, live] = spira_config::nonwork::status_args(
+        spira_config::nonwork::Kind::Ask,
+        spira_config::nonwork::Which::Live,
+    );
+    let out = bd.run(
+        &a(&[
+            "list", &flag, &live, "--label", ask_label, "--limit", "0", "--json",
+        ]),
+        None,
+    );
+    let v: Value = serde_json::from_str(&out.stdout)
+        .map_err(|_| format!("bead store query failed {}", bd_failure_detail(&out)))?;
     let arr = match v {
         Value::Array(a) => a,
         obj @ Value::Object(_) => vec![obj],
@@ -464,11 +586,16 @@ pub fn open_duplicate_ask(bd: &dyn Bd, ask_label: &str, subject: &str, work_bead
     let norm = crate::repeat::normalize_subject(subject);
     let work_label = format!("{WORK_BEAD_LABEL}{work_bead}");
     for x in &arr {
-        let Some(id) = x.get("id").and_then(Value::as_str) else { continue };
+        let Some(id) = x.get("id").and_then(Value::as_str) else {
+            continue;
+        };
         let title = x.get("title").and_then(Value::as_str).unwrap_or("");
         let same_bead = !work_bead.is_empty()
-            && x.get("labels").and_then(Value::as_array).is_some_and(|ls| ls.iter().any(|l| l.as_str() == Some(work_label.as_str())));
-        if same_bead || (!norm.trim().is_empty() && crate::repeat::normalize_subject(title) == norm) {
+            && x.get("labels")
+                .and_then(Value::as_array)
+                .is_some_and(|ls| ls.iter().any(|l| l.as_str() == Some(work_label.as_str())));
+        if same_bead || (!norm.trim().is_empty() && crate::repeat::normalize_subject(title) == norm)
+        {
             return Ok(Some(id.to_string()));
         }
     }
@@ -514,7 +641,13 @@ pub mod fake {
 
     impl FakeBd {
         pub fn new(responses: Vec<BdOut>) -> FakeBd {
-            FakeBd { calls: RefCell::new(Vec::new()), responses: RefCell::new(responses), row_failures: std::cell::Cell::new(0), row_attempts: std::cell::Cell::new(0), ask_rows: RefCell::new(Vec::new()) }
+            FakeBd {
+                calls: RefCell::new(Vec::new()),
+                responses: RefCell::new(responses),
+                row_failures: std::cell::Cell::new(0),
+                row_attempts: std::cell::Cell::new(0),
+                ask_rows: RefCell::new(Vec::new()),
+            }
         }
         pub fn calls(&self) -> Vec<(Vec<String>, Option<String>)> {
             self.calls.borrow().clone()
@@ -523,7 +656,9 @@ pub mod fake {
 
     impl Bd for FakeBd {
         fn ensure_ask(&self, id: &str, work_bead: &str, subject: &str) -> Result<(), String> {
-            self.ask_rows.borrow_mut().push((id.into(), work_bead.into(), subject.into()));
+            self.ask_rows
+                .borrow_mut()
+                .push((id.into(), work_bead.into(), subject.into()));
             self.row_attempts.set(self.row_attempts.get() + 1);
             let left = self.row_failures.get();
             if left > 0 {
@@ -534,7 +669,15 @@ pub mod fake {
         }
         // Recorded as the argv the real close used to be, so the callers' tests read the same.
         fn close(&self, id: &str, reason: &str) -> Result<(), LcError> {
-            let out = self.run(&[String::from("close"), id.to_string(), "--reason-file".into(), "-".into()], Some(reason));
+            let out = self.run(
+                &[
+                    String::from("close"),
+                    id.to_string(),
+                    "--reason-file".into(),
+                    "-".into(),
+                ],
+                Some(reason),
+            );
             match out.code {
                 0 => Ok(()),
                 3 => Err(LcError::Refused(out.combined())),
@@ -542,7 +685,9 @@ pub mod fake {
             }
         }
         fn run(&self, args: &[String], stdin: Option<&str>) -> BdOut {
-            self.calls.borrow_mut().push((args.to_vec(), stdin.map(str::to_string)));
+            self.calls
+                .borrow_mut()
+                .push((args.to_vec(), stdin.map(str::to_string)));
             let mut r = self.responses.borrow_mut();
             if r.is_empty() {
                 BdOut::fail(1, "FakeBd: no more scripted responses")
@@ -558,12 +703,14 @@ mod tests {
     use super::fake::FakeBd;
     use super::*;
 
-
     #[test_id(tzh366d)]
     #[test]
     fn unresolved_when_store_not_configured() {
         let bd = FakeBd::new(vec![]);
-        assert_eq!(render_bead_block(&bd, false, "sp-zzz99"), "unresolved: sp-zzz99");
+        assert_eq!(
+            render_bead_block(&bd, false, "sp-zzz99"),
+            "unresolved: sp-zzz99"
+        );
         assert!(bd.calls().is_empty());
     }
 
@@ -571,7 +718,10 @@ mod tests {
     #[test]
     fn unresolved_when_store_returns_nothing() {
         let bd = FakeBd::new(vec![BdOut::ok("")]);
-        assert_eq!(render_bead_block(&bd, true, "sp-zzz99"), "unresolved: sp-zzz99");
+        assert_eq!(
+            render_bead_block(&bd, true, "sp-zzz99"),
+            "unresolved: sp-zzz99"
+        );
     }
 
     #[test_id(tvbh0s0)]
@@ -580,7 +730,10 @@ mod tests {
         let json = r#"{"id":"sp-titl01","title":"a well-described feature bead with a clear title","status":"open","issue_type":"task","priority":3,"labels":["spira","repo:fixture-repo"]}"#;
         let bd = FakeBd::new(vec![BdOut::ok(json)]);
         let block = render_bead_block(&bd, true, "sp-titl01");
-        assert_eq!(block.lines().next().unwrap(), "sp-titl01: a well-described feature bead with a clear title");
+        assert_eq!(
+            block.lines().next().unwrap(),
+            "sp-titl01: a well-described feature bead with a clear title"
+        );
         assert!(block.contains("Status: open"), "{block}");
         assert!(block.contains("Priority: P3"), "{block}");
         assert!(block.contains("Repo: fixture-repo"), "{block}");
@@ -590,7 +743,8 @@ mod tests {
     #[test]
     fn renders_close_reason_truncated_to_300_chars() {
         let long = "x".repeat(400);
-        let json = format!(r#"{{"id":"sp-a","title":"t","status":"closed","close_reason":"{long}"}}"#);
+        let json =
+            format!(r#"{{"id":"sp-a","title":"t","status":"closed","close_reason":"{long}"}}"#);
         let bd = FakeBd::new(vec![BdOut::ok(json)]);
         let block = render_bead_block(&bd, true, "sp-a");
         let reason_line = block.lines().last().unwrap();
@@ -601,7 +755,8 @@ mod tests {
     #[test_id(tyhp5bo)]
     #[test]
     fn falls_back_to_the_last_note_when_no_close_reason() {
-        let json = r#"{"id":"sp-a","title":"t","status":"open","notes":["first note","second note  "]}"#;
+        let json =
+            r#"{"id":"sp-a","title":"t","status":"open","notes":["first note","second note  "]}"#;
         let bd = FakeBd::new(vec![BdOut::ok(json)]);
         let block = render_bead_block(&bd, true, "sp-a");
         assert!(block.ends_with("second note"), "{block}");
@@ -613,24 +768,38 @@ mod tests {
     fn suit_reason_maps_uphold_retire_amend() {
         assert_eq!(suit_reason("suit", "Uphold the finding."), "upheld");
         assert_eq!(suit_reason("suit", "Retire: superseded."), "retired");
-        assert_eq!(suit_reason("suit", "Amend: narrower scope"), "narrower scope");
+        assert_eq!(
+            suit_reason("suit", "Amend: narrower scope"),
+            "narrower scope"
+        );
         assert_eq!(suit_reason("suit", "amend"), "amended");
-        assert_eq!(suit_reason("suit", "Something else entirely"), "Something else entirely");
-        assert_eq!(suit_reason("question", "Uphold the finding."), "Uphold the finding.");
+        assert_eq!(
+            suit_reason("suit", "Something else entirely"),
+            "Something else entirely"
+        );
+        assert_eq!(
+            suit_reason("question", "Uphold the finding."),
+            "Uphold the finding."
+        );
     }
 
     #[test_id(tdgzhfl)]
     #[test]
     fn create_tracking_bead_returns_none_when_store_unconfigured() {
         let bd = FakeBd::new(vec![]);
-        assert_eq!(create_tracking_bead(&bd, false, "subj", "body", "needs-operator", ""), Ok(None)); // literal-ok: test fixture
+        assert_eq!(
+            create_tracking_bead(&bd, false, "subj", "body", "needs-operator", ""),
+            Ok(None)
+        ); // literal-ok: test fixture
     }
 
     #[test_id(tunkh4c)]
     #[test]
     fn create_tracking_bead_returns_the_new_id() {
         let bd = FakeBd::new(vec![BdOut::ok("sp-newid1\n")]);
-        let id = create_tracking_bead(&bd, true, "subj", "body", "needs-operator", "").unwrap().unwrap(); // literal-ok: test fixture
+        let id = create_tracking_bead(&bd, true, "subj", "body", "needs-operator", "")
+            .unwrap()
+            .unwrap(); // literal-ok: test fixture
         assert_eq!(id, "sp-newid1");
         let calls = bd.calls();
         assert_eq!(calls[0].1.as_deref(), Some("body"));
@@ -641,8 +810,17 @@ mod tests {
     #[test]
     fn a_tracking_bead_opens_its_ask_with_the_subject() {
         let bd = FakeBd::new(vec![BdOut::ok("sp-newid1\n")]);
-        create_tracking_bead(&bd, true, "subj", "body", "needs-operator", "sp-work1").unwrap().unwrap(); // literal-ok: test fixture
-        assert_eq!(*bd.ask_rows.borrow(), vec![("sp-newid1".to_string(), "sp-work1".to_string(), "subj".to_string())]);
+        create_tracking_bead(&bd, true, "subj", "body", "needs-operator", "sp-work1")
+            .unwrap()
+            .unwrap(); // literal-ok: test fixture
+        assert_eq!(
+            *bd.ask_rows.borrow(),
+            vec![(
+                "sp-newid1".to_string(),
+                "sp-work1".to_string(),
+                "subj".to_string()
+            )]
+        );
     }
 
     /// The ask bead names the work bead it is about, so a path that closes the ask bead
@@ -651,15 +829,26 @@ mod tests {
     #[test]
     fn a_tracking_bead_for_a_work_bead_carries_its_work_bead_label() {
         let bd = FakeBd::new(vec![BdOut::ok("sp-newid1\n")]);
-        create_tracking_bead(&bd, true, "subj", "body", "needs-operator", "sp-work1").unwrap().unwrap(); // literal-ok: test fixture
-        assert!(bd.calls()[0].0.contains(&"needs-operator,overseer,work-bead:sp-work1".to_string()), "{:?}", bd.calls()); // literal-ok: test fixture
+        create_tracking_bead(&bd, true, "subj", "body", "needs-operator", "sp-work1")
+            .unwrap()
+            .unwrap(); // literal-ok: test fixture
+        assert!(
+            bd.calls()[0]
+                .0
+                .contains(&"needs-operator,overseer,work-bead:sp-work1".to_string()),
+            "{:?}",
+            bd.calls()
+        ); // literal-ok: test fixture
     }
 
     #[test_id(tj7nem7)]
     #[test]
     fn sendmail_close_bead_is_a_noop_without_a_store() {
         let bd = FakeBd::new(vec![]);
-        assert_eq!(sendmail_close_bead(&bd, false, "sp-a", "question", "para", "para").unwrap(), Vec::<String>::new());
+        assert_eq!(
+            sendmail_close_bead(&bd, false, "sp-a", "question", "para", "para").unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     // covers: UC-operator-channel-15
@@ -667,17 +856,39 @@ mod tests {
     #[test]
     fn sendmail_close_bead_notes_every_upstream_work_bead() {
         let bd = FakeBd::new(vec![
-            BdOut::ok(""),                                   // close
+            BdOut::ok(""),                                         // close
             BdOut::ok(r#"[{"id":"sp-work1"},{"id":"sp-work2"}]"#), // dep list up
-            BdOut::ok(""),                                   // note work1
-            BdOut::ok(""),                                   // note work2
+            BdOut::ok(""),                                         // note work1
+            BdOut::ok(""),                                         // note work2
         ]);
-        let warnings = sendmail_close_bead(&bd, true, "sp-dec1", "decision", "Approve it.", "Approve it.").unwrap();
+        let warnings = sendmail_close_bead(
+            &bd,
+            true,
+            "sp-dec1",
+            "decision",
+            "Approve it.",
+            "Approve it.",
+        )
+        .unwrap();
         assert!(warnings.is_empty());
         let calls = bd.calls();
         assert_eq!(calls[0].0[0], "close");
-        assert_eq!(calls[2].0, vec!["note", "sp-work1", "Operator verdict on decision bead sp-dec1: Approve it."]);
-        assert_eq!(calls[3].0, vec!["note", "sp-work2", "Operator verdict on decision bead sp-dec1: Approve it."]);
+        assert_eq!(
+            calls[2].0,
+            vec![
+                "note",
+                "sp-work1",
+                "Operator verdict on decision bead sp-dec1: Approve it."
+            ]
+        );
+        assert_eq!(
+            calls[3].0,
+            vec![
+                "note",
+                "sp-work2",
+                "Operator verdict on decision bead sp-dec1: Approve it."
+            ]
+        );
     }
 
     #[test_id(trt3bys)]
@@ -691,10 +902,19 @@ mod tests {
     #[test_id(tf79jcf)]
     #[test]
     fn sendmail_close_bead_keeps_a_refusal_distinct_from_a_fault() {
-        let refused = FakeBd::new(vec![BdOut::fail(3, "a work bead in READY is not closed by a mail reply")]);
-        assert!(matches!(sendmail_close_bead(&refused, true, "sp-a", "note", "p", "p"), Err(LcError::Refused(_))));
+        let refused = FakeBd::new(vec![BdOut::fail(
+            3,
+            "a work bead in READY is not closed by a mail reply",
+        )]);
+        assert!(matches!(
+            sendmail_close_bead(&refused, true, "sp-a", "note", "p", "p"),
+            Err(LcError::Refused(_))
+        ));
         let faulted = FakeBd::new(vec![BdOut::fail(2, "exited 3 in a bead title")]);
-        assert!(matches!(sendmail_close_bead(&faulted, true, "sp-a", "note", "p", "p"), Err(LcError::Fault(_))));
+        assert!(matches!(
+            sendmail_close_bead(&faulted, true, "sp-a", "note", "p", "p"),
+            Err(LcError::Fault(_))
+        ));
     }
 
     #[test_id(t5eqyry)]
@@ -708,18 +928,30 @@ mod tests {
     #[test]
     fn open_ask_ids_parses_a_real_list() {
         let bd = FakeBd::new(vec![BdOut::ok(r#"[{"id":"sp-open1"}]"#)]);
-        assert_eq!(open_ask_ids(&bd, "needs-operator").unwrap(), vec!["sp-open1".to_string()]); // literal-ok: test fixture
-        // Every status but closed: an ask's bd status is its state (sp-mve9i, nonwork::Which::Live).
-        assert_eq!(bd.calls()[0].0[..3], ["list", "--status", "open,in_progress,blocked,deferred"]);
+        assert_eq!(
+            open_ask_ids(&bd, "needs-operator").unwrap(),
+            vec!["sp-open1".to_string()]
+        ); // literal-ok: test fixture
+           // Every status but closed: an ask's bd status is its state (sp-mve9i, nonwork::Which::Live).
+        assert_eq!(
+            bd.calls()[0].0[..3],
+            ["list", "--status", "open,in_progress,blocked,deferred"]
+        );
     }
 
     #[test_id(twr48y8)]
     #[test]
     fn open_ask_ids_refusal_names_bds_exit_code_and_stderr() {
-        let bd = FakeBd::new(vec![BdOut::fail(2, "Error 1105: invalid connection to dolt-beads on 127.0.0.1:3307")]);
+        let bd = FakeBd::new(vec![BdOut::fail(
+            2,
+            "Error 1105: invalid connection to dolt-beads on 127.0.0.1:3307",
+        )]);
         let err = open_ask_ids(&bd, "needs-operator").unwrap_err(); // literal-ok: test fixture
         assert!(err.contains("bd exit 2"), "{err}");
-        assert!(err.contains("invalid connection to dolt-beads on 127.0.0.1:3307"), "{err}");
+        assert!(
+            err.contains("invalid connection to dolt-beads on 127.0.0.1:3307"),
+            "{err}"
+        );
         assert!(err.contains("refusing to move any mail"), "{err}");
     }
 
@@ -752,10 +984,15 @@ mod after_create_not_discarded {
         // Every create's lifecycle-row write is the door's `after`; nothing else writes it.
         let sources = [("content", include_str!("../../spira-lc/src/content.rs"))];
         for (name, src) in sources {
-            assert!(src.contains("lifecycle_row::created_ids"), "{name}: positive control: caller not found");
+            assert!(
+                src.contains("lifecycle_row::created_ids"),
+                "{name}: positive control: caller not found"
+            );
             for line in testkit::rejoined_calls(src).lines() {
                 let l = line.trim_start();
-                if l.starts_with("let _ =") && (l.contains("created_ids") || l.contains("create-bead")) {
+                if l.starts_with("let _ =")
+                    && (l.contains("created_ids") || l.contains("create-bead"))
+                {
                     panic!("{name}: discards the create's lifecycle write: {l}");
                 }
             }
@@ -782,12 +1019,20 @@ mod door_tests {
     impl Transport for Recorder {
         fn exchange(&self, argv: &[String], _: Option<&str>, _: Duration) -> Result<Reply, String> {
             self.seen.lock().unwrap().push(argv.to_vec());
-            Ok(Reply { code: 0, out: self.out.clone(), err: String::new(), read_ended: false })
+            Ok(Reply {
+                code: 0,
+                out: self.out.clone(),
+                err: String::new(),
+                read_ended: false,
+            })
         }
     }
 
     fn recorder(out: &str) -> (Arc<Recorder>, LcClient) {
-        let r = Arc::new(Recorder { seen: Mutex::new(vec![]), out: out.into() });
+        let r = Arc::new(Recorder {
+            seen: Mutex::new(vec![]),
+            out: out.into(),
+        });
         let lc = LcClient::over(r.clone(), true);
         (r, lc)
     }
@@ -796,28 +1041,64 @@ mod door_tests {
     #[test]
     fn every_verb_mail_sends_goes_to_the_content_door() {
         let (r, lc) = recorder("[]");
-        for argv in [&["dep", "add", "sp-a", "sp-b", "--type", "blocks"][..], &["dep", "list", "sp-a", "--direction=up", "--json"], &["history", "sp-a", "--events", "--json"]] {
+        for argv in [
+            &["dep", "add", "sp-a", "sp-b", "--type", "blocks"][..],
+            &["dep", "list", "sp-a", "--direction=up", "--json"],
+            &["history", "sp-a", "--events", "--json"],
+        ] {
             assert_eq!(send(&lc, &v(argv), None).code, 0, "{argv:?}");
         }
         let seen = r.seen.lock().unwrap().clone();
         assert_eq!(seen.len(), 3);
-        assert_eq!(seen[0], v(&["content", "dep", "add", "sp-a", "sp-b", "--type", "blocks"]));
+        assert_eq!(
+            seen[0],
+            v(&["content", "dep", "add", "sp-a", "sp-b", "--type", "blocks"])
+        );
         assert_eq!(seen[2], v(&["content", "events", "--id", "sp-a", "--json"]));
 
         let refused = send(&lc, &v(&["gate", "list"]), None);
         assert_eq!(refused.code, 2);
         assert!(refused.stderr.contains("gate"), "{}", refused.stderr);
-        assert_eq!(r.seen.lock().unwrap().len(), 3, "an unserved verb sends nothing");
+        assert_eq!(
+            r.seen.lock().unwrap().len(),
+            3,
+            "an unserved verb sends nothing"
+        );
     }
 
     #[test_id(tkhn3et)]
     #[test]
     fn the_content_door_takes_each_verb_mail_sends() {
-        assert_eq!(door(&v(&["show", "sp-a", "--json"]), None), Ok(Door(v(&["show", "sp-a", "--json"]), None)));
+        assert_eq!(
+            door(&v(&["show", "sp-a", "--json"]), None),
+            Ok(Door(v(&["show", "sp-a", "--json"]), None))
+        );
         // literal-ok: test fixture label
-        let create = v(&["create", "Q?", "-l", "needs-ryan", "--type", "decision", "--body-file", "-", "--silent"]);
-        assert_eq!(door(&create, Some("body")), Ok(Door(create.clone(), Some("body".into()))));
-        assert_eq!(door(&v(&["note", "sp-a", "-- a note that looks like a flag"]), None), Ok(Door(v(&["note", "sp-a", "--stdin"]), Some("-- a note that looks like a flag".into()))));
+        let create = v(&[
+            "create",
+            "Q?",
+            "-l",
+            "needs-ryan",
+            "--type",
+            "decision",
+            "--body-file",
+            "-",
+            "--silent",
+        ]);
+        assert_eq!(
+            door(&create, Some("body")),
+            Ok(Door(create.clone(), Some("body".into())))
+        );
+        assert_eq!(
+            door(
+                &v(&["note", "sp-a", "-- a note that looks like a flag"]),
+                None
+            ),
+            Ok(Door(
+                v(&["note", "sp-a", "--stdin"]),
+                Some("-- a note that looks like a flag".into())
+            ))
+        );
     }
 
     #[test_id(tjxpvzk)]
@@ -826,30 +1107,94 @@ mod door_tests {
         let resolve = concat!("tool(\"", "bdq\")");
         let ghq = concat!("\"__", "ghq\"");
         let bounded = concat!("bounded(\"", "bdq\")");
-        let offends = |src: &str| [resolve, ghq, bounded].iter().any(|p| name_code(src).contains(p));
-        assert!(offends(&format!("let c = {bounded};")), "the matcher finds a planted bounded resolution");
-        assert!(offends(&format!("let b = spira_config::release_env::{resolve}?;")), "the matcher finds a planted resolution");
-        assert!(offends(&format!("c.arg({ghq});")), "the matcher finds a planted gh-through-bdq");
+        let offends = |src: &str| {
+            [resolve, ghq, bounded]
+                .iter()
+                .any(|p| name_code(src).contains(p))
+        };
+        assert!(
+            offends(&format!("let c = {bounded};")),
+            "the matcher finds a planted bounded resolution"
+        );
+        assert!(
+            offends(&format!("let b = spira_config::release_env::{resolve}?;")),
+            "the matcher finds a planted resolution"
+        );
+        assert!(
+            offends(&format!("c.arg({ghq});")),
+            "the matcher finds a planted gh-through-bdq"
+        );
         for (name, src) in [
             ("mail/src/bead.rs", include_str!("bead.rs")),
             ("mail/src/main.rs", include_str!("main.rs")),
-            ("incident/src/main.rs", include_str!("../../incident/src/main.rs")),
-            ("incident/src/real.rs", include_str!("../../incident/src/real.rs")),
-            ("gh-intake/src/main.rs", include_str!("../../gh-intake/src/main.rs")),
-            ("gh-intake/src/real.rs", include_str!("../../gh-intake/src/real.rs")),
-            ("landing-pass/src/main.rs", include_str!("../../landing-pass/src/main.rs")),
-            ("landing-pass/src/real.rs", include_str!("../../landing-pass/src/real.rs")),
-            ("landing-pass/src/land_verify.rs", include_str!("../../landing-pass/src/land_verify.rs")),
-            ("watchd/src/send.rs", include_str!("../../watchd/src/send.rs")),
-            ("watchd/src/context.rs", include_str!("../../watchd/src/context.rs")),
-            ("spira-world/src/mail_out.rs", include_str!("../../spira-world/src/mail_out.rs")),
-            ("spira-runtime/src/tasks/b/incident_settle.rs", include_str!("../../spira-runtime/src/tasks/b/incident_settle.rs")),
-            ("spira-runtime/src/tasks/b/incident_alarms.rs", include_str!("../../spira-runtime/src/tasks/b/incident_alarms.rs")),
-            ("spira-runtime/src/tasks/b/mail_reconcile.rs", include_str!("../../spira-runtime/src/tasks/b/mail_reconcile.rs")),
-            ("spira-runtime/src/tasks/e/incident_probe.rs", include_str!("../../spira-runtime/src/tasks/e/incident_probe.rs")),
-            ("spira-runtime/src/tasks/f/incident_file.rs", include_str!("../../spira-runtime/src/tasks/f/incident_file.rs")),
-            ("spira-runtime/src/tasks/f/intake_gh.rs", include_str!("../../spira-runtime/src/tasks/f/intake_gh.rs")),
-            ("spira-runtime/src/tasks/f/intake_gh_closeout.rs", include_str!("../../spira-runtime/src/tasks/f/intake_gh_closeout.rs")),
+            (
+                "incident/src/main.rs",
+                include_str!("../../incident/src/main.rs"),
+            ),
+            (
+                "incident/src/real.rs",
+                include_str!("../../incident/src/real.rs"),
+            ),
+            (
+                "gh-intake/src/main.rs",
+                include_str!("../../gh-intake/src/main.rs"),
+            ),
+            (
+                "gh-intake/src/real.rs",
+                include_str!("../../gh-intake/src/real.rs"),
+            ),
+            (
+                "landing-pass/src/main.rs",
+                include_str!("../../landing-pass/src/main.rs"),
+            ),
+            (
+                "landing-pass/src/real.rs",
+                include_str!("../../landing-pass/src/real.rs"),
+            ),
+            (
+                "landing-pass/src/land_verify.rs",
+                include_str!("../../landing-pass/src/land_verify.rs"),
+            ),
+            (
+                "watchd/src/send.rs",
+                include_str!("../../watchd/src/send.rs"),
+            ),
+            (
+                "watchd/src/context.rs",
+                include_str!("../../watchd/src/context.rs"),
+            ),
+            (
+                "spira-world/src/mail_out.rs",
+                include_str!("../../spira-world/src/mail_out.rs"),
+            ),
+            (
+                "spira-runtime/src/tasks/b/incident_settle.rs",
+                include_str!("../../spira-runtime/src/tasks/b/incident_settle.rs"),
+            ),
+            (
+                "spira-runtime/src/tasks/b/incident_alarms.rs",
+                include_str!("../../spira-runtime/src/tasks/b/incident_alarms.rs"),
+            ),
+            (
+                "spira-runtime/src/tasks/b/mail_reconcile.rs",
+                include_str!("../../spira-runtime/src/tasks/b/mail_reconcile.rs"),
+            ),
+            (
+                "spira-runtime/src/tasks/e/incident_probe.rs",
+                include_str!("../../spira-runtime/src/tasks/e/incident_probe.rs"),
+            ),
+            (
+                "spira-runtime/src/tasks/f/incident_file.rs",
+                include_str!("../../spira-runtime/src/tasks/f/incident_file.rs"),
+            ),
+            (
+                "spira-runtime/src/tasks/f/intake_gh.rs",
+                include_str!("../../spira-runtime/src/tasks/f/intake_gh.rs"),
+            ),
+            (
+                "spira-runtime/src/tasks/f/intake_gh_closeout.rs",
+                include_str!("../../spira-runtime/src/tasks/f/intake_gh_closeout.rs"),
+            ),
         ] {
             assert!(!offends(src), "{name} resolves bdq or runs gh through it");
         }

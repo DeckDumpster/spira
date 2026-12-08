@@ -17,7 +17,11 @@ pub fn drift_report(drift: UnitDrift) -> Report {
         UnitDrift::Drift(text) => (text, String::new(), 1),
         UnitDrift::Unreadable => (String::new(), "units-install: --drift: the config, the unit directory or this box's unit manifest could not be read\n".to_string(), 3),
     };
-    Report { stdout, stderr, exit }
+    Report {
+        stdout,
+        stderr,
+        exit,
+    }
 }
 
 pub const USAGE: &str = "usage: units-install [<instance>] [--diff | --render | --laptop | --drift | --list-manifest | --list-enable | --list-optional | --list-templates | --list-union | --list-manifest-union]";
@@ -90,7 +94,11 @@ mod tests {
             ("--list-manifest-union", Mode::ListManifestUnion),
         ] {
             assert_eq!(parsed(&[flag]), Ok((None, Some(mode))), "{flag}");
-            assert_eq!(parsed(&["t1", flag]), Ok((Some("t1".into()), Some(mode))), "{flag}");
+            assert_eq!(
+                parsed(&["t1", flag]),
+                Ok((Some("t1".into()), Some(mode))),
+                "{flag}"
+            );
             assert!(USAGE.contains(flag), "the usage line omits {flag}");
         }
     }
@@ -105,7 +113,13 @@ mod tests {
     #[test_id(tcssdc7)]
     #[test]
     fn an_unknown_flag_is_refused_with_the_usage_line_rather_than_installing() {
-        for args in [&["--check"][..], &["--bogus"], &["t1", "--check"], &["--diff", "--bogus"], &["-n"]] {
+        for args in [
+            &["--check"][..],
+            &["--bogus"],
+            &["t1", "--check"],
+            &["--diff", "--bogus"],
+            &["-n"],
+        ] {
             assert_eq!(parsed(args), Err(USAGE.to_string()), "{args:?}");
         }
     }
@@ -114,9 +128,15 @@ mod tests {
     #[test]
     fn drift_prints_the_checks_lines_and_exits_by_verdict() {
         let r = drift_report(UnitDrift::Clean);
-        assert_eq!((r.stdout.as_str(), r.stderr.as_str(), r.exit), ("units: clean\n", "", 0));
+        assert_eq!(
+            (r.stdout.as_str(), r.stderr.as_str(), r.exit),
+            ("units: clean\n", "", 0)
+        );
         let r = drift_report(UnitDrift::Drift("UNSHIPPED /u/a.service (x)\n".into()));
-        assert_eq!((r.stdout.as_str(), r.stderr.as_str(), r.exit), ("UNSHIPPED /u/a.service (x)\n", "", 1));
+        assert_eq!(
+            (r.stdout.as_str(), r.stderr.as_str(), r.exit),
+            ("UNSHIPPED /u/a.service (x)\n", "", 1)
+        );
         let r = drift_report(UnitDrift::Unreadable);
         assert_eq!((r.stdout.as_str(), r.exit), ("", 3));
         assert!(!r.stderr.is_empty());

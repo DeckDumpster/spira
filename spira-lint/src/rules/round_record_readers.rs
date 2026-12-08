@@ -19,7 +19,9 @@ pub struct RoundRecordReaders {
 
 impl Default for RoundRecordReaders {
     fn default() -> Self {
-        RoundRecordReaders { checked: Cell::new(None) }
+        RoundRecordReaders {
+            checked: Cell::new(None),
+        }
     }
 }
 
@@ -27,13 +29,18 @@ const NAME: &str = "round-record-readers";
 
 /// The round files' only reader until the batch machine is on the control store, and the install
 /// step that removes them after; the reader's tests plant the files it reads.
-const OWNERS: [&str; 2] = ["queue/src/ops/round_files.rs", "install/src/round_records.rs"];
+const OWNERS: [&str; 2] = [
+    "queue/src/ops/round_files.rs",
+    "install/src/round_records.rs",
+];
 const OWNER_TESTS: [&str; 2] = ["queue/src/tests.rs", "queue/src/tests/"];
 /// Fixtures that plant round files as decoys, to prove their service never reads them.
 const DECOYS: [&str; 1] = ["spira-runtime/tests/soak.rs"];
 
 fn owns(path: &str) -> bool {
-    OWNERS.contains(&path) || DECOYS.contains(&path) || OWNER_TESTS.iter().any(|t| path.starts_with(t))
+    OWNERS.contains(&path)
+        || DECOYS.contains(&path)
+        || OWNER_TESTS.iter().any(|t| path.starts_with(t))
 }
 
 fn re() -> &'static Regex {
@@ -80,7 +87,12 @@ impl Rule for RoundRecordReaders {
         for e in &files {
             let Some(c) = tree.content(e) else { continue };
             for (line, text) in scan(&String::from_utf8_lossy(c), e.path.starts_with("queue/")) {
-                out.push(Finding { rule: NAME, path: e.path.clone(), line: Some(line), message: text });
+                out.push(Finding {
+                    rule: NAME,
+                    path: e.path.clone(),
+                    line: Some(line),
+                    message: text,
+                });
             }
         }
         if out.is_empty() {
@@ -110,13 +122,17 @@ const FILTER: &str = "live_records";
 
 fn fn_name(line: &str) -> Option<&str> {
     static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:(?:const|async|unsafe)\s+)*fn\s+(\w+)").expect("static regex"));
+    let re = RE.get_or_init(|| {
+        Regex::new(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:(?:const|async|unsafe)\s+)*fn\s+(\w+)")
+            .expect("static regex")
+    });
     re.captures(line).and_then(|c| c.get(1)).map(|m| m.as_str())
 }
 
 fn names_reader(code: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(&format!(r"\b{READER}\b")).expect("static regex")).is_match(code)
+    RE.get_or_init(|| Regex::new(&format!(r"\b{READER}\b")).expect("static regex"))
+        .is_match(code)
 }
 
 /// Each use of `open_records` (a call or a function value) outside the body of `live_records`.
@@ -155,7 +171,12 @@ impl Rule for LiveOnly {
         for e in &files {
             let Some(c) = tree.content(e) else { continue };
             for (line, text) in stray_calls(&String::from_utf8_lossy(c)) {
-                out.push(Finding { rule: LIVE_ONLY, path: e.path.clone(), line: Some(line), message: text });
+                out.push(Finding {
+                    rule: LIVE_ONLY,
+                    path: e.path.clone(),
+                    line: Some(line),
+                    message: text,
+                });
             }
         }
         if out.is_empty() {
@@ -188,7 +209,9 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        RoundRecordReaders::default().check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        RoundRecordReaders::default()
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     #[test_id(tv92itl)]
@@ -196,9 +219,20 @@ mod tests {
     fn a_planted_read_of_the_round_record_is_caught() {
         let t = TempDir::new("rrr");
         t.write("cockpit/a.rs", "let p = run.join(\"queue/spira/round\");\n");
-        t.write("spira/x.sh", "phase=$(grep phase \"$SPIRA_RUN/queue/spira/round\")\n");
-        t.write("spira/y.rs", "let kv = read_kv(&c.queue_file(\"round\"));\n");
-        assert_eq!(run(&t, &["cockpit/a.rs", "spira/x.sh", "spira/y.rs"]).unwrap().len(), 3);
+        t.write(
+            "spira/x.sh",
+            "phase=$(grep phase \"$SPIRA_RUN/queue/spira/round\")\n",
+        );
+        t.write(
+            "spira/y.rs",
+            "let kv = read_kv(&c.queue_file(\"round\"));\n",
+        );
+        assert_eq!(
+            run(&t, &["cockpit/a.rs", "spira/x.sh", "spira/y.rs"])
+                .unwrap()
+                .len(),
+            3
+        );
     }
 
     #[test_id(tbpbfyo)]
@@ -218,12 +252,31 @@ mod tests {
     fn the_verb_comments_the_owners_and_other_names_are_silent() {
         let t = TempDir::new("rrr-ok");
         t.write("spira/a.sh", "out=\"$(queue round status)\"\n# queue/spira/round is gone\nls queue/spira/round-seq\n");
-        t.write("queue/src/ops/round_files.rs", "const RECORD: &str = \"round\";\nlet f = c.queue_file(RECORD);\n");
-        t.write("install/src/round_records.rs", "name == \"round\" || name.strip_prefix(\"round.\")\n");
+        t.write(
+            "queue/src/ops/round_files.rs",
+            "const RECORD: &str = \"round\";\nlet f = c.queue_file(RECORD);\n",
+        );
+        t.write(
+            "install/src/round_records.rs",
+            "name == \"round\" || name.strip_prefix(\"round.\")\n",
+        );
         t.write("queue/src/r.rs", "let s = c.queue_file(\"round-staged\");\nlet n = c.queue_file(\"round-seq\");\nlet v = \"round\".to_string();\n");
-        t.write("queue/src/tests/round.rs", "fs::write(t.qfile(\"round\"), rec);\n");
-        t.write("testenv/src/timing.rs", "pub const ROUND: &str = \"round\";\n");
-        let files = ["spira/a.sh", "queue/src/ops/round_files.rs", "install/src/round_records.rs", "queue/src/r.rs", "queue/src/tests/round.rs", "testenv/src/timing.rs"];
+        t.write(
+            "queue/src/tests/round.rs",
+            "fs::write(t.qfile(\"round\"), rec);\n",
+        );
+        t.write(
+            "testenv/src/timing.rs",
+            "pub const ROUND: &str = \"round\";\n",
+        );
+        let files = [
+            "spira/a.sh",
+            "queue/src/ops/round_files.rs",
+            "install/src/round_records.rs",
+            "queue/src/r.rs",
+            "queue/src/tests/round.rs",
+            "testenv/src/timing.rs",
+        ];
         assert_eq!(run(&t, &files).unwrap(), Vec::<String>::new());
     }
 
@@ -232,29 +285,56 @@ mod tests {
     fn nothing_in_scope_refuses() {
         let t = TempDir::new("rrr-none");
         t.write("queue/src/ops/round_files.rs", "x\n");
-        assert!(run(&t, &["queue/src/ops/round_files.rs"]).is_err(), "an owner is out of scope");
+        assert!(
+            run(&t, &["queue/src/ops/round_files.rs"]).is_err(),
+            "an owner is out of scope"
+        );
     }
 
     fn run_live_only(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        LiveOnly::default().check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        LiveOnly::default()
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     #[test_id(t8258fq)]
     #[test]
     fn a_planted_call_of_open_records_outside_live_records_is_caught() {
         let t = TempDir::new("rlo");
-        t.write("queue/src/ops/stage.rs", "fn stage() {\n    let r = open_records(&c).into_iter().next();\n}\n");
+        t.write(
+            "queue/src/ops/stage.rs",
+            "fn stage() {\n    let r = open_records(&c).into_iter().next();\n}\n",
+        );
         t.write(
             "queue/src/ops/round.rs",
             "fn open_records(c: &Ctx) -> Vec<R> {\n    v\n}\nfn live_records(w: &World) -> Vec<R> {\n    open_records(c)\n}\npub(super) fn record_of(c: &Ctx) {\n    open_records(c).into_iter().find(f)\n}\n",
         );
         t.write("queue/src/ops/publish.rs", "async fn p() {}\nfn live_records() {}\nconst fn q() {\n    let f = rs.map(open_records);\n}\n");
-        let found = run_live_only(&t, &["queue/src/ops/stage.rs", "queue/src/ops/round.rs", "queue/src/ops/publish.rs"]).unwrap();
+        let found = run_live_only(
+            &t,
+            &[
+                "queue/src/ops/stage.rs",
+                "queue/src/ops/round.rs",
+                "queue/src/ops/publish.rs",
+            ],
+        )
+        .unwrap();
         assert_eq!(found.len(), 3, "{found:?}");
-        assert!(found.iter().any(|f| f.contains("queue/src/ops/publish.rs:4")), "{found:?}");
-        assert!(found.iter().any(|f| f.contains("queue/src/ops/round.rs:8")), "{found:?}");
-        assert!(found.iter().any(|f| f.contains("queue/src/ops/stage.rs:2")), "{found:?}");
+        assert!(
+            found
+                .iter()
+                .any(|f| f.contains("queue/src/ops/publish.rs:4")),
+            "{found:?}"
+        );
+        assert!(
+            found.iter().any(|f| f.contains("queue/src/ops/round.rs:8")),
+            "{found:?}"
+        );
+        assert!(
+            found.iter().any(|f| f.contains("queue/src/ops/stage.rs:2")),
+            "{found:?}"
+        );
     }
 
     #[test_id(tikrciu)]
@@ -265,9 +345,23 @@ mod tests {
             "queue/src/ops/round.rs",
             "/// never [`open_records`] directly\nfn open_records(c: &Ctx) -> Vec<R> {\n    v\n}\npub(crate) fn live_records(w: &World) -> Vec<R> {\n    // open_records(c) is filtered here\n    open_records(c)\n        .into_iter()\n}\n",
         );
-        t.write("queue/src/ops/simple.rs", "fn x() {\n    reopen_records(c); // open_records(c) is not called\n}\n");
+        t.write(
+            "queue/src/ops/simple.rs",
+            "fn x() {\n    reopen_records(c); // open_records(c) is not called\n}\n",
+        );
         t.write("cockpit/a.rs", "fn x() { open_records(c); }\n");
-        assert_eq!(run_live_only(&t, &["queue/src/ops/round.rs", "queue/src/ops/simple.rs", "cockpit/a.rs"]).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            run_live_only(
+                &t,
+                &[
+                    "queue/src/ops/round.rs",
+                    "queue/src/ops/simple.rs",
+                    "cockpit/a.rs"
+                ]
+            )
+            .unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     #[test_id(t2o3rr8)]

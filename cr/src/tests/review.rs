@@ -13,7 +13,15 @@ use testkit::TempDir;
 
 const DOES: &str = "Opens the store and hands back a handle.";
 const LOOK: &str = "Start with how open builds the handle.";
-const HEADINGS: [&str; 7] = ["## What it does", "## What to look at first", "## Files", "## Who calls it", "## How often it changed", "## Incidents that touched it", "## Tests that exercise it"];
+const HEADINGS: [&str; 7] = [
+    "## What it does",
+    "## What to look at first",
+    "## Files",
+    "## Who calls it",
+    "## How often it changed",
+    "## Incidents that touched it",
+    "## Tests that exercise it",
+];
 const READER: &str = "https://margin.invalid/c/col1";
 
 struct World {
@@ -24,7 +32,20 @@ struct World {
 }
 
 fn prior_row() -> Row {
-    Row { review: "900".into(), kind: "persona".into(), unit_id: "persona:other".into(), commit: "older".into(), files: vec![LedgerFile { path: "other.md".into(), blob: "b".into() }], opened_at: 5, closed_at: None, closed_as: None, attention: None }
+    Row {
+        review: "900".into(),
+        kind: "persona".into(),
+        unit_id: "persona:other".into(),
+        commit: "older".into(),
+        files: vec![LedgerFile {
+            path: "other.md".into(),
+            blob: "b".into(),
+        }],
+        opened_at: 5,
+        closed_at: None,
+        closed_as: None,
+        attention: None,
+    }
 }
 
 fn world() -> World {
@@ -35,7 +56,12 @@ fn world() -> World {
     ports.run_dir = run.path().to_path_buf();
     ports.margin = Box::new(margin.clone());
     ports.committer = Box::new(SharedRecorder(commits.clone()));
-    World { run, margin, commits, ports }
+    World {
+        run,
+        margin,
+        commits,
+        ports,
+    }
 }
 
 impl World {
@@ -49,7 +75,9 @@ impl World {
     fn comments(&self, n: u32) -> String {
         let r = record::load(self.run.path(), n).unwrap();
         let path = &r.unit.files[0].path;
-        format!(r#"{{"does":"{DOES}","look_first":"{LOOK}","lens":[{{"path":"{path}","line":1,"body":"first look"}}],"fresh":[{{"path":"{path}","line":2,"body":"fresh look"}}]}}"#)
+        format!(
+            r#"{{"does":"{DOES}","look_first":"{LOOK}","lens":[{{"path":"{path}","line":1,"body":"first look"}}],"fresh":[{{"path":"{path}","line":2,"body":"fresh look"}}]}}"#
+        )
     }
     fn sealed_path(&self, n: u32) -> std::path::PathBuf {
         record::dir(self.run.path(), n).join("sealed.json")
@@ -70,12 +98,24 @@ impl World {
     }
     fn his(&self, n: u32, line: u32, body: &str) -> String {
         let r = record::load(self.run.path(), n).unwrap();
-        self.margin.his_thread(r.collection.as_deref().unwrap(), Anchor { path: r.unit.files[0].path.clone(), first: line, last: line }, body, 7)
+        self.margin.his_thread(
+            r.collection.as_deref().unwrap(),
+            Anchor {
+                path: r.unit.files[0].path.clone(),
+                first: line,
+                last: line,
+            },
+            body,
+            7,
+        )
     }
 }
 
 fn sha256(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 #[test_id(tsduo7o)]
@@ -86,12 +126,19 @@ fn open_count_two_stages_two_distinct_reviews_and_no_ledger_row_and_no_reader_po
     assert_eq!(o.code, 0, "{}", o.stderr);
     let all = record::all(w.run.path()).unwrap();
     assert_eq!(all.iter().map(|r| r.number).collect::<Vec<_>>(), [1, 2]);
-    assert!(all.iter().all(|r| r.state == State::Staged && r.kind == record::Kind::OnDemand));
+    assert!(all
+        .iter()
+        .all(|r| r.state == State::Staged && r.kind == record::Kind::OnDemand));
     assert_ne!(all[0].unit.id, all[1].unit.id);
     assert_eq!(w.margin.collections_posted(), 0);
     assert_eq!(ledger_rows(&w.ports), vec![prior_row()]);
     for n in ["001", "002"] {
-        assert!(o.stdout.contains(&format!("seal with: cr seal --review {n} < seal.json")), "{}", o.stdout);
+        assert!(
+            o.stdout
+                .contains(&format!("seal with: cr seal --review {n} < seal.json")),
+            "{}",
+            o.stdout
+        );
     }
 }
 
@@ -100,7 +147,10 @@ fn open_count_two_stages_two_distinct_reviews_and_no_ledger_row_and_no_reader_po
 fn open_scheduled_marks_the_review_scheduled() {
     let w = world();
     assert_eq!(w.cr(&["open", "--scheduled", "--seed", "1"]).code, 0);
-    assert_eq!(record::load(w.run.path(), 1).unwrap().kind, record::Kind::Scheduled);
+    assert_eq!(
+        record::load(w.run.path(), 1).unwrap().kind,
+        record::Kind::Scheduled
+    );
 }
 
 #[test_id(t0inynx)]
@@ -126,13 +176,23 @@ fn open_never_hands_two_reviews_one_number() {
 #[test]
 fn seal_refuses_a_cover_missing_does_or_look_first_before_any_forge_call() {
     let mut w = world();
-    assert_eq!(w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "3"]).code, 0);
+    assert_eq!(
+        w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "3"])
+            .code,
+        0
+    );
     let c = r#""lens":[{"path":"demo/src/store.rs","line":1,"body":"x"}],"fresh":[{"path":"demo/src/store.rs","line":1,"body":"y"}]"#.to_string();
     for (bad, field) in [
         (format!("[{c}]"), "does"),
         (format!(r#"{{"look_first":"{LOOK}",{c}}}"#), "does"),
-        (format!(r#"{{"does":"{DOES}","look_first":"  ",{c}}}"#), "look_first"),
-        (format!(r#"{{"does":"","look_first":"{LOOK}",{c}}}"#), "does"),
+        (
+            format!(r#"{{"does":"{DOES}","look_first":"  ",{c}}}"#),
+            "look_first",
+        ),
+        (
+            format!(r#"{{"does":"","look_first":"{LOOK}",{c}}}"#),
+            "does",
+        ),
     ] {
         let o = w.seal_with("001", &bad);
         assert_eq!(o.code, 2, "{bad}: {}", o.stderr);
@@ -147,17 +207,38 @@ fn seal_refuses_a_cover_missing_does_or_look_first_before_any_forge_call() {
 fn the_cover_lists_tests_by_call_path_not_by_name() {
     let mut w = world();
     let tree = fixture()
-        .with_file("demo/src/caller.rs", "use crate::store::Store;\n\n#[test]\nfn calls_open() {\n    Store::open();\n}\n")
-        .with_file("demo/tests/names_only.rs", "use demo::store;\n\n#[test]\nfn unrelated() {\n    assert_eq!(1, 1);\n}\n");
+        .with_file(
+            "demo/src/caller.rs",
+            "use crate::store::Store;\n\n#[test]\nfn calls_open() {\n    Store::open();\n}\n",
+        )
+        .with_file(
+            "demo/tests/names_only.rs",
+            "use demo::store;\n\n#[test]\nfn unrelated() {\n    assert_eq!(1, 1);\n}\n",
+        );
     w.ports.tree = Box::new(tree);
-    assert_eq!(w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "1"]).code, 0);
+    assert_eq!(
+        w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "1"])
+            .code,
+        0
+    );
     let c = w.comments(1);
     assert_eq!(w.seal_with("001", &c).code, 0);
     let body = w.cover();
-    assert!(body.contains("`demo/src/caller.rs::calls_open` calls `Store::open`"), "{body}");
+    assert!(
+        body.contains("`demo/src/caller.rs::calls_open` calls `Store::open`"),
+        "{body}"
+    );
     let tests_section = body.split("## Tests that exercise it").nth(1).unwrap();
-    assert!(!tests_section.contains("::opens`") && !tests_section.contains("::it`"), "{body}");
-    assert!(tests_section.contains("- 1 test in `demo/src/store/tests.rs`, 1 test in `demo/tests/it.rs`, in this review"), "{body}");
+    assert!(
+        !tests_section.contains("::opens`") && !tests_section.contains("::it`"),
+        "{body}"
+    );
+    assert!(
+        tests_section.contains(
+            "- 1 test in `demo/src/store/tests.rs`, 1 test in `demo/tests/it.rs`, in this review"
+        ),
+        "{body}"
+    );
     assert!(!tests_section.contains("names_only.rs"), "{body}");
 }
 
@@ -167,39 +248,77 @@ fn a_test_inside_a_cfg_test_module_that_calls_a_pub_function_is_counted() {
     let mut w = world();
     let src = "//! Util.\n\npub fn twice(n: u32) -> u32 {\n    n * 2\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn doubles() {\n        assert_eq!(twice(2), 4);\n    }\n}\n";
     w.ports.tree = Box::new(fixture().with_file("other/src/util.rs", src));
-    assert_eq!(w.cr(&["open", "--aim", "other/src/util.rs", "--seed", "1"]).code, 0);
+    assert_eq!(
+        w.cr(&["open", "--aim", "other/src/util.rs", "--seed", "1"])
+            .code,
+        0
+    );
     let c = w.comments(1);
     assert_eq!(w.seal_with("001", &c).code, 0);
     let body = w.cover();
-    assert!(body.contains("No test outside this review found by call path."), "{body}");
-    assert!(body.contains("- 1 test in `other/src/util.rs`, in this review"), "{body}");
+    assert!(
+        body.contains("No test outside this review found by call path."),
+        "{body}"
+    );
+    assert!(
+        body.contains("- 1 test in `other/src/util.rs`, in this review"),
+        "{body}"
+    );
 }
 
 #[test_id(ta11sgp)]
 #[test]
 fn a_unit_with_no_calling_test_says_none_found_by_call_path() {
     let mut w = world();
-    assert_eq!(w.cr(&["open", "--aim", "demo/src/sink.rs", "--seed", "1"]).code, 0);
+    assert_eq!(
+        w.cr(&["open", "--aim", "demo/src/sink.rs", "--seed", "1"])
+            .code,
+        0
+    );
     let c = w.comments(1);
     assert_eq!(w.seal_with("001", &c).code, 0);
     let body = w.cover();
-    assert!(body.contains("No test outside this review found by call path."), "{body}");
+    assert!(
+        body.contains("No test outside this review found by call path."),
+        "{body}"
+    );
 }
 
 #[test_id(tbkrts0)]
 #[test]
 fn seal_cover_note_carries_facts_and_no_critique() {
     let mut w = world();
-    let old = CommitInfo { at_ms: NOW - 90 * DAY, ..commit("n3", "first", false) };
-    w.ports.tree = Box::new(fixture().with_log("demo/src/store.rs", vec![commit("n1", "tidy", false), commit("n2", "tidy again", false), old]));
-    assert_eq!(w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "1"]).code, 0);
+    let old = CommitInfo {
+        at_ms: NOW - 90 * DAY,
+        ..commit("n3", "first", false)
+    };
+    w.ports.tree = Box::new(fixture().with_log(
+        "demo/src/store.rs",
+        vec![
+            commit("n1", "tidy", false),
+            commit("n2", "tidy again", false),
+            old,
+        ],
+    ));
+    assert_eq!(
+        w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "1"])
+            .code,
+        0
+    );
     let c = w.comments(1);
     assert_eq!(w.seal_with("001", &c).code, 0);
     let note = w.cover();
-    for want in ["demo/src/store/tests.rs", "demo/tests/it.rs", "Commits: 3 ever (2 in the last 60 days)"] {
+    for want in [
+        "demo/src/store/tests.rs",
+        "demo/tests/it.rs",
+        "Commits: 3 ever (2 in the last 60 days)",
+    ] {
         assert!(note.contains(want), "missing {want:?} in:\n{note}");
     }
-    assert!(!note.contains("first look"), "the sealed review must not reach the cover note");
+    assert!(
+        !note.contains("first look"),
+        "the sealed review must not reach the cover note"
+    );
 }
 
 #[test_id(tmseqna)]
@@ -207,8 +326,12 @@ fn seal_cover_note_carries_facts_and_no_critique() {
 fn seal_refuses_an_empty_array_a_foreign_path_and_a_line_past_the_end_before_any_forge_call() {
     let mut w = world();
     assert_eq!(w.cr(&["open", "--seed", "3"]).code, 0);
-    let path = record::load(w.run.path(), 1).unwrap().unit.files[0].path.clone();
-    let wrap = |comments: String| format!(r#"{{"does":"{DOES}","look_first":"{LOOK}","lens":{comments},"fresh":{comments}}}"#);
+    let path = record::load(w.run.path(), 1).unwrap().unit.files[0]
+        .path
+        .clone();
+    let wrap = |comments: String| {
+        format!(r#"{{"does":"{DOES}","look_first":"{LOOK}","lens":{comments},"fresh":{comments}}}"#)
+    };
     for bad in [
         wrap("[]".to_string()),
         wrap(r#"[{"path":"nowhere/else.rs","line":1,"body":"x"}]"#.to_string()),
@@ -233,29 +356,67 @@ fn status_lists_every_review_with_state_age_url_and_title() {
     assert_eq!(w.seal_with("001", &c).code, 0);
     assert_eq!(w.cr(&["open", "--seed", "4"]).code, 0);
     let o = w.cr(&["status"]);
-    let (reviews, _) = o.stdout.split_once("coverage at ").expect("a coverage section");
+    let (reviews, _) = o
+        .stdout
+        .split_once("coverage at ")
+        .expect("a coverage section");
     let lines: Vec<&str> = reviews.lines().collect();
     assert_eq!(lines[0], "open reviews", "{}", o.stdout);
-    assert!(lines[1].starts_with("001 on-demand open 0h https://margin.invalid/c/col1 "), "{}", lines[1]);
-    assert!(lines[2].starts_with("002 on-demand staged 0h - "), "{}", lines[2]);
+    assert!(
+        lines[1].starts_with("001 on-demand open 0h https://margin.invalid/c/col1 "),
+        "{}",
+        lines[1]
+    );
+    assert!(
+        lines[2].starts_with("002 on-demand staged 0h - "),
+        "{}",
+        lines[2]
+    );
     let j: serde_json::Value = serde_json::from_str(&w.cr(&["status", "--json"]).stdout).unwrap();
     assert_eq!(j["reviews"].as_array().unwrap().len(), 2);
 }
 
 fn store_unit_files() -> Vec<String> {
     let ix = crate::index::Index::build(&fixture()).unwrap();
-    let u = crate::units::all(&ix).into_iter().find(|u| u.id == "module:demo/src/store.rs").unwrap();
+    let u = crate::units::all(&ix)
+        .into_iter()
+        .find(|u| u.id == "module:demo/src/store.rs")
+        .unwrap();
     u.files.into_iter().map(|f| f.path).collect()
 }
 
-fn published(review: &str, unit_id: &str, files: &[(String, String)], closed_as: ClosedAs) -> Vec<Row> {
-    let open = Row { review: review.into(), kind: unit_id.split(':').next().unwrap().into(), unit_id: unit_id.into(), commit: "old".into(), files: files.iter().map(|(p, b)| LedgerFile { path: p.clone(), blob: b.clone() }).collect(), opened_at: NOW - 10 * DAY, closed_at: None, closed_as: None, attention: None };
+fn published(
+    review: &str,
+    unit_id: &str,
+    files: &[(String, String)],
+    closed_as: ClosedAs,
+) -> Vec<Row> {
+    let open = Row {
+        review: review.into(),
+        kind: unit_id.split(':').next().unwrap().into(),
+        unit_id: unit_id.into(),
+        commit: "old".into(),
+        files: files
+            .iter()
+            .map(|(p, b)| LedgerFile {
+                path: p.clone(),
+                blob: b.clone(),
+            })
+            .collect(),
+        opened_at: NOW - 10 * DAY,
+        closed_at: None,
+        closed_as: None,
+        attention: None,
+    };
     vec![open.clone(), open.closing(NOW - 5 * DAY, closed_as, None)]
 }
 
 fn at_today(tree: &crate::ports::FixtureTree, paths: &[String]) -> Vec<(String, String)> {
     use crate::ports::SourceTree;
-    paths.iter().map(|p| (p.clone(), tree.blob(p).unwrap())).collect()
+    paths
+        .iter()
+        .map(|p| (p.clone(), tree.blob(p).unwrap()))
+        .collect()
 }
 
 fn status_json(p: &Ports) -> serde_json::Value {
@@ -264,9 +425,20 @@ fn status_json(p: &Ports) -> serde_json::Value {
     serde_json::from_str(&o.stdout).unwrap()
 }
 
-fn coverage_ports(tree: crate::ports::FixtureTree, rows: Vec<Row>, limit: usize) -> (TempDir, Ports) {
+fn coverage_ports(
+    tree: crate::ports::FixtureTree,
+    rows: Vec<Row>,
+    limit: usize,
+) -> (TempDir, Ports) {
     let run = TempDir::new("cr-status");
-    let mut p = ports_with(tree, rows, crate::ports::Config { status_limit: limit, ..cfg() });
+    let mut p = ports_with(
+        tree,
+        rows,
+        crate::ports::Config {
+            status_limit: limit,
+            ..cfg()
+        },
+    );
     p.run_dir = run.path().to_path_buf();
     (run, p)
 }
@@ -275,16 +447,35 @@ fn coverage_ports(tree: crate::ports::FixtureTree, rows: Vec<Row>, limit: usize)
 #[test]
 fn status_reports_coverage_by_area_and_kind() {
     let files = store_unit_files();
-    let rows = published("001", "module:demo/src/store.rs", &at_today(&fixture(), &files), ClosedAs::Published);
+    let rows = published(
+        "001",
+        "module:demo/src/store.rs",
+        &at_today(&fixture(), &files),
+        ClosedAs::Published,
+    );
     let (_run, p) = coverage_ports(fixture(), rows, 10);
     let c = &status_json(&p)["coverage"];
     assert_eq!(c["commit"], "c0ffee");
     assert_eq!(c["files"]["reviewed"], files.len());
     assert_eq!(c["files"]["current"], files.len());
-    let area = |name: &str| c["areas"].as_array().unwrap().iter().find(|a| a["area"] == name).unwrap_or_else(|| panic!("no area {name}: {c}")).clone();
+    let area = |name: &str| {
+        c["areas"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["area"] == name)
+            .unwrap_or_else(|| panic!("no area {name}: {c}"))
+            .clone()
+    };
     assert!(area("demo")["reviewed"].as_u64().unwrap() > 0);
     assert_eq!(area("other")["reviewed"], 0);
-    let module = c["kinds"].as_array().unwrap().iter().find(|k| k["kind"] == "module").unwrap().clone();
+    let module = c["kinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["kind"] == "module")
+        .unwrap()
+        .clone();
     assert_eq!(module["reviewed"], 1);
     let text = go(&p, &["status"]).stdout;
     assert!(text.contains("coverage at c0ffee: "), "{text}");
@@ -293,28 +484,49 @@ fn status_reports_coverage_by_area_and_kind() {
 #[test_id(t59e7o4)]
 #[test]
 fn status_lists_the_oldest_never_reviewed_files_first_and_counts_the_rest() {
-    let tree = fixture().with_commits("demo/src/net.rs", &[NOW - 50 * DAY, NOW - DAY]).with_commits("other/src/util.rs", &[NOW - 80 * DAY]);
+    let tree = fixture()
+        .with_commits("demo/src/net.rs", &[NOW - 50 * DAY, NOW - DAY])
+        .with_commits("other/src/util.rs", &[NOW - 80 * DAY]);
     let (_run, p) = coverage_ports(tree, vec![], 2);
     let c = &status_json(&p)["coverage"];
     let listed = &c["never_reviewed"]["files"];
-    let paths: Vec<&str> = listed.as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap()).collect();
+    let paths: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
     assert_eq!(paths, ["demo/src/store.rs", "other/src/util.rs"]);
     assert_eq!(listed[0]["first_commit_ms"], NOW - 90 * DAY);
     let total = c["files"]["total"].as_u64().unwrap();
     assert_eq!(c["never_reviewed"]["more"], total - 2);
-    assert!(go(&p, &["status"]).stdout.contains(&format!("… {} more", total - 2)));
+    assert!(go(&p, &["status"])
+        .stdout
+        .contains(&format!("… {} more", total - 2)));
 }
 
 #[test_id(tuxy59c)]
 #[test]
 fn status_lists_files_changed_since_review_with_lines_changed() {
     let files = store_unit_files();
-    let old: Vec<(String, String)> = at_today(&fixture(), &files).into_iter().map(|(p, b)| if p == "demo/src/store.rs" { (p, "oldblob".to_string()) } else { (p, b) }).collect();
+    let old: Vec<(String, String)> = at_today(&fixture(), &files)
+        .into_iter()
+        .map(|(p, b)| {
+            if p == "demo/src/store.rs" {
+                (p, "oldblob".to_string())
+            } else {
+                (p, b)
+            }
+        })
+        .collect();
     let rows = published("001", "module:demo/src/store.rs", &old, ClosedAs::Published);
     let tree = fixture().with_changed("demo/src/store.rs", "oldblob", 4);
     let (_run, p) = coverage_ports(tree, rows, 10);
     let c = &status_json(&p)["coverage"];
-    assert_eq!(c["changed"]["files"][0], serde_json::json!({"path": "demo/src/store.rs", "review": "001", "changed_lines": 4}));
+    assert_eq!(
+        c["changed"]["files"][0],
+        serde_json::json!({"path": "demo/src/store.rs", "review": "001", "changed_lines": 4})
+    );
     assert_eq!(c["files"]["reviewed"], files.len());
     assert_eq!(c["files"]["current"], files.len() - 1);
 }
@@ -326,7 +538,11 @@ fn status_counts_a_file_reviewed_under_its_old_name() {
     let mut at = at_today(&fixture(), &files);
     at[0].0 = "demo/src/old_store.rs".into();
     let rows = published("001", "module:demo/src/store.rs", &at, ClosedAs::Published);
-    let (_run, p) = coverage_ports(fixture().with_rename("old", "demo/src/old_store.rs", &files[0]), rows, 10);
+    let (_run, p) = coverage_ports(
+        fixture().with_rename("old", "demo/src/old_store.rs", &files[0]),
+        rows,
+        10,
+    );
     let c = &status_json(&p)["coverage"];
     assert_eq!(c["files"]["current"], files.len());
 }
@@ -335,11 +551,24 @@ fn status_counts_a_file_reviewed_under_its_old_name() {
 #[test]
 fn a_review_closed_unpublished_adds_no_coverage() {
     let files = store_unit_files();
-    let rows = published("001", "module:demo/src/store.rs", &at_today(&fixture(), &files), ClosedAs::Unpublished);
+    let rows = published(
+        "001",
+        "module:demo/src/store.rs",
+        &at_today(&fixture(), &files),
+        ClosedAs::Unpublished,
+    );
     let (_run, p) = coverage_ports(fixture(), rows, 10);
     let c = &status_json(&p)["coverage"];
     assert_eq!(c["files"]["reviewed"], 0);
-    assert_eq!(c["kinds"].as_array().unwrap().iter().find(|k| k["kind"] == "module").unwrap()["reviewed"], 0);
+    assert_eq!(
+        c["kinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|k| k["kind"] == "module")
+            .unwrap()["reviewed"],
+        0
+    );
 }
 
 #[test_id(tpm45gj)]
@@ -396,10 +625,19 @@ fn seal_rerun_with_a_different_cover_is_refused() {
 #[test]
 fn the_section_guard_names_a_missing_heading_and_a_blank_section() {
     use crate::review::missing_section;
-    let full: String = HEADINGS.iter().map(|h| format!("{h}\n\ntext\n\n")).collect();
+    let full: String = HEADINGS
+        .iter()
+        .map(|h| format!("{h}\n\ntext\n\n"))
+        .collect();
     assert_eq!(missing_section(&full), None);
-    assert_eq!(missing_section(&full.replace("## Files", "## Fils")), Some("## Files"));
-    assert_eq!(missing_section(&full.replace("## Who calls it\n\ntext", "## Who calls it\n\n")), Some("## Who calls it"));
+    assert_eq!(
+        missing_section(&full.replace("## Files", "## Fils")),
+        Some("## Files")
+    );
+    assert_eq!(
+        missing_section(&full.replace("## Who calls it\n\ntext", "## Who calls it\n\n")),
+        Some("## Who calls it")
+    );
 }
 
 #[test_id(tkq7fmz)]
@@ -418,11 +656,20 @@ fn seal_refuses_a_prose_field_carrying_a_heading_line_and_a_bare_array_on_a_reru
 }
 
 fn commit(sha: &str, subject: &str, reverts: bool) -> CommitInfo {
-    CommitInfo { sha: sha.into(), at_ms: NOW - DAY, subject: subject.into(), reverts }
+    CommitInfo {
+        sha: sha.into(),
+        at_ms: NOW - DAY,
+        subject: subject.into(),
+        reverts,
+    }
 }
 
 fn sealed_body(w: &mut World) -> String {
-    assert_eq!(w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "1"]).code, 0);
+    assert_eq!(
+        w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "1"])
+            .code,
+        0
+    );
     let c = w.comments(1);
     let o = w.seal_with("001", &c);
     assert_eq!(o.code, 0, "{}", o.stderr);
@@ -434,16 +681,28 @@ fn sealed_body(w: &mut World) -> String {
 fn the_cover_counts_every_commit_and_its_reverts_and_fixes() {
     let mut w = world();
     let log = vec![
-        commit("a1", "spira: land sp-bug001 — stop the store losing a write", false),
+        commit(
+            "a1",
+            "spira: land sp-bug001 — stop the store losing a write",
+            false,
+        ),
         commit("a2", "sp-feat02: add a handle", false),
         commit("a3", "Revert \"tidy\"", true),
         commit("a4", "tidy", false),
         commit("a5", "wip", false),
     ];
     w.ports.tree = Box::new(fixture().with_log("demo/src/store.rs", log));
-    w.ports.beads = Box::new(FixtureBeads { types: Ok([("sp-bug001", "bug"), ("sp-feat02", "feature")].map(|(a, b)| (a.to_string(), b.to_string())).into()), incidents: Ok(Default::default()) });
+    w.ports.beads = Box::new(FixtureBeads {
+        types: Ok([("sp-bug001", "bug"), ("sp-feat02", "feature")]
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .into()),
+        incidents: Ok(Default::default()),
+    });
     let body = sealed_body(&mut w);
-    assert!(body.contains("- Commits: 5 ever, 1 reverts, 1 fixes"), "{body}");
+    assert!(
+        body.contains("- Commits: 5 ever, 1 reverts, 1 fixes"),
+        "{body}"
+    );
 }
 
 #[test_id(twwucb4)]
@@ -452,10 +711,21 @@ fn the_cover_gives_the_rewritten_share_and_median_line_age() {
     let mut w = world();
     let now = 1000 * DAY;
     w.ports.clock = Box::new(crate::ports::VirtualClock::new(now));
-    w.ports.tree = Box::new(fixture().with_line_times("demo/src/store.rs", &[now - 10 * DAY, now - 10 * DAY, now - 200 * DAY, now - 400 * DAY]));
+    w.ports.tree = Box::new(fixture().with_line_times(
+        "demo/src/store.rs",
+        &[
+            now - 10 * DAY,
+            now - 10 * DAY,
+            now - 200 * DAY,
+            now - 400 * DAY,
+        ],
+    ));
     let body = sealed_body(&mut w);
     assert!(body.contains("50% of"), "{body}");
-    assert!(body.contains("Rewritten in the last 45 days: 50% of"), "{body}");
+    assert!(
+        body.contains("Rewritten in the last 45 days: 50% of"),
+        "{body}"
+    );
     assert!(body.contains("median line age 105 days"), "{body}");
 }
 
@@ -463,33 +733,63 @@ fn the_cover_gives_the_rewritten_share_and_median_line_age() {
 #[test]
 fn the_cover_names_tests_deleted_later_and_disabled_as_flaky() {
     let mut w = world();
-    w.ports.tree = Box::new(fixture().with_removed_test("demo/src/store/tests.rs", "closes", "deadbeefcafe", NOW - 5 * DAY));
-    w.ports.registry = Box::new(FixtureRegistry(Ok(vec![("unit:demo store::tests::opens".into(), 0)])));
+    w.ports.tree = Box::new(fixture().with_removed_test(
+        "demo/src/store/tests.rs",
+        "closes",
+        "deadbeefcafe",
+        NOW - 5 * DAY,
+    ));
+    w.ports.registry = Box::new(FixtureRegistry(Ok(vec![(
+        "unit:demo store::tests::opens".into(),
+        0,
+    )])));
     let body = sealed_body(&mut w);
     assert!(body.contains("- Deleted later: 1"), "{body}");
-    assert!(body.contains("`demo/src/store/tests.rs::closes`") && body.contains("deadbee"), "{body}");
+    assert!(
+        body.contains("`demo/src/store/tests.rs::closes`") && body.contains("deadbee"),
+        "{body}"
+    );
     assert!(body.contains("- Disabled as flaky: 1"), "{body}");
-    assert!(body.contains("`unit:demo store::tests::opens` 1970-01-01"), "{body}");
+    assert!(
+        body.contains("`unit:demo store::tests::opens` 1970-01-01"),
+        "{body}"
+    );
 }
 
 #[test_id(te48p23)]
 #[test]
 fn an_unreadable_bead_store_or_registry_says_unknown_not_zero() {
     let mut w = world();
-    w.ports.tree = Box::new(fixture().with_log("demo/src/store.rs", vec![commit("a1", "sp-bug001: fix", false)]));
-    w.ports.beads = Box::new(FixtureBeads { types: Err("store down".into()), incidents: Ok(Default::default()) });
+    w.ports.tree = Box::new(fixture().with_log(
+        "demo/src/store.rs",
+        vec![commit("a1", "sp-bug001: fix", false)],
+    ));
+    w.ports.beads = Box::new(FixtureBeads {
+        types: Err("store down".into()),
+        incidents: Ok(Default::default()),
+    });
     w.ports.registry = Box::new(FixtureRegistry(Err("registry locked".into())));
     let body = sealed_body(&mut w);
     assert!(body.contains("fixes: unknown (store down)"), "{body}");
-    assert!(body.contains("Disabled as flaky: unknown (registry locked)"), "{body}");
-    assert!(!body.contains("0 fixes") && !body.contains("Disabled as flaky: 0"), "{body}");
+    assert!(
+        body.contains("Disabled as flaky: unknown (registry locked)"),
+        "{body}"
+    );
+    assert!(
+        !body.contains("0 fixes") && !body.contains("Disabled as flaky: 0"),
+        "{body}"
+    );
 }
 
 #[test_id(tdux8bk)]
 #[test]
 fn a_staged_review_holds_its_unit_back_from_the_next_open() {
     let w = world();
-    assert_eq!(w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "3"]).code, 0);
+    assert_eq!(
+        w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "3"])
+            .code,
+        0
+    );
     let o = w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "3"]);
     assert_eq!(o.code, 1, "{}", o.stderr);
 }
@@ -498,7 +798,11 @@ fn a_staged_review_holds_its_unit_back_from_the_next_open() {
 #[test]
 fn seal_refuses_a_sealed_review_missing_either_half_before_any_forge_call() {
     let mut w = world();
-    assert_eq!(w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "3"]).code, 0);
+    assert_eq!(
+        w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "3"])
+            .code,
+        0
+    );
     let one = r#"[{"path":"demo/src/store.rs","line":1,"body":"x"}]"#;
     let head = format!(r#""does":"{DOES}","look_first":"{LOOK}""#);
     for (bad, half) in [
@@ -520,8 +824,14 @@ fn seal_refuses_a_sealed_review_missing_either_half_before_any_forge_call() {
 fn a_review_sealed_as_one_undivided_array_scores_all_lens_and_no_fresh() {
     let mut w = world();
     assert_eq!(w.open_and_seal().code, 0);
-    let path = record::load(w.run.path(), 1).unwrap().unit.files[0].path.clone();
-    std::fs::write(w.sealed_path(1), format!(r#"[{{"path":"{path}","line":1,"body":"old"}}]"#)).unwrap();
+    let path = record::load(w.run.path(), 1).unwrap().unit.files[0]
+        .path
+        .clone();
+    std::fs::write(
+        w.sealed_path(1),
+        format!(r#"[{{"path":"{path}","line":1,"body":"old"}}]"#),
+    )
+    .unwrap();
     record::set_state(w.run.path(), 1, State::Published, NOW).unwrap();
     let j: serde_json::Value = serde_json::from_str(&w.cr(&["status", "--json"]).stdout).unwrap();
     assert_eq!(j["scores"][0]["fresh_points"], 0);
@@ -532,12 +842,35 @@ fn a_review_sealed_as_one_undivided_array_scores_all_lens_and_no_fresh() {
 #[test]
 fn the_cover_lists_the_incidents_whose_commits_touched_the_unit() {
     let mut w = world();
-    let log = vec![commit("a1", "spira: land sp-inc001 — the store lost a write", false), commit("a2", "sp-feat02: add a handle", false)];
+    let log = vec![
+        commit(
+            "a1",
+            "spira: land sp-inc001 — the store lost a write",
+            false,
+        ),
+        commit("a2", "sp-feat02: add a handle", false),
+    ];
     w.ports.tree = Box::new(fixture().with_log("demo/src/store.rs", log));
-    w.ports.beads = Box::new(FixtureBeads { types: Ok(Default::default()), incidents: Ok([("sp-inc001".to_string(), "the store lost a write".to_string())].into()) });
+    w.ports.beads = Box::new(FixtureBeads {
+        types: Ok(Default::default()),
+        incidents: Ok([(
+            "sp-inc001".to_string(),
+            "the store lost a write".to_string(),
+        )]
+        .into()),
+    });
     let body = sealed_body(&mut w);
-    let section = body.split("## Incidents that touched it").nth(1).unwrap().split("\n## ").next().unwrap();
-    assert!(section.contains("- `sp-inc001`: the store lost a write"), "{body}");
+    let section = body
+        .split("## Incidents that touched it")
+        .nth(1)
+        .unwrap()
+        .split("\n## ")
+        .next()
+        .unwrap();
+    assert!(
+        section.contains("- `sp-inc001`: the store lost a write"),
+        "{body}"
+    );
     assert!(!section.contains("sp-feat02"), "{body}");
 }
 
@@ -545,9 +878,18 @@ fn the_cover_lists_the_incidents_whose_commits_touched_the_unit() {
 #[test]
 fn a_unit_no_incident_touched_says_none_found() {
     let mut w = world();
-    w.ports.tree = Box::new(fixture().with_log("demo/src/store.rs", vec![commit("a2", "sp-feat02: add a handle", false)]));
+    w.ports.tree = Box::new(fixture().with_log(
+        "demo/src/store.rs",
+        vec![commit("a2", "sp-feat02: add a handle", false)],
+    ));
     let body = sealed_body(&mut w);
-    let section = body.split("## Incidents that touched it").nth(1).unwrap().split("\n## ").next().unwrap();
+    let section = body
+        .split("## Incidents that touched it")
+        .nth(1)
+        .unwrap()
+        .split("\n## ")
+        .next()
+        .unwrap();
     assert!(section.contains("None found."), "{body}");
 }
 
@@ -555,21 +897,44 @@ fn a_unit_no_incident_touched_says_none_found() {
 #[test]
 fn an_unreadable_incident_lookup_says_unknown_not_none() {
     let mut w = world();
-    w.ports.tree = Box::new(fixture().with_log("demo/src/store.rs", vec![commit("a2", "sp-feat02: add a handle", false)]));
-    w.ports.beads = Box::new(FixtureBeads { types: Ok(Default::default()), incidents: Err("store down".into()) });
+    w.ports.tree = Box::new(fixture().with_log(
+        "demo/src/store.rs",
+        vec![commit("a2", "sp-feat02: add a handle", false)],
+    ));
+    w.ports.beads = Box::new(FixtureBeads {
+        types: Ok(Default::default()),
+        incidents: Err("store down".into()),
+    });
     let body = sealed_body(&mut w);
-    assert!(body.contains("Incidents: unknown (store down)") && !body.contains("None found.\n\n## Tests"), "{body}");
+    assert!(
+        body.contains("Incidents: unknown (store down)")
+            && !body.contains("None found.\n\n## Tests"),
+        "{body}"
+    );
 }
 
 #[test_id(tjg38lz)]
 #[test]
 fn a_unit_whose_commits_name_no_bead_says_none_found_without_asking_the_store() {
     let mut w = world();
-    w.ports.tree = Box::new(fixture().with_log("demo/src/store.rs", vec![commit("a1", "tidy", false)]));
-    w.ports.beads = Box::new(FixtureBeads { types: Ok(Default::default()), incidents: Err("store down".into()) });
+    w.ports.tree =
+        Box::new(fixture().with_log("demo/src/store.rs", vec![commit("a1", "tidy", false)]));
+    w.ports.beads = Box::new(FixtureBeads {
+        types: Ok(Default::default()),
+        incidents: Err("store down".into()),
+    });
     let body = sealed_body(&mut w);
-    let section = body.split("## Incidents that touched it").nth(1).unwrap().split("\n## ").next().unwrap();
-    assert!(section.contains("None found.") && !body.contains("Incidents: unknown"), "{body}");
+    let section = body
+        .split("## Incidents that touched it")
+        .nth(1)
+        .unwrap()
+        .split("\n## ")
+        .next()
+        .unwrap();
+    assert!(
+        section.contains("None found.") && !body.contains("Incidents: unknown"),
+        "{body}"
+    );
 }
 
 #[test_id(tfbsgr3)]
@@ -582,13 +947,43 @@ fn seal_posts_one_collection_of_the_units_files_whole_then_the_held_labelled_com
     assert_eq!(w.margin.collections_posted(), 1);
     let (title, _, docs) = w.margin.collection_posted(0);
     let tree = fixture();
-    let want: Vec<Doc> = r.unit.files.iter().map(|f| Doc { path: f.path.clone(), kind: "code".into(), text: String::from_utf8(tree.read(&f.path).unwrap()).unwrap() }).collect();
+    let want: Vec<Doc> = r
+        .unit
+        .files
+        .iter()
+        .map(|f| Doc {
+            path: f.path.clone(),
+            kind: "code".into(),
+            text: String::from_utf8(tree.read(&f.path).unwrap()).unwrap(),
+        })
+        .collect();
     assert_eq!((title, docs), (r.unit.title.clone(), want));
     let posts = w.margin.comments_posted();
     let first = &r.unit.files[0].path;
-    let at = |line| Anchor { path: first.clone(), first: line, last: line };
-    assert_eq!(posts.iter().map(|p| (p.body.as_str(), p.held, p.anchor.clone(), p.in_reply_to.clone())).collect::<Vec<_>>(), [("**His lens:** first look", true, at(1), None), ("**Fresh read:** fresh look", true, at(2), None)]);
-    assert_eq!((r.state, r.collection.as_deref(), r.url.as_deref()), (State::Open, Some("col1"), Some(READER)));
+    let at = |line| Anchor {
+        path: first.clone(),
+        first: line,
+        last: line,
+    };
+    assert_eq!(
+        posts
+            .iter()
+            .map(|p| (
+                p.body.as_str(),
+                p.held,
+                p.anchor.clone(),
+                p.in_reply_to.clone()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("**His lens:** first look", true, at(1), None),
+            ("**Fresh read:** fresh look", true, at(2), None)
+        ]
+    );
+    assert_eq!(
+        (r.state, r.collection.as_deref(), r.url.as_deref()),
+        (State::Open, Some("col1"), Some(READER))
+    );
     assert_eq!(o.stdout, format!("{READER}\n"));
 }
 
@@ -606,7 +1001,10 @@ fn seal_puts_the_cover_note_in_the_collection_and_no_pull_request_wording() {
         assert!(body.contains(want), "missing {want:?} in:\n{body}");
     }
     assert!(!body.contains("Source "), "{body}");
-    assert!(!body.contains("Add single comment") && !body.contains("pull request"), "{body}");
+    assert!(
+        !body.contains("Add single comment") && !body.contains("pull request"),
+        "{body}"
+    );
 }
 
 #[test_id(tsrcpst)]
@@ -614,19 +1012,33 @@ fn seal_puts_the_cover_note_in_the_collection_and_no_pull_request_wording() {
 fn seal_posts_the_source_url_and_commit_with_the_collection() {
     let mut w = world();
     assert_eq!(w.open_and_seal().code, 0);
-    assert_eq!(w.margin.source_posted(0), Some(margin_client::Source { repository: crate::tests::SOURCE_URL.into(), commit: "c0ffee".into() }));
+    assert_eq!(
+        w.margin.source_posted(0),
+        Some(margin_client::Source {
+            repository: crate::tests::SOURCE_URL.into(),
+            commit: "c0ffee".into()
+        })
+    );
 }
 
 #[test_id(tsrcerr)]
 #[test]
 fn seal_without_a_source_url_exits_one_with_its_text_posts_nothing_and_stays_staged() {
     let mut w = world();
-    assert_eq!(w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "3"]).code, 0);
+    assert_eq!(
+        w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "3"])
+            .code,
+        0
+    );
     w.ports.source_url = Err("remote \"gone\" (SPIRA_PUBLISH_REMOTE) has no URL".into());
     let c = w.comments(1);
     let o = w.seal_with("001", &c);
     assert_eq!(o.code, 1);
-    assert!(o.stderr.contains("remote \"gone\" (SPIRA_PUBLISH_REMOTE)"), "{}", o.stderr);
+    assert!(
+        o.stderr.contains("remote \"gone\" (SPIRA_PUBLISH_REMOTE)"),
+        "{}",
+        o.stderr
+    );
     assert_eq!(w.margin.collections_posted(), 0);
     assert_eq!(record::load(w.run.path(), 1).unwrap().state, State::Staged);
     assert!(!w.sealed_path(1).exists());
@@ -636,13 +1048,22 @@ fn seal_without_a_source_url_exits_one_with_its_text_posts_nothing_and_stays_sta
 #[test]
 fn seal_sends_a_large_module_whole_and_byte_identical() {
     let mut w = world();
-    assert_eq!(w.cr(&["open", "--aim", "demo/src/big.rs", "--seed", "2"]).code, 0);
+    assert_eq!(
+        w.cr(&["open", "--aim", "demo/src/big.rs", "--seed", "2"])
+            .code,
+        0
+    );
     let c = w.comments(1);
     let o = w.seal_with("001", &c);
     assert_eq!(o.code, 0, "{}", o.stderr);
     let source = String::from_utf8(fixture().read("demo/src/big.rs").unwrap()).unwrap();
     let (_, note, docs) = w.margin.collection_posted(0);
-    assert_eq!(docs.iter().find(|d| d.path == "demo/src/big.rs").map(|d| d.text.as_str()), Some(source.as_str()));
+    assert_eq!(
+        docs.iter()
+            .find(|d| d.path == "demo/src/big.rs")
+            .map(|d| d.text.as_str()),
+        Some(source.as_str())
+    );
     let lines = source.lines().count() as u32;
     let want = format!("- `demo/src/big.rs`: {lines} lines\n- Total: {lines} lines\n");
     assert!(note.contains(&want), "missing {want:?} in:\n{note}");
@@ -652,7 +1073,11 @@ fn seal_sends_a_large_module_whole_and_byte_identical() {
 #[test]
 fn seal_failing_at_the_second_held_comment_stays_staged_and_a_rerun_posts_only_the_rest() {
     let mut w = world();
-    assert_eq!(w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "3"]).code, 0);
+    assert_eq!(
+        w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "3"])
+            .code,
+        0
+    );
     w.margin.fail_comment_number(2);
     let c = w.comments(1);
     let o = w.seal_with("001", &c);
@@ -663,8 +1088,16 @@ fn seal_failing_at_the_second_held_comment_stays_staged_and_a_rerun_posts_only_t
     let o = w.seal_with("001", &c);
     assert_eq!(o.code, 0, "{}", o.stderr);
     assert_eq!(w.margin.collections_posted(), 1);
-    let bodies: Vec<String> = w.margin.comments_posted().into_iter().map(|p| p.body).collect();
-    assert_eq!(bodies, ["**His lens:** first look", "**Fresh read:** fresh look"]);
+    let bodies: Vec<String> = w
+        .margin
+        .comments_posted()
+        .into_iter()
+        .map(|p| p.body)
+        .collect();
+    assert_eq!(
+        bodies,
+        ["**His lens:** first look", "**Fresh read:** fresh look"]
+    );
     assert_eq!(record::load(w.run.path(), 1).unwrap().state, State::Open);
 }
 
@@ -672,12 +1105,21 @@ fn seal_failing_at_the_second_held_comment_stays_staged_and_a_rerun_posts_only_t
 #[test]
 fn seal_with_the_reader_down_names_the_reader_and_leaves_the_review_staged() {
     let mut w = world();
-    assert_eq!(w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "3"]).code, 0);
+    assert_eq!(
+        w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "3"])
+            .code,
+        0
+    );
     w.margin.go_down();
     let c = w.comments(1);
     let o = w.seal_with("001", &c);
     assert_eq!(o.code, 1);
-    assert!(o.stderr.contains("the reader at") && o.stderr.contains("did not answer POST /api/collections"), "{}", o.stderr);
+    assert!(
+        o.stderr.contains("the reader at")
+            && o.stderr.contains("did not answer POST /api/collections"),
+        "{}",
+        o.stderr
+    );
     assert_eq!(record::load(w.run.path(), 1).unwrap().state, State::Staged);
     assert_eq!(ledger_rows(&w.ports), vec![prior_row()]);
 }
@@ -690,8 +1132,16 @@ fn unseal_on_an_open_review_the_reader_has_not_published_exits_two_and_changes_n
     let (before, posted) = (w.review_json(1), w.margin.comments_posted().len());
     let o = w.cr(&["unseal", "--review", "001"]);
     assert_eq!(o.code, 2);
-    assert!(o.stderr.contains("review 001 is not published in the reader; it waits on his Publish"), "{}", o.stderr);
-    assert_eq!((w.review_json(1), w.margin.comments_posted().len()), (before, posted));
+    assert!(
+        o.stderr
+            .contains("review 001 is not published in the reader; it waits on his Publish"),
+        "{}",
+        o.stderr
+    );
+    assert_eq!(
+        (w.review_json(1), w.margin.comments_posted().len()),
+        (before, posted)
+    );
 }
 
 #[test_id(t3qdrx2)]
@@ -702,12 +1152,29 @@ fn unseal_once_the_reader_shows_publish_records_the_time_and_posts_nothing() {
     w.margin.publish("col1", NOW + 123);
     let posted = w.margin.comments_posted().len();
     let o = w.cr(&["unseal", "--review", "001"]);
-    assert_eq!((o.code, o.stdout.as_str()), (0, "review 001 published\n"), "{}", o.stderr);
+    assert_eq!(
+        (o.code, o.stdout.as_str()),
+        (0, "review 001 published\n"),
+        "{}",
+        o.stderr
+    );
     let r = record::load(w.run.path(), 1).unwrap();
-    assert_eq!((r.state, r.published_at), (State::Published, Some(NOW + 123)));
-    assert_eq!((w.margin.comments_posted().len(), w.margin.collections_posted()), (posted, 1));
+    assert_eq!(
+        (r.state, r.published_at),
+        (State::Published, Some(NOW + 123))
+    );
+    assert_eq!(
+        (
+            w.margin.comments_posted().len(),
+            w.margin.collections_posted()
+        ),
+        (posted, 1)
+    );
     let again = w.cr(&["unseal", "--review", "001"]);
-    assert_eq!((again.code, again.stdout.as_str()), (0, "review 001 published\n"));
+    assert_eq!(
+        (again.code, again.stdout.as_str()),
+        (0, "review 001 published\n")
+    );
 }
 
 #[test_id(ti67dio)]
@@ -728,12 +1195,26 @@ fn open_scheduled_with_a_scheduled_review_not_closed_exits_one_naming_close_and_
     assert_eq!(w.cr(&["open", "--scheduled", "--seed", "1"]).code, 0);
     let o = w.cr(&["open", "--scheduled", "--seed", "2"]);
     assert_eq!(o.code, 1);
-    assert!(o.stderr.contains("scheduled review 001 is staged; it must close first (cr close --review 001)"), "{}", o.stderr);
+    assert!(
+        o.stderr.contains(
+            "scheduled review 001 is staged; it must close first (cr close --review 001)"
+        ),
+        "{}",
+        o.stderr
+    );
     assert!(!record::dir(w.run.path(), 2).exists());
-    assert_eq!(w.cr(&["open", "--seed", "4"]).code, 0, "an on-demand open is unaffected");
+    assert_eq!(
+        w.cr(&["open", "--seed", "4"]).code,
+        0,
+        "an on-demand open is unaffected"
+    );
     assert!(record::dir(w.run.path(), 2).exists());
     assert_eq!(w.cr(&["close", "--review", "001"]).code, 0);
-    assert_eq!(w.cr(&["open", "--scheduled", "--seed", "5"]).code, 0, "closing frees the next scheduled open");
+    assert_eq!(
+        w.cr(&["open", "--scheduled", "--seed", "5"]).code,
+        0,
+        "closing frees the next scheduled open"
+    );
 }
 
 #[test_id(t19ep42)]
@@ -742,17 +1223,48 @@ fn close_writes_one_close_row_commits_it_and_closes_the_collection_once() {
     let mut w = world();
     assert_eq!(w.open_and_seal().code, 0);
     let o = w.cr(&["close", "--review", "001"]);
-    assert_eq!((o.code, o.stdout.as_str()), (0, "review 001 closed\n"), "{}", o.stderr);
-    let rows: Vec<Row> = ledger_rows(&w.ports).into_iter().filter(|r| r.review == "001").collect();
+    assert_eq!(
+        (o.code, o.stdout.as_str()),
+        (0, "review 001 closed\n"),
+        "{}",
+        o.stderr
+    );
+    let rows: Vec<Row> = ledger_rows(&w.ports)
+        .into_iter()
+        .filter(|r| r.review == "001")
+        .collect();
     assert_eq!(rows.len(), 2);
-    assert_eq!((rows[1].closed_at, rows[1].closed_as, rows[1].attention.clone()), (Some(NOW), Some(ClosedAs::Unpublished), None));
+    assert_eq!(
+        (
+            rows[1].closed_at,
+            rows[1].closed_as,
+            rows[1].attention.clone()
+        ),
+        (Some(NOW), Some(ClosedAs::Unpublished), None)
+    );
     let log = w.commits.log.borrow().clone();
-    assert_eq!(log.last().unwrap(), &(vec!["ledger.jsonl".to_string()], "ledger: 001 closed".to_string()));
+    assert_eq!(
+        log.last().unwrap(),
+        &(
+            vec!["ledger.jsonl".to_string()],
+            "ledger: 001 closed".to_string()
+        )
+    );
     assert_eq!(w.margin.closed(), ["col1"]);
     assert_eq!(record::load(w.run.path(), 1).unwrap().state, State::Closed);
     let again = w.cr(&["close", "--review", "001"]);
-    assert_eq!((again.code, again.stdout.as_str()), (0, "review 001 already closed\n"));
-    assert_eq!((ledger_rows(&w.ports).len(), w.commits.log.borrow().len(), w.margin.closed().len()), (3, log.len(), 1));
+    assert_eq!(
+        (again.code, again.stdout.as_str()),
+        (0, "review 001 already closed\n")
+    );
+    assert_eq!(
+        (
+            ledger_rows(&w.ports).len(),
+            w.commits.log.borrow().len(),
+            w.margin.closed().len()
+        ),
+        (3, log.len(), 1)
+    );
 }
 
 fn close_published(w: &mut World, his: &[(u32, &str)]) -> Row {
@@ -763,7 +1275,11 @@ fn close_published(w: &mut World, his: &[(u32, &str)]) -> Row {
         w.his(1, *line, body);
     }
     let finding = r#"{"words":"w","exemplar":{"path":"demo/src/store.rs","line":3},"kind":"refactor","rule":"r","scope":"unit"}"#;
-    std::fs::write(record::dir(w.run.path(), 1).join("findings.jsonl"), format!("{finding}\n")).unwrap();
+    std::fs::write(
+        record::dir(w.run.path(), 1).join("findings.jsonl"),
+        format!("{finding}\n"),
+    )
+    .unwrap();
     let o = w.cr(&["close", "--review", "001"]);
     assert_eq!(o.code, 0, "{}", o.stderr);
     ledger_rows(&w.ports).pop().unwrap()
@@ -776,8 +1292,14 @@ fn a_published_reviews_close_row_counts_his_comments_by_path_from_the_threads_an
     let last = close_published(&mut w, &[(1, "h1"), (3, "h2")]);
     assert_eq!(last.closed_as, Some(ClosedAs::Published));
     let a = last.attention.expect("a published close records attention");
-    assert_eq!(serde_json::to_value(&a.comments_by_path).unwrap(), serde_json::json!({"demo/src/store.rs": 2}));
-    assert_eq!(serde_json::to_value(&a.finding_kinds).unwrap(), serde_json::json!({"refactor": 1}));
+    assert_eq!(
+        serde_json::to_value(&a.comments_by_path).unwrap(),
+        serde_json::json!({"demo/src/store.rs": 2})
+    );
+    assert_eq!(
+        serde_json::to_value(&a.finding_kinds).unwrap(),
+        serde_json::json!({"refactor": 1})
+    );
 }
 
 #[test_id(tl6hk4a)]
@@ -788,14 +1310,21 @@ fn comments_recorded_at_close_weigh_the_next_pick_in_their_area() {
     let o = w.cr(&["pick", "--aim", "demo/src/net.rs", "--json"]);
     assert_eq!(o.code, 0, "{} {}", o.stdout, o.stderr);
     let v: serde_json::Value = serde_json::from_str(&o.stdout).unwrap();
-    assert!(v["weight"]["attention_share"].as_f64().unwrap() > 0.0, "{v}");
+    assert!(
+        v["weight"]["attention_share"].as_f64().unwrap() > 0.0,
+        "{v}"
+    );
 }
 
 #[test_id(tp2umop)]
 #[test]
 fn closing_a_review_never_sealed_writes_no_ledger_row_and_closes_it() {
     let w = world();
-    assert_eq!(w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "3"]).code, 0);
+    assert_eq!(
+        w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "3"])
+            .code,
+        0
+    );
     let o = w.cr(&["close", "--review", "001"]);
     assert_eq!(o.code, 0, "{}", o.stderr);
     assert!(w.commits.log.borrow().is_empty() && w.margin.closed().is_empty());
@@ -812,35 +1341,81 @@ fn close_of_a_review_the_reader_published_but_unseal_never_saw_closes_it_as_publ
     assert_eq!(w.cr(&["close", "--review", "001"]).code, 0);
     let r = record::load(w.run.path(), 1).unwrap();
     assert_eq!((r.state, r.published_at), (State::Closed, Some(NOW + 9)));
-    assert_eq!(ledger_rows(&w.ports).pop().unwrap().closed_as, Some(ClosedAs::Published));
+    assert_eq!(
+        ledger_rows(&w.ports).pop().unwrap().closed_as,
+        Some(ClosedAs::Published)
+    );
 }
 
 #[test_id(t8tc6rt)]
 #[test]
 fn seal_appends_one_open_row_to_the_ledger_and_commits_that_file_alone() {
     let mut w = world();
-    assert_eq!(w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "3"]).code, 0);
+    assert_eq!(
+        w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "3"])
+            .code,
+        0
+    );
     w.commits.fail.set(true);
     let c = w.comments(1);
     let o = w.seal_with("001", &c);
     assert_eq!(o.code, 1, "{}", o.stderr);
     assert!(o.stderr.contains("git commit failed"), "{}", o.stderr);
-    assert_eq!(record::load(w.run.path(), 1).unwrap().state, State::Staged, "a failed append leaves the review staged");
-    assert_eq!(ledger_rows(&w.ports), vec![prior_row()], "a failed commit leaves the file as it was");
+    assert_eq!(
+        record::load(w.run.path(), 1).unwrap().state,
+        State::Staged,
+        "a failed append leaves the review staged"
+    );
+    assert_eq!(
+        ledger_rows(&w.ports),
+        vec![prior_row()],
+        "a failed commit leaves the file as it was"
+    );
     w.commits.fail.set(false);
     w.ports.clock = Box::new(crate::ports::VirtualClock::new(NOW + 5_000));
     let o = w.seal_with("001", &c);
     assert_eq!(o.code, 0, "{}", o.stderr);
-    assert_eq!(w.margin.collections_posted(), 1, "the rerun makes no second collection");
+    assert_eq!(
+        w.margin.collections_posted(),
+        1,
+        "the rerun makes no second collection"
+    );
     let rows = ledger_rows(&w.ports);
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0], prior_row());
     let r = &rows[1];
     let store = fixture();
-    assert_eq!((r.review.as_str(), r.unit_id.as_str(), r.opened_at, r.closed_at, r.closed_as), ("001", "module:demo/src/store.rs", NOW + 5_000, None, None));
-    let want: Vec<(String, String)> = record::load(w.run.path(), 1).unwrap().unit.files.iter().map(|f| (f.path.clone(), store.blob(&f.path).unwrap())).collect();
-    assert_eq!(r.files.iter().map(|f| (f.path.clone(), f.blob.clone())).collect::<Vec<_>>(), want);
-    assert_eq!(w.commits.log.borrow().last().unwrap(), &(vec!["ledger.jsonl".to_string()], "ledger: 001 opened".to_string()));
+    assert_eq!(
+        (
+            r.review.as_str(),
+            r.unit_id.as_str(),
+            r.opened_at,
+            r.closed_at,
+            r.closed_as
+        ),
+        ("001", "module:demo/src/store.rs", NOW + 5_000, None, None)
+    );
+    let want: Vec<(String, String)> = record::load(w.run.path(), 1)
+        .unwrap()
+        .unit
+        .files
+        .iter()
+        .map(|f| (f.path.clone(), store.blob(&f.path).unwrap()))
+        .collect();
+    assert_eq!(
+        r.files
+            .iter()
+            .map(|f| (f.path.clone(), f.blob.clone()))
+            .collect::<Vec<_>>(),
+        want
+    );
+    assert_eq!(
+        w.commits.log.borrow().last().unwrap(),
+        &(
+            vec!["ledger.jsonl".to_string()],
+            "ledger: 001 opened".to_string()
+        )
+    );
     assert_eq!(w.cr(&["seal", "--review", "001"]).code, 2);
     assert_eq!(ledger_rows(&w.ports).len(), 2);
 }
@@ -862,7 +1437,12 @@ fn a_ledger_deleted_after_it_was_committed_makes_status_exit_one_naming_the_rest
     w.commits.history.set(true);
     let o = w.cr(&["status"]);
     assert_eq!(o.code, 1);
-    assert!(o.stderr.contains("ledger.jsonl was deleted from") && o.stderr.contains("restore it from git"), "{}", o.stderr);
+    assert!(
+        o.stderr.contains("ledger.jsonl was deleted from")
+            && o.stderr.contains("restore it from git"),
+        "{}",
+        o.stderr
+    );
 }
 
 #[test_id(tjh21c8)]
@@ -874,26 +1454,69 @@ fn status_shows_each_published_reviews_two_scores_in_order() {
         let c = w.comments(n.parse().unwrap());
         assert_eq!(w.seal_with(n, &c).code, 0);
     }
-    let path = record::load(w.run.path(), 1).unwrap().unit.files[0].path.clone();
+    let path = record::load(w.run.path(), 1).unwrap().unit.files[0]
+        .path
+        .clone();
     w.his(1, 1, "h");
     w.his(1, 40, "h2");
     let dir = record::dir(w.run.path(), 1);
-    let finding = format!(r#"{{"id":"001-1","words":"w","exemplar":{{"path":"{path}","line":1}},"kind":"question","rule":"r","scope":"unit","endorses":1}}"#);
+    let finding = format!(
+        r#"{{"id":"001-1","words":"w","exemplar":{{"path":"{path}","line":1}},"kind":"question","rule":"r","scope":"unit","endorses":1}}"#
+    );
     std::fs::write(dir.join("findings.jsonl"), format!("{finding}\n")).unwrap();
     record::set_state(w.run.path(), 3, State::Published, NOW).unwrap();
     record::set_state(w.run.path(), 1, State::Closed, NOW).unwrap();
     let j = status_json(&w.ports);
-    let rows: Vec<(&str, u64, u64, u64, u64)> = j["scores"].as_array().unwrap().iter().map(|r| (r["review"].as_str().unwrap(), r["lens_predicted"].as_u64().unwrap(), r["his_comments"].as_u64().unwrap(), r["fresh_endorsed"].as_u64().unwrap(), r["fresh_points"].as_u64().unwrap())).collect();
-    assert_eq!(rows, [("001", 1, 2, 1, 1), ("003", 0, 0, 0, 1)], "002 is still open and has no score row");
+    let rows: Vec<(&str, u64, u64, u64, u64)> = j["scores"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["review"].as_str().unwrap(),
+                r["lens_predicted"].as_u64().unwrap(),
+                r["his_comments"].as_u64().unwrap(),
+                r["fresh_endorsed"].as_u64().unwrap(),
+                r["fresh_points"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [("001", 1, 2, 1, 1), ("003", 0, 0, 0, 1)],
+        "002 is still open and has no score row"
+    );
     let text = w.cr(&["status"]).stdout;
     let at = text.find("scores\n").expect("a scores section");
     let lines: Vec<&str> = text[at..].lines().skip(1).take(2).collect();
-    assert_eq!(lines, ["  001 lens 1/2 fresh 1/1", "  003 lens 0/0 fresh 0/1"]);
+    assert_eq!(
+        lines,
+        ["  001 lens 1/2 fresh 1/1", "  003 lens 0/0 fresh 0/1"]
+    );
 }
 
 fn review_of(number: u32, kind: record::Kind, state: State) -> record::Review {
-    let unit = crate::units::Unit { id: "u".into(), kind: crate::units::Kind::Module, files: vec![], title: "t".into() };
-    record::Review { number, kind, state, source_repo: "s".into(), source_sha: "c".into(), collection: None, url: None, unit, sealed_sha256: None, staged_at: 0, opened_at: None, published_at: None, closed_at: None }
+    let unit = crate::units::Unit {
+        id: "u".into(),
+        kind: crate::units::Kind::Module,
+        files: vec![],
+        title: "t".into(),
+    };
+    record::Review {
+        number,
+        kind,
+        state,
+        source_repo: "s".into(),
+        source_sha: "c".into(),
+        collection: None,
+        url: None,
+        unit,
+        sealed_sha256: None,
+        staged_at: 0,
+        opened_at: None,
+        published_at: None,
+        closed_at: None,
+    }
 }
 
 #[test_id(tdoh0ml)]
@@ -901,9 +1524,21 @@ fn review_of(number: u32, kind: record::Kind, state: State) -> record::Review {
 fn a_scheduled_review_not_closed_blocks_and_a_closed_or_on_demand_one_does_not() {
     use record::Kind::{OnDemand, Scheduled};
     for state in [State::Staged, State::Open, State::Published] {
-        assert_eq!(record::scheduled_blocker(&[review_of(1, Scheduled, State::Closed), review_of(2, Scheduled, state)]), Some((2, state)));
+        assert_eq!(
+            record::scheduled_blocker(&[
+                review_of(1, Scheduled, State::Closed),
+                review_of(2, Scheduled, state)
+            ]),
+            Some((2, state))
+        );
     }
-    assert_eq!(record::scheduled_blocker(&[review_of(1, Scheduled, State::Closed), review_of(2, OnDemand, State::Open)]), None);
+    assert_eq!(
+        record::scheduled_blocker(&[
+            review_of(1, Scheduled, State::Closed),
+            review_of(2, OnDemand, State::Open)
+        ]),
+        None
+    );
     assert_eq!(record::scheduled_blocker(&[]), None);
 }
 
@@ -913,8 +1548,13 @@ fn a_record_written_before_the_reader_still_loads() {
     let w = world();
     assert_eq!(w.cr(&["open", "--seed", "3"]).code, 0);
     let path = record::dir(w.run.path(), 1).join("review.json");
-    let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    for (k, val) in [("branch", serde_json::json!("cr/001-x")), ("pr", serde_json::json!(7)), ("pr_url", serde_json::json!("https://forge.invalid/pull/7"))] {
+    let mut v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    for (k, val) in [
+        ("branch", serde_json::json!("cr/001-x")),
+        ("pr", serde_json::json!(7)),
+        ("pr_url", serde_json::json!("https://forge.invalid/pull/7")),
+    ] {
         v[k] = val;
     }
     for k in ["collection", "url"] {
@@ -927,7 +1567,8 @@ fn a_record_written_before_the_reader_still_loads() {
 
 #[test_id(thqwf0k)]
 #[test]
-fn close_with_the_reader_down_or_the_ledger_commit_failing_leaves_the_review_unclosed_and_a_rerun_finishes() {
+fn close_with_the_reader_down_or_the_ledger_commit_failing_leaves_the_review_unclosed_and_a_rerun_finishes(
+) {
     let mut w = world();
     assert_eq!(w.open_and_seal().code, 0);
     w.margin.go_down();
@@ -935,15 +1576,28 @@ fn close_with_the_reader_down_or_the_ledger_commit_failing_leaves_the_review_unc
     assert_eq!(o.code, 1);
     assert!(o.stderr.contains("the reader at"), "{}", o.stderr);
     assert_eq!(record::load(w.run.path(), 1).unwrap().state, State::Open);
-    assert!(ledger_rows(&w.ports).iter().all(|r| r.closed_at.is_none()), "no close row was written");
+    assert!(
+        ledger_rows(&w.ports).iter().all(|r| r.closed_at.is_none()),
+        "no close row was written"
+    );
     w.margin.come_up();
     w.commits.fail.set(true);
     assert_eq!(w.cr(&["close", "--review", "001"]).code, 1);
     assert_eq!(record::load(w.run.path(), 1).unwrap().state, State::Open);
-    assert_eq!(ledger_rows(&w.ports).len(), 2, "a failed commit leaves the ledger as it was");
+    assert_eq!(
+        ledger_rows(&w.ports).len(),
+        2,
+        "a failed commit leaves the ledger as it was"
+    );
     w.commits.fail.set(false);
     assert_eq!(w.cr(&["close", "--review", "001"]).code, 0);
-    assert_eq!(ledger_rows(&w.ports).iter().filter(|r| r.review == "001" && r.closed_at.is_some()).count(), 1);
+    assert_eq!(
+        ledger_rows(&w.ports)
+            .iter()
+            .filter(|r| r.review == "001" && r.closed_at.is_some())
+            .count(),
+        1
+    );
     assert_eq!(record::load(w.run.path(), 1).unwrap().state, State::Closed);
 }
 
@@ -956,12 +1610,26 @@ fn seal_against_a_dead_reader_address_names_the_address_and_route_and_leaves_the
     let token = TempDir::new("cr-dead-token");
     std::fs::write(token.path().join("t"), "tok").unwrap();
     let mut w = world();
-    w.ports.margin = Box::new(margin_client::HttpMargin { base: base.clone(), token_file: token.path().join("t").to_str().unwrap().to_string(), timeout: std::time::Duration::from_secs(1) });
-    assert_eq!(w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "3"]).code, 0);
+    w.ports.margin = Box::new(margin_client::HttpMargin {
+        base: base.clone(),
+        token_file: token.path().join("t").to_str().unwrap().to_string(),
+        timeout: std::time::Duration::from_secs(1),
+    });
+    assert_eq!(
+        w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "3"])
+            .code,
+        0
+    );
     let c = w.comments(1);
     let o = w.seal_with("001", &c);
     assert_eq!(o.code, 1);
-    assert!(o.stderr.contains(&base) && o.stderr.contains("POST /api/collections") && !o.stderr.contains("tok\n"), "{}", o.stderr);
+    assert!(
+        o.stderr.contains(&base)
+            && o.stderr.contains("POST /api/collections")
+            && !o.stderr.contains("tok\n"),
+        "{}",
+        o.stderr
+    );
     assert_eq!(record::load(w.run.path(), 1).unwrap().state, State::Staged);
 }
 
@@ -969,7 +1637,9 @@ fn seal_against_a_dead_reader_address_names_the_address_and_route_and_leaves_the
 #[test]
 fn a_verb_that_never_reaches_the_reader_runs_with_the_reader_unconfigured() {
     let mut w = world();
-    w.ports.margin = Box::new(margin_client::Unconfigured("SPIRA_MARGIN_URL is empty; name it in the config, it has no default".into()));
+    w.ports.margin = Box::new(margin_client::Unconfigured(
+        "SPIRA_MARGIN_URL is empty; name it in the config, it has no default".into(),
+    ));
     assert_eq!(w.cr(&["open", "--seed", "3"]).code, 0);
     assert_eq!(w.cr(&["status"]).code, 0);
     let c = w.comments(1);
@@ -980,16 +1650,22 @@ fn a_verb_that_never_reaches_the_reader_runs_with_the_reader_unconfigured() {
 
 #[test_id(t7pd1ov)]
 #[test]
-fn a_progress_file_and_a_record_that_still_carry_documents_load_and_the_seal_resumes_on_one_collection() {
+fn a_progress_file_and_a_record_that_still_carry_documents_load_and_the_seal_resumes_on_one_collection(
+) {
     let mut w = world();
-    assert_eq!(w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "3"]).code, 0);
+    assert_eq!(
+        w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "3"])
+            .code,
+        0
+    );
     w.margin.fail_comment_number(2);
     let c = w.comments(1);
     assert_eq!(w.seal_with("001", &c).code, 1);
     let legacy = serde_json::json!({"demo/src/store.rs": ["doc-1", 1]});
     for name in ["progress.json", "review.json"] {
         let path = record::dir(w.run.path(), 1).join(name);
-        let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let mut v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         v["documents"] = legacy.clone();
         std::fs::write(&path, v.to_string()).unwrap();
     }
@@ -1004,24 +1680,42 @@ fn a_progress_file_and_a_record_that_still_carry_documents_load_and_the_seal_res
 #[test]
 fn one_commit_touching_two_unit_files_counts_once_in_both_counts() {
     let mut w = world();
-    let old = CommitInfo { at_ms: NOW - 90 * DAY, ..commit("old", "first", false) };
+    let old = CommitInfo {
+        at_ms: NOW - 90 * DAY,
+        ..commit("old", "first", false)
+    };
     let tree = fixture()
-        .with_log("demo/src/store.rs", vec![commit("both", "touch both", false), old])
-        .with_log("demo/src/store/tests.rs", vec![commit("both", "touch both", false)])
+        .with_log(
+            "demo/src/store.rs",
+            vec![commit("both", "touch both", false), old],
+        )
+        .with_log(
+            "demo/src/store/tests.rs",
+            vec![commit("both", "touch both", false)],
+        )
         .with_commits("demo/src/store.rs", &[NOW - DAY, NOW - 90 * DAY])
         .with_commits("demo/src/store/tests.rs", &[NOW - DAY]);
     w.ports.tree = Box::new(tree);
     let body = sealed_body(&mut w);
-    assert!(body.contains("- Commits: 2 ever (1 in the last 60 days), 0 reverts, 0 fixes"), "{body}");
+    assert!(
+        body.contains("- Commits: 2 ever (1 in the last 60 days), 0 reverts, 0 fixes"),
+        "{body}"
+    );
 }
 
 #[test_id(t9m4w2k)]
 #[test]
 fn a_young_unit_states_no_windowed_count_no_rewritten_line_no_authors_and_no_repeated_lines() {
     let mut w = world();
-    w.ports.tree = Box::new(fixture().with_log("demo/src/store.rs", vec![commit("y1", "tidy", false), commit("y2", "more", false)]));
+    w.ports.tree = Box::new(fixture().with_log(
+        "demo/src/store.rs",
+        vec![commit("y1", "tidy", false), commit("y2", "more", false)],
+    ));
     let body = sealed_body(&mut w);
-    assert!(body.contains("- Commits: 2 ever, 0 reverts, 0 fixes"), "{body}");
+    assert!(
+        body.contains("- Commits: 2 ever, 0 reverts, 0 fixes"),
+        "{body}"
+    );
     for gone in ["in the last", "Rewritten", "Authors", "- Lines:"] {
         assert!(!body.contains(gone), "{gone:?} in:\n{body}");
     }
@@ -1042,14 +1736,26 @@ fn a_lib_root_lists_its_bin_and_integration_test_callers_by_line_and_not_a_bin_b
         .with_file("census/tests/it.rs", "use census::{\n    other,\n    run,\n};\n\n#[test]\nfn it() {\n    run();\n}\n")
         .with_file("census/tests/other.rs", "fn helper() {\n    crate::run();\n}\n");
     w.ports.tree = Box::new(tree);
-    assert_eq!(w.cr(&["open", "--aim", "census/src/lib.rs", "--seed", "1"]).code, 0);
+    assert_eq!(
+        w.cr(&["open", "--aim", "census/src/lib.rs", "--seed", "1"])
+            .code,
+        0
+    );
     let c = w.comments(1);
     assert_eq!(w.seal_with("001", &c).code, 0);
     let body = w.cover();
     let at = body.find("## Who calls it").unwrap();
     let section = &body[at..body.find("## How often").unwrap()];
     let lines: Vec<&str> = section.lines().filter(|l| l.starts_with("- ")).collect();
-    assert_eq!(lines, ["- `census/src/main.rs:2`", "- `census/src/util.rs:2`", "- `census/tests/it.rs:3`"], "{section}");
+    assert_eq!(
+        lines,
+        [
+            "- `census/src/main.rs:2`",
+            "- `census/src/util.rs:2`",
+            "- `census/tests/it.rs:3`"
+        ],
+        "{section}"
+    );
 }
 
 #[test_id(tu5k1xd)]
@@ -1058,16 +1764,29 @@ fn an_unknown_first_commit_omits_neither_the_windowed_count_nor_the_rewritten_li
     let mut w = world();
     let body = sealed_body(&mut w);
     assert!(body.contains("- First commit: unknown"), "{body}");
-    assert!(body.contains("- Commits: 0 ever (0 in the last 60 days)"), "{body}");
-    assert!(body.contains("- Rewritten in the last 45 days: unknown"), "{body}");
+    assert!(
+        body.contains("- Commits: 0 ever (0 in the last 60 days)"),
+        "{body}"
+    );
+    assert!(
+        body.contains("- Rewritten in the last 45 days: unknown"),
+        "{body}"
+    );
 }
 
 #[test_id(tr7b2ya)]
 #[test]
-fn a_first_commit_inside_the_churn_window_but_outside_the_rewrite_window_keeps_only_the_rewritten_line() {
+fn a_first_commit_inside_the_churn_window_but_outside_the_rewrite_window_keeps_only_the_rewritten_line(
+) {
     let mut w = world();
-    let first = CommitInfo { at_ms: NOW - 50 * DAY, ..commit("f1", "first", false) };
-    w.ports.tree = Box::new(fixture().with_log("demo/src/store.rs", vec![commit("f2", "later", false), first]));
+    let first = CommitInfo {
+        at_ms: NOW - 50 * DAY,
+        ..commit("f1", "first", false)
+    };
+    w.ports.tree = Box::new(fixture().with_log(
+        "demo/src/store.rs",
+        vec![commit("f2", "later", false), first],
+    ));
     let body = sealed_body(&mut w);
     assert!(body.contains("- Commits: 2 ever, 0 reverts"), "{body}");
     assert!(body.contains("- Rewritten in the last 45 days"), "{body}");
@@ -1082,16 +1801,31 @@ fn a_lib_root_is_searched_by_the_names_it_publicly_reexports() {
         .with_file("census/Cargo.toml", "[package]\nname = \"census\"\n")
         .with_file("census/src/lib.rs", "mod inner;\n\npub use inner::Tally;\n")
         .with_file("census/src/inner.rs", "pub struct Tally;\n")
-        .with_file("census/tests/it.rs", "fn f() {\n    let _ = census::Tally;\n}\n");
+        .with_file(
+            "census/tests/it.rs",
+            "fn f() {\n    let _ = census::Tally;\n}\n",
+        );
     w.ports.tree = Box::new(tree);
-    assert_eq!(w.cr(&["open", "--aim", "census/src/lib.rs", "--seed", "1"]).code, 0);
+    assert_eq!(
+        w.cr(&["open", "--aim", "census/src/lib.rs", "--seed", "1"])
+            .code,
+        0
+    );
     let c = w.comments(1);
     assert_eq!(w.seal_with("001", &c).code, 0);
-    assert!(w.cover().contains("- `census/tests/it.rs:2`"), "{}", w.cover());
+    assert!(
+        w.cover().contains("- `census/tests/it.rs:2`"),
+        "{}",
+        w.cover()
+    );
 }
 
 fn stage_store(w: &World) {
-    assert_eq!(w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "3"]).code, 0);
+    assert_eq!(
+        w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "3"])
+            .code,
+        0
+    );
 }
 
 /// Rewrites the staged record, standing in for a stage made by an older cr.
@@ -1102,7 +1836,9 @@ fn restage(w: &World, change: impl FnOnce(&mut record::Review)) {
 }
 
 fn grow(r: &mut record::Review) {
-    r.unit.files.push(crate::units::UnitFile { path: "demo/src/sink.rs".into() });
+    r.unit.files.push(crate::units::UnitFile {
+        path: "demo/src/sink.rs".into(),
+    });
 }
 
 fn paths_of(r: &record::Review) -> Vec<String> {
@@ -1120,13 +1856,22 @@ fn seal_posts_the_unit_this_cr_draws_not_the_longer_list_saved_at_stage() {
     assert_eq!(o.code, 0, "{}", o.stderr);
     let drawn = store_unit_files();
     assert_eq!(drawn.len(), 3);
-    let posted: Vec<String> = w.margin.collection_posted(0).2.into_iter().map(|d| d.path).collect();
+    let posted: Vec<String> = w
+        .margin
+        .collection_posted(0)
+        .2
+        .into_iter()
+        .map(|d| d.path)
+        .collect();
     assert_eq!(posted, drawn);
     assert_eq!(o.stderr, "cr: review 001 was staged with 4 files; cr draws 3 for module:demo/src/store.rs at c0ffee; posting 3\n");
     assert_eq!(o.stdout, format!("{READER}\n"));
     assert_eq!(paths_of(&record::load(w.run.path(), 1).unwrap()), drawn);
     let row = ledger_rows(&w.ports).pop().unwrap();
-    assert_eq!(row.files.into_iter().map(|f| f.path).collect::<Vec<_>>(), drawn);
+    assert_eq!(
+        row.files.into_iter().map(|f| f.path).collect::<Vec<_>>(),
+        drawn
+    );
 }
 
 #[test_id(ti9wi2w)]
@@ -1138,8 +1883,17 @@ fn seal_refuses_a_unit_id_this_cr_no_longer_draws_and_posts_nothing() {
     let c = w.comments(1);
     let o = w.seal_with("001", &c);
     assert_eq!(o.code, 2, "{}", o.stderr);
-    assert!(o.stderr.contains("unit module:demo/src/gone.rs is not drawn at c0ffee"), "{}", o.stderr);
-    assert!(o.stderr.contains("cr close --review 001") && o.stderr.contains("cr open"), "{}", o.stderr);
+    assert!(
+        o.stderr
+            .contains("unit module:demo/src/gone.rs is not drawn at c0ffee"),
+        "{}",
+        o.stderr
+    );
+    assert!(
+        o.stderr.contains("cr close --review 001") && o.stderr.contains("cr open"),
+        "{}",
+        o.stderr
+    );
     assert_eq!(w.margin.collections_posted(), 0);
     assert!(!w.sealed_path(1).exists());
     assert_eq!(record::load(w.run.path(), 1).unwrap().state, State::Staged);
@@ -1155,7 +1909,11 @@ fn a_resumed_seal_refuses_a_stored_comment_on_a_file_the_unit_no_longer_holds() 
         // The older cr: it stored the sealed review, then never reached the reader.
         let c = w.comments(1);
         let mut v: serde_json::Value = serde_json::from_str(&c).unwrap();
-        let at = if half == "first look" { "lens" } else { "fresh" };
+        let at = if half == "first look" {
+            "lens"
+        } else {
+            "fresh"
+        };
         v[at][0]["path"] = "demo/src/sink.rs".into();
         let stored = serde_json::json!({"lens": v["lens"], "fresh": v["fresh"]}).to_string();
         std::fs::write(w.sealed_path(1), &stored).unwrap();
@@ -1163,7 +1921,11 @@ fn a_resumed_seal_refuses_a_stored_comment_on_a_file_the_unit_no_longer_holds() 
         let o = w.seal_with("001", &v.to_string());
         assert_eq!(o.code, 2, "{half}: {}", o.stderr);
         assert!(o.stderr.contains("demo/src/sink.rs"), "{}", o.stderr);
-        assert!(o.stderr.contains("cr close --review 001") && o.stderr.contains("cr open"), "{}", o.stderr);
+        assert!(
+            o.stderr.contains("cr close --review 001") && o.stderr.contains("cr open"),
+            "{}",
+            o.stderr
+        );
         assert_eq!(w.margin.collections_posted(), 0);
         assert_eq!(record::load(w.run.path(), 1).unwrap().state, State::Staged);
     }
@@ -1183,7 +1945,16 @@ fn a_seal_resumed_after_the_collection_was_posted_keeps_the_list_the_reader_hold
     let o = w.seal_with("001", &c);
     assert_eq!((o.code, o.stderr.as_str()), (0, ""));
     assert_eq!(paths_of(&record::load(w.run.path(), 1).unwrap()), saved);
-    assert_eq!(ledger_rows(&w.ports).pop().unwrap().files.into_iter().map(|f| f.path).collect::<Vec<_>>(), saved);
+    assert_eq!(
+        ledger_rows(&w.ports)
+            .pop()
+            .unwrap()
+            .files
+            .into_iter()
+            .map(|f| f.path)
+            .collect::<Vec<_>>(),
+        saved
+    );
     assert_eq!(w.margin.collections_posted(), 1);
 }
 
@@ -1211,7 +1982,11 @@ fn a_seal_that_failed_after_rewriting_the_list_still_reports_the_change_when_rer
         w.margin.come_up();
         let o = w.seal_with("001", &c);
         assert_eq!(o.code, 0, "{}", o.stderr);
-        assert!(o.stderr.contains("staged with 4 files; cr draws 3"), "{posted_before_failing}: {:?}", o.stderr);
+        assert!(
+            o.stderr.contains("staged with 4 files; cr draws 3"),
+            "{posted_before_failing}: {:?}",
+            o.stderr
+        );
     }
 }
 
@@ -1222,7 +1997,11 @@ fn a_resumed_seal_stored_as_one_undivided_array_is_not_refused_for_its_missing_h
     stage_store(&w);
     let stored = r#"[{"path":"demo/src/store.rs","line":1,"body":"old"}]"#;
     std::fs::write(w.sealed_path(1), stored).unwrap();
-    std::fs::write(record::dir(w.run.path(), 1).join("cover.json"), format!(r#"{{"does":"{DOES}","look_first":"{LOOK}"}}"#)).unwrap();
+    std::fs::write(
+        record::dir(w.run.path(), 1).join("cover.json"),
+        format!(r#"{{"does":"{DOES}","look_first":"{LOOK}"}}"#),
+    )
+    .unwrap();
     restage(&w, |r| r.sealed_sha256 = Some(sha256(stored.as_bytes())));
     let o = w.cr(&["seal", "--review", "001"]);
     assert_eq!(o.code, 0, "{}", o.stderr);

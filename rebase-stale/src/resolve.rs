@@ -310,16 +310,27 @@ fn interleave(base: &[&str], o: &Blocks, t: &Blocks) -> String {
 
 /// The lines `side` inserted before each base line (index `base.len()` = at the end), placed as
 /// early as they can sit and as late, or Err when the base is not a subsequence of `side`.
-fn insertions<'a>(base: &[&str], side: &'a str, who: &str) -> Result<(Blocks<'a>, Blocks<'a>), String> {
+fn insertions<'a>(
+    base: &[&str],
+    side: &'a str,
+    who: &str,
+) -> Result<(Blocks<'a>, Blocks<'a>), String> {
     let early = align(base, side.lines(), who)?;
     let rb: Vec<&str> = base.iter().rev().copied().collect();
     let mut late = align(&rb, side.lines().rev(), who)?;
     late.reverse();
-    let late = late.into_iter().map(|b| b.into_iter().rev().collect()).collect();
+    let late = late
+        .into_iter()
+        .map(|b| b.into_iter().rev().collect())
+        .collect();
     Ok((early, late))
 }
 
-fn align<'a>(base: &[&str], side: impl Iterator<Item = &'a str>, who: &str) -> Result<Blocks<'a>, String> {
+fn align<'a>(
+    base: &[&str],
+    side: impl Iterator<Item = &'a str>,
+    who: &str,
+) -> Result<Blocks<'a>, String> {
     let mut at = vec![Vec::new(); base.len() + 1];
     let mut p = 0;
     for l in side {
@@ -365,13 +376,17 @@ fn brace_imbalance(block: &[&str]) -> Option<String> {
                     i += 1;
                 }
             }
-            'r' if matches!(c.get(i + 1), Some('"' | '#')) && (i == 0 || !c[i - 1].is_alphanumeric() && c[i - 1] != '_') => {
+            'r' if matches!(c.get(i + 1), Some('"' | '#'))
+                && (i == 0 || !c[i - 1].is_alphanumeric() && c[i - 1] != '_') =>
+            {
                 let hashes = c[i + 1..].iter().take_while(|x| **x == '#').count();
                 if c.get(i + 1 + hashes) != Some(&'"') {
                     i += 1;
                     continue;
                 }
-                let close: Vec<char> = std::iter::once('"').chain(std::iter::repeat_n('#', hashes)).collect();
+                let close: Vec<char> = std::iter::once('"')
+                    .chain(std::iter::repeat_n('#', hashes))
+                    .collect();
                 i += hashes + 2;
                 while i < c.len() && !c[i..].starts_with(&close) {
                     i += 1;
@@ -581,15 +596,16 @@ pub fn resolve_stop(git: &Git, rules: &Rules) -> Result<usize, Vec<ConflictFile>
             None => {
                 let ours = git.stage(2, p);
                 let inserted = match (git.stage(1, p), &ours, git.stage(3, p)) {
-                    (Some(b), Some(o), Some(t)) => {
-                        insertion_union(&b, o, &t, p.ends_with(".rs")).map_err(|e| format!("insertion union refused: {e}"))
-                    }
+                    (Some(b), Some(o), Some(t)) => insertion_union(&b, o, &t, p.ends_with(".rs"))
+                        .map_err(|e| format!("insertion union refused: {e}")),
                     _ => Err("insertion union needs all three stages".to_string()),
                 };
                 match inserted {
                     Ok(s) => Ok(Plan::Write(s)),
                     Err(why) => match comment_prefixes(p, ours.as_deref()) {
-                        Some(pf) => comment_union(&text, pf).map(Plan::Write).map_err(|e| format!("{e}; {why}")),
+                        Some(pf) => comment_union(&text, pf)
+                            .map(Plan::Write)
+                            .map_err(|e| format!("{e}; {why}")),
                         None => Err(format!("not a mechanically resolvable file type; {why}")),
                     },
                 }
@@ -715,7 +731,8 @@ mod tests {
         let o = with("    #[test]\n    fn ours() {\n    }\n");
         let t = with("    #[test]\n    fn theirs() {\n    }\n");
         let got = insertion_union(BASE, &o, &t, true).unwrap();
-        let want = with("    #[test]\n    fn ours() {\n    }\n    #[test]\n    fn theirs() {\n    }\n");
+        let want =
+            with("    #[test]\n    fn ours() {\n    }\n    #[test]\n    fn theirs() {\n    }\n");
         assert_eq!(got, want);
     }
 
@@ -724,7 +741,9 @@ mod tests {
     fn insertion_union_refuses_a_side_that_edits_a_base_line() {
         let o = with("    fn ours() {\n    }\n");
         let t = BASE.replace("fn base()", "fn renamed()");
-        assert!(insertion_union(BASE, &o, &t, true).unwrap_err().contains("theirs changed or deleted"));
+        assert!(insertion_union(BASE, &o, &t, true)
+            .unwrap_err()
+            .contains("theirs changed or deleted"));
     }
 
     #[test_id(tcmifbw)]
@@ -733,7 +752,10 @@ mod tests {
         let o = with("    fn ours() {\n");
         let t = with("    fn theirs() {\n    }\n");
         let e = insertion_union(BASE, &o, &t, true).unwrap_err();
-        assert!(e.contains("ours's inserted block") && e.contains("fn ours"), "{e}");
+        assert!(
+            e.contains("ours's inserted block") && e.contains("fn ours"),
+            "{e}"
+        );
     }
 
     #[test_id(twrs6rs)]
@@ -755,9 +777,12 @@ mod tests {
     #[test_id(tdgzh3q)]
     #[test]
     fn the_none_arm_alone_calls_inserted_rust_a_real_conflict() {
-        let text = "<<<<<<< HEAD\n    fn ours() {\n    }\n=======\n    fn theirs() {\n    }\n>>>>>>> x\n";
+        let text =
+            "<<<<<<< HEAD\n    fn ours() {\n    }\n=======\n    fn theirs() {\n    }\n>>>>>>> x\n";
         let pf = comment_prefixes("a.rs", None).unwrap();
-        assert!(comment_union(text, pf).unwrap_err().contains("not a comment-only hunk"));
+        assert!(comment_union(text, pf)
+            .unwrap_err()
+            .contains("not a comment-only hunk"));
     }
 
     #[test_id(t2mac32)]

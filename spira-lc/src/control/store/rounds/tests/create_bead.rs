@@ -9,7 +9,11 @@ fn create_bead_refuses_the_planning_fields_it_used_to_keep() {
         assert_eq!(rc, crate::REFUSED, "{flag}: {why}");
         assert!(why.contains(flag), "{why}");
     }
-    assert_eq!(r.lc(&["show", "sp-plan"]).0, 1, "a refused create leaves no record");
+    assert_eq!(
+        r.lc(&["show", "sp-plan"]).0,
+        1,
+        "a refused create leaves no record"
+    );
     // The positive control: the same call without the planning flag creates the record.
     r.ok(&["create-bead", "sp-plan", "--ready"]);
     assert_eq!(r.lc(&["show", "sp-plan"]).0, 0);
@@ -50,7 +54,12 @@ fn create_bead_never_overwrites_a_repo_the_record_already_names() {
 fn create_bead_leaves_a_working_record_without_a_repo_and_still_exits_zero() {
     let r = Rig::new();
     r.ok(&["create-bead", "sp-a", "--ready"]);
-    r.bead_event("sp-a", "READY", "0", r#"{"Claim":{"holder":"dwarf-1","lease_until":1767229200}}"#);
+    r.bead_event(
+        "sp-a",
+        "READY",
+        "0",
+        r#"{"Claim":{"holder":"dwarf-1","lease_until":1767229200}}"#,
+    );
     assert_eq!(r.state("sp-a"), BeadState::Working);
     let (rc, out) = r.lc(&["create-bead", "sp-a", "--ready", "--repo", "spira"]);
     assert_eq!(rc, 0, "{out}");

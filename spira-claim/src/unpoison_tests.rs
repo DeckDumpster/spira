@@ -26,7 +26,10 @@ struct Fake {
 
 impl Fake {
     fn new() -> Self {
-        Fake { now: T0, ..Default::default() }
+        Fake {
+            now: T0,
+            ..Default::default()
+        }
     }
     fn bead(mut self, id: &str, status: &str, assignee: Option<&str>, labels: &[&str]) -> Self {
         self.beads.insert(
@@ -42,19 +45,32 @@ impl Fake {
     }
     fn claims(mut self, id: &str, n: usize) -> Self {
         for i in 0..n {
-            self.events.push(EventRow::new(id, "claimed", "", &format!("2026-09-28T09:{i:02}:00Z")));
+            self.events.push(EventRow::new(
+                id,
+                "claimed",
+                "",
+                &format!("2026-09-28T09:{i:02}:00Z"),
+            ));
         }
         self
     }
     fn lc(mut self, id: &str, state: BeadState, holds: &[HoldKind], holder: Option<&str>) -> Self {
         self.lc.insert(
             id.into(),
-            LcRow { state, version: 7, holds: holds.iter().copied().collect(), holder: holder.map(str::to_string) },
+            LcRow {
+                state,
+                version: 7,
+                holds: holds.iter().copied().collect(),
+                holder: holder.map(str::to_string),
+            },
         );
         self
     }
     fn ask(mut self, id: &str, title: &str) -> Self {
-        self.asks.push(AskRow { id: id.into(), title: title.into() });
+        self.asks.push(AskRow {
+            id: id.into(),
+            title: title.into(),
+        });
         self
     }
     fn writes(&self) -> usize {
@@ -70,7 +86,12 @@ impl World for Fake {
         if self.fail_events_read {
             return Err("bd sql: exit 1: connection refused".into());
         }
-        Ok(self.events.iter().filter(|e| e.issue_id == id).cloned().collect())
+        Ok(self
+            .events
+            .iter()
+            .filter(|e| e.issue_id == id)
+            .cloned()
+            .collect())
     }
     fn lc_row(&mut self, id: &str) -> Result<Option<LcRow>, String> {
         if self.fail_lc_read {
@@ -87,18 +108,27 @@ impl World for Fake {
             return LcApply::Refused("refused: lost the race to another writer".into());
         }
         let cur = self.lc.get_mut(id).expect("unhold on a missing row");
-        assert_eq!(cur.version, row.version, "unhold must use the version it just read");
+        assert_eq!(
+            cur.version, row.version,
+            "unhold must use the version it just read"
+        );
         cur.holds.remove(&HoldKind::Poison);
         cur.version += 1;
         self.trail.push("unhold".into());
         LcApply::Applied
     }
-    fn write_event(&mut self, id: &str, kind: spira_config::fact_kind::FactKind, value: &str) -> Result<(), String> {
+    fn write_event(
+        &mut self,
+        id: &str,
+        kind: spira_config::fact_kind::FactKind,
+        value: &str,
+    ) -> Result<(), String> {
         let event_type = kind.as_str();
         if self.fail_event_write {
             return Err("bd sql: exit 1: read-only".into());
         }
-        self.events.push(EventRow::new(id, event_type, value, &fmt_utc(self.now)));
+        self.events
+            .push(EventRow::new(id, event_type, value, &fmt_utc(self.now)));
         self.trail.push(format!("event:{event_type}"));
         Ok(())
     }
@@ -171,9 +201,16 @@ fn clear_then_verify_ok_with_zero_events() {
     let mut f = poisoned_a();
     let (code, out) = run(&opts(&["sp-a"]), &mut f);
     assert_eq!(code, EXIT_OK, "{out}");
-    assert!(out.contains("OK   sp-a: cleared — attempts 3 -> 0, check4 decides \"none\""), "{out}");
+    assert!(
+        out.contains("OK   sp-a: cleared — attempts 3 -> 0, check4 decides \"none\""),
+        "{out}"
+    );
     assert!(!f.lc["sp-a"].poisoned());
-    assert_eq!(f.lc["sp-a"].state, BeadState::Ready, "releasing a hold moves no state");
+    assert_eq!(
+        f.lc["sp-a"].state,
+        BeadState::Ready,
+        "releasing a hold moves no state"
+    );
     assert!(!f.asked.contains("sp-a"));
     assert!(!f.beads["sp-a"].labels.contains(&"spira-poison".to_string()));
     assert_eq!(f.notes.len(), 1);
@@ -188,7 +225,12 @@ fn clear_then_verify_ok_with_zero_events() {
 #[test]
 fn clear_a_bead_that_never_had_events() {
     // Poisoned by hand with no events at all: still 0, still OK.
-    let mut f = Fake::new().bead("sp-z", "open", None, &[]).lc("sp-z", BeadState::Ready, &[HoldKind::Poison], None);
+    let mut f = Fake::new().bead("sp-z", "open", None, &[]).lc(
+        "sp-z",
+        BeadState::Ready,
+        &[HoldKind::Poison],
+        None,
+    );
     let (code, out) = run(&opts(&["sp-z"]), &mut f);
     assert_eq!(code, EXIT_OK, "{out}");
     assert!(out.contains("attempts 0 -> 0"), "{out}");
@@ -199,10 +241,17 @@ fn clear_a_bead_that_never_had_events() {
 fn floor_is_written_before_the_hold_is_released() {
     let mut f = poisoned_a();
     run(&opts(&["sp-a"]), &mut f);
-    let floor = f.trail.iter().position(|t| t == "event:poison.cleared").unwrap();
+    let floor = f
+        .trail
+        .iter()
+        .position(|t| t == "event:poison.cleared")
+        .unwrap();
     let unhold = f.trail.iter().position(|t| t == "unhold").unwrap();
     assert!(floor < unhold, "{:?}", f.trail);
-    assert_eq!(f.trail.first().map(String::as_str), Some("event:poison.cleared"));
+    assert_eq!(
+        f.trail.first().map(String::as_str),
+        Some("event:poison.cleared")
+    );
 }
 
 /// sp-mve9i: on, the claim is the lifecycle row — bd's in_progress and assignee are not a
@@ -228,12 +277,23 @@ fn refuse_when_held_names_the_exit() {
     let mut f = Fake::new()
         .bead("pz3", "open", None, &["spira-poison"])
         .claims("pz3", 3)
-        .lc("pz3", BeadState::Working, &[HoldKind::Poison], Some("dwarf-test"));
+        .lc(
+            "pz3",
+            BeadState::Working,
+            &[HoldKind::Poison],
+            Some("dwarf-test"),
+        );
     let (code, out) = run(&opts(&["pz3"]), &mut f);
     assert_eq!(code, EXIT_FAILED);
-    assert!(out.contains("FAIL pz3: held by dwarf-test (lifecycle WORKING)"), "{out}");
+    assert!(
+        out.contains("FAIL pz3: held by dwarf-test (lifecycle WORKING)"),
+        "{out}"
+    );
     assert!(out.contains("let that dwarf finish"), "{out}");
-    assert!(out.contains("slay.sh --bead pz3"), "the refusal names the exit: {out}");
+    assert!(
+        out.contains("slay.sh --bead pz3"),
+        "the refusal names the exit: {out}"
+    );
     assert_eq!(f.writes(), 0, "{:?}", f.trail);
     assert!(f.lc["pz3"].poisoned());
 }
@@ -244,10 +304,18 @@ fn refuse_when_lifecycle_holder() {
     let mut f = Fake::new()
         .bead("sp-w", "open", None, &[])
         .claims("sp-w", 3)
-        .lc("sp-w", BeadState::Working, &[HoldKind::Poison], Some("dwarf-kimahri"));
+        .lc(
+            "sp-w",
+            BeadState::Working,
+            &[HoldKind::Poison],
+            Some("dwarf-kimahri"),
+        );
     let (code, out) = run(&opts(&["sp-w"]), &mut f);
     assert_eq!(code, EXIT_FAILED);
-    assert!(out.contains("held by dwarf-kimahri (lifecycle WORKING)"), "{out}");
+    assert!(
+        out.contains("held by dwarf-kimahri (lifecycle WORKING)"),
+        "{out}"
+    );
     assert_eq!(f.writes(), 0);
 }
 
@@ -255,10 +323,15 @@ fn refuse_when_lifecycle_holder() {
 #[test_id(t7hatcm)]
 #[test]
 fn skip_when_not_poisoned_and_below_threshold() {
-    let mut f = Fake::new().bead("pz4", "open", None, &["spira"]).claims("pz4", 2);
+    let mut f = Fake::new()
+        .bead("pz4", "open", None, &["spira"])
+        .claims("pz4", 2);
     let (code, out) = run(&opts(&["pz4"]), &mut f);
     assert_eq!(code, EXIT_OK);
-    assert!(out.contains("SKIP pz4: not poisoned and attempts 2 < 3 — nothing to clear"), "{out}");
+    assert!(
+        out.contains("SKIP pz4: not poisoned and attempts 2 < 3 — nothing to clear"),
+        "{out}"
+    );
     assert_eq!(f.writes(), 0);
 }
 
@@ -266,7 +339,9 @@ fn skip_when_not_poisoned_and_below_threshold() {
 #[test]
 fn at_threshold_without_hold_is_cleared() {
     // No lifecycle row, but attempts at the threshold: the next pass would poison — clear it.
-    let mut f = Fake::new().bead("sp-t", "open", None, &[]).claims("sp-t", 4);
+    let mut f = Fake::new()
+        .bead("sp-t", "open", None, &[])
+        .claims("sp-t", 4);
     let (code, out) = run(&opts(&["sp-t"]), &mut f);
     assert_eq!(code, EXIT_OK, "{out}");
     assert!(out.contains("attempts 4 -> 0"), "{out}");
@@ -287,7 +362,10 @@ fn cannot_tell_writes_nothing() {
     f.fail_lc_read = true;
     let (code, out) = run(&opts(&["sp-a"]), &mut f);
     assert_eq!(code, EXIT_FAILED);
-    assert!(out.contains("FAIL sp-a: cannot tell (spira-lc show:"), "{out}");
+    assert!(
+        out.contains("FAIL sp-a: cannot tell (spira-lc show:"),
+        "{out}"
+    );
     assert_eq!(f.writes(), 0);
 
     let mut f = Fake::new();
@@ -303,9 +381,15 @@ fn floor_write_failure_stops_before_unhold() {
     f.fail_event_write = true;
     let (code, out) = run(&opts(&["sp-a"]), &mut f);
     assert_eq!(code, EXIT_FAILED);
-    assert!(out.contains("could not write the poison.cleared floor"), "{out}");
+    assert!(
+        out.contains("could not write the poison.cleared floor"),
+        "{out}"
+    );
     assert_eq!(f.writes(), 0);
-    assert!(f.lc["sp-a"].poisoned(), "the hold stays when the floor could not be written");
+    assert!(
+        f.lc["sp-a"].poisoned(),
+        "the hold stays when the floor could not be written"
+    );
 }
 
 #[test_id(tniw52d)]
@@ -325,7 +409,10 @@ fn verify_fails_when_hold_remains() {
     f.refuse_unhold_times = 2; // lost the race twice
     let (code, out) = run(&opts(&["sp-a"]), &mut f);
     assert_eq!(code, EXIT_FAILED);
-    assert!(out.contains("FAIL sp-a: did not verify: lifecycle-hold-still-present"), "{out}");
+    assert!(
+        out.contains("FAIL sp-a: did not verify: lifecycle-hold-still-present"),
+        "{out}"
+    );
 }
 
 #[test_id(tj34v6g)]
@@ -334,7 +421,12 @@ fn verify_fails_when_count_does_not_drop() {
     // A claim stamped after the floor (a racing dwarf) keeps the count; 3 of them re-poison.
     let mut f = poisoned_a();
     for i in 0..3 {
-        f.events.push(EventRow::new("sp-a", "claimed", "", &format!("2026-09-28T13:0{i}:00Z")));
+        f.events.push(EventRow::new(
+            "sp-a",
+            "claimed",
+            "",
+            &format!("2026-09-28T13:0{i}:00Z"),
+        ));
     }
     let (code, out) = run(&opts(&["sp-a"]), &mut f);
     assert_eq!(code, EXIT_FAILED);
@@ -349,7 +441,10 @@ fn dry_run_writes_nothing() {
     o.dry_run = true;
     let (code, out) = run(&o, &mut f);
     assert_eq!(code, EXIT_OK);
-    assert!(out.starts_with("WOULD sp-a: attempts 3, poisoned=1 — write poison.cleared"), "{out}");
+    assert!(
+        out.starts_with("WOULD sp-a: attempts 3, poisoned=1 — write poison.cleared"),
+        "{out}"
+    );
     assert_eq!(f.writes(), 0);
 }
 
@@ -362,15 +457,28 @@ fn credit_written_before_floor_and_not_counted() {
     o.actor = "groomer".into();
     let (code, out) = run(&o, &mut f);
     assert_eq!(code, EXIT_OK, "{out}");
-    assert_eq!(&f.trail[..2], &["event:requeued".to_string(), "event:poison.cleared".to_string()]);
-    assert!(f.events.iter().any(|e| e.event_type == "requeued" && e.new_value.as_deref() == Some("unjudged-yield-headless")));
+    assert_eq!(
+        &f.trail[..2],
+        &[
+            "event:requeued".to_string(),
+            "event:poison.cleared".to_string()
+        ]
+    );
+    assert!(f
+        .events
+        .iter()
+        .any(|e| e.event_type == "requeued"
+            && e.new_value.as_deref() == Some("unjudged-yield-headless")));
     // Same second as the floor, so it is floored away and credits nothing later.
     let l = events::fold("sp-a", &f.events);
     assert_eq!((l.attempts, l.legacy_credits), (0, 0));
     assert!(f.notes[0].1.contains("(groomer;"), "{:?}", f.notes);
 
     // A refused bead gets no credit written.
-    let mut f = Fake::new().bead("pz3", "in_progress", Some("dwarf-test"), &[]).claims("pz3", 3).lc("pz3", BeadState::Working, &[], Some("dwarf-test"));
+    let mut f = Fake::new()
+        .bead("pz3", "in_progress", Some("dwarf-test"), &[])
+        .claims("pz3", 3)
+        .lc("pz3", BeadState::Working, &[], Some("dwarf-test"));
     let (_, _) = run(&o_with_credit(&["pz3"]), &mut f);
     assert_eq!(f.writes(), 0);
 }
@@ -384,10 +492,16 @@ fn o_with_credit(b: &[&str]) -> Opts {
 #[test_id(t9w2pxe)]
 #[test]
 fn several_beads_one_failure_fails_the_run() {
-    let mut f = poisoned_a().bead("pz3", "in_progress", Some("dwarf-test"), &[]).claims("pz3", 3).lc("pz3", BeadState::Working, &[], Some("dwarf-test"));
+    let mut f = poisoned_a()
+        .bead("pz3", "in_progress", Some("dwarf-test"), &[])
+        .claims("pz3", 3)
+        .lc("pz3", BeadState::Working, &[], Some("dwarf-test"));
     let (code, out) = run(&opts(&["sp-a", "pz3"]), &mut f);
     assert_eq!(code, EXIT_FAILED);
-    assert!(out.contains("OK   sp-a:") && out.contains("FAIL pz3:"), "{out}");
+    assert!(
+        out.contains("OK   sp-a:") && out.contains("FAIL pz3:"),
+        "{out}"
+    );
 }
 
 #[test_id(tbac286)]
@@ -419,7 +533,12 @@ fn fmt_utc(epoch: i64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", secs / 3600, secs % 3600 / 60, secs % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        secs / 3600,
+        secs % 3600 / 60,
+        secs % 60
+    )
 }
 
 // ---------------------------------------------------------------------------------------
@@ -429,22 +548,54 @@ fn fmt_utc(epoch: i64) -> String {
 #[test]
 fn parse_store_outputs() {
     let b = parse_bead("warning: something\n[{\"id\":\"sp-a\",\"status\":\"in_progress\",\"assignee\":\"dwarf-x\",\"labels\":[\"spira\",\"spira-poison\"]}]").unwrap().unwrap();
-    assert_eq!((b.status.as_str(), b.assignee.as_deref(), b.labels.len()), ("in_progress", Some("dwarf-x"), 2));
-    assert_eq!(parse_bead("{\"error\": \"no issues found matching the provided IDs\", \"schema_version\": 1}").unwrap(), None);
+    assert_eq!(
+        (b.status.as_str(), b.assignee.as_deref(), b.labels.len()),
+        ("in_progress", Some("dwarf-x"), 2)
+    );
+    assert_eq!(
+        parse_bead(
+            "{\"error\": \"no issues found matching the provided IDs\", \"schema_version\": 1}"
+        )
+        .unwrap(),
+        None
+    );
     assert_eq!(parse_bead("[]").unwrap(), None);
     assert!(parse_bead("garbage").is_err());
 
     // dolt string-encodes every column, holds is JSON text
     let r = parse_lc_show(r#"{"bead":{"bead_id":"sp-a","state":"WORKING","holder":"dwarf-x","holds":"[\"poison\"]","version":"12"},"delivery":null}"#).unwrap();
-    assert_eq!((r.state, r.version, r.poisoned(), r.holder.as_deref()), (BeadState::Working, 12, true, Some("dwarf-x")));
-    let r = parse_lc_show(r#"{"bead":{"state":"READY","holds":[],"version":3,"holder":null}}"#).unwrap();
+    assert_eq!(
+        (r.state, r.version, r.poisoned(), r.holder.as_deref()),
+        (BeadState::Working, 12, true, Some("dwarf-x"))
+    );
+    let r = parse_lc_show(r#"{"bead":{"state":"READY","holds":[],"version":3,"holder":null}}"#)
+        .unwrap();
     assert!(!r.poisoned() && r.holder.is_none());
-    let r = parse_lc_show(r#"{"bead":{"state":"READY","holds":"","version":"0","holder":""}}"#).unwrap();
+    let r = parse_lc_show(r#"{"bead":{"state":"READY","holds":"","version":"0","holder":""}}"#)
+        .unwrap();
     assert!(!r.poisoned() && r.holder.is_none());
-    assert!(parse_lc_show(r#"{"bead":{"state":"READY","holds":"[]"}}"#).is_err(), "no version: cannot tell");
+    assert!(
+        parse_lc_show(r#"{"bead":{"state":"READY","holds":"[]"}}"#).is_err(),
+        "no version: cannot tell"
+    );
 
-    let a = parse_open_asks("[{\"ask_id\":\"sp-1\",\"title\":\"t\"},{\"ask_id\":\"sp-2\",\"title\":null}]").unwrap();
-    assert_eq!(a, vec![AskRow { id: "sp-1".into(), title: "t".into() }, AskRow { id: "sp-2".into(), title: String::new() }]);
+    let a = parse_open_asks(
+        "[{\"ask_id\":\"sp-1\",\"title\":\"t\"},{\"ask_id\":\"sp-2\",\"title\":null}]",
+    )
+    .unwrap();
+    assert_eq!(
+        a,
+        vec![
+            AskRow {
+                id: "sp-1".into(),
+                title: "t".into()
+            },
+            AskRow {
+                id: "sp-2".into(),
+                title: String::new()
+            }
+        ]
+    );
     assert!(parse_open_asks("").is_err());
 }
 
@@ -481,13 +632,24 @@ fn stop_occupants_stops_the_occupants_unit_through_the_port() {
     let (proc, run) = (t.path().join("proc"), t.path().join("run"));
     std::fs::create_dir_all(&run).unwrap();
     std::fs::write(run.join("dwarf-builder-sp-a.pid"), "100").unwrap();
-    std::fs::write(run.join("dwarf-builder-sp-a.lease"), (i64::MAX / 2).to_string()).unwrap();
+    std::fs::write(
+        run.join("dwarf-builder-sp-a.lease"),
+        (i64::MAX / 2).to_string(),
+    )
+    .unwrap();
     std::fs::create_dir_all(proc.join("100")).unwrap();
     std::fs::write(proc.join("100/cgroup"), "0::/user.slice/user-1000.slice/user@1000.service/app.slice/spira-dwarf-andvari-sp-a-1.service\n").unwrap();
-    let units = Arc::new(ScriptedUnits::new(Arc::new(runtime::ports::VirtualClock::new(0))));
+    let units = Arc::new(ScriptedUnits::new(Arc::new(
+        runtime::ports::VirtualClock::new(0),
+    )));
     units.install(
         "spira-dwarf-andvari-sp-a-1.service",
-        runtime::units::UnitFacts { state: runtime::units::UnitState::Active, main_pid: Some(100), exit: None, since_ms: None },
+        runtime::units::UnitFacts {
+            state: runtime::units::UnitState::Active,
+            main_pid: Some(100),
+            exit: None,
+            since_ms: None,
+        },
     );
     let port = UnitsPort::Given(units.clone());
     let r = stop_occupants_via(&proc, &run, "sp-a", &port, &|| {});
@@ -501,8 +663,17 @@ fn live_over(content: spira_store::lc_call::Reply, show: spira_store::lc_call::R
     use std::sync::Arc;
     struct Two(Reply, Reply);
     impl Transport for Two {
-        fn exchange(&self, argv: &[String], _: Option<&str>, _: std::time::Duration) -> Result<Reply, String> {
-            Ok(if argv[0] == "content" { self.0.clone() } else { self.1.clone() })
+        fn exchange(
+            &self,
+            argv: &[String],
+            _: Option<&str>,
+            _: std::time::Duration,
+        ) -> Result<Reply, String> {
+            Ok(if argv[0] == "content" {
+                self.0.clone()
+            } else {
+                self.1.clone()
+            })
         }
     }
     let store = crate::store::Store {
@@ -523,7 +694,12 @@ fn live_over(content: spira_store::lc_call::Reply, show: spira_store::lc_call::R
 }
 
 fn reply(code: i32, out: &str) -> spira_store::lc_call::Reply {
-    spira_store::lc_call::Reply { code, out: out.into(), err: String::new(), read_ended: false }
+    spira_store::lc_call::Reply {
+        code,
+        out: out.into(),
+        err: String::new(),
+        read_ended: false,
+    }
 }
 
 const ROW: &str = r#"{"bead":{"bead_id":"sp-a","state":"READY","holds":[],"version":1}}"#;
@@ -534,7 +710,10 @@ fn no_lifecycle_row_is_exit_one_whatever_the_machine_printed() {
     let mut w = live_over(reply(0, "[]"), reply(1, "no such bead sp-a"));
     assert_eq!(w.lc_row("sp-a"), Ok(None));
     let mut w = live_over(reply(0, "[]"), reply(2, "{}"));
-    assert!(w.lc_row("sp-a").is_err(), "exit 2 is cannot-tell even when it prints {{}}");
+    assert!(
+        w.lc_row("sp-a").is_err(),
+        "exit 2 is cannot-tell even when it prints {{}}"
+    );
 }
 
 #[test_id(t8rnyb1)]
@@ -543,11 +722,17 @@ fn a_content_failure_is_absence_only_when_the_machine_has_no_row() {
     let mut w = live_over(reply(1, "wording changed: bead missing"), reply(1, ""));
     assert_eq!(w.bead("sp-a"), Ok(None));
     let mut w = live_over(reply(1, "no issue found matching sp-a"), reply(0, ROW));
-    assert!(w.bead("sp-a").is_err(), "a failed read of a bead the machine knows is not absence");
+    assert!(
+        w.bead("sp-a").is_err(),
+        "a failed read of a bead the machine knows is not absence"
+    );
     let mut w = live_over(reply(1, "no issue found matching sp-a"), reply(2, ""));
     assert!(w.bead("sp-a").is_err());
     let mut w = live_over(reply(2, "no issue found matching sp-a"), reply(1, ""));
-    assert!(w.bead("sp-a").is_err(), "only exit 1 can mean absent; a deadline or crash cannot tell");
+    assert!(
+        w.bead("sp-a").is_err(),
+        "only exit 1 can mean absent; a deadline or crash cannot tell"
+    );
 }
 
 #[test_id(txi3t6w)]
@@ -557,9 +742,22 @@ fn an_unpoison_note_is_a_door_note_from_the_body() {
     use std::sync::{Arc, Mutex};
     struct Fake(Mutex<Vec<(Vec<String>, Option<String>)>>);
     impl Transport for Fake {
-        fn exchange(&self, argv: &[String], stdin: Option<&str>, _: std::time::Duration) -> Result<Reply, String> {
-            self.0.lock().unwrap().push((argv.to_vec(), stdin.map(String::from)));
-            Ok(Reply { code: 0, out: String::new(), err: String::new(), read_ended: false })
+        fn exchange(
+            &self,
+            argv: &[String],
+            stdin: Option<&str>,
+            _: std::time::Duration,
+        ) -> Result<Reply, String> {
+            self.0
+                .lock()
+                .unwrap()
+                .push((argv.to_vec(), stdin.map(String::from)));
+            Ok(Reply {
+                code: 0,
+                out: String::new(),
+                err: String::new(),
+                read_ended: false,
+            })
         }
     }
     let fake = Arc::new(Fake(Mutex::new(Vec::new())));
@@ -567,7 +765,18 @@ fn an_unpoison_note_is_a_door_note_from_the_body() {
     w.store.lc = LcClient::over(fake.clone(), true);
     World::note(&mut w, "sp-a", "unpoisoned: why").unwrap();
     let seen = fake.0.lock().unwrap().clone();
-    assert_eq!(seen, [(vec!["content".to_string(), "note".into(), "sp-a".into(), "--stdin".into()], Some("unpoisoned: why".to_string()))]);
+    assert_eq!(
+        seen,
+        [(
+            vec![
+                "content".to_string(),
+                "note".into(),
+                "sp-a".into(),
+                "--stdin".into()
+            ],
+            Some("unpoisoned: why".to_string())
+        )]
+    );
 }
 
 #[test_id(thcm9oq)]
@@ -577,11 +786,24 @@ fn a_refused_door_note_keeps_the_exit_and_first_stderr_line() {
     assert!(w.door_note("sp-a", "x").is_ok());
     struct Refuse;
     impl spira_store::lc_call::Transport for Refuse {
-        fn exchange(&self, _: &[String], _: Option<&str>, _: std::time::Duration) -> Result<spira_store::lc_call::Reply, String> {
-            Ok(spira_store::lc_call::Reply { code: 3, out: String::new(), err: "no such bead\nsecond".into(), read_ended: false })
+        fn exchange(
+            &self,
+            _: &[String],
+            _: Option<&str>,
+            _: std::time::Duration,
+        ) -> Result<spira_store::lc_call::Reply, String> {
+            Ok(spira_store::lc_call::Reply {
+                code: 3,
+                out: String::new(),
+                err: "no such bead\nsecond".into(),
+                read_ended: false,
+            })
         }
     }
     let mut w = w;
     w.store.lc = spira_store::lc_call::LcClient::over(std::sync::Arc::new(Refuse), true);
-    assert_eq!(w.door_note("sp-a", "x"), Err("content note exit 3: no such bead".to_string()));
+    assert_eq!(
+        w.door_note("sp-a", "x"),
+        Err("content note exit 3: no such bead".to_string())
+    );
 }

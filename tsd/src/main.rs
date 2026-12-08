@@ -49,7 +49,13 @@ fn main() -> ExitCode {
 /// a row the store refuses ends the run with its error.
 fn run_rows_from(family: &str, src: &str) -> Result<(), String> {
     use std::io::BufRead;
-    let input: Box<dyn BufRead> = if src == "-" { Box::new(std::io::stdin().lock()) } else { Box::new(std::io::BufReader::new(fs::File::open(src).map_err(|e| format!("{src}: {e}"))?)) };
+    let input: Box<dyn BufRead> = if src == "-" {
+        Box::new(std::io::stdin().lock())
+    } else {
+        Box::new(std::io::BufReader::new(
+            fs::File::open(src).map_err(|e| format!("{src}: {e}"))?,
+        ))
+    };
     let endpoint = tsd::store::endpoint();
     let (mut pushed, mut skipped) = (0usize, 0usize);
     let mut batch: Vec<String> = Vec::new();
@@ -64,7 +70,14 @@ fn run_rows_from(family: &str, src: &str) -> Result<(), String> {
         if line.trim().is_empty() {
             continue;
         }
-        let usable = serde_json::from_str::<serde_json::Value>(&line).ok().is_some_and(|v| v.get("ts").and_then(|t| t.as_str()).and_then(tsd::parse_ts).is_some());
+        let usable = serde_json::from_str::<serde_json::Value>(&line)
+            .ok()
+            .is_some_and(|v| {
+                v.get("ts")
+                    .and_then(|t| t.as_str())
+                    .and_then(tsd::parse_ts)
+                    .is_some()
+            });
         if !usable {
             skipped += 1;
             continue;
@@ -114,7 +127,9 @@ fn run(args: &[String]) -> Result<(), String> {
     }
     if let Some(src) = rows_from {
         if !tsd::store::moved(&family) {
-            return Err(format!("--rows-from stores rows in the metrics store; {family:?} is a file family"));
+            return Err(format!(
+                "--rows-from stores rows in the metrics store; {family:?} is a file family"
+            ));
         }
         return run_rows_from(&family, &src);
     }

@@ -82,7 +82,16 @@ impl Clear {
 
     /// The declaration on a row's labels; `None` for a row filed before declarations.
     pub fn of_labels<S: AsRef<str>>(labels: &[S]) -> Option<Clear> {
-        labels.iter().find_map(|l| l.as_ref().strip_prefix(CLEAR_LABEL)).map(|d| if d == NO_CLEAR { Clear::NoClear } else { Clear::By(d.to_string()) })
+        labels
+            .iter()
+            .find_map(|l| l.as_ref().strip_prefix(CLEAR_LABEL))
+            .map(|d| {
+                if d == NO_CLEAR {
+                    Clear::NoClear
+                } else {
+                    Clear::By(d.to_string())
+                }
+            })
     }
 }
 
@@ -101,7 +110,10 @@ impl Payload {
         self.reference = bound_ref(&self.reference);
         self.title = cut(&self.title, TITLE_CAP).to_string();
         if self.body.len() > BODY_CAP {
-            let marker = format!("\n[body capped at {BODY_CAP} bytes: {} were raised]\n", self.body.len());
+            let marker = format!(
+                "\n[body capped at {BODY_CAP} bytes: {} were raised]\n",
+                self.body.len()
+            );
             self.body = format!("{}{marker}", cut(&self.body, BODY_CAP - marker.len()));
         }
         self
@@ -171,8 +183,19 @@ impl Row {
 pub fn raise(current: Option<Row>, payload: Payload, now: i64) -> Row {
     let payload = payload.bounded();
     match current {
-        None => Row { payload, events: 1, first_at: now, last_at: now, ..Row::default() },
-        Some(row) => Row { payload, events: row.events + 1, last_at: now, ..row },
+        None => Row {
+            payload,
+            events: 1,
+            first_at: now,
+            last_at: now,
+            ..Row::default()
+        },
+        Some(row) => Row {
+            payload,
+            events: row.events + 1,
+            last_at: now,
+            ..row
+        },
     }
 }
 
@@ -187,43 +210,84 @@ pub fn claim(row: &Row, by: &str, for_secs: i64, now: i64) -> Result<Row, String
     if !free {
         return Err(row.standing());
     }
-    let claim = Claim { by: by.to_string(), until: now + for_secs, events: row.events };
-    Ok(Row { state: State::Filing, claim: Some(claim), ..row.clone() })
+    let claim = Claim {
+        by: by.to_string(),
+        until: now + for_secs,
+        events: row.events,
+    };
+    Ok(Row {
+        state: State::Filing,
+        claim: Some(claim),
+        ..row.clone()
+    })
 }
 
 /// How a claimed filing ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Recorded {
     /// `bead` is `None` when the event rightly files nothing.
-    Filed { bead: Option<String> },
-    Refused { reason: String, lanes: Option<String> },
-    Unread { reason: String, retry_at: i64 },
+    Filed {
+        bead: Option<String>,
+    },
+    Refused {
+        reason: String,
+        lanes: Option<String>,
+    },
+    Unread {
+        reason: String,
+        retry_at: i64,
+    },
 }
 
 /// The row after `outcome`; `None` when it is filed and nothing newer waits, so the row goes.
 pub fn record(row: &Row, outcome: &Recorded) -> Option<Row> {
-    let held = Row { claim: None, ..row.clone() };
+    let held = Row {
+        claim: None,
+        ..row.clone()
+    };
     match outcome {
         Recorded::Filed { bead } => {
             if row.claim.as_ref().is_some_and(|c| c.events == row.events) {
                 return None;
             }
             let bead = bead.clone().or_else(|| row.bead.clone());
-            Some(Row { state: State::Pending, bead, reason: None, lanes: None, retry_at: None, tries: 0, ..held })
+            Some(Row {
+                state: State::Pending,
+                bead,
+                reason: None,
+                lanes: None,
+                retry_at: None,
+                tries: 0,
+                ..held
+            })
         }
-        Recorded::Refused { reason, lanes } => {
-            Some(Row { state: State::Refused, reason: Some(cut(reason, REASON_CAP).to_string()), lanes: lanes.clone(), retry_at: None, tries: 0, ..held })
-        }
-        Recorded::Unread { reason, retry_at } => {
-            Some(Row { state: State::Unread, reason: Some(cut(reason, REASON_CAP).to_string()), lanes: None, retry_at: Some(*retry_at), tries: row.tries.saturating_add(1), ..held })
-        }
+        Recorded::Refused { reason, lanes } => Some(Row {
+            state: State::Refused,
+            reason: Some(cut(reason, REASON_CAP).to_string()),
+            lanes: lanes.clone(),
+            retry_at: None,
+            tries: 0,
+            ..held
+        }),
+        Recorded::Unread { reason, retry_at } => Some(Row {
+            state: State::Unread,
+            reason: Some(cut(reason, REASON_CAP).to_string()),
+            lanes: None,
+            retry_at: Some(*retry_at),
+            tries: row.tries.saturating_add(1),
+            ..held
+        }),
     }
 }
 
 /// A refused or unread row made pending again, or `None` for any other. Its try count stays, so
 /// a retry that fails again waits longer.
 pub fn retry(row: &Row) -> Option<Row> {
-    matches!(row.state, State::Refused | State::Unread).then(|| Row { state: State::Pending, retry_at: None, ..row.clone() })
+    matches!(row.state, State::Refused | State::Unread).then(|| Row {
+        state: State::Pending,
+        retry_at: None,
+        ..row.clone()
+    })
 }
 
 #[cfg(test)]
@@ -234,14 +298,22 @@ mod tests {
     #[test]
     fn a_declaration_round_trips_through_the_label_a_row_carries() {
         for c in [Clear::By("landing-stall".into()), Clear::NoClear] {
-            assert_eq!(Clear::of_labels(&["incident".to_string(), c.label()]), Some(c));
+            assert_eq!(
+                Clear::of_labels(&["incident".to_string(), c.label()]),
+                Some(c)
+            );
         }
         assert_eq!(Clear::of_labels(&["incident"]), None);
         assert_eq!(Clear::By("a b,c".into()).label(), "clear:a-b-c");
     }
 
     fn payload(body: &str) -> Payload {
-        Payload { reference: "incident:a".into(), title: "t".into(), body: body.into(), ..Payload::default() }
+        Payload {
+            reference: "incident:a".into(),
+            title: "t".into(),
+            body: body.into(),
+            ..Payload::default()
+        }
     }
 
     #[test_id(tek3weq)]
@@ -250,8 +322,15 @@ mod tests {
         let long = "é".repeat(BODY_CAP);
         let held = payload(&long).bounded();
         assert!(held.body.len() <= BODY_CAP, "{}", held.body.len());
-        assert!(held.body.contains(&format!("body capped at {BODY_CAP} bytes: {} were raised", long.len())));
-        assert_eq!(held.clone().bounded(), held, "the store bounds what the client already bounded");
+        assert!(held.body.contains(&format!(
+            "body capped at {BODY_CAP} bytes: {} were raised",
+            long.len()
+        )));
+        assert_eq!(
+            held.clone().bounded(),
+            held,
+            "the store bounds what the client already bounded"
+        );
         assert_eq!(payload("short").bounded().body, "short");
     }
 
@@ -259,10 +338,29 @@ mod tests {
     #[test]
     fn a_raise_keeps_a_held_rows_state_and_counts_it() {
         let first = raise(None, payload("one"), 10);
-        let refused = record(&claim(&first, "a", 60, 10).unwrap(), &Recorded::Refused { reason: "walled".into(), lanes: Some("plan".into()) }).unwrap();
+        let refused = record(
+            &claim(&first, "a", 60, 10).unwrap(),
+            &Recorded::Refused {
+                reason: "walled".into(),
+                lanes: Some("plan".into()),
+            },
+        )
+        .unwrap();
         let again = raise(Some(refused), payload("two"), 20);
-        assert_eq!((again.state, again.events, again.first_at, again.last_at, again.payload.body.as_str()), (State::Refused, 2, 10, 20, "two"));
-        assert_eq!(claim(&again, "b", 60, 20), Err("state refused: walled".into()));
+        assert_eq!(
+            (
+                again.state,
+                again.events,
+                again.first_at,
+                again.last_at,
+                again.payload.body.as_str()
+            ),
+            (State::Refused, 2, 10, 20, "two")
+        );
+        assert_eq!(
+            claim(&again, "b", 60, 20),
+            Err("state refused: walled".into())
+        );
     }
 
     #[test_id(tqvr4kg)]
@@ -277,9 +375,19 @@ mod tests {
     #[test]
     fn a_retry_keeps_the_try_count_the_delay_doubles_on() {
         let row = claim(&raise(None, payload("p"), 10), "a", 60, 10).unwrap();
-        let unread = record(&row, &Recorded::Unread { reason: "down".into(), retry_at: 70 }).unwrap();
+        let unread = record(
+            &row,
+            &Recorded::Unread {
+                reason: "down".into(),
+                retry_at: 70,
+            },
+        )
+        .unwrap();
         assert_eq!(unread.tries, 1);
-        assert_eq!(retry(&unread).map(|r| (r.state, r.tries, r.retry_at)), Some((State::Pending, 1, None)));
+        assert_eq!(
+            retry(&unread).map(|r| (r.state, r.tries, r.retry_at)),
+            Some((State::Pending, 1, None))
+        );
         assert_eq!(retry(&row), None);
     }
 

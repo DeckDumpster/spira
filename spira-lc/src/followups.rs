@@ -24,12 +24,21 @@ pub struct Followups {
 
 impl Followups {
     fn settle(&mut self, caller: &str, outcome_answered: bool) {
-        let m = if outcome_answered { &mut self.answered } else { &mut self.surfaced };
+        let m = if outcome_answered {
+            &mut self.answered
+        } else {
+            &mut self.surfaced
+        };
         *m.entry(caller.to_string()).or_default() += 1;
     }
 
     pub fn expire(&mut self, now: Duration) {
-        let late: Vec<Pair> = self.pending.iter().filter(|(_, at)| now.saturating_sub(**at) > FOLLOWUP_WINDOW).map(|(k, _)| k.clone()).collect();
+        let late: Vec<Pair> = self
+            .pending
+            .iter()
+            .filter(|(_, at)| now.saturating_sub(**at) > FOLLOWUP_WINDOW)
+            .map(|(k, _)| k.clone())
+            .collect();
         for k in late {
             self.pending.remove(&k);
             self.settle(&k.0, false);
@@ -49,7 +58,12 @@ impl Followups {
             }
         } else if touched && !self.pending.contains_key(&key) {
             if self.pending.len() >= MAX_PENDING {
-                if let Some(oldest) = self.pending.iter().min_by_key(|(_, at)| **at).map(|(k, _)| k.clone()) {
+                if let Some(oldest) = self
+                    .pending
+                    .iter()
+                    .min_by_key(|(_, at)| **at)
+                    .map(|(k, _)| k.clone())
+                {
                     self.pending.remove(&oldest);
                     self.settle(&oldest.0, false);
                 }
@@ -58,16 +72,26 @@ impl Followups {
         }
     }
 
-    pub fn series_since(&self, pushed: &(BTreeMap<String, u64>, BTreeMap<String, u64>), at: std::time::SystemTime) -> Vec<spira_otel::metrics::Series> {
+    pub fn series_since(
+        &self,
+        pushed: &(BTreeMap<String, u64>, BTreeMap<String, u64>),
+        at: std::time::SystemTime,
+    ) -> Vec<spira_otel::metrics::Series> {
         let mut out = Vec::new();
-        for (outcome, now, before) in [("answered", &self.answered, &pushed.0), ("surfaced", &self.surfaced, &pushed.1)] {
+        for (outcome, now, before) in [
+            ("answered", &self.answered, &pushed.0),
+            ("surfaced", &self.surfaced, &pushed.1),
+        ] {
             for (caller, n) in now {
                 let delta = n - before.get(caller).copied().unwrap_or(0);
                 if delta > 0 {
                     out.push(spira_otel::metrics::Series {
                         name: READ_FOLLOWUPS.into(),
                         value: delta as f64,
-                        labels: vec![("caller".to_string(), caller.clone()), ("outcome".to_string(), outcome.to_string())],
+                        labels: vec![
+                            ("caller".to_string(), caller.clone()),
+                            ("outcome".to_string(), outcome.to_string()),
+                        ],
                         at,
                     });
                 }
@@ -77,7 +101,11 @@ impl Followups {
     }
 }
 
-static FOLLOWUPS: Mutex<Followups> = Mutex::new(Followups { pending: BTreeMap::new(), answered: BTreeMap::new(), surfaced: BTreeMap::new() });
+static FOLLOWUPS: Mutex<Followups> = Mutex::new(Followups {
+    pending: BTreeMap::new(),
+    answered: BTreeMap::new(),
+    surfaced: BTreeMap::new(),
+});
 static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
 fn now() -> Duration {
@@ -198,7 +226,13 @@ mod tests {
     fn pending_is_bounded_and_the_oldest_surfaces() {
         let mut f = Followups::default();
         for i in 0..MAX_PENDING + 3 {
-            f.observe(Duration::from_millis(i as u64), &format!("c{i}"), "list", true, 2);
+            f.observe(
+                Duration::from_millis(i as u64),
+                &format!("c{i}"),
+                "list",
+                true,
+                2,
+            );
         }
         assert_eq!(f.pending.len(), MAX_PENDING);
         assert_eq!(total(&f).1, 3);
@@ -212,9 +246,21 @@ mod tests {
         f.observe(S(0), "hel", "list", true, 2);
         f.expire(S(99));
         let got = f.series_since(&Default::default(), std::time::SystemTime::now());
-        let has = |caller: &str, outcome: &str| got.iter().any(|s| s.name == READ_FOLLOWUPS && s.labels == [("caller".to_string(), caller.to_string()), ("outcome".to_string(), outcome.to_string())] && s.value == 1.0);
+        let has = |caller: &str, outcome: &str| {
+            got.iter().any(|s| {
+                s.name == READ_FOLLOWUPS
+                    && s.labels
+                        == [
+                            ("caller".to_string(), caller.to_string()),
+                            ("outcome".to_string(), outcome.to_string()),
+                        ]
+                    && s.value == 1.0
+            })
+        };
         assert!(has("bead", "answered") && has("hel", "surfaced"));
         let pushed = (f.answered.clone(), f.surfaced.clone());
-        assert!(f.series_since(&pushed, std::time::SystemTime::now()).is_empty());
+        assert!(f
+            .series_since(&pushed, std::time::SystemTime::now())
+            .is_empty());
     }
 }

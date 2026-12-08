@@ -9,13 +9,13 @@ extern crate spira_test_id;
 pub mod bdq;
 #[path = "../tests/fixtures/bdsim.rs"]
 pub mod bdsim;
-pub mod door;
-pub mod filing;
 pub mod claimdesc;
-pub mod guard;
-pub mod lc;
+pub mod door;
 pub mod event;
+pub mod filing;
+pub mod guard;
 pub mod identity;
+pub mod lc;
 pub mod statute;
 pub mod verdicts;
 
@@ -136,18 +136,25 @@ fn depends_raw(body: &str) -> Option<&str> {
 }
 
 fn is_bead_token(t: &str) -> bool {
-    t.strip_prefix("sp-").is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.'))
+    t.strip_prefix("sp-")
+        .is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.'))
 }
 
 fn is_depends_token(t: &str) -> bool {
     let lower = t.to_ascii_lowercase();
-    let draft = lower.strip_prefix("draft ").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let draft = lower
+        .strip_prefix("draft ")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
     lower == "none" || draft || is_bead_token(t)
 }
 
 /// The first token of a body's `Depends:` line that is not a bead id, `draft N` or `none`.
 pub fn depends_prose(body: &str) -> Option<String> {
-    depends_raw(body)?.split(',').map(str::trim).find(|t| !t.is_empty() && !is_depends_token(t)).map(str::to_string)
+    depends_raw(body)?
+        .split(',')
+        .map(str::trim)
+        .find(|t| !t.is_empty() && !is_depends_token(t))
+        .map(str::to_string)
 }
 
 const DRAFT_HEADING: &str = "### Draft:";
@@ -161,11 +168,17 @@ struct Heading {
 
 fn heading(line: &str) -> Option<Heading> {
     if let Some(title) = line.strip_prefix(DRAFT_HEADING) {
-        return Some(Heading { survivor: None, title: title.trim().to_string() });
+        return Some(Heading {
+            survivor: None,
+            title: title.trim().to_string(),
+        });
     }
     let (id, title) = line.strip_prefix(AMEND_HEADING)?.split_once(':')?;
     // A draft may carry its own `### Amend …:` subsection, so only an id makes a heading.
-    is_bead_token(id).then(|| Heading { survivor: Some(id.to_string()), title: title.trim().to_string() })
+    is_bead_token(id).then(|| Heading {
+        survivor: Some(id.to_string()),
+        title: title.trim().to_string(),
+    })
 }
 
 /// `text` line by line: where each line ends, the line as written, and its heading when it is
@@ -180,10 +193,16 @@ fn heading_lines(text: &str) -> impl Iterator<Item = (usize, &str, Option<Headin
 
 /// Each draft or amendment heading of `title`, in order: an amendment's survivor, and where its
 /// text starts, `None` without the blank line after the heading.
-fn headed<'a>(notes: &'a str, title: &'a str) -> impl Iterator<Item = (Option<String>, Option<usize>)> + 'a {
+fn headed<'a>(
+    notes: &'a str,
+    title: &'a str,
+) -> impl Iterator<Item = (Option<String>, Option<usize>)> + 'a {
     heading_lines(notes).filter_map(move |(end, _, h)| {
         let h = h.filter(|h| h.title == title.trim())?;
-        Some((h.survivor, notes[end..].starts_with('\n').then_some(end + 1)))
+        Some((
+            h.survivor,
+            notes[end..].starts_with('\n').then_some(end + 1),
+        ))
     })
 }
 
@@ -232,7 +251,11 @@ fn last_headed(notes: &str) -> Vec<(Heading, String)> {
 
 /// The (title, body) of each title whose last heading is a draft's.
 fn last_drafts(notes: &str) -> Vec<(String, String)> {
-    last_headed(notes).into_iter().filter(|(h, _)| h.survivor.is_none()).map(|(h, body)| (h.title, body)).collect()
+    last_headed(notes)
+        .into_iter()
+        .filter(|(h, _)| h.survivor.is_none())
+        .map(|(h, body)| (h.title, body))
+        .collect()
 }
 
 /// One line per draft title whose last `### Draft:` note has a `Depends:` line carrying a token
@@ -240,7 +263,9 @@ fn last_drafts(notes: &str) -> Vec<(String, String)> {
 pub fn draft_depends_refusals(notes: &str) -> Vec<String> {
     last_drafts(notes)
         .into_iter()
-        .filter_map(|(title, body)| depends_prose(&body).map(|t| format!("draft \"{title}\": `Depends:` carries `{t}`")))
+        .filter_map(|(title, body)| {
+            depends_prose(&body).map(|t| format!("draft \"{title}\": `Depends:` carries `{t}`"))
+        })
         .collect()
 }
 
@@ -271,7 +296,12 @@ pub fn draft_trailer_refusals(notes: &str) -> Vec<String> {
 /// the filer has since given an id.
 fn depends_line(body: &str) -> Option<Vec<String>> {
     let line = depends_raw(body)?;
-    Some(line.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case("none")).collect())
+    Some(
+        line.split(',')
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case("none"))
+            .collect(),
+    )
 }
 
 /// Why a Skuld-drafted body's dependencies and the `--depends-on` set disagree, or `None`.
@@ -285,8 +315,14 @@ pub fn depends_refusal(body: &str, depends_on: &[String]) -> Option<String> {
             "the body says it \"depends on\" something but carries no `Depends: <id>[, <id>…]` line, and prose files no edge. Add the line to the draft, and pass each id as --depends-on <id>".to_string()
         });
     };
-    let (drafts, ids): (Vec<&String>, Vec<&String>) = named.iter().partition(|t| t.to_ascii_lowercase().starts_with("draft"));
-    let missing: Vec<&String> = ids.iter().filter(|i| !depends_on.contains(i)).copied().collect();
+    let (drafts, ids): (Vec<&String>, Vec<&String>) = named
+        .iter()
+        .partition(|t| t.to_ascii_lowercase().starts_with("draft"));
+    let missing: Vec<&String> = ids
+        .iter()
+        .filter(|i| !depends_on.contains(i))
+        .copied()
+        .collect();
     let extra: Vec<&String> = depends_on.iter().filter(|d| !ids.contains(d)).collect();
     if !missing.is_empty() || extra.len() != drafts.len() {
         return Some(format!(
@@ -300,25 +336,44 @@ pub fn depends_refusal(body: &str, depends_on: &[String]) -> Option<String> {
 
 /// Why `base` cannot be stacked under a new bead of `repo`, or `None` when it can: only a
 /// live work bead of the same repo carries commits the new branch can be cut from.
-pub fn stack_after_refusal(base: &str, row: Option<&ShowRow>, terminal: bool, repo: &str) -> Option<String> {
+pub fn stack_after_refusal(
+    base: &str,
+    row: Option<&ShowRow>,
+    terminal: bool,
+    repo: &str,
+) -> Option<String> {
     let Some(row) = row else {
         return Some(format!("--stack-after {base}: no such bead"));
     };
-    if matches!(row.issue_type.as_str(), "epic" | "decision" | "event" | "molecule" | "gate" | "proposal") {
-        return Some(format!("--stack-after {base}: a {} carries no commits to stack on", row.issue_type));
+    if matches!(
+        row.issue_type.as_str(),
+        "epic" | "decision" | "event" | "molecule" | "gate" | "proposal"
+    ) {
+        return Some(format!(
+            "--stack-after {base}: a {} carries no commits to stack on",
+            row.issue_type
+        ));
     }
     if terminal {
-        return Some(format!("--stack-after {base}: already closed; file without --stack-after"));
+        return Some(format!(
+            "--stack-after {base}: already closed; file without --stack-after"
+        ));
     }
     if !row.labels.iter().any(|l| l == &format!("repo:{repo}")) {
-        return Some(format!("--stack-after {base}: not a repo:{repo} bead; a stack stays within one repo"));
+        return Some(format!(
+            "--stack-after {base}: not a repo:{repo} bead; a stack stays within one repo"
+        ));
     }
     None
 }
 
 /// The `-l` label list for a non-`work` kind: the scope label, `insight` for the `insight`
 /// kind, and `repo:<repo>` when a repo was given.
-pub fn non_work_labels(scope_label: &str, insight_label: Option<&str>, repo: Option<&str>) -> String {
+pub fn non_work_labels(
+    scope_label: &str,
+    insight_label: Option<&str>,
+    repo: Option<&str>,
+) -> String {
     let mut out = scope_label.to_string();
     if let Some(ins) = insight_label {
         out.push(',');
@@ -441,13 +496,23 @@ pub fn skuld_fence_binds(concierge: bool, requires_skuld: bool, parent_cmdline: 
 /// `rule.sh`: the shim runs `exec -a "$0"`, so the process's argv[0] is the shim's path.
 pub fn parent_is_rule(cmdline: &[u8]) -> bool {
     let argv0 = cmdline.split(|b| *b == 0).next().unwrap_or(&[]);
-    matches!(argv0.rsplit(|b| *b == b'/').next(), Some(b"rule") | Some(b"rule.sh"))
+    matches!(
+        argv0.rsplit(|b| *b == b'/').next(),
+        Some(b"rule") | Some(b"rule.sh")
+    )
 }
 
 /// `Ok` when `notes` holds a draft heading for `title`, a blank line, then `body` trimmed and verbatim
 /// (ending the note, or followed by an `Open:` line, another draft, or a harness note),
 /// on a request labelled `skuld_label`; else the refusal text.
-pub fn skuld_drafted(title: &str, body: &str, skuld_label: &str, request: &str, labels: &[String], notes: &str) -> Result<(), String> {
+pub fn skuld_drafted(
+    title: &str,
+    body: &str,
+    skuld_label: &str,
+    request: &str,
+    labels: &[String],
+    notes: &str,
+) -> Result<(), String> {
     let how = "get a draft or review first: bead.sh file \"<title>\" --for skuld --repo <r> --body-file <the intent, or your draft for review>; then file the text of the note Skuld leaves with --drafted-by <that id>";
     let body = body.replace("\r\n", "\n");
     let body = body.trim();
@@ -455,30 +520,53 @@ pub fn skuld_drafted(title: &str, body: &str, skuld_label: &str, request: &str, 
         return Err(format!("the body is empty; {how}"));
     }
     if !labels.iter().any(|l| l == skuld_label) {
-        return Err(format!("{request} is not a Skuld request (no `{skuld_label}` label); {how}"));
+        return Err(format!(
+            "{request} is not a Skuld request (no `{skuld_label}` label); {how}"
+        ));
     }
     let title = title.trim();
     let notes = notes.replace("\r\n", "\n");
-    let drafts: Vec<Option<usize>> = headed(&notes, title).filter(|(survivor, _)| survivor.is_none()).map(|(_, start)| start).collect();
-    let after: Vec<&str> = drafts.iter().flatten().filter_map(|&at| notes[at..].strip_prefix(body)).collect();
+    let drafts: Vec<Option<usize>> = headed(&notes, title)
+        .filter(|(survivor, _)| survivor.is_none())
+        .map(|(_, start)| start)
+        .collect();
+    let after: Vec<&str> = drafts
+        .iter()
+        .flatten()
+        .filter_map(|&at| notes[at..].strip_prefix(body))
+        .collect();
     let past_end = drafts.iter().flatten().find_map(|&at| {
         let rest = notes[at..].strip_prefix(body)?;
         let end = information_note_start(&notes[at..])?;
-        (end < notes[at..].len() - rest.len()).then(|| (&notes[at..at + end], notes[at + end..].lines().next().unwrap_or("")))
+        (end < notes[at..].len() - rest.len()).then(|| {
+            (
+                &notes[at..at + end],
+                notes[at + end..].lines().next().unwrap_or(""),
+            )
+        })
     });
     if let Some((draft, next)) = past_end {
         return Err(format!("the body runs past its draft's end into another note: the `### Draft: {title}` note on {request} ends at line {} of the body, before `{}`; cut the body there, at its `Open:` line; {how}", draft.trim().lines().count(), next.trim_end()));
     }
     let held = after.iter().any(|rest| {
         let rest = rest.trim_start();
-        rest.is_empty() || rest.starts_with("Open:") || rest.starts_with(DRAFT_HEADING) || rest.lines().next().and_then(heading).is_some() || is_harness_note(rest) || body.lines().any(|l| l.starts_with("Open:")) && rest.starts_with("### ")
+        rest.is_empty()
+            || rest.starts_with("Open:")
+            || rest.starts_with(DRAFT_HEADING)
+            || rest.lines().next().and_then(heading).is_some()
+            || is_harness_note(rest)
+            || body.lines().any(|l| l.starts_with("Open:")) && rest.starts_with("### ")
     });
     if held {
         return Ok(());
     }
     let parts = |at: usize| {
         let rest = &notes[at..];
-        let shared = rest.bytes().zip(body.bytes()).take_while(|(a, b)| a == b).count();
+        let shared = rest
+            .bytes()
+            .zip(body.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
         parting(rest[..note_end(rest, true, shared).0].trim(), body)
     };
     let continued = drafts.iter().flatten().find_map(|&at| {
@@ -498,22 +586,37 @@ pub fn skuld_drafted(title: &str, body: &str, skuld_label: &str, request: &str, 
 /// How a held draft and a filed body that do not match differ: both lengths in bytes, then the
 /// first line where they part, or where each ends when one is a prefix of the other.
 fn parting(held: &str, filed: &str) -> String {
-    let lengths = format!("the held body is {} bytes, the filed body {} bytes", held.len(), filed.len());
+    let lengths = format!(
+        "the held body is {} bytes, the filed body {} bytes",
+        held.len(),
+        filed.len()
+    );
     if held == filed {
         return format!("{lengths}; they differ only in the blank space around them");
     }
     if held.starts_with(filed) || filed.starts_with(held) {
         return format!("{lengths}; one is a prefix of the other: the held body ends at line {}, the filed body at line {}", held.split('\n').count(), filed.split('\n').count());
     }
-    let (n, (h, f)) = held.split('\n').zip(filed.split('\n')).enumerate().find(|(_, (h, f))| h != f).expect("neither is a prefix of the other, so a line differs");
-    format!("{lengths}; they first differ at line {}: held {h:?}, filed {f:?}", n + 1)
+    let (n, (h, f)) = held
+        .split('\n')
+        .zip(filed.split('\n'))
+        .enumerate()
+        .find(|(_, (h, f))| h != f)
+        .expect("neither is a prefix of the other, so a line differs");
+    format!(
+        "{lengths}; they first differ at line {}: held {h:?}, filed {f:?}",
+        n + 1
+    )
 }
 
 const TITLES_NAMED: usize = 5;
 
 fn titles_held(notes: &str) -> String {
     let mut titles: Vec<String> = Vec::new();
-    for h in heading_lines(notes).filter_map(|(_, _, h)| h).filter(|h| h.survivor.is_none()) {
+    for h in heading_lines(notes)
+        .filter_map(|(_, _, h)| h)
+        .filter(|h| h.survivor.is_none())
+    {
         if !titles.contains(&h.title) {
             titles.push(h.title);
         }
@@ -521,7 +624,11 @@ fn titles_held(notes: &str) -> String {
     if titles.is_empty() {
         return "the notes carry no draft heading".to_string();
     }
-    let named: Vec<String> = titles.iter().take(TITLES_NAMED).map(|t| format!("{t:?}")).collect();
+    let named: Vec<String> = titles
+        .iter()
+        .take(TITLES_NAMED)
+        .map(|t| format!("{t:?}"))
+        .collect();
     let more = match titles.len() - named.len() {
         0 => String::new(),
         n => format!(" and {n} more"),
@@ -602,12 +709,23 @@ pub enum Disposition {
 }
 
 /// Each draft of a request, in note order, with what became of it: filed wins over declined.
-pub fn draft_dispositions(notes: &str, metadata: &serde_json::Map<String, serde_json::Value>) -> Vec<(String, Disposition)> {
-    let read = |kind, title: &str| metadata.get(&draft_key(kind, title)).and_then(|v| v.as_str()).map(str::to_string);
+pub fn draft_dispositions(
+    notes: &str,
+    metadata: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<(String, Disposition)> {
+    let read = |kind, title: &str| {
+        metadata
+            .get(&draft_key(kind, title))
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    };
     last_drafts(notes)
         .into_iter()
         .map(|(title, _)| {
-            let d = match (read(DraftMark::Filed, &title), read(DraftMark::Declined, &title)) {
+            let d = match (
+                read(DraftMark::Filed, &title),
+                read(DraftMark::Declined, &title),
+            ) {
                 (Some(id), _) => Disposition::Filed(id),
                 (None, Some(why)) => Disposition::Declined(why),
                 (None, None) => Disposition::Unfiled,
@@ -637,7 +755,11 @@ pub fn amend_notes(notes: &str) -> Vec<Amend> {
         .filter_map(|(h, _)| {
             let (survivor, note) = last_note(notes, &h.title)?;
             let survivor = survivor?;
-            Some(Amend { survivor, title: h.title, evidence: note.body })
+            Some(Amend {
+                survivor,
+                title: h.title,
+                evidence: note.body,
+            })
         })
         .collect()
 }
@@ -652,9 +774,17 @@ pub fn amend_refusals(notes: &str) -> Vec<String> {
         .filter(|(h, _)| h.survivor.is_some() && !usable.iter().any(|a| a.title == h.title))
         .map(|(h, _)| format!("amendment \"{}\": want `### Amend <survivor-id>: <title>`, a blank line, then the evidence", h.title))
         .collect();
-    let drafted = last_headed(notes).into_iter().filter(|(h, _)| h.survivor.is_none()).map(|(h, _)| h.title).collect::<Vec<_>>();
+    let drafted = last_headed(notes)
+        .into_iter()
+        .filter(|(h, _)| h.survivor.is_none())
+        .map(|(h, _)| h.title)
+        .collect::<Vec<_>>();
     let lines: Vec<&str> = notes.lines().collect();
-    let unread = lines.iter().rposition(|l| heading(l).is_none() && l.strip_prefix(AMEND_HEADING).is_some_and(|rest| meant_as_amendment(rest, &drafted)));
+    let unread = lines.iter().rposition(|l| {
+        heading(l).is_none()
+            && l.strip_prefix(AMEND_HEADING)
+                .is_some_and(|rest| meant_as_amendment(rest, &drafted))
+    });
     if let Some(at) = unread.filter(|at| amend_notes(&lines[*at + 1..].join("\n")).is_empty()) {
         found.push(format!("`{}` names no `<survivor-id>: <title>`", lines[at]));
     }
@@ -666,7 +796,12 @@ pub fn amend_refusals(notes: &str) -> Vec<String> {
 /// that hold no draft.
 fn meant_as_amendment(rest: &str, drafted: &[String]) -> bool {
     let first = rest.split([' ', ':']).next().unwrap_or("");
-    drafted.is_empty() || first.starts_with('<') || is_bead_token(first) || rest.split_once(':').is_some_and(|(_, t)| drafted.iter().any(|d| d == t.trim()))
+    drafted.is_empty()
+        || first.starts_with('<')
+        || is_bead_token(first)
+        || rest
+            .split_once(':')
+            .is_some_and(|(_, t)| drafted.iter().any(|d| d == t.trim()))
 }
 
 /// One piece of a request's notes: a draft or amendment under its heading (`title` set), or
@@ -684,9 +819,16 @@ fn pieces(notes: &str) -> Vec<Piece> {
     for (_, line, found) in heading_lines(&notes.replace("\r\n", "\n")) {
         let bare = line.trim_end();
         let title = found.map(|h| h.title);
-        if title.is_some() || is_harness_note(bare) || out.is_empty() || !drafting && out.last().is_some_and(|p| p.title.is_some()) {
+        if title.is_some()
+            || is_harness_note(bare)
+            || out.is_empty()
+            || !drafting && out.last().is_some_and(|p| p.title.is_some())
+        {
             drafting = title.is_some();
-            out.push(Piece { title, text: String::new() });
+            out.push(Piece {
+                title,
+                text: String::new(),
+            });
         }
         let last = out.last_mut().expect("a piece was just pushed");
         last.text.push_str(line);
@@ -710,7 +852,11 @@ pub fn with_drafts(notes: &str, text: &str) -> Option<String> {
     for piece in incoming {
         match &piece.title {
             Some(title) => {
-                match kept.iter_mut().chain(tail.iter_mut()).find(|p| p.title.as_ref() == Some(title)) {
+                match kept
+                    .iter_mut()
+                    .chain(tail.iter_mut())
+                    .find(|p| p.title.as_ref() == Some(title))
+                {
                     Some(held) => held.text = piece.text,
                     None => tail.push(piece),
                 }
@@ -727,7 +873,11 @@ pub fn with_drafts(notes: &str, text: &str) -> Option<String> {
         }
         None => true,
     });
-    let mut parts: Vec<&str> = kept.iter().chain(&tail).map(|p| p.text.trim_end_matches('\n')).collect();
+    let mut parts: Vec<&str> = kept
+        .iter()
+        .chain(&tail)
+        .map(|p| p.text.trim_end_matches('\n'))
+        .collect();
     parts.retain(|p| !p.is_empty());
     Some(parts.join("\n"))
 }
@@ -736,13 +886,29 @@ pub fn with_drafts(notes: &str, text: &str) -> Option<String> {
 /// headed with the item's title verbatim, or one amendment of a waiting item with the same outcome,
 /// and carries the filer's text. `priority` is `None` when the filing named none.
 #[allow(clippy::too_many_arguments)]
-pub fn review_request_body(verb: &str, followup: &str, title: &str, repo: &str, filer: &str, bound: &str, filer_text: &str, (priority, statement): (Option<i64>, Option<&str>)) -> String {
+pub fn review_request_body(
+    verb: &str,
+    followup: &str,
+    title: &str,
+    repo: &str,
+    filer: &str,
+    bound: &str,
+    filer_text: &str,
+    (priority, statement): (Option<i64>, Option<&str>),
+) -> String {
     let standing = match (priority, statement) {
         (None, _) => "Priority: the store's default (the filing named none)".to_string(),
-        (Some(p), Some(s)) => format!("Priority: P{p} — {}", s.split_whitespace().collect::<Vec<_>>().join(" ")),
+        (Some(p), Some(s)) => format!(
+            "Priority: P{p} — {}",
+            s.split_whitespace().collect::<Vec<_>>().join(" ")
+        ),
         (Some(p), None) => format!("Priority: P{p} (no blocking or defect statement)"),
     };
-    let (of, waits) = if verb == "split" { SPLIT_WORDS } else { FOLLOWUP_WORDS };
+    let (of, waits) = if verb == "split" {
+        SPLIT_WORDS
+    } else {
+        FOLLOWUP_WORDS
+    };
     format!(
         "Review {followup} (\"{title}\"){of}{filer} filed from {bound}{waits}\n\n\
          First ask whether {followup} should exist: whether the change it asks for serves the purpose it states and the system's goals. Judge its form only after that. If it should not exist, or you cannot tell, draft it as it stands and end the note with an `Open:` line that says why, with the default you would take.\n\n\
@@ -760,11 +926,21 @@ pub fn review_request_body(verb: &str, followup: &str, title: &str, repo: &str, 
 
 /// How the request's first line names the item and says that it waits.
 const FOLLOWUP_WORDS: (&str, &str) = (", a follow-up ", ". The follow-up waits on this request.");
-const SPLIT_WORDS: (&str, &str) = (", a split piece ", ". The split piece waits on this request.");
+const SPLIT_WORDS: (&str, &str) = (
+    ", a split piece ",
+    ". The split piece waits on this request.",
+);
 
 /// The (filer, bound bead) a `review_request_body` names; `None` for any other request.
 pub fn review_filed_from(description: &str) -> Option<(String, String)> {
-    let (of, line) = description.lines().filter(|l| l.starts_with("Review ")).find_map(|l| [FOLLOWUP_WORDS, SPLIT_WORDS].into_iter().find_map(|(of, waits)| Some((of, l.strip_suffix(waits)?))))?;
+    let (of, line) = description
+        .lines()
+        .filter(|l| l.starts_with("Review "))
+        .find_map(|l| {
+            [FOLLOWUP_WORDS, SPLIT_WORDS]
+                .into_iter()
+                .find_map(|(of, waits)| Some((of, l.strip_suffix(waits)?)))
+        })?;
     let (filer, bound) = line.rsplit_once(of)?.1.split_once(" filed from ")?;
     Some((filer.to_string(), bound.to_string()))
 }
@@ -779,7 +955,9 @@ const WALK_AS_TEXT: &str = "1. Walk every step as your own account, signed in th
 pub fn section(text: &str, heading: &str) -> Option<String> {
     let mut lines = text.lines();
     lines.find(|l| l.trim_end().eq_ignore_ascii_case(heading))?;
-    let body: Vec<&str> = lines.take_while(|l| !l.trim_start().starts_with('#')).collect();
+    let body: Vec<&str> = lines
+        .take_while(|l| !l.trim_start().starts_with('#'))
+        .collect();
     let body = body.join("\n").trim().to_string();
     (!body.is_empty()).then_some(body)
 }
@@ -810,7 +988,10 @@ pub fn pilgrimage_args(args: &[String]) -> Result<PilgrimageArgs, String> {
                 priority = args.get(i).cloned();
             }
             "--after" => {
-                let taken = args[i + 1..].iter().take_while(|a| !a.starts_with('-')).count();
+                let taken = args[i + 1..]
+                    .iter()
+                    .take_while(|a| !a.starts_with('-'))
+                    .count();
                 if taken == 0 {
                     return Err(usage.to_string());
                 }
@@ -820,7 +1001,9 @@ pub fn pilgrimage_args(args: &[String]) -> Result<PilgrimageArgs, String> {
             a if a.starts_with('-') => return Err(format!("bead: unknown option: {a}\n{usage}")),
             a => {
                 if let Some(first) = &design {
-                    return Err(format!("bead: pilgrimage: two design files: {first} and {a}"));
+                    return Err(format!(
+                        "bead: pilgrimage: two design files: {first} and {a}"
+                    ));
                 }
                 design = Some(a.to_string());
             }
@@ -830,7 +1013,12 @@ pub fn pilgrimage_args(args: &[String]) -> Result<PilgrimageArgs, String> {
     let (Some(design), Some(repo)) = (design, repo) else {
         return Err(usage.to_string());
     };
-    Ok(PilgrimageArgs { design, repo, priority, after })
+    Ok(PilgrimageArgs {
+        design,
+        repo,
+        priority,
+        after,
+    })
 }
 
 /// The title and body of a design's pilgrimage bead: its Intent and its User path, and the
@@ -842,7 +1030,8 @@ pub fn pilgrimage_spec(design: &str) -> Result<(String, String), String> {
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty())
         .ok_or("the design has no `# ` title")?;
-    let intent = section(design, INTENT_HEADING).ok_or_else(|| format!("the design has no `{INTENT_HEADING}` section"))?;
+    let intent = section(design, INTENT_HEADING)
+        .ok_or_else(|| format!("the design has no `{INTENT_HEADING}` section"))?;
     let path = section(design, USER_PATH_HEADING).ok_or_else(|| {
         format!("the design has no `{USER_PATH_HEADING}` section: the steps a customer takes, which the pilgrimage walks")
     })?;
@@ -941,9 +1130,21 @@ pub fn parse_show_row(json: &str) -> Option<ShowRow> {
         .and_then(|s| s.as_str())
         .unwrap_or("")
         .to_string();
-    let notes = obj.get("notes").and_then(|s| s.as_str()).unwrap_or("").to_string();
-    let metadata = obj.get("metadata").and_then(|m| m.as_object()).cloned().unwrap_or_default();
-    let external_ref = obj.get("external_ref").and_then(|s| s.as_str()).unwrap_or("").to_string();
+    let notes = obj
+        .get("notes")
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_string();
+    let metadata = obj
+        .get("metadata")
+        .and_then(|m| m.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let external_ref = obj
+        .get("external_ref")
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_string();
     Some(ShowRow {
         external_ref,
         metadata,
@@ -966,7 +1167,9 @@ pub fn parse_title(json: &str) -> Option<String> {
         serde_json::Value::Array(a) => a.first()?,
         other => other,
     };
-    obj.get("title").and_then(|s| s.as_str()).map(str::to_string)
+    obj.get("title")
+        .and_then(|s| s.as_str())
+        .map(str::to_string)
 }
 
 /// The `priority` field of one `bd show --json` payload (object or one-element array).
@@ -986,7 +1189,9 @@ pub fn parse_issue_type(json: &str) -> Option<String> {
         serde_json::Value::Array(a) => a.first()?,
         other => other,
     };
-    obj.get("issue_type").and_then(|p| p.as_str()).map(str::to_string)
+    obj.get("issue_type")
+        .and_then(|p| p.as_str())
+        .map(str::to_string)
 }
 
 /// Whether a priority change on this bead is mirrored to a lifecycle row: only a work kind has one.
@@ -1001,7 +1206,12 @@ pub fn parse_description(json: &str) -> Option<String> {
         serde_json::Value::Array(a) => a.first()?,
         other => other,
     };
-    Some(obj.get("description").and_then(|d| d.as_str()).unwrap_or("").to_string())
+    Some(
+        obj.get("description")
+            .and_then(|d| d.as_str())
+            .unwrap_or("")
+            .to_string(),
+    )
 }
 
 /// What a replace prints so the loss is visible: the old body's length and first lines.
@@ -1017,13 +1227,20 @@ pub fn replaced_body_summary(old: &str) -> String {
 
 /// The old body with `addition` kept beneath a dated separator.
 pub fn appended_body(old: &str, addition: &str, date: &str) -> String {
-    format!("{}\n\n--- appended {date} ---\n\n{}\n", old.trim_end(), addition.trim_end())
+    format!(
+        "{}\n\n--- appended {date} ---\n\n{}\n",
+        old.trim_end(),
+        addition.trim_end()
+    )
 }
 
 /// The bead id shape under `spira.id_prefix` (case-insensitive); an empty prefix matches nothing.
 /// Loose on purpose: refusing a look-alike is safe, passing a foreign bead id is not.
 pub fn looks_like_bead_id(prefix: &str, s: &str) -> bool {
-    let tail = s.split_at_checked(prefix.len()).filter(|(head, _)| !prefix.is_empty() && head.eq_ignore_ascii_case(prefix)).and_then(|(_, rest)| rest.strip_prefix('-'));
+    let tail = s
+        .split_at_checked(prefix.len())
+        .filter(|(head, _)| !prefix.is_empty() && head.eq_ignore_ascii_case(prefix))
+        .and_then(|(_, rest)| rest.strip_prefix('-'));
     let Some(tail) = tail else { return false };
     // `<prefix>-<alnum>`, then any number of `.<digits>` child parts.
     let mut parts = tail.split('.');
@@ -1075,11 +1292,15 @@ pub fn parse_blocks_targets(json: &str) -> Vec<String> {
 /// The `relates-to` link targets in `rel_json` that `blocks` does not already name. Err when
 /// the list is not a JSON array: an unreadable answer is never "no links".
 pub fn relates_only_targets(blocks: &[String], rel_json: &str) -> Result<Vec<String>, String> {
-    let v: serde_json::Value = serde_json::from_str(rel_json).map_err(|e| format!("not JSON: {e}"))?;
+    let v: serde_json::Value =
+        serde_json::from_str(rel_json).map_err(|e| format!("not JSON: {e}"))?;
     if !v.is_array() {
         return Err("not a JSON array".into());
     }
-    Ok(parse_blocks_targets(rel_json).into_iter().filter(|t| !blocks.iter().any(|b| b == t)).collect())
+    Ok(parse_blocks_targets(rel_json)
+        .into_iter()
+        .filter(|t| !blocks.iter().any(|b| b == t))
+        .collect())
 }
 
 /// The id `bd create` printed: bare under `--silent`, or the `id` of the object (or
@@ -1109,7 +1330,12 @@ pub enum Readback {
 /// The rows of a title read-back: non-event, titled `title`, created at or after `since` (a UTC
 /// `YYYY-MM-DDTHH:MM:SS` prefix). A row whose id is `except` (the request a draft came from) is
 /// left out, so a draft is not answered with the request that shares its title.
-fn titled_since<'a>(rows: &'a [serde_json::Value], title: &'a str, since: &'a str, except: Option<&'a str>) -> impl Iterator<Item = &'a serde_json::Value> {
+fn titled_since<'a>(
+    rows: &'a [serde_json::Value],
+    title: &'a str,
+    since: &'a str,
+    except: Option<&'a str>,
+) -> impl Iterator<Item = &'a serde_json::Value> {
     rows.iter().filter(move |d| {
         let at = d.get("created_at").and_then(|t| t.as_str()).unwrap_or("");
         d.get("title").and_then(|t| t.as_str()) == Some(title)
@@ -1121,14 +1347,18 @@ fn titled_since<'a>(rows: &'a [serde_json::Value], title: &'a str, since: &'a st
 }
 
 fn row_labels(row: &serde_json::Value) -> Vec<&str> {
-    row.get("labels").and_then(|l| l.as_array()).map(|l| l.iter().filter_map(|l| l.as_str()).collect()).unwrap_or_default()
+    row.get("labels")
+        .and_then(|l| l.as_array())
+        .map(|l| l.iter().filter_map(|l| l.as_str()).collect())
+        .unwrap_or_default()
 }
 
 /// Whether `row` has what the create sends: every one of `labels`, and `issue_type` when it
 /// names one. A record kind's labels can be a subset of a work bead's, so the type tells them apart.
 fn shaped_as(row: &serde_json::Value, labels: &[&str], issue_type: Option<&str>) -> bool {
     let held = row_labels(row);
-    labels.iter().all(|l| held.contains(l)) && issue_type.is_none_or(|t| row.get("issue_type").and_then(|v| v.as_str()) == Some(t))
+    labels.iter().all(|l| held.contains(l))
+        && issue_type.is_none_or(|t| row.get("issue_type").and_then(|v| v.as_str()) == Some(t))
 }
 
 fn listed_rows(list_code: i32, listing: &str) -> Option<Vec<serde_json::Value>> {
@@ -1144,10 +1374,23 @@ fn listed_rows(list_code: i32, listing: &str) -> Option<Vec<serde_json::Value>> 
 /// bead is another filing's, as is an older one. A listing that failed or is not JSON is
 /// `Unreadable`, never `Absent`: only a readable listing without the bead proves nothing was
 /// written. See [`titled_since`] for `since` and `except`.
-pub fn readback(list_code: i32, listing: &str, title: &str, since: &str, except: Option<&str>, labels: &[&str], issue_type: Option<&str>) -> Readback {
-    let Some(rows) = listed_rows(list_code, listing) else { return Readback::Unreadable };
-    let mut hits = titled_since(&rows, title, since, except).filter(|d| shaped_as(d, labels, issue_type));
-    let Some(first) = hits.next() else { return Readback::Absent };
+pub fn readback(
+    list_code: i32,
+    listing: &str,
+    title: &str,
+    since: &str,
+    except: Option<&str>,
+    labels: &[&str],
+    issue_type: Option<&str>,
+) -> Readback {
+    let Some(rows) = listed_rows(list_code, listing) else {
+        return Readback::Unreadable;
+    };
+    let mut hits =
+        titled_since(&rows, title, since, except).filter(|d| shaped_as(d, labels, issue_type));
+    let Some(first) = hits.next() else {
+        return Readback::Absent;
+    };
     match (first.get("id").and_then(|i| i.as_str()), hits.next()) {
         (Some(id), None) => Readback::Found(id.to_string()),
         _ => Readback::Ambiguous,
@@ -1156,12 +1399,26 @@ pub fn readback(list_code: i32, listing: &str, title: &str, since: &str, except:
 
 /// The beads of the title that [`readback`] passes over for their shape alone: each id with
 /// what tells it apart. An unreadable listing names none.
-pub fn passed_over(list_code: i32, listing: &str, title: &str, since: &str, except: Option<&str>, labels: &[&str], issue_type: Option<&str>) -> Vec<(String, String)> {
+pub fn passed_over(
+    list_code: i32,
+    listing: &str,
+    title: &str,
+    since: &str,
+    except: Option<&str>,
+    labels: &[&str],
+    issue_type: Option<&str>,
+) -> Vec<(String, String)> {
     let rows = listed_rows(list_code, listing).unwrap_or_default();
     titled_since(&rows, title, since, except)
         .filter(|d| !shaped_as(d, labels, issue_type))
         .filter_map(|d| {
-            let held = format!("labels {}; type {}", row_labels(d).join(","), d.get("issue_type").and_then(|t| t.as_str()).unwrap_or("unknown"));
+            let held = format!(
+                "labels {}; type {}",
+                row_labels(d).join(","),
+                d.get("issue_type")
+                    .and_then(|t| t.as_str())
+                    .unwrap_or("unknown")
+            );
             Some((d.get("id")?.as_str()?.to_string(), held))
         })
         .collect()
@@ -1274,7 +1531,12 @@ pub fn is_incident(labels: &[String], incident_label: &str) -> bool {
 
 /// The edge filing a remedy under `parent` adds: the incident blocks on the new bead, since a
 /// bd parent cannot be blocked on its own child. `None` under an ordinary parent.
-pub fn remedy_edge(parent_labels: &[String], incident_label: &str, new_id: &str, parent_id: &str) -> Option<(String, String)> {
+pub fn remedy_edge(
+    parent_labels: &[String],
+    incident_label: &str,
+    new_id: &str,
+    parent_id: &str,
+) -> Option<(String, String)> {
     is_incident(parent_labels, incident_label).then(|| (parent_id.to_string(), new_id.to_string()))
 }
 
@@ -1298,7 +1560,9 @@ pub fn lint(src: &dyn LintSource, cfg: &LintCfg) -> (i32, Vec<String>) {
         if let Some(braw) = branch_label(&row.labels) {
             let cand = branch_candidate(braw);
             if !cand.is_empty() && cand != id && src.show(cand).is_some() {
-                out.push(format!("bead: {id}: branch: label names {cand}, not itself"));
+                out.push(format!(
+                    "bead: {id}: branch: label names {cand}, not itself"
+                ));
             }
         }
 
@@ -1311,14 +1575,21 @@ pub fn lint(src: &dyn LintSource, cfg: &LintCfg) -> (i32, Vec<String>) {
                 .entry(oid.clone())
                 .or_insert_with(|| src.show(oid).map(|r| r.labels).unwrap_or_default());
         }
-        let blocked_has = |oid: &String, label: &str| label_cache.get(oid).is_some_and(|ls| ls.iter().any(|l| l == label));
+        let blocked_has = |oid: &String, label: &str| {
+            label_cache
+                .get(oid)
+                .is_some_and(|ls| ls.iter().any(|l| l == label))
+        };
 
         if !cfg.ask_label.is_empty() && row.labels.contains(&cfg.ask_label) {
             for oid in blocks.iter().filter(|o| blocked_has(o, &cfg.ask_label)) {
                 out.push(format!("bead: {id}: blocks edge to ask-labelled {oid} (asks must not block each other; use bd dep relate)"));
             }
         }
-        for oid in blocks.iter().filter(|o| blocked_has(o, &cfg.incident_label)) {
+        for oid in blocks
+            .iter()
+            .filter(|o| blocked_has(o, &cfg.incident_label))
+        {
             out.push(format!("bead: {id}: blocks edge to incident-labelled {oid} (alarms must not block work; use bd dep relate)"));
         }
 
@@ -1336,14 +1607,22 @@ pub fn lint(src: &dyn LintSource, cfg: &LintCfg) -> (i32, Vec<String>) {
         } else {
             false
         };
-        if awaits && cfg.spec_partitions.iter().any(|p| is_builder_bead(&row.labels, p)) && !has_build_spec(&row.description) {
+        if awaits
+            && cfg
+                .spec_partitions
+                .iter()
+                .any(|p| is_builder_bead(&row.labels, p))
+            && !has_build_spec(&row.description)
+        {
             out.push(format!("bead: {id}: no build spec: a builder bead needs a `{BUILD_HEADING}` section naming the deliverable, the component it lives in and the behaviour that changes (or route it --for spike)"));
         }
         if row.labels.contains(&cfg.incident_label) && !lc_done(src, &mut lc, id) {
             let related = match src.relates_targets(id) {
                 Ok(t) => t,
                 Err(e) => {
-                    out.push(format!("bead: {id}: unreadable (bd dep list --type relates-to{e})"));
+                    out.push(format!(
+                        "bead: {id}: unreadable (bd dep list --type relates-to{e})"
+                    ));
                     continue;
                 }
             };
@@ -1356,7 +1635,13 @@ pub fn lint(src: &dyn LintSource, cfg: &LintCfg) -> (i32, Vec<String>) {
             }
         }
 
-        let (_, lines) = lint_judge(&labels_joined, awaits, &row.issue_type, &partitions_joined, &cfg.no_loop_label);
+        let (_, lines) = lint_judge(
+            &labels_joined,
+            awaits,
+            &row.issue_type,
+            &partitions_joined,
+            &cfg.no_loop_label,
+        );
         for line in lines {
             out.push(format!("bead: {id}: {line}"));
         }
@@ -1366,19 +1651,23 @@ pub fn lint(src: &dyn LintSource, cfg: &LintCfg) -> (i32, Vec<String>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{amend_notes, amend_refusals, depends_prose, depends_refusal, draft_body, draft_depends_refusals, review_filed_from, review_request_body, with_drafts, Amend, Draft};
+    use super::{
+        amend_notes, amend_refusals, depends_prose, depends_refusal, draft_body,
+        draft_depends_refusals, review_filed_from, review_request_body, with_drafts, Amend, Draft,
+    };
 
-    
     #[test_id(tmuoozk)]
     #[test]
     fn a_second_write_of_one_title_replaces_the_first_in_place() {
         let first = "### Draft: A\n\nold a\n\nOpen: x\n### Draft: B\n\nb text\nOpen: y";
         let merged = with_drafts(first, "### Draft: A\n\nnew a\n\nOpen: z").unwrap();
-        assert_eq!(merged, "### Draft: A\n\nnew a\n\nOpen: z\n### Draft: B\n\nb text\nOpen: y");
+        assert_eq!(
+            merged,
+            "### Draft: A\n\nnew a\n\nOpen: z\n### Draft: B\n\nb text\nOpen: y"
+        );
         assert!(!merged.contains("old a"));
     }
 
-    
     #[test_id(tfxsh4v)]
     #[test]
     fn two_titles_are_both_held_and_trailing_text_and_duplicates_are_handled() {
@@ -1389,14 +1678,19 @@ mod tests {
         assert_eq!(merged, "### Draft: A\n\na3\nOpen: p\nkept note");
     }
 
-    
     #[test_id(t6isv9q)]
     #[test]
     fn a_draft_ends_before_a_harness_note_and_a_plain_note_is_not_merged() {
         let notes = "### Draft: A\n\na1\nSubmitted: work committed on branch x";
         let merged = with_drafts(notes, "### Draft: A\n\na2").unwrap();
-        assert_eq!(merged, "### Draft: A\n\na2\nSubmitted: work committed on branch x");
-        assert_eq!(with_drafts(notes, "just a note\n## Draft: not a heading"), None);
+        assert_eq!(
+            merged,
+            "### Draft: A\n\na2\nSubmitted: work committed on branch x"
+        );
+        assert_eq!(
+            with_drafts(notes, "just a note\n## Draft: not a heading"),
+            None
+        );
     }
 
     #[test_id(t7mmyaf)]
@@ -1406,8 +1700,15 @@ mod tests {
         let tok = depends_prose(body).expect("prose found");
         assert!(tok.starts_with("none."), "{tok}");
         let why = depends_refusal(body, &[]).expect("refused");
-        assert!(why.contains(&tok) && why.contains("move the prose into Context"), "{why}");
-        for ok in ["Depends: none", "Depends: sp-a, sp-b.1", "Depends: draft 2, sp-c"] {
+        assert!(
+            why.contains(&tok) && why.contains("move the prose into Context"),
+            "{why}"
+        );
+        for ok in [
+            "Depends: none",
+            "Depends: sp-a, sp-b.1",
+            "Depends: draft 2, sp-c",
+        ] {
             assert_eq!(depends_prose(ok), None, "{ok}");
         }
     }
@@ -1415,7 +1716,8 @@ mod tests {
     #[test_id(tqpawsr)]
     #[test]
     fn only_the_draft_with_prose_is_named() {
-        let notes = "### Draft: First\n\nDepends: none\n\n### Draft: Second\n\nDepends: sp-a and more\n";
+        let notes =
+            "### Draft: First\n\nDepends: none\n\n### Draft: Second\n\nDepends: sp-a and more\n";
         let found = draft_depends_refusals(notes);
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].contains("Second"), "{found:?}");
@@ -1429,15 +1731,28 @@ mod tests {
     #[test]
     fn prose_depends_on_with_no_depends_line_is_refused() {
         let why = depends_refusal("This item depends on draft 1.\n", &[]).expect("refused");
-        assert!(why.contains("Depends:") && why.contains("--depends-on"), "{why}");
-        assert_eq!(depends_refusal("Nothing to wait for.\n", &[]), None, "the control: no prose, no line");
+        assert!(
+            why.contains("Depends:") && why.contains("--depends-on"),
+            "{why}"
+        );
+        assert_eq!(
+            depends_refusal("Nothing to wait for.\n", &[]),
+            None,
+            "the control: no prose, no line"
+        );
     }
 
     #[test_id(tcszd0i)]
     #[test]
     fn a_depends_line_matching_the_flags_is_accepted() {
-        assert_eq!(depends_refusal("depends on sp-a\n\nDepends: sp-a\n", &ids(&["sp-a"])), None);
-        assert_eq!(depends_refusal("Depends: sp-a, sp-b\n", &ids(&["sp-b", "sp-a"])), None);
+        assert_eq!(
+            depends_refusal("depends on sp-a\n\nDepends: sp-a\n", &ids(&["sp-a"])),
+            None
+        );
+        assert_eq!(
+            depends_refusal("Depends: sp-a, sp-b\n", &ids(&["sp-b", "sp-a"])),
+            None
+        );
         assert_eq!(depends_refusal("Depends: none\n", &[]), None);
     }
 
@@ -1446,16 +1761,21 @@ mod tests {
     fn a_depends_line_the_flags_do_not_match_is_refused_both_ways() {
         assert!(depends_refusal("Depends: sp-b\n", &[]).is_some());
         assert!(depends_refusal("Depends: sp-b\n", &ids(&["sp-a"])).is_some());
-        assert!(depends_refusal("Depends: sp-a\n", &ids(&["sp-a", "sp-c"])).is_some(), "a flag the line omits");
+        assert!(
+            depends_refusal("Depends: sp-a\n", &ids(&["sp-a", "sp-c"])).is_some(),
+            "a flag the line omits"
+        );
     }
 
     #[test_id(tl5gluc)]
     #[test]
     fn a_draft_n_on_the_line_is_matched_by_one_extra_flag() {
-        assert_eq!(depends_refusal("Depends: draft 1, sp-c\n", &ids(&["sp-c", "sp-x"])), None);
+        assert_eq!(
+            depends_refusal("Depends: draft 1, sp-c\n", &ids(&["sp-c", "sp-x"])),
+            None
+        );
         assert!(depends_refusal("Depends: draft 1, sp-c\n", &ids(&["sp-c"])).is_some());
     }
-
 
     #[test_id(ta85j73)]
     #[test]
@@ -1474,7 +1794,11 @@ mod tests {
     #[test_id(twgnvo8)]
     #[test]
     fn skuld_drafted_reads_a_heading_with_any_whitespace_after_the_colon() {
-        for notes in ["### Draft:  T\n\nbody line\n", "### Draft:\tT \n\nbody line\n", "chatter\r\n### Draft:  T\r\n\r\nbody line\r\n"] {
+        for notes in [
+            "### Draft:  T\n\nbody line\n",
+            "### Draft:\tT \n\nbody line\n",
+            "chatter\r\n### Draft:  T\r\n\r\nbody line\r\n",
+        ] {
             assert_eq!(drafted_t("body line", notes), Ok(()), "{notes:?}");
         }
     }
@@ -1482,16 +1806,35 @@ mod tests {
     #[test_id(tay90np)]
     #[test]
     fn draft_body_reads_a_heading_with_any_whitespace_after_the_colon() {
-        for notes in ["### Draft:  T\n\nbody line\n", "### Draft:\tT \n\nbody line\n"] {
-            assert_eq!(draft_body(notes, "T").map(|d| d.body), Some("body line".to_string()), "{notes:?}");
+        for notes in [
+            "### Draft:  T\n\nbody line\n",
+            "### Draft:\tT \n\nbody line\n",
+        ] {
+            assert_eq!(
+                draft_body(notes, "T").map(|d| d.body),
+                Some("body line".to_string()),
+                "{notes:?}"
+            );
         }
     }
 
     #[test_id(tpszrrf)]
     #[test]
-    fn skuld_drafted_compares_a_titles_inner_spaces_as_written_and_only_a_heading_at_a_line_start() {
-        assert!(skuld_drafted("a b", "x", "draft", "sp-r", &["draft".to_string()], "### Draft: a  b\n\nx\n").is_err());
-        assert!(drafted_t("x", "see ### Draft: T\n\nx\n").is_err(), "a quoted heading is no draft");
+    fn skuld_drafted_compares_a_titles_inner_spaces_as_written_and_only_a_heading_at_a_line_start()
+    {
+        assert!(skuld_drafted(
+            "a b",
+            "x",
+            "draft",
+            "sp-r",
+            &["draft".to_string()],
+            "### Draft: a  b\n\nx\n"
+        )
+        .is_err());
+        assert!(
+            drafted_t("x", "see ### Draft: T\n\nx\n").is_err(),
+            "a quoted heading is no draft"
+        );
     }
 
     fn numbered_lines(bytes: usize) -> String {
@@ -1514,12 +1857,22 @@ mod tests {
         md.insert(draft_key(DraftMark::Filed, " A "), "sp-a1".into());
         md.insert(draft_key(DraftMark::Declined, "A"), "ignored".into());
         md.insert(draft_key(DraftMark::Declined, "B = \"x\""), "dup".into());
-        assert_ne!(draft_key(DraftMark::Filed, "A"), draft_key(DraftMark::Declined, "A"));
-        assert!(draft_key(DraftMark::Filed, "A").starts_with("skuld_filed.") && draft_key(DraftMark::Filed, "A").len() == "skuld_filed.".len() + 16);
+        assert_ne!(
+            draft_key(DraftMark::Filed, "A"),
+            draft_key(DraftMark::Declined, "A")
+        );
+        assert!(
+            draft_key(DraftMark::Filed, "A").starts_with("skuld_filed.")
+                && draft_key(DraftMark::Filed, "A").len() == "skuld_filed.".len() + 16
+        );
         let got = draft_dispositions(notes, &md);
         assert_eq!(
             got,
-            vec![("B = \"x\"".to_string(), Disposition::Declined("dup".into())), ("C".to_string(), Disposition::Unfiled), ("A".to_string(), Disposition::Filed("sp-a1".into()))]
+            vec![
+                ("B = \"x\"".to_string(), Disposition::Declined("dup".into())),
+                ("C".to_string(), Disposition::Unfiled),
+                ("A".to_string(), Disposition::Filed("sp-a1".into()))
+            ]
         );
     }
 
@@ -1528,11 +1881,22 @@ mod tests {
     fn a_cut_body_is_refused_naming_both_lengths_and_the_prefix() {
         let held = numbered_lines(17_000);
         let cut = &held[..16_384];
-        assert!(!cut.ends_with('\n') && held.as_bytes()[16_384] != b'\n', "the cut is inside a line");
+        assert!(
+            !cut.ends_with('\n') && held.as_bytes()[16_384] != b'\n',
+            "the cut is inside a line"
+        );
         let err = drafted_t(cut, &format!("### Draft: T\n\n{held}\n\nOpen: q\n")).unwrap_err();
         let (held_lines, cut_lines) = (held.trim().split('\n').count(), cut.split('\n').count());
-        assert!(err.contains("the held body is 17000 bytes, the filed body 16384 bytes"), "{err}");
-        assert!(err.contains(&format!("the held body ends at line {held_lines}, the filed body at line {cut_lines}")), "{err}");
+        assert!(
+            err.contains("the held body is 17000 bytes, the filed body 16384 bytes"),
+            "{err}"
+        );
+        assert!(
+            err.contains(&format!(
+                "the held body ends at line {held_lines}, the filed body at line {cut_lines}"
+            )),
+            "{err}"
+        );
         assert!(err.contains("--for skuld"), "{err}");
     }
 
@@ -1548,22 +1912,41 @@ mod tests {
     #[test_id(t0qy69y)]
     #[test]
     fn a_terminator_line_inside_both_bodies_does_not_end_the_held_one() {
-        for inner in ["Open: inside the context", "### Draft: quoted", "Submitted: work committed on branch, quoted"] {
+        for inner in [
+            "Open: inside the context",
+            "### Draft: quoted",
+            "Submitted: work committed on branch, quoted",
+        ] {
             let held = format!("a\n{inner}\nb\nlast");
             let filed = format!("a\n{inner}\nB\nlast");
-            let err = drafted_t(&filed, &format!("### Draft: T\n\n{held}\n\nOpen: q\n")).unwrap_err();
-            assert!(err.contains(&format!("the held body is {} bytes", held.len())) && err.contains(r#"line 3: held "b", filed "B""#), "{err}");
+            let err =
+                drafted_t(&filed, &format!("### Draft: T\n\n{held}\n\nOpen: q\n")).unwrap_err();
+            assert!(
+                err.contains(&format!("the held body is {} bytes", held.len()))
+                    && err.contains(r#"line 3: held "b", filed "B""#),
+                "{err}"
+            );
         }
         let err = drafted_t("a\n\nOther", "### Draft: T\n\na\n\nOpen: q\n").unwrap_err();
-        assert!(err.contains("the held body is 1 bytes"), "a line the two only start alike still ends the draft: {err}");
+        assert!(
+            err.contains("the held body is 1 bytes"),
+            "a line the two only start alike still ends the draft: {err}"
+        );
     }
 
     #[test_id(tt9s3wy)]
     #[test]
     fn a_body_cut_at_a_line_end_is_refused_naming_both_lengths_too() {
         let err = drafted_t("a\nb", "### Draft: T\n\na\nb\nc\n\nOpen: q\n").unwrap_err();
-        assert!(err.contains("continues with `c`") && err.contains("the held body is 5 bytes, the filed body 3 bytes"), "{err}");
-        assert!(err.contains("the held body ends at line 3, the filed body at line 2"), "{err}");
+        assert!(
+            err.contains("continues with `c`")
+                && err.contains("the held body is 5 bytes, the filed body 3 bytes"),
+            "{err}"
+        );
+        assert!(
+            err.contains("the held body ends at line 3, the filed body at line 2"),
+            "{err}"
+        );
     }
 
     #[test_id(tc60o2p)]
@@ -1576,20 +1959,37 @@ mod tests {
     #[test_id(td0yod2)]
     #[test]
     fn a_title_with_no_draft_is_refused_listing_at_most_five_titles_held() {
-        let notes: String = (1..=7).map(|n| format!("### Draft: title {n}\n\nbody\n\n")).collect();
+        let notes: String = (1..=7)
+            .map(|n| format!("### Draft: title {n}\n\nbody\n\n"))
+            .collect();
         let err = drafted_t("body", &notes).unwrap_err();
-        assert!(err.contains(r#""title 1", "title 2", "title 3", "title 4", "title 5" and 2 more"#), "{err}");
-        assert!(!err.contains("title 6") && err.contains("--for skuld"), "{err}");
+        assert!(
+            err.contains(r#""title 1", "title 2", "title 3", "title 4", "title 5" and 2 more"#),
+            "{err}"
+        );
+        assert!(
+            !err.contains("title 6") && err.contains("--for skuld"),
+            "{err}"
+        );
         let none = drafted_t("body", "chatter\n").unwrap_err();
-        assert!(none.contains("the notes carry no draft heading") && none.contains("--for skuld"), "{none}");
+        assert!(
+            none.contains("the notes carry no draft heading") && none.contains("--for skuld"),
+            "{none}"
+        );
     }
 
     #[test_id(t3sj34f)]
     #[test]
     fn a_heading_with_no_blank_line_after_it_is_refused_saying_so() {
         let err = drafted_t("body", "### Draft: T\nbody\n").unwrap_err();
-        assert!(err.contains("has no blank line after it") && err.contains("--for skuld"), "{err}");
-        assert!(err.contains(r#"the notes carry drafts titled "T""#), "{err}");
+        assert!(
+            err.contains("has no blank line after it") && err.contains("--for skuld"),
+            "{err}"
+        );
+        assert!(
+            err.contains(r#"the notes carry drafts titled "T""#),
+            "{err}"
+        );
     }
 
     #[test_id(t8n13bm)]
@@ -1597,14 +1997,19 @@ mod tests {
     fn the_skuld_fence_spares_only_a_parent_named_rule() {
         assert!(!skuld_fence_binds(true, true, b"rule\0enact\0law-x\0"));
         assert!(!skuld_fence_binds(true, true, b"bin/rule\0code\0--land\0"));
-        assert!(!skuld_fence_binds(true, true, b"spira-releases/4bf2391c328e783a572d4a6b50a8caa62a79e9e5/rule.sh\0code\0--land\0"));
+        assert!(!skuld_fence_binds(
+            true,
+            true,
+            b"spira-releases/4bf2391c328e783a572d4a6b50a8caa62a79e9e5/rule.sh\0code\0--land\0"
+        ));
         assert!(!skuld_fence_binds(true, true, b"rule.sh\0enact\0law-x\0"));
         assert!(skuld_fence_binds(true, true, b"bash\0-c\0rule\0"));
         assert!(skuld_fence_binds(true, true, b"x/rule-wrapper\0enact\0"));
         assert!(skuld_fence_binds(true, true, b"x/myrule.sh\0"));
         assert!(skuld_fence_binds(true, true, b""));
         assert!(!skuld_fence_binds(false, true, b"bash\0"));
-        assert!(SKULD_NEEDS_DRAFT.starts_with("a builder bead the Concierge files needs --drafted-by <request-id>"));
+        assert!(SKULD_NEEDS_DRAFT
+            .starts_with("a builder bead the Concierge files needs --drafted-by <request-id>"));
     }
 
     #[test_id(tn817gr)]
@@ -1613,7 +2018,11 @@ mod tests {
         let info = "### Request notes: x\n\nrow a\nrow b";
         let draft = |body: &str| format!("### Draft: T\n\n{body}\nOpen: q; default: d");
         let mut notes = String::new();
-        for text in [draft("first body"), info.to_string(), draft("corrected body")] {
+        for text in [
+            draft("first body"),
+            info.to_string(),
+            draft("corrected body"),
+        ] {
             notes = match with_drafts(&notes, &text) {
                 Some(merged) => merged,
                 None if notes.is_empty() => text,
@@ -1622,15 +2031,40 @@ mod tests {
         }
         assert_eq!(draft_trailer_refusals(&notes), Vec::<String>::new());
         assert!(draft_depends_refusals(&notes).is_empty());
-        assert_eq!(draft_body(&notes, "T"), Some(Draft { body: "corrected body".into(), open: Some("Open: q; default: d".into()) }));
+        assert_eq!(
+            draft_body(&notes, "T"),
+            Some(Draft {
+                body: "corrected body".into(),
+                open: Some("Open: q; default: d".into())
+            })
+        );
         let held = draft_dispositions(&notes, &serde_json::Map::new());
-        assert_eq!(held.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["T"]);
+        assert_eq!(
+            held.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(),
+            ["T"]
+        );
         let labels = vec!["skuld".to_string()];
-        assert_eq!(skuld_drafted("T", "corrected body", "skuld", "sp-r", &labels, &notes), Ok(()));
-        assert_eq!(skuld_drafted("T", "corrected body\nOpen: q; default: d", "skuld", "sp-r", &labels, &notes), Ok(()));
+        assert_eq!(
+            skuld_drafted("T", "corrected body", "skuld", "sp-r", &labels, &notes),
+            Ok(())
+        );
+        assert_eq!(
+            skuld_drafted(
+                "T",
+                "corrected body\nOpen: q; default: d",
+                "skuld",
+                "sp-r",
+                &labels,
+                &notes
+            ),
+            Ok(())
+        );
         let swallowed = format!("corrected body\nOpen: q; default: d\n{info}");
         let err = skuld_drafted("T", &swallowed, "skuld", "sp-r", &labels, &notes).unwrap_err();
-        assert!(err.contains("line 2 of the body") && err.contains("### Request notes: x"), "{err}");
+        assert!(
+            err.contains("line 2 of the body") && err.contains("### Request notes: x"),
+            "{err}"
+        );
     }
 
     #[test_id(teu5pxv)]
@@ -1639,10 +2073,16 @@ mod tests {
         let sp = "### Draft: First\n\nbody\nOpen: q; default: d\nCorrection to \"First\": 12, not 11.\n### Draft: Second\n\nbody2\n";
         let found = draft_trailer_refusals(sp);
         assert_eq!(found.len(), 1, "{found:?}");
-        assert!(found[0].contains("draft \"First\"") && found[0].contains("Correction to"), "{found:?}");
+        assert!(
+            found[0].contains("draft \"First\"") && found[0].contains("Correction to"),
+            "{found:?}"
+        );
         assert!(draft_trailer_refusals("### Draft: T\n\nbody\nmore\n").is_empty());
         assert!(draft_trailer_refusals("### Draft: T\n\nbody\nOpen: q\n").is_empty());
-        assert!(draft_trailer_refusals("### Draft: T\n\nbody\nOpen: q\n\nSubmitted: work committed on branch x\n").is_empty());
+        assert!(draft_trailer_refusals(
+            "### Draft: T\n\nbody\nOpen: q\n\nSubmitted: work committed on branch x\n"
+        )
+        .is_empty());
     }
 
     const HELD: &str = "No progress (no-commit): nothing moved\n\nHeld for 30m (no-progress streak 2, branch stuck at abc) — not re-claimed until 2026-11-24T10:00:00Z. No attempt charged.\n";
@@ -1651,9 +2091,15 @@ mod tests {
     #[test_id(tmq3lh7)]
     #[test]
     fn a_clean_resend_supersedes_a_draft_with_prose_after_its_open_line() {
-        let notes = "### Draft: T\n\nbody\nOpen: q\nConcierge: a note\n\n### Draft: T\n\nbody\nOpen: q\n";
-        assert!(draft_trailer_refusals(notes).is_empty(), "{:?}", draft_trailer_refusals(notes));
-        let guard = "### Draft: T\n\nbody\nOpen: q\n\n### Draft: T\n\nbody\nOpen: q\nConcierge: a note\n";
+        let notes =
+            "### Draft: T\n\nbody\nOpen: q\nConcierge: a note\n\n### Draft: T\n\nbody\nOpen: q\n";
+        assert!(
+            draft_trailer_refusals(notes).is_empty(),
+            "{:?}",
+            draft_trailer_refusals(notes)
+        );
+        let guard =
+            "### Draft: T\n\nbody\nOpen: q\n\n### Draft: T\n\nbody\nOpen: q\nConcierge: a note\n";
         assert_eq!(draft_trailer_refusals(guard).len(), 1);
     }
 
@@ -1661,7 +2107,11 @@ mod tests {
     #[test]
     fn a_clean_resend_supersedes_a_draft_with_a_prose_depends_line() {
         let notes = "### Draft: T\n\nDepends: after the other\nbody\n\n### Draft: T\n\nDepends: none\nbody\n";
-        assert!(draft_depends_refusals(notes).is_empty(), "{:?}", draft_depends_refusals(notes));
+        assert!(
+            draft_depends_refusals(notes).is_empty(),
+            "{:?}",
+            draft_depends_refusals(notes)
+        );
         let guard = "### Draft: T\n\nDepends: none\nbody\n\n### Draft: T\n\nDepends: after the other\nbody\n";
         assert_eq!(draft_depends_refusals(guard).len(), 1);
     }
@@ -1671,7 +2121,11 @@ mod tests {
     fn a_no_progress_note_after_a_last_draft_is_not_a_trailer() {
         for np in [HELD, AFTER] {
             let notes = format!("### Draft: T\n\nbody\nOpen: q\n\n{np}");
-            assert!(draft_trailer_refusals(&notes).is_empty(), "{:?}", draft_trailer_refusals(&notes));
+            assert!(
+                draft_trailer_refusals(&notes).is_empty(),
+                "{:?}",
+                draft_trailer_refusals(&notes)
+            );
             let more = format!("{notes}\nCorrection: x\n");
             let found = draft_trailer_refusals(&more);
             assert_eq!(found.len(), 1, "{found:?}");
@@ -1698,7 +2152,10 @@ mod tests {
         let notes = "### Draft: Real\n\nsee the ### Draft: Fake heading\nOpen: q\nprose\n";
         let found = draft_trailer_refusals(notes);
         assert_eq!(found.len(), 1, "{found:?}");
-        assert!(found[0].contains("draft \"Real\"") && !found[0].contains("Fake\":"), "{found:?}");
+        assert!(
+            found[0].contains("draft \"Real\"") && !found[0].contains("Fake\":"),
+            "{found:?}"
+        );
     }
 
     #[test_id(tb1y7ms)]
@@ -1715,7 +2172,15 @@ mod tests {
         let notes = "### Draft: T\n\nbody\n\nCorrection to T: fixed.\n";
         let err = skuld_drafted("T", "body", "draft", "sp-r", &l, notes).unwrap_err();
         assert!(err.contains("continues with `Correction to"), "{err}");
-        let err = skuld_drafted("T", "body", "draft", "sp-r", &l, "### Draft: T\n\nbody line\n").unwrap_err();
+        let err = skuld_drafted(
+            "T",
+            "body",
+            "draft",
+            "sp-r",
+            &l,
+            "### Draft: T\n\nbody line\n",
+        )
+        .unwrap_err();
         assert!(err.contains("holds this body verbatim"), "{err}");
     }
 
@@ -1732,23 +2197,44 @@ mod tests {
     fn skuld_drafted_refuses_an_edited_body_a_foreign_request_and_an_empty_body() {
         let l = vec!["draft".to_string()];
         let notes = "### Draft: T\n\nbody line\n";
-        let edited = skuld_drafted("T", "body line EDITED", "draft", "sp-r", &l, notes).unwrap_err();
+        let edited =
+            skuld_drafted("T", "body line EDITED", "draft", "sp-r", &l, notes).unwrap_err();
         assert!(edited.contains("--for skuld"));
-        assert!(skuld_drafted("T", "body", "draft", "sp-r", &l, notes).is_err(), "a prefix of a line is not a match");
+        assert!(
+            skuld_drafted("T", "body", "draft", "sp-r", &l, notes).is_err(),
+            "a prefix of a line is not a match"
+        );
         let longer = "### Draft: T\n\na\nb\nc\n";
-        assert!(skuld_drafted("T", "a\nb", "draft", "sp-r", &l, longer).is_err(), "a truncated body is not verbatim");
-        let submitted = "### Draft: T\n\na\nb\n\nSubmitted: work committed on branch and marked submitted.\n";
-        assert!(skuld_drafted("T", "a", "draft", "sp-r", &l, submitted).is_err(), "the submit note does not loosen verbatim matching");
+        assert!(
+            skuld_drafted("T", "a\nb", "draft", "sp-r", &l, longer).is_err(),
+            "a truncated body is not verbatim"
+        );
+        let submitted =
+            "### Draft: T\n\na\nb\n\nSubmitted: work committed on branch and marked submitted.\n";
+        assert!(
+            skuld_drafted("T", "a", "draft", "sp-r", &l, submitted).is_err(),
+            "the submit note does not loosen verbatim matching"
+        );
         assert!(skuld_drafted("U", "body line", "draft", "sp-r", &l, notes).is_err());
-        assert!(skuld_drafted("T", "body line", "draft", "sp-r", &[], notes).unwrap_err().contains("--for skuld"));
-        assert!(skuld_drafted("T", "  \n", "draft", "sp-r", &l, notes).unwrap_err().contains("--for skuld"));
+        assert!(skuld_drafted("T", "body line", "draft", "sp-r", &[], notes)
+            .unwrap_err()
+            .contains("--for skuld"));
+        assert!(skuld_drafted("T", "  \n", "draft", "sp-r", &l, notes)
+            .unwrap_err()
+            .contains("--for skuld"));
     }
 
     #[test_id(tv0u7k8)]
     #[test]
     fn draft_body_returns_the_body_of_a_matching_draft() {
         let d = draft_body("chatter\n### Draft: T\n\nline a\nline b\n", "T").unwrap();
-        assert_eq!(d, Draft { body: "line a\nline b".into(), open: None });
+        assert_eq!(
+            d,
+            Draft {
+                body: "line a\nline b".into(),
+                open: None
+            }
+        );
     }
 
     #[test_id(tykymm6)]
@@ -1761,8 +2247,18 @@ mod tests {
     #[test_id(t7iv5gm)]
     #[test]
     fn draft_body_stops_at_an_open_line_and_returns_it() {
-        let d = draft_body("### Draft: T\n\nbody\nOpen: which repo?; default: spira\nmore\n", "T").unwrap();
-        assert_eq!(d, Draft { body: "body".into(), open: Some("Open: which repo?; default: spira".into()) });
+        let d = draft_body(
+            "### Draft: T\n\nbody\nOpen: which repo?; default: spira\nmore\n",
+            "T",
+        )
+        .unwrap();
+        assert_eq!(
+            d,
+            Draft {
+                body: "body".into(),
+                open: Some("Open: which repo?; default: spira".into())
+            }
+        );
     }
 
     #[test_id(t8jkas4)]
@@ -1775,52 +2271,146 @@ mod tests {
     #[test_id(to02k0o)]
     #[test]
     fn an_amend_note_that_would_move_no_evidence_is_named_and_no_earlier_note_stands_in() {
-        for bad in ["### Amend sp-a: T\nno blank line", "### Amend sp-a: T\n\n", "### Amend nonsense: T\n\ne", "### Amend sp-a T\n\ne"] {
+        for bad in [
+            "### Amend sp-a: T\nno blank line",
+            "### Amend sp-a: T\n\n",
+            "### Amend nonsense: T\n\ne",
+            "### Amend sp-a T\n\ne",
+        ] {
             assert_eq!(amend_refusals(&format!("{bad}\n")).len(), 1, "{bad}");
-            assert_eq!(amend_refusals(&format!("{bad}\n### Amend sp-a: T\n\ncorrected\n")), Vec::<String>::new(), "{bad}");
+            assert_eq!(
+                amend_refusals(&format!("{bad}\n### Amend sp-a: T\n\ncorrected\n")),
+                Vec::<String>::new(),
+                "{bad}"
+            );
         }
         for earlier in ["### Amend sp-z: T\n\nold", "### Draft: T\n\nold"] {
             let notes = format!("{earlier}\n### Amend sp-a: T\nno blank line\n");
-            assert_eq!((amend_notes(&notes), draft_body(&notes, "T")), (vec![], None), "{earlier}");
+            assert_eq!(
+                (amend_notes(&notes), draft_body(&notes, "T")),
+                (vec![], None),
+                "{earlier}"
+            );
         }
     }
 
     #[test_id(tldhwok)]
     #[test]
     fn a_draft_subsection_starting_with_amend_stays_part_of_the_draft() {
-        for sub in ["### Amend the store: columns", "### Amend the replace path", "### Amend sp-a's table: columns"] {
+        for sub in [
+            "### Amend the store: columns",
+            "### Amend the replace path",
+            "### Amend sp-a's table: columns",
+        ] {
             let body = format!("## Build\nfirst\n\n{sub}\n\nsecond");
             let notes = format!("### Draft: T\n\n{body}\n");
-            assert_eq!(draft_body(&notes, "T").map(|d| d.body), Some(body.clone()), "{sub}");
-            assert_eq!((amend_notes(&notes), amend_refusals(&notes)), (vec![], Vec::<String>::new()), "{sub}");
+            assert_eq!(
+                draft_body(&notes, "T").map(|d| d.body),
+                Some(body.clone()),
+                "{sub}"
+            );
+            assert_eq!(
+                (amend_notes(&notes), amend_refusals(&notes)),
+                (vec![], Vec::<String>::new()),
+                "{sub}"
+            );
             let labels = ["skuld".to_string()];
-            assert_eq!(skuld_drafted("T", &body, "skuld", "sp-r", &labels, &notes), Ok(()), "{sub}");
-            assert!(skuld_drafted("T", "## Build\nfirst", "skuld", "sp-r", &labels, &notes).is_err(), "a body cut short is not verbatim: {sub}");
+            assert_eq!(
+                skuld_drafted("T", &body, "skuld", "sp-r", &labels, &notes),
+                Ok(()),
+                "{sub}"
+            );
+            assert!(
+                skuld_drafted("T", "## Build\nfirst", "skuld", "sp-r", &labels, &notes).is_err(),
+                "a body cut short is not verbatim: {sub}"
+            );
         }
-        assert_eq!(amend_refusals("### Draft: T\n\nd\n### Amend nonsense: T\n\ne\n").len(), 1, "a line naming a draft's title is an attempt");
+        assert_eq!(
+            amend_refusals("### Draft: T\n\nd\n### Amend nonsense: T\n\ne\n").len(),
+            1,
+            "a line naming a draft's title is an attempt"
+        );
     }
 
     #[test_id(thkmwu6)]
     #[test]
     fn review_request_body_names_the_followup_and_the_verbatim_heading() {
-        let b = review_request_body("file-followup", "sp-f1", "Fix the thing", "deck", "builder", "sp-b0", "## Build\nx\n", (Some(3), None));
+        let b = review_request_body(
+            "file-followup",
+            "sp-f1",
+            "Fix the thing",
+            "deck",
+            "builder",
+            "sp-b0",
+            "## Build\nx\n",
+            (Some(3), None),
+        );
         assert!(b.starts_with("Review sp-f1 (\"Fix the thing\"), a follow-up builder filed from sp-b0. The follow-up waits"), "{b}");
-        let piece = review_request_body("split", "sp-f1", "Fix the thing", "deck", "builder", "sp-b0", "x", (None, None));
-        assert!(piece.contains(", a split piece builder filed from sp-b0.") && !piece.contains("a follow-up"), "{piece}");
+        let piece = review_request_body(
+            "split",
+            "sp-f1",
+            "Fix the thing",
+            "deck",
+            "builder",
+            "sp-b0",
+            "x",
+            (None, None),
+        );
+        assert!(
+            piece.contains(", a split piece builder filed from sp-b0.")
+                && !piece.contains("a follow-up"),
+            "{piece}"
+        );
         assert!(piece.contains("### Draft: Fix the thing\n\n"), "{piece}");
-        assert!(piece.contains("\nPriority: the store's default (the filing named none)\n\n"), "{piece}");
-        assert_eq!(review_filed_from(&piece), Some(("builder".to_string(), "sp-b0".to_string())));
-        assert!(b.contains("\nPriority: P3 (no blocking or defect statement)\n\n## The filer's text\n"), "{b}");
-        let stated = review_request_body("file-followup", "sp-f1", "Fix the thing", "deck", "builder", "sp-b0", "x", (Some(1), Some("blocks: sp-b9\nfrom landing")));
-        assert!(stated.contains("\nPriority: P1 — blocks: sp-b9 from landing\n\n## The filer's text\n"), "{stated}");
+        assert!(
+            piece.contains("\nPriority: the store's default (the filing named none)\n\n"),
+            "{piece}"
+        );
+        assert_eq!(
+            review_filed_from(&piece),
+            Some(("builder".to_string(), "sp-b0".to_string()))
+        );
+        assert!(
+            b.contains("\nPriority: P3 (no blocking or defect statement)\n\n## The filer's text\n"),
+            "{b}"
+        );
+        let stated = review_request_body(
+            "file-followup",
+            "sp-f1",
+            "Fix the thing",
+            "deck",
+            "builder",
+            "sp-b0",
+            "x",
+            (Some(1), Some("blocks: sp-b9\nfrom landing")),
+        );
+        assert!(
+            stated.contains("\nPriority: P1 — blocks: sp-b9 from landing\n\n## The filer's text\n"),
+            "{stated}"
+        );
         assert!(b.contains("sp-f1") && b.contains("sp-b0") && b.contains("builder"));
         assert!(b.contains("### Draft: Fix the thing\n\n"));
         assert!(b.contains("## The filer's text\n## Build\nx"));
-        assert!(b.contains("### Amend <survivor-id>: Fix the thing\n\n"), "{b}");
-        assert!(b.contains("work open-items --repo deck --in-flight --exclude sp-f1\n"), "{b}");
-        let (ask, list) = (b.find("First ask whether sp-f1 should exist"), b.find("work open-items --repo deck --in-flight"));
-        assert!(ask.is_some() && ask < list, "the purpose question comes before the listing: {b}");
-        assert_eq!(review_filed_from(&format!("Statute check: law-y\n\n{b}")), Some(("builder".to_string(), "sp-b0".to_string())));
+        assert!(
+            b.contains("### Amend <survivor-id>: Fix the thing\n\n"),
+            "{b}"
+        );
+        assert!(
+            b.contains("work open-items --repo deck --in-flight --exclude sp-f1\n"),
+            "{b}"
+        );
+        let (ask, list) = (
+            b.find("First ask whether sp-f1 should exist"),
+            b.find("work open-items --repo deck --in-flight"),
+        );
+        assert!(
+            ask.is_some() && ask < list,
+            "the purpose question comes before the listing: {b}"
+        );
+        assert_eq!(
+            review_filed_from(&format!("Statute check: law-y\n\n{b}")),
+            Some(("builder".to_string(), "sp-b0".to_string()))
+        );
         assert_eq!(review_filed_from("an intent for Skuld"), None);
         assert_eq!(amend_notes(&b), [], "the template names no survivor");
     }
@@ -1828,23 +2418,65 @@ mod tests {
     #[test_id(t4gv23z)]
     #[test]
     fn amend_notes_takes_the_last_note_per_title_and_rejects_a_malformed_id() {
-        let amend = |survivor: &str, title: &str, evidence: &str| Amend { survivor: survivor.into(), title: title.into(), evidence: evidence.into() };
+        let amend = |survivor: &str, title: &str, evidence: &str| Amend {
+            survivor: survivor.into(),
+            title: title.into(),
+            evidence: evidence.into(),
+        };
         let notes = "### Amend sp-a: T\n\nold\n### Draft: U\n\nu draft\n### Amend sp-b.1: T\n\nnew\nlines\n\nSubmitted: work committed on branch x\n";
         assert_eq!(amend_notes(notes), [amend("sp-b.1", "T", "new\nlines")]);
-        assert_eq!(draft_body(notes, "U").unwrap().body, "u draft", "an amendment ends the draft before it");
+        assert_eq!(
+            draft_body(notes, "U").unwrap().body,
+            "u draft",
+            "an amendment ends the draft before it"
+        );
         for bad in ["<survivor-id>", "x", "sp-", "sp-a b"] {
-            assert_eq!(amend_notes(&format!("### Amend {bad}: T\n\ne\n")), [], "{bad}");
+            assert_eq!(
+                amend_notes(&format!("### Amend {bad}: T\n\ne\n")),
+                [],
+                "{bad}"
+            );
         }
         let drafted_last = "### Amend sp-a: T\n\ne\n### Draft: T\n\nd\n";
-        assert_eq!((amend_notes(drafted_last), draft_body(drafted_last, "T").map(|d| d.body)), (vec![], Some("d".to_string())));
+        assert_eq!(
+            (
+                amend_notes(drafted_last),
+                draft_body(drafted_last, "T").map(|d| d.body)
+            ),
+            (vec![], Some("d".to_string()))
+        );
         let amended_last = "### Draft: T\n\nDepends: after the other\n### Amend sp-a: T\n\ne\n";
-        assert_eq!((amend_notes(amended_last), draft_body(amended_last, "T")), (vec![amend("sp-a", "T", "e")], None));
-        assert!(draft_depends_refusals(amended_last).is_empty(), "a replaced draft is not judged");
+        assert_eq!(
+            (amend_notes(amended_last), draft_body(amended_last, "T")),
+            (vec![amend("sp-a", "T", "e")], None)
+        );
+        assert!(
+            draft_depends_refusals(amended_last).is_empty(),
+            "a replaced draft is not judged"
+        );
         let quoted = "### Amend sp-a: T\n\nthe log said:\nOpen: /x: denied\nand exited\n";
-        assert_eq!(amend_notes(quoted), [amend("sp-a", "T", "the log said:\nOpen: /x: denied\nand exited")]);
-        assert_eq!(with_drafts(quoted, "### Amend sp-a: T\n\nagain").unwrap(), "### Amend sp-a: T\n\nagain", "a resend leaves no tail behind");
-        let resent = with_drafts("### Draft: T\n\nfirst\n### Amend sp-a: T\n\ne", "### Draft: T\n\nsecond").unwrap();
-        assert_eq!(resent, "### Draft: T\n\nsecond", "a resend replaces either kind of note");
+        assert_eq!(
+            amend_notes(quoted),
+            [amend(
+                "sp-a",
+                "T",
+                "the log said:\nOpen: /x: denied\nand exited"
+            )]
+        );
+        assert_eq!(
+            with_drafts(quoted, "### Amend sp-a: T\n\nagain").unwrap(),
+            "### Amend sp-a: T\n\nagain",
+            "a resend leaves no tail behind"
+        );
+        let resent = with_drafts(
+            "### Draft: T\n\nfirst\n### Amend sp-a: T\n\ne",
+            "### Draft: T\n\nsecond",
+        )
+        .unwrap();
+        assert_eq!(
+            resent, "### Draft: T\n\nsecond",
+            "a resend replaces either kind of note"
+        );
     }
 
     const DESIGN: &str = "# Agent tools\n\n## Intent\n\nLet an agent save a card.\n\n## User path\n\n1. Sign in.\n2. Save a card.\n\n## Test strategy\n\nfoo\n";
@@ -1856,7 +2488,10 @@ mod tests {
     #[test_id(tqp61dp)]
     #[test]
     fn pilgrimage_after_takes_every_id_up_to_the_next_flag() {
-        let p = pilgrimage_args(&sv(&["d.md", "--repo", "spira", "--after", "sp-a", "sp-b", "sp-c"])).unwrap();
+        let p = pilgrimage_args(&sv(&[
+            "d.md", "--repo", "spira", "--after", "sp-a", "sp-b", "sp-c",
+        ]))
+        .unwrap();
         assert_eq!(p.after, sv(&["sp-a", "sp-b", "sp-c"]));
         assert_eq!(p.design, "d.md");
     }
@@ -1864,21 +2499,29 @@ mod tests {
     #[test_id(tfdrp16)]
     #[test]
     fn pilgrimage_after_repeated_accumulates() {
-        let p = pilgrimage_args(&sv(&["d.md", "--repo", "r", "--after", "sp-a", "--after", "sp-b"])).unwrap();
+        let p = pilgrimage_args(&sv(&[
+            "d.md", "--repo", "r", "--after", "sp-a", "--after", "sp-b",
+        ]))
+        .unwrap();
         assert_eq!(p.after, sv(&["sp-a", "sp-b"]));
     }
 
     #[test_id(tkm5267)]
     #[test]
     fn pilgrimage_after_with_no_id_is_usage() {
-        assert!(pilgrimage_args(&sv(&["d.md", "--after", "--repo", "r"])).unwrap_err().contains("usage"));
-        assert!(pilgrimage_args(&sv(&["d.md", "--repo", "r", "--after"])).unwrap_err().contains("usage"));
+        assert!(pilgrimage_args(&sv(&["d.md", "--after", "--repo", "r"]))
+            .unwrap_err()
+            .contains("usage"));
+        assert!(pilgrimage_args(&sv(&["d.md", "--repo", "r", "--after"]))
+            .unwrap_err()
+            .contains("usage"));
     }
 
     #[test_id(tvn9yid)]
     #[test]
     fn pilgrimage_two_design_files_are_refused_naming_both() {
-        let e = pilgrimage_args(&sv(&["a.md", "b.md", "--repo", "r", "--after", "sp-a"])).unwrap_err();
+        let e =
+            pilgrimage_args(&sv(&["a.md", "b.md", "--repo", "r", "--after", "sp-a"])).unwrap_err();
         assert!(e.contains("two design files: a.md and b.md"), "{e}");
     }
 
@@ -1896,7 +2539,10 @@ mod tests {
     #[test_id(t7w0vs3)]
     #[test]
     fn pilgrimage_spec_tells_the_pilgrim_to_walk_a_named_persons_path_as_itself() {
-        let design = DESIGN.replace("1. Sign in.\n2. Save a card.\n", "1. Ryan signs in and opens a batch.\n2. Thaen signs in to his tenant.\n");
+        let design = DESIGN.replace(
+            "1. Sign in.\n2. Save a card.\n",
+            "1. Ryan signs in and opens a batch.\n2. Thaen signs in to his tenant.\n",
+        );
         let (_, body) = pilgrimage_spec(&design).unwrap();
         let walk = body.find(WALK_AS_HEADING).expect("a Walk as section");
         assert!(walk < body.find(USER_PATH_HEADING).unwrap());
@@ -1904,9 +2550,14 @@ mod tests {
         assert!(text.contains("your own account"), "{text}");
         assert!(text.contains("your own tenant"), "{text}");
         assert!(text.contains("not walkable"), "{text}");
-        assert!(text.contains("`work done`") && text.contains("file nothing"), "{text}");
+        assert!(
+            text.contains("`work done`") && text.contains("file nothing"),
+            "{text}"
+        );
         assert!(body.contains("2. Thaen signs in to his tenant."));
-        assert!(section(&body, "## Acceptance").unwrap().contains("per Walk as"));
+        assert!(section(&body, "## Acceptance")
+            .unwrap()
+            .contains("per Walk as"));
     }
 
     #[test_id(t3lt7id)]
@@ -1945,7 +2596,10 @@ mod tests {
     #[test_id(th8w2db)]
     #[test]
     fn parse_description_reads_array_and_object() {
-        assert_eq!(parse_description(r#"[{"description":"x"}]"#).as_deref(), Some("x"));
+        assert_eq!(
+            parse_description(r#"[{"description":"x"}]"#).as_deref(),
+            Some("x")
+        );
         assert_eq!(parse_description(r#"{"id":"a"}"#).as_deref(), Some(""));
         assert_eq!(parse_description("nope"), None);
     }
@@ -2068,7 +2722,10 @@ mod tests {
     #[test_id(t0bbs2l)]
     #[test]
     fn work_labels_appends_repo_and_never_express() {
-        assert_eq!(work_labels("testscope,plan", "testrepo"), "testscope,plan,repo:testrepo");
+        assert_eq!(
+            work_labels("testscope,plan", "testrepo"),
+            "testscope,plan,repo:testrepo"
+        );
     }
 
     #[test_id(tqlnj6t)]
@@ -2076,7 +2733,10 @@ mod tests {
     fn the_contract_fix_flag_adds_its_label_and_its_absence_changes_nothing() {
         let base = work_labels("testscope,plan", "testrepo");
         assert_eq!(with_contract_fix(base.clone(), false), base);
-        assert_eq!(with_contract_fix(base, true), "testscope,plan,repo:testrepo,repo-contract-fix");
+        assert_eq!(
+            with_contract_fix(base, true),
+            "testscope,plan,repo:testrepo,repo-contract-fix"
+        );
     }
 
     #[test_id(t99ud3x)]
@@ -2151,12 +2811,31 @@ mod tests {
     #[test]
     fn the_partition_check_follows_the_lifecycle_row_not_bd_status() {
         use spira_store::lc_state::Row;
-        let row = |st: &str| Row { bead_id: "sp-a".into(), state: st.into(), ..Default::default() };
-        for (st, want) in [("READY", 1), ("REWORK", 1), ("WORKING", 0), ("SUBMITTED", 0), ("LANDED", 0)] {
-            let (n, _) = lint_judge("repo:spira", awaits_dispatch(Some(&row(st))), "task", PART, NO_LOOP);
+        let row = |st: &str| Row {
+            bead_id: "sp-a".into(),
+            state: st.into(),
+            ..Default::default()
+        };
+        for (st, want) in [
+            ("READY", 1),
+            ("REWORK", 1),
+            ("WORKING", 0),
+            ("SUBMITTED", 0),
+            ("LANDED", 0),
+        ] {
+            let (n, _) = lint_judge(
+                "repo:spira",
+                awaits_dispatch(Some(&row(st))),
+                "task",
+                PART,
+                NO_LOOP,
+            );
             assert_eq!(n, want, "{st}");
         }
-        assert!(!awaits_dispatch(None), "a bead with no row can never be claimed");
+        assert!(
+            !awaits_dispatch(None),
+            "a bead with no row can never be claimed"
+        );
     }
 
     #[test_id(t7ohrz5)]
@@ -2202,10 +2881,16 @@ mod tests {
         assert_eq!(parse_priority(r#"[{"priority":2}]"#), Some(2));
         assert_eq!(parse_priority(r#"{"priority":0}"#), Some(0));
         assert_eq!(parse_priority("{}"), None);
-        assert_eq!(parse_issue_type(r#"[{"issue_type":"decision"}]"#).as_deref(), Some("decision"));
+        assert_eq!(
+            parse_issue_type(r#"[{"issue_type":"decision"}]"#).as_deref(),
+            Some("decision")
+        );
         assert_eq!(parse_issue_type("{}"), None);
         for ty in ["decision", "event", "proposal"] {
-            assert!(!carries_lifecycle_row(&format!(r#"[{{"issue_type":"{ty}"}}]"#)), "{ty}");
+            assert!(
+                !carries_lifecycle_row(&format!(r#"[{{"issue_type":"{ty}"}}]"#)),
+                "{ty}"
+            );
         }
         assert!(carries_lifecycle_row(r#"[{"issue_type":"task"}]"#));
         assert_eq!(parse_priority_arg("P1"), Some(1));
@@ -2216,15 +2901,22 @@ mod tests {
             priority_note("ryan", Some(2), 1, Some("blocks the round")),
             "Priority changed P1 (was P2) by ryan. Reason: blocks the round"
         );
-        assert_eq!(priority_note("ryan", None, 1, None), "Priority changed P1 (was unknown) by ryan.");
+        assert_eq!(
+            priority_note("ryan", None, 1, None),
+            "Priority changed P1 (was unknown) by ryan."
+        );
     }
 
     #[test_id(tfkd0fk)]
     #[test]
     fn a_build_spec_is_a_build_heading_with_content_under_it() {
-        assert!(has_build_spec("Why.\n\n## Build\n\nA proxy in spira/foo.\n"));
+        assert!(has_build_spec(
+            "Why.\n\n## Build\n\nA proxy in spira/foo.\n"
+        ));
         assert!(has_build_spec("## Build\nx\n## Acceptance\ny"));
-        assert!(!has_build_spec("Outcome: no failed requests, whatever the mechanism."));
+        assert!(!has_build_spec(
+            "Outcome: no failed requests, whatever the mechanism."
+        ));
         assert!(!has_build_spec("## Build\n\n## Acceptance\ny"));
         assert!(!has_build_spec("## Build\n   \n"));
         assert!(!has_build_spec("Rebuild the ## Build step"));
@@ -2251,8 +2943,14 @@ mod tests {
     fn relates_only_targets_drops_blockers_and_refuses_an_unreadable_list() {
         let blocks = vec!["sp-a".to_string()];
         let json = r#"[{"depends_on_id":"sp-a"},{"id":"sp-b"}]"#;
-        assert_eq!(relates_only_targets(&blocks, json), Ok(vec!["sp-b".to_string()]));
-        assert!(relates_only_targets(&blocks, "warning: slow").is_err(), "text is never an empty link list");
+        assert_eq!(
+            relates_only_targets(&blocks, json),
+            Ok(vec!["sp-b".to_string()])
+        );
+        assert!(
+            relates_only_targets(&blocks, "warning: slow").is_err(),
+            "text is never an empty link list"
+        );
         assert!(relates_only_targets(&blocks, r#"{"error":"x"}"#).is_err());
     }
 
@@ -2260,8 +2958,14 @@ mod tests {
     #[test]
     fn parse_created_id_reads_silent_and_json_shapes() {
         assert_eq!(parse_created_id("sp-abc1\n").as_deref(), Some("sp-abc1"));
-        assert_eq!(parse_created_id("{\"id\":\"sp-x\"}").as_deref(), Some("sp-x"));
-        assert_eq!(parse_created_id("[{\"id\":\"sp-y\"}]").as_deref(), Some("sp-y"));
+        assert_eq!(
+            parse_created_id("{\"id\":\"sp-x\"}").as_deref(),
+            Some("sp-x")
+        );
+        assert_eq!(
+            parse_created_id("[{\"id\":\"sp-y\"}]").as_deref(),
+            Some("sp-y")
+        );
         assert_eq!(parse_created_id("created a thing"), None);
         assert_eq!(parse_created_id(""), None);
     }
@@ -2270,44 +2974,203 @@ mod tests {
     #[test]
     fn readback_tells_a_missing_bead_from_an_unreadable_store() {
         let since = "2026-11-13T10:00:00";
-        let row = |id: &str, title: &str, at: &str| format!(r#"{{"id":"{id}","title":"{title}","created_at":"{at}","labels":["l"]}}"#);
+        let row = |id: &str, title: &str, at: &str| {
+            format!(r#"{{"id":"{id}","title":"{title}","created_at":"{at}","labels":["l"]}}"#)
+        };
         let new = row("sp-a", "t", "2026-11-13T10:00:05.1Z");
         let old = row("sp-old", "t", "2026-11-01T10:00:05Z");
-        assert_eq!(readback(0, &format!("[{new},{}]", row("sp-b", "u", "2026-11-13T10:00:06Z")), "t", since, None, &["l"], None), Readback::Found("sp-a".into()));
-        assert_eq!(readback(0, &format!("[{old},{new}]"), "t", since, None, &["l"], None), Readback::Found("sp-a".into()), "an older bead of the same title is not this create");
-        assert_eq!(readback(0, &format!("[{old}]"), "t", since, None, &["l"], None), Readback::Absent);
-        assert_eq!(readback(0, &format!("[{new}]"), "gone", since, None, &["l"], None), Readback::Absent);
-        assert_eq!(readback(0, &format!("[{new},{}]", row("sp-c", "t", "2026-11-13T10:00:09Z")), "t", since, None, &["l"], None), Readback::Ambiguous);
-        assert_eq!(readback(0, &format!("[{}]", row("sp-z", "t", "2026-11-13T10:00:09+02:00")), "t", since, None, &["l"], None), Readback::Absent, "a zone it cannot compare is not proof");
-        assert_eq!(readback(2, "", "t", since, None, &["l"], None), Readback::Unreadable);
-        assert_eq!(readback(2, "[]", "t", since, None, &["l"], None), Readback::Unreadable);
-        assert_eq!(readback(0, "{}", "t", since, None, &["l"], None), Readback::Unreadable);
-        let (req, item, other) = (row("sp-req", "t", "2026-11-13T10:00:05Z"), row("sp-item", "t", "2026-11-13T10:00:06Z"), row("sp-o", "t", "2026-11-13T10:00:07Z"));
-        assert_eq!(readback(0, &format!("[{req}]"), "t", since, Some("sp-req"), &["l"], None), Readback::Absent);
-        assert_eq!(readback(0, &format!("[{req},{item}]"), "t", since, Some("sp-req"), &["l"], None), Readback::Found("sp-item".into()));
-        assert_eq!(readback(0, &format!("[{req},{item},{other}]"), "t", since, Some("sp-req"), &["l"], None), Readback::Ambiguous);
-        assert_eq!(readback(2, "[]", "t", since, Some("sp-req"), &["l"], None), Readback::Unreadable);
+        assert_eq!(
+            readback(
+                0,
+                &format!("[{new},{}]", row("sp-b", "u", "2026-11-13T10:00:06Z")),
+                "t",
+                since,
+                None,
+                &["l"],
+                None
+            ),
+            Readback::Found("sp-a".into())
+        );
+        assert_eq!(
+            readback(0, &format!("[{old},{new}]"), "t", since, None, &["l"], None),
+            Readback::Found("sp-a".into()),
+            "an older bead of the same title is not this create"
+        );
+        assert_eq!(
+            readback(0, &format!("[{old}]"), "t", since, None, &["l"], None),
+            Readback::Absent
+        );
+        assert_eq!(
+            readback(0, &format!("[{new}]"), "gone", since, None, &["l"], None),
+            Readback::Absent
+        );
+        assert_eq!(
+            readback(
+                0,
+                &format!("[{new},{}]", row("sp-c", "t", "2026-11-13T10:00:09Z")),
+                "t",
+                since,
+                None,
+                &["l"],
+                None
+            ),
+            Readback::Ambiguous
+        );
+        assert_eq!(
+            readback(
+                0,
+                &format!("[{}]", row("sp-z", "t", "2026-11-13T10:00:09+02:00")),
+                "t",
+                since,
+                None,
+                &["l"],
+                None
+            ),
+            Readback::Absent,
+            "a zone it cannot compare is not proof"
+        );
+        assert_eq!(
+            readback(2, "", "t", since, None, &["l"], None),
+            Readback::Unreadable
+        );
+        assert_eq!(
+            readback(2, "[]", "t", since, None, &["l"], None),
+            Readback::Unreadable
+        );
+        assert_eq!(
+            readback(0, "{}", "t", since, None, &["l"], None),
+            Readback::Unreadable
+        );
+        let (req, item, other) = (
+            row("sp-req", "t", "2026-11-13T10:00:05Z"),
+            row("sp-item", "t", "2026-11-13T10:00:06Z"),
+            row("sp-o", "t", "2026-11-13T10:00:07Z"),
+        );
+        assert_eq!(
+            readback(
+                0,
+                &format!("[{req}]"),
+                "t",
+                since,
+                Some("sp-req"),
+                &["l"],
+                None
+            ),
+            Readback::Absent
+        );
+        assert_eq!(
+            readback(
+                0,
+                &format!("[{req},{item}]"),
+                "t",
+                since,
+                Some("sp-req"),
+                &["l"],
+                None
+            ),
+            Readback::Found("sp-item".into())
+        );
+        assert_eq!(
+            readback(
+                0,
+                &format!("[{req},{item},{other}]"),
+                "t",
+                since,
+                Some("sp-req"),
+                &["l"],
+                None
+            ),
+            Readback::Ambiguous
+        );
+        assert_eq!(
+            readback(2, "[]", "t", since, Some("sp-req"), &["l"], None),
+            Readback::Unreadable
+        );
     }
 
     #[test_id(t0lx2x8)]
     #[test]
     fn readback_takes_a_bead_of_the_same_title_only_when_it_carries_the_filings_labels() {
         let since = "2026-11-13T10:00:00";
-        let row = |id: &str, labels: &str| format!(r#"{{"id":"{id}","title":"t","created_at":"2026-11-13T10:00:05Z","labels":[{labels}]}}"#);
+        let row = |id: &str, labels: &str| {
+            format!(
+                r#"{{"id":"{id}","title":"t","created_at":"2026-11-13T10:00:05Z","labels":[{labels}]}}"#
+            )
+        };
         let incident = row("sp-inc", r#""incident""#);
         let own = row("sp-own", r#""express-not","repo:spira","builder-lane""#);
         let want = ["builder-lane", "repo:spira"];
         let read = |rows: &str| readback(0, rows, "t", since, None, &want, None);
         assert_eq!(read(&format!("[{incident}]")), Readback::Absent);
-        assert_eq!(read(&format!("[{}]", row("sp-half", r#""repo:spira""#))), Readback::Absent, "every label, not any");
+        assert_eq!(
+            read(&format!("[{}]", row("sp-half", r#""repo:spira""#))),
+            Readback::Absent,
+            "every label, not any"
+        );
         assert_eq!(read(&format!("[{own}]")), Readback::Found("sp-own".into()));
-        assert_eq!(read(&format!("[{incident},{own}]")), Readback::Found("sp-own".into()));
-        let typed = row("sp-task", r#""spira","plan""#).replace(r#""title""#, r#""issue_type":"task","title""#);
-        assert_eq!(readback(0, &format!("[{typed}]"), "t", since, None, &["spira"], Some("escalation")), Readback::Absent, "a record's labels may all sit on a work bead");
-        assert_eq!(readback(0, &format!("[{typed}]"), "t", since, None, &["spira"], Some("task")), Readback::Found("sp-task".into()));
-        assert_eq!(passed_over(0, &format!("[{incident},{own}]"), "t", since, None, &want, None), [("sp-inc".to_string(), "labels incident; type unknown".to_string())]);
-        assert!(passed_over(0, &format!("[{incident}]"), "t", since, Some("sp-inc"), &want, None).is_empty(), "the drafting request is not named");
-        assert!(passed_over(2, &format!("[{incident}]"), "t", since, None, &want, None).is_empty(), "a failed listing names nothing");
+        assert_eq!(
+            read(&format!("[{incident},{own}]")),
+            Readback::Found("sp-own".into())
+        );
+        let typed = row("sp-task", r#""spira","plan""#)
+            .replace(r#""title""#, r#""issue_type":"task","title""#);
+        assert_eq!(
+            readback(
+                0,
+                &format!("[{typed}]"),
+                "t",
+                since,
+                None,
+                &["spira"],
+                Some("escalation")
+            ),
+            Readback::Absent,
+            "a record's labels may all sit on a work bead"
+        );
+        assert_eq!(
+            readback(
+                0,
+                &format!("[{typed}]"),
+                "t",
+                since,
+                None,
+                &["spira"],
+                Some("task")
+            ),
+            Readback::Found("sp-task".into())
+        );
+        assert_eq!(
+            passed_over(
+                0,
+                &format!("[{incident},{own}]"),
+                "t",
+                since,
+                None,
+                &want,
+                None
+            ),
+            [(
+                "sp-inc".to_string(),
+                "labels incident; type unknown".to_string()
+            )]
+        );
+        assert!(
+            passed_over(
+                0,
+                &format!("[{incident}]"),
+                "t",
+                since,
+                Some("sp-inc"),
+                &want,
+                None
+            )
+            .is_empty(),
+            "the drafting request is not named"
+        );
+        assert!(
+            passed_over(2, &format!("[{incident}]"), "t", since, None, &want, None).is_empty(),
+            "a failed listing names nothing"
+        );
     }
 
     #[test_id(tbefgmn)]
@@ -2391,12 +3254,31 @@ mod tests {
     #[test_id(t23ego9)]
     #[test]
     fn a_stack_base_must_be_live_same_repo_work() {
-        let row = |ty: &str, st: &str, l: &str| ShowRow { labels: vec![l.into()], status: st.into(), issue_type: ty.into(), description: String::new(), notes: String::new(), parent: None, external_ref: String::new(), metadata: Default::default() };
-        assert_eq!(stack_after_refusal("sp-a", Some(&row("task", "open", "repo:r")), false, "r"), None);
+        let row = |ty: &str, st: &str, l: &str| ShowRow {
+            labels: vec![l.into()],
+            status: st.into(),
+            issue_type: ty.into(),
+            description: String::new(),
+            notes: String::new(),
+            parent: None,
+            external_ref: String::new(),
+            metadata: Default::default(),
+        };
+        assert_eq!(
+            stack_after_refusal("sp-a", Some(&row("task", "open", "repo:r")), false, "r"),
+            None
+        );
         assert!(stack_after_refusal("sp-a", None, false, "r").is_some());
-        assert!(stack_after_refusal("sp-a", Some(&row("epic", "open", "repo:r")), false, "r").is_some());
-        assert!(stack_after_refusal("sp-a", Some(&row("task", "open", "repo:r")), true, "r").is_some());
-        assert!(stack_after_refusal("sp-a", Some(&row("task", "open", "repo:other")), false, "r").is_some());
+        assert!(
+            stack_after_refusal("sp-a", Some(&row("epic", "open", "repo:r")), false, "r").is_some()
+        );
+        assert!(
+            stack_after_refusal("sp-a", Some(&row("task", "open", "repo:r")), true, "r").is_some()
+        );
+        assert!(
+            stack_after_refusal("sp-a", Some(&row("task", "open", "repo:other")), false, "r")
+                .is_some()
+        );
     }
 
     // -- lint over a LintSource ----------------------------------------------------------
@@ -2448,15 +3330,25 @@ mod tests {
     }
 
     fn edges(v: &[(String, String)], id: &str) -> Vec<String> {
-        v.iter().filter(|(f, _)| f == id).map(|(_, t)| t.clone()).collect()
+        v.iter()
+            .filter(|(f, _)| f == id)
+            .map(|(_, t)| t.clone())
+            .collect()
     }
 
     impl LintSource for Rows {
         fn ids(&self) -> Vec<String> {
-            self.beads.iter().filter(|(_, r)| r.issue_type != "event").map(|(i, _)| i.clone()).collect()
+            self.beads
+                .iter()
+                .filter(|(_, r)| r.issue_type != "event")
+                .map(|(i, _)| i.clone())
+                .collect()
         }
         fn show(&self, id: &str) -> Option<ShowRow> {
-            self.beads.iter().find(|(i, _)| i == id).map(|(_, r)| r.clone())
+            self.beads
+                .iter()
+                .find(|(i, _)| i == id)
+                .map(|(_, r)| r.clone())
         }
         fn blocks_targets(&self, id: &str) -> Option<Vec<String>> {
             Some(edges(&self.blocks, id))
@@ -2510,16 +3402,29 @@ mod tests {
     fn run(src: &Rows, ids: &[&str]) -> (i32, String) {
         struct Only<'a>(&'a Rows, Vec<String>);
         impl LintSource for Only<'_> {
-            fn ids(&self) -> Vec<String> { self.1.clone() }
-            fn show(&self, id: &str) -> Option<ShowRow> { self.0.show(id) }
-            fn blocks_targets(&self, id: &str) -> Option<Vec<String>> { self.0.blocks_targets(id) }
-            fn relates_targets(&self, id: &str) -> Result<Vec<String>, String> { self.0.relates_targets(id) }
-            fn lifecycle(&self) -> Result<HashMap<String, LcRow>, String> { self.0.lifecycle() }
+            fn ids(&self) -> Vec<String> {
+                self.1.clone()
+            }
+            fn show(&self, id: &str) -> Option<ShowRow> {
+                self.0.show(id)
+            }
+            fn blocks_targets(&self, id: &str) -> Option<Vec<String>> {
+                self.0.blocks_targets(id)
+            }
+            fn relates_targets(&self, id: &str) -> Result<Vec<String>, String> {
+                self.0.relates_targets(id)
+            }
+            fn lifecycle(&self) -> Result<HashMap<String, LcRow>, String> {
+                self.0.lifecycle()
+            }
         }
         let (rc, lines) = if ids.is_empty() {
             lint(src, &cfg())
         } else {
-            lint(&Only(src, ids.iter().map(|i| i.to_string()).collect()), &cfg())
+            lint(
+                &Only(src, ids.iter().map(|i| i.to_string()).collect()),
+                &cfg(),
+            )
         };
         (rc, lines.join("\n"))
     }
@@ -2529,16 +3434,29 @@ mod tests {
     fn a_failed_dep_list_is_unreadable_not_no_blockers() {
         struct DepsDown(Rows);
         impl LintSource for DepsDown {
-            fn ids(&self) -> Vec<String> { self.0.ids() }
-            fn show(&self, id: &str) -> Option<ShowRow> { self.0.show(id) }
-            fn blocks_targets(&self, _: &str) -> Option<Vec<String>> { None }
-            fn relates_targets(&self, _: &str) -> Result<Vec<String>, String> { Err(" failed".into()) }
-            fn lifecycle(&self) -> Result<HashMap<String, LcRow>, String> { self.0.lifecycle() }
+            fn ids(&self) -> Vec<String> {
+                self.0.ids()
+            }
+            fn show(&self, id: &str) -> Option<ShowRow> {
+                self.0.show(id)
+            }
+            fn blocks_targets(&self, _: &str) -> Option<Vec<String>> {
+                None
+            }
+            fn relates_targets(&self, _: &str) -> Result<Vec<String>, String> {
+                Err(" failed".into())
+            }
+            fn lifecycle(&self) -> Result<HashMap<String, LcRow>, String> {
+                self.0.lifecycle()
+            }
         }
         let src = DepsDown(Rows::default().bead("dep-a", "task", &["repo:spira", "plan"], SPEC));
         let (rc, lines) = lint(&src, &cfg());
         assert_eq!(rc, 1);
-        assert_eq!(lines, vec!["bead: dep-a: unreadable (bd dep list failed)".to_string()]);
+        assert_eq!(
+            lines,
+            vec!["bead: dep-a: unreadable (bd dep list failed)".to_string()]
+        );
     }
 
     #[test_id(tl3m7ep)]
@@ -2546,15 +3464,35 @@ mod tests {
     fn a_failed_relates_list_on_an_incident_is_unreadable_with_the_original_text() {
         struct RelatesDown(Rows);
         impl LintSource for RelatesDown {
-            fn ids(&self) -> Vec<String> { self.0.ids() }
-            fn show(&self, id: &str) -> Option<ShowRow> { self.0.show(id) }
-            fn blocks_targets(&self, id: &str) -> Option<Vec<String>> { self.0.blocks_targets(id) }
-            fn relates_targets(&self, _: &str) -> Result<Vec<String>, String> { Err(" failed".into()) }
-            fn lifecycle(&self) -> Result<HashMap<String, LcRow>, String> { self.0.lifecycle() }
+            fn ids(&self) -> Vec<String> {
+                self.0.ids()
+            }
+            fn show(&self, id: &str) -> Option<ShowRow> {
+                self.0.show(id)
+            }
+            fn blocks_targets(&self, id: &str) -> Option<Vec<String>> {
+                self.0.blocks_targets(id)
+            }
+            fn relates_targets(&self, _: &str) -> Result<Vec<String>, String> {
+                Err(" failed".into())
+            }
+            fn lifecycle(&self) -> Result<HashMap<String, LcRow>, String> {
+                self.0.lifecycle()
+            }
         }
-        let src = RelatesDown(Rows::default().bead("inc-a", "task", &["repo:spira", "plan", INCIDENT], SPEC));
+        let src = RelatesDown(Rows::default().bead(
+            "inc-a",
+            "task",
+            &["repo:spira", "plan", INCIDENT],
+            SPEC,
+        ));
         let (_, lines) = lint(&src, &cfg());
-        assert!(lines.contains(&"bead: inc-a: unreadable (bd dep list --type relates-to failed)".to_string()), "{lines:?}");
+        assert!(
+            lines.contains(
+                &"bead: inc-a: unreadable (bd dep list --type relates-to failed)".to_string()
+            ),
+            "{lines:?}"
+        );
     }
 
     fn mix() -> Rows {
@@ -2564,10 +3502,30 @@ mod tests {
             .bead("mix-nopart", "task", &["repo:spira"], "")
             .bead("mix-norepo", "task", &["plan"], SPEC)
             .bead("mix-ev.1", "event", &[], "")
-            .bead("mix-brgood", "task", &["repo:spira", "plan", "branch:spira/mix-brgood"], SPEC)
-            .bead("mix-brbad", "task", &["repo:spira", "plan", "branch:spira/mix-brgood"], SPEC)
-            .bead("spec-none", "task", &["repo:spira", "plan"], "A routine deploy causes no failed requests.")
-            .bead("spec-empty", "task", &["repo:spira", "plan"], "Why.\n\n## Build\n\n## Acceptance\nx\n")
+            .bead(
+                "mix-brgood",
+                "task",
+                &["repo:spira", "plan", "branch:spira/mix-brgood"],
+                SPEC,
+            )
+            .bead(
+                "mix-brbad",
+                "task",
+                &["repo:spira", "plan", "branch:spira/mix-brgood"],
+                SPEC,
+            )
+            .bead(
+                "spec-none",
+                "task",
+                &["repo:spira", "plan"],
+                "A routine deploy causes no failed requests.",
+            )
+            .bead(
+                "spec-empty",
+                "task",
+                &["repo:spira", "plan"],
+                "Why.\n\n## Build\n\n## Acceptance\nx\n",
+            )
             .bead("spec-done", "task", &["repo:spira", "plan"], "")
             .state("spec-done", "LANDED")
             .bead("spec-noloop", "task", &["repo:spira", NO_LOOP], "x")
@@ -2597,7 +3555,14 @@ mod tests {
         for said in ["the deliverable", "the component", "the behaviour"] {
             assert!(out.contains(said), "no {said:?} in {out}");
         }
-        for not in ["mix-claim", "mix-noloop", "mix-ev", "mix-brgood: branch:", "spec-done", "spec-noloop"] {
+        for not in [
+            "mix-claim",
+            "mix-noloop",
+            "mix-ev",
+            "mix-brgood: branch:",
+            "spec-done",
+            "spec-noloop",
+        ] {
             assert!(!out.contains(not), "{not:?} reported in {out}");
         }
     }
@@ -2633,7 +3598,10 @@ mod tests {
     fn a_branch_label_naming_another_bead_exits_1_and_is_reported() {
         let (rc, out) = run(&mix(), &["mix-brbad"]);
         assert_eq!(rc, 1);
-        assert!(out.contains("mix-brbad: branch: label names mix-brgood, not itself"), "{out}");
+        assert!(
+            out.contains("mix-brbad: branch: label names mix-brgood, not itself"),
+            "{out}"
+        );
     }
 
     fn asks() -> Rows {
@@ -2655,7 +3623,10 @@ mod tests {
     fn a_blocks_edge_between_two_asks_is_flagged() {
         let (rc, out) = run(&asks(), &[]);
         assert_eq!(rc, 1);
-        assert!(out.contains("ask-b: blocks edge to ask-labelled ask-a"), "{out}");
+        assert!(
+            out.contains("ask-b: blocks edge to ask-labelled ask-a"),
+            "{out}"
+        );
     }
 
     // covers: UC-dispatch-04
@@ -2692,7 +3663,10 @@ mod tests {
     fn a_blocks_edge_onto_an_incident_is_flagged_by_the_configured_label() {
         let (rc, out) = run(&incidents(), &[]);
         assert_eq!(rc, 1);
-        assert!(out.contains("inc-work: blocks edge to incident-labelled inc-alarm"), "{out}");
+        assert!(
+            out.contains("inc-work: blocks edge to incident-labelled inc-alarm"),
+            "{out}"
+        );
     }
 
     // covers: UC-dispatch-04
@@ -2733,7 +3707,10 @@ mod tests {
     fn an_open_remedy_linked_relates_to_only_is_flagged() {
         let (rc, out) = run(&remedies(), &["rem-bad"]);
         assert_eq!(rc, 1);
-        assert!(out.contains("rem-bad: open remedy rem-fix1 is linked relates-to only"), "{out}");
+        assert!(
+            out.contains("rem-bad: open remedy rem-fix1 is linked relates-to only"),
+            "{out}"
+        );
     }
 
     // covers: UC-dispatch-04
@@ -2755,7 +3732,10 @@ mod tests {
     #[test]
     fn filing_a_remedy_under_an_incident_adds_the_blocks_edge() {
         let labels = vec![INCIDENT.to_string(), "repo:spira".to_string()];
-        assert_eq!(remedy_edge(&labels, INCIDENT, "sp-new", "sp-inc"), Some(("sp-inc".to_string(), "sp-new".to_string())));
+        assert_eq!(
+            remedy_edge(&labels, INCIDENT, "sp-new", "sp-inc"),
+            Some(("sp-inc".to_string(), "sp-new".to_string()))
+        );
     }
 
     // covers: UC-dispatch-04
@@ -2774,7 +3754,11 @@ mod tests {
         rows.lc_err = Some("down".into());
         let (rc, out) = run(&rows, &[]);
         assert_eq!(rc, 1);
-        assert_eq!(out.matches("lifecycle state unreadable").count(), 1, "{out}");
+        assert_eq!(
+            out.matches("lifecycle state unreadable").count(),
+            1,
+            "{out}"
+        );
     }
 
     #[test_id(tyqpije)]

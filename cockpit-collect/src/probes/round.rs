@@ -6,7 +6,9 @@ use serde_json::Value;
 /// `queue batch show --repo <repo>`, read from the store's views in-process and shared across
 /// panes like the lifecycle reads; `None` when the views cannot tell.
 pub(super) fn batch_show(repo: &str) -> Option<String> {
-    super::lc::shared_live(&format!("batch-show-{repo}"), || crate::store::batch_show(repo))
+    super::lc::shared_live(&format!("batch-show-{repo}"), || {
+        crate::store::batch_show(repo)
+    })
 }
 
 pub(super) fn list_batches() -> Option<String> {
@@ -16,7 +18,11 @@ pub(super) fn list_batches() -> Option<String> {
 /// `list --batches`, from the store views when the process keeps the store's watch.
 pub fn list_batches_live() -> Option<String> {
     if let Some(held) = store_view::shared() {
-        return held.answer(&["list", "--batches"]).ok().filter(|r| r.value.code == 0).map(|r| r.value.out);
+        return held
+            .answer(&["list", "--batches"])
+            .ok()
+            .filter(|r| r.value.code == 0)
+            .map(|r| r.value.out);
     }
     let client = spira_store::lc_call::LcClient::configured().ok()?;
     crate::store::answer_on(&client, &["list", "--batches"])
@@ -55,7 +61,9 @@ fn progress_of(p: &Value) -> Option<Progress> {
 }
 
 pub fn parse_batches(raw: &str) -> Option<Vec<Batch>> {
-    let Value::Array(rows) = serde_json::from_str::<Value>(raw).ok()? else { return None };
+    let Value::Array(rows) = serde_json::from_str::<Value>(raw).ok()? else {
+        return None;
+    };
     Some(
         rows.iter()
             .map(|r| Batch {
@@ -92,7 +100,13 @@ mod tests {
     #[test_id(tlt9886)]
     #[test]
     fn each_open_state_has_a_phase() {
-        for (s, p) in [("OPEN", "merging"), ("CI_RUNNING", "certifying"), ("GREEN", "landing"), ("ATTRIBUTING", "attributing"), ("REBUILDING", "rebuilding")] {
+        for (s, p) in [
+            ("OPEN", "merging"),
+            ("CI_RUNNING", "certifying"),
+            ("GREEN", "landing"),
+            ("ATTRIBUTING", "attributing"),
+            ("REBUILDING", "rebuilding"),
+        ] {
             assert_eq!(phase(s), p);
         }
     }
@@ -102,9 +116,23 @@ mod tests {
     fn a_batch_row_parses_to_its_repo_state_open_time_and_pass_progress() {
         let raw = r#"[{"batch_id":"b-1","repo":"r","state":"CI_RUNNING","opened_at":"1000","progress":{"done":4,"total":10}},{"batch_id":"b-2","repo":"r","state":"LANDED"}]"#;
         let b = parse_batches(raw).unwrap();
-        assert_eq!((b[0].id.as_str(), b[0].repo.as_str(), b[0].state.as_str(), b[0].opened_at), ("b-1", "r", "CI_RUNNING", 1000));
-        assert_eq!(b[0].progress.as_ref().map(|p| (p.done, p.total)), Some((4, Some(10))));
+        assert_eq!(
+            (
+                b[0].id.as_str(),
+                b[0].repo.as_str(),
+                b[0].state.as_str(),
+                b[0].opened_at
+            ),
+            ("b-1", "r", "CI_RUNNING", 1000)
+        );
+        assert_eq!(
+            b[0].progress.as_ref().map(|p| (p.done, p.total)),
+            Some((4, Some(10)))
+        );
         assert!(b[1].progress.is_none() && terminal(&b[1].state));
-        assert!(parse_batches("{}").is_none(), "a reply that is not a list is cannot-tell");
+        assert!(
+            parse_batches("{}").is_none(),
+            "a reply that is not a list is cannot-tell"
+        );
     }
 }

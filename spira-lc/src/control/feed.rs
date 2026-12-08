@@ -4,8 +4,8 @@
 use std::collections::BTreeSet;
 
 use state_store::{
-    contract::Cursor, events_key, Backend, Compare, Error, Event, Item, Request, Result,
-    Selector, Txn, Watched, EVENTS_PREFIX,
+    contract::Cursor, events_key, Backend, Compare, Error, Event, Item, Request, Result, Selector,
+    Txn, Watched, EVENTS_PREFIX,
 };
 
 use super::keys;
@@ -99,15 +99,19 @@ impl<B: Backend> Store<B> {
             }
         };
         let wanted = |a: &Audit| a.lc_key == id && machine.is_none_or(|m| a.machine == m);
-        let (imported, rest): (Vec<_>, Vec<_>) =
-            entries.iter().partition(|e| e.value.data.get("seq").is_some());
+        let (imported, rest): (Vec<_>, Vec<_>) = entries
+            .iter()
+            .partition(|e| e.value.data.get("seq").is_some());
         let mut out = Vec::new();
         for e in imported {
             let (Some(rev), Ok(audit)) = (
                 e.value.data["seq"].as_u64(),
                 serde_json::from_value::<Audit>(e.value.data["audit"].clone()),
             ) else {
-                return Err(Error::Backend(format!("{}: an undecodable imported change", e.key)));
+                return Err(Error::Backend(format!(
+                    "{}: an undecodable imported change",
+                    e.key
+                )));
             };
             if wanted(&audit) {
                 out.push(Change { rev, audit });
@@ -175,10 +179,9 @@ impl<B: Backend> Store<B> {
                     RECORD_CHUNK,
                     cursor.as_ref(),
                 )?;
-                let (legacy, inline): (Vec<&Item>, Vec<&Item>) = page
-                    .items
-                    .iter()
-                    .partition(|e| !e.value.data["audits"].is_array() && e.value.data.get("seq").is_none());
+                let (legacy, inline): (Vec<&Item>, Vec<&Item>) = page.items.iter().partition(|e| {
+                    !e.value.data["audits"].is_array() && e.value.data.get("seq").is_none()
+                });
                 done.inline += inline.len();
                 if apply {
                     self.backfill_page(&legacy, page.list_rev, &mut done)?;
@@ -211,7 +214,11 @@ impl<B: Backend> Store<B> {
                 done.lost.push(entry.key.clone());
                 continue;
             };
-            let id = entry.key.strip_prefix(keys::HISTORY).and_then(|k| k.split('/').next()).unwrap_or_default();
+            let id = entry
+                .key
+                .strip_prefix(keys::HISTORY)
+                .and_then(|k| k.split('/').next())
+                .unwrap_or_default();
             let mut value = history_value(id, &branch_audits(&events), Some(entry.mod_rev.main))?;
             value.metadata = entry.value.metadata.clone();
             rewrites.push((entry, value));
@@ -219,11 +226,20 @@ impl<B: Backend> Store<B> {
         for group in rewrites.chunks(BACKFILL_TXN) {
             let mut t = Txn::new();
             for (entry, value) in group {
-                t = t.when(Compare::ModRev(entry.key.clone(), Some(entry.mod_rev))).put(&entry.key, value.clone());
+                t = t
+                    .when(Compare::ModRev(entry.key.clone(), Some(entry.mod_rev)))
+                    .put(&entry.key, value.clone());
             }
-            let req = Request::new(&super::served::call_request_id(), "backfill-history-audits", "backfill-history-audits");
+            let req = Request::new(
+                &super::served::call_request_id(),
+                "backfill-history-audits",
+                "backfill-history-audits",
+            );
             if !self.contract().txn(&t, &req)?.succeeded {
-                return Err(Error::Backend("a history entry changed during the backfill; its txn wrote nothing, run again".into()));
+                return Err(Error::Backend(
+                    "a history entry changed during the backfill; its txn wrote nothing, run again"
+                        .into(),
+                ));
             }
             done.rewritten += group.len();
         }
@@ -241,7 +257,8 @@ impl<B: Backend> Store<B> {
         let head = self.contract().head()?;
         let upto = through.map_or(head, |t| t.min(head));
         let end = events_key(upto);
-        let page_size = usize::try_from(upto.saturating_sub(since)).map_or(PAGE, |n| n.clamp(1, PAGE));
+        let page_size =
+            usize::try_from(upto.saturating_sub(since)).map_or(PAGE, |n| n.clamp(1, PAGE));
         let mut keys = BTreeSet::new();
         let mut cursor = Some(Cursor {
             list_rev: head,
@@ -263,7 +280,9 @@ impl<B: Backend> Store<B> {
                         .map(|a| a.lc_key),
                 );
             }
-            cursor = page.next.filter(|_| page.items.last().is_none_or(|e| e.key < end));
+            cursor = page
+                .next
+                .filter(|_| page.items.last().is_none_or(|e| e.key < end));
         }
         Ok((upto, keys.into_iter().collect()))
     }

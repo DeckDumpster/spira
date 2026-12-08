@@ -23,8 +23,19 @@ struct Store {
 
 impl Transport for Store {
     fn exchange(&self, argv: &[String], _: Option<&str>, _: Duration) -> Result<Reply, String> {
-        let ok = |out: String| Ok(Reply { code: 0, out, err: String::new(), read_ended: false });
-        let named = |flag: &str| argv.iter().position(|a| a == flag).map(|i| argv[i + 1].clone());
+        let ok = |out: String| {
+            Ok(Reply {
+                code: 0,
+                out,
+                err: String::new(),
+                read_ended: false,
+            })
+        };
+        let named = |flag: &str| {
+            argv.iter()
+                .position(|a| a == flag)
+                .map(|i| argv[i + 1].clone())
+        };
         match argv[0].as_str() {
             "rc" => ok(json!({ "ok": { "items": [], "list_rev": 5 } }).to_string()),
             "list" if argv.iter().any(|a| a == "--batches") => ok("[]".into()),
@@ -34,8 +45,16 @@ impl Transport for Store {
                 let rows: Vec<&Value> = self
                     .rows
                     .iter()
-                    .filter(|r| ids.as_ref().is_none_or(|ids| ids.split(',').any(|i| Some(i) == r["bead_id"].as_str())))
-                    .filter(|r| states.as_ref().is_none_or(|s| s.split(',').any(|s| Some(s) == r["state"].as_str())))
+                    .filter(|r| {
+                        ids.as_ref().is_none_or(|ids| {
+                            ids.split(',').any(|i| Some(i) == r["bead_id"].as_str())
+                        })
+                    })
+                    .filter(|r| {
+                        states
+                            .as_ref()
+                            .is_none_or(|s| s.split(',').any(|s| Some(s) == r["state"].as_str()))
+                    })
                     .collect();
                 ok(serde_json::to_string(&rows).unwrap())
             }
@@ -49,10 +68,16 @@ impl Transport for Store {
                 ok(json!({ "progress_rev": 5 }).to_string())
             }
             "content" => ok("[]".into()),
-            "plan" if argv.get(1).map(String::as_str) == Some("edges") => ok(json!({ "edges": [] }).to_string()),
+            "plan" if argv.get(1).map(String::as_str) == Some("edges") => {
+                ok(json!({ "edges": [] }).to_string())
+            }
             "plan" => {
                 let ids = named("--ids").unwrap_or_default();
-                let items: Vec<&Value> = self.items.iter().filter(|i| ids.split(',').any(|id| Some(id) == i["id"].as_str())).collect();
+                let items: Vec<&Value> = self
+                    .items
+                    .iter()
+                    .filter(|i| ids.split(',').any(|id| Some(id) == i["id"].as_str()))
+                    .collect();
                 ok(json!({ "watermark": 1, "items": items }).to_string())
             }
             other => Err(format!("unscripted {other}")),
@@ -61,8 +86,17 @@ impl Transport for Store {
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
@@ -85,7 +119,11 @@ fn env(dir: &Path) -> Env {
         gate_bin: "gate".into(),
         test_registry_bin: None,
         round_slots: None,
-        hypervisor: Hypervisor { host_mib: 0, round_vm_mib: 0, runner_mib: 0 },
+        hypervisor: Hypervisor {
+            host_mib: 0,
+            round_vm_mib: 0,
+            runner_mib: 0,
+        },
         poll: Duration::from_secs(1),
         maxpar: 1,
         wall_secs: 1,
@@ -101,7 +139,11 @@ fn env(dir: &Path) -> Env {
         pause_lift_after: 1,
         round_slack: 1,
         land_unpause: None,
-        results_retention: spira_config::results_retention::Retention { keep_days: 7, max: 50, rounds_keep: 100 },
+        results_retention: spira_config::results_retention::Retention {
+            keep_days: 7,
+            max: 50,
+            rounds_keep: 100,
+        },
         commit: Err("no release".into()),
         repo: Err("no release".into()),
     }
@@ -114,9 +156,29 @@ fn with_repo(mut r: Value, repo: &str) -> Value {
 
 /// A repo whose `gate.steps` owns `owned/`: landed changes to it (one inside the release at
 /// `commit`, one after it) and pool branches that do and do not touch it.
-fn gamma_repo(dir: &Path) -> (String, std::collections::BTreeMap<String, String>, (String, String, String)) {
+fn gamma_repo(
+    dir: &Path,
+) -> (
+    String,
+    std::collections::BTreeMap<String, String>,
+    (String, String, String),
+) {
     std::fs::create_dir(dir).unwrap();
-    let commit = |msg: &str| git(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-am", msg]);
+    let commit = |msg: &str| {
+        git(
+            dir,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "-am",
+                msg,
+            ],
+        )
+    };
     let touch = |path: &str| {
         std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
         std::fs::write(dir.join(path), path).unwrap();
@@ -132,7 +194,21 @@ fn gamma_repo(dir: &Path) -> (String, std::collections::BTreeMap<String, String>
         commit(name);
         let tip = git(dir, &["rev-parse", "HEAD"]);
         git(dir, &["checkout", "-q", "main"]);
-        git(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "-m", name, name]);
+        git(
+            dir,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "merge",
+                "-q",
+                "--no-ff",
+                "-m",
+                name,
+                name,
+            ],
+        );
         tip
     };
     let inside = land("l-in", "owned/in");
@@ -142,8 +218,25 @@ fn gamma_repo(dir: &Path) -> (String, std::collections::BTreeMap<String, String>
     commit("l-ff");
     let fast_forwarded = git(dir, &["rev-parse", "HEAD"]);
     let mut tips = std::collections::BTreeMap::new();
-    for (id, path) in [("b-own", Some("owned/b")), ("b-free", Some("free/b")), ("a-own", None), ("a-free", None), ("a-lo", None), ("a-li", None), ("a-ff", None), ("a-bt", None), ("a-t0", None), ("a-dn", None), ("c-one", Some("free/c1")), ("c-two", Some("free/c2")), ("c-three", Some("free/c3"))] {
-        git(dir, &["checkout", "-q", "-b", &format!("spira/{id}"), "main"]);
+    for (id, path) in [
+        ("b-own", Some("owned/b")),
+        ("b-free", Some("free/b")),
+        ("a-own", None),
+        ("a-free", None),
+        ("a-lo", None),
+        ("a-li", None),
+        ("a-ff", None),
+        ("a-bt", None),
+        ("a-t0", None),
+        ("a-dn", None),
+        ("c-one", Some("free/c1")),
+        ("c-two", Some("free/c2")),
+        ("c-three", Some("free/c3")),
+    ] {
+        git(
+            dir,
+            &["checkout", "-q", "-b", &format!("spira/{id}"), "main"],
+        );
         if let Some(path) = path {
             touch(path);
             commit(id);
@@ -155,36 +248,79 @@ fn gamma_repo(dir: &Path) -> (String, std::collections::BTreeMap<String, String>
 }
 
 fn item(id: &str, issue_type: &str, status: &str, blocker: Option<&str>) -> Value {
-    let deps: Vec<Value> = blocker.iter().map(|b| json!({ "depends_on_id": b, "type": "blocks" })).collect();
+    let deps: Vec<Value> = blocker
+        .iter()
+        .map(|b| json!({ "depends_on_id": b, "type": "blocks" }))
+        .collect();
     json!({ "id": id, "title": "t", "priority": 2, "description": "d", "notes": "", "issue_type": issue_type, "status": status, "dependencies": deps })
 }
 
 #[test_id(tvhh0mz)]
 #[test]
-fn a_certified_item_blocked_by_a_finished_item_is_cut_and_one_blocked_by_a_certified_item_outside_the_pool_is_left_out() {
+fn a_certified_item_blocked_by_a_finished_item_is_cut_and_one_blocked_by_a_certified_item_outside_the_pool_is_left_out(
+) {
     let dir = testkit::TempDir::new("batcher-cut-blockers");
     let repo_dir = dir.path().join("alpha");
     std::fs::create_dir(&repo_dir).unwrap();
     git(&repo_dir, &["init", "-q", "-b", "main"]);
-    git(&repo_dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "base"]);
+    git(
+        &repo_dir,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "base",
+        ],
+    );
     let tip = git(&repo_dir, &["rev-parse", "HEAD"]);
     for id in ["sp-done", "sp-dec", "sp-live", "sp-weird"] {
         git(&repo_dir, &["branch", &format!("spira/sp-on-{id}")]);
     }
     let other = row("sp-other", "CERTIFIED", "t9", "{}");
-    let other = Value::Object(other.as_object().unwrap().iter().map(|(k, v)| (k.clone(), if k == "repo" { json!("beta") } else { v.clone() })).collect());
+    let other = Value::Object(
+        other
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.clone(),
+                    if k == "repo" {
+                        json!("beta")
+                    } else {
+                        v.clone()
+                    },
+                )
+            })
+            .collect(),
+    );
     let gamma = dir.path().join("gamma");
     let (gamma_commit, gamma_tips, landed) = gamma_repo(&gamma);
-    let mut gamma_rows: Vec<Value> = ["b-own", "a-own", "b-free", "a-free", "a-lo", "a-li", "a-ff", "a-bt", "a-t0", "a-dn", "c-one", "c-two", "c-three"]
-        .iter()
-        .map(|id| with_repo(row(id, "CERTIFIED", &gamma_tips[*id], "{}"), "gamma"))
-        .collect();
-    for (id, sha) in [("l-out", &landed.0), ("l-in", &landed.1), ("l-ff", &landed.2)] {
+    let mut gamma_rows: Vec<Value> = [
+        "b-own", "a-own", "b-free", "a-free", "a-lo", "a-li", "a-ff", "a-bt", "a-t0", "a-dn",
+        "c-one", "c-two", "c-three",
+    ]
+    .iter()
+    .map(|id| with_repo(row(id, "CERTIFIED", &gamma_tips[*id], "{}"), "gamma"))
+    .collect();
+    for (id, sha) in [
+        ("l-out", &landed.0),
+        ("l-in", &landed.1),
+        ("l-ff", &landed.2),
+    ] {
         let mut r = with_repo(row(id, "LANDED", sha, "{}"), "gamma");
         r["reason"] = json!(format!("merge-tree:{sha}"));
         gamma_rows.push(r);
     }
-    gamma_rows.push(with_repo(row("l-beta", "LANDED", &"b".repeat(40), "{}"), "beta"));
+    gamma_rows.push(with_repo(
+        row("l-beta", "LANDED", &"b".repeat(40), "{}"),
+        "beta",
+    ));
     gamma_rows.push(with_repo(row("l-t0", "LANDED", "t0", "{}"), "gamma"));
     gamma_rows.push(with_repo(row("d-done", "DONE", "t0", "{}"), "gamma"));
     let gamma_items = vec![
@@ -204,7 +340,12 @@ fn a_certified_item_blocked_by_a_finished_item_is_cut_and_one_blocked_by_a_certi
     ];
     let mut store = Store {
         rows: vec![
-            row("sp-on-sp-done", "CERTIFIED", &tip, "{\"sp-done\":\"t0\",\"sp-dec\":\"t0\"}"),
+            row(
+                "sp-on-sp-done",
+                "CERTIFIED",
+                &tip,
+                "{\"sp-done\":\"t0\",\"sp-dec\":\"t0\"}",
+            ),
             row("sp-on-sp-weird", "CERTIFIED", &tip, "{}"),
             row("sp-weird", "UNHEARD-OF", "t0", "{}"),
             row("sp-on-sp-dec", "CERTIFIED", &tip, "{}"),
@@ -230,7 +371,11 @@ fn a_certified_item_blocked_by_a_finished_item_is_cut_and_one_blocked_by_a_certi
     store.rows.extend(gamma_rows);
     store.items.extend(gamma_items);
     let frozen = Arc::new(Mutex::new(std::time::Instant::now()));
-    let views = Projection::new(LcClient::over(Arc::new(store), true), Duration::from_secs(30), Arc::new(move || *frozen.lock().unwrap()));
+    let views = Projection::new(
+        LcClient::over(Arc::new(store), true),
+        Duration::from_secs(30),
+        Arc::new(move || *frozen.lock().unwrap()),
+    );
     let _watch = spira_runtime::store::run(views).expect("the first install stands");
     let installed = store_view::shared().unwrap();
     // clock-safe: a cap on the wait for the watch thread to start
@@ -244,7 +389,13 @@ fn a_certified_item_blocked_by_a_finished_item_is_cut_and_one_blocked_by_a_certi
     assert!(installed.watching());
 
     let env = env(dir.path());
-    let repo = Repo { name: "alpha".into(), path: repo_dir, base: "main".into(), forge: "forge".into(), land: Land::Local };
+    let repo = Repo {
+        name: "alpha".into(),
+        path: repo_dir,
+        base: "main".into(),
+        forge: "forge".into(),
+        land: Land::Local,
+    };
     let (pool, left) = io::certified_pool_left_out(&env, &repo).expect("the pool reads");
     let (cut, refusals) = batcher::core::refuse_blocked(pool);
     let tips = cut.iter().map(|m| (m.id.clone(), m.tip.clone())).collect();
@@ -252,22 +403,70 @@ fn a_certified_item_blocked_by_a_finished_item_is_cut_and_one_blocked_by_a_certi
 
     let mut cut_ids: Vec<&str> = cut.iter().map(|m| m.id.as_str()).collect();
     cut_ids.sort();
-    assert_eq!(cut_ids, ["sp-on-sp-dec", "sp-on-sp-done"], "a DONE blocker and a closed rowless decision release their dependents");
-    assert!(cut.iter().all(|m| m.stack.is_empty()), "finished prerequisites sequence nothing: {cut:?}");
-    let mut refused: Vec<(&str, &str)> = refusals.iter().map(|r| (r.id.as_str(), r.blocker.as_str())).collect();
+    assert_eq!(
+        cut_ids,
+        ["sp-on-sp-dec", "sp-on-sp-done"],
+        "a DONE blocker and a closed rowless decision release their dependents"
+    );
+    assert!(
+        cut.iter().all(|m| m.stack.is_empty()),
+        "finished prerequisites sequence nothing: {cut:?}"
+    );
+    let mut refused: Vec<(&str, &str)> = refusals
+        .iter()
+        .map(|r| (r.id.as_str(), r.blocker.as_str()))
+        .collect();
     refused.sort();
-    assert_eq!(refused, [("sp-on-sp-live", "sp-other"), ("sp-on-sp-weird", "sp-weird")], "a state the machine does not know stays live");
-    assert!(left.iter().any(|l| l.id == "sp-on-sp-live" && l.cause == io::Cause::Blocked { dep: "sp-other".into() }), "{left:?}");
+    assert_eq!(
+        refused,
+        [
+            ("sp-on-sp-live", "sp-other"),
+            ("sp-on-sp-weird", "sp-weird")
+        ],
+        "a state the machine does not know stays live"
+    );
+    assert!(
+        left.iter().any(|l| l.id == "sp-on-sp-live"
+            && l.cause
+                == io::Cause::Blocked {
+                    dep: "sp-other".into()
+                }),
+        "{left:?}"
+    );
 
-    let forge = Repo { name: "delta".into(), path: delta_dir, base: "main".into(), forge: "forge".into(), land: Land::Forge };
+    let forge = Repo {
+        name: "delta".into(),
+        path: delta_dir,
+        base: "main".into(),
+        forge: "forge".into(),
+        land: Land::Forge,
+    };
     let read = batcher_forge::edge::pool_snapshot(&env, &forge).expect("the forge pool reads");
-    assert_eq!(read.pool.iter().map(|m| (m.id.as_str(), m.state.as_str())).collect::<Vec<_>>(), [("sp-marked", "SUBMITTED")]);
-    assert_eq!(read.left_out.iter().map(|l| (l.id.as_str(), l.cause.clone())).collect::<Vec<_>>(), [("sp-unmarked", io::Cause::Uncertified)]);
+    assert_eq!(
+        read.pool
+            .iter()
+            .map(|m| (m.id.as_str(), m.state.as_str()))
+            .collect::<Vec<_>>(),
+        [("sp-marked", "SUBMITTED")]
+    );
+    assert_eq!(
+        read.left_out
+            .iter()
+            .map(|l| (l.id.as_str(), l.cause.clone()))
+            .collect::<Vec<_>>(),
+        [("sp-unmarked", io::Cause::Uncertified)]
+    );
 
     let mut env = env;
     env.commit = Ok(gamma_commit);
     env.repo = Ok("gamma".into());
-    let repo = Repo { name: "gamma".into(), path: gamma, base: "main".into(), forge: "forge".into(), land: Land::Local };
+    let repo = Repo {
+        name: "gamma".into(),
+        path: gamma,
+        base: "main".into(),
+        forge: "forge".into(),
+        land: Land::Local,
+    };
     let (pool, left) = io::certified_pool_left_out(&env, &repo).expect("the pool reads");
     let mut pooled: Vec<&str> = pool.iter().map(|m| m.id.as_str()).collect();
     pooled.sort();
@@ -277,19 +476,45 @@ fn a_certified_item_blocked_by_a_finished_item_is_cut_and_one_blocked_by_a_certi
         "a blocker touching no owned path rides with its dependant, a change the release carries is in force; the rest wait: {left:?}"
     );
     for (id, dep) in [("a-own", "b-own"), ("a-lo", "l-out"), ("a-ff", "l-ff")] {
-        assert!(left.iter().any(|l| l.id == id && l.cause == io::Cause::NotInForce { dep: dep.into() }), "{id}: {left:?}");
+        assert!(
+            left.iter()
+                .any(|l| l.id == id && l.cause == io::Cause::NotInForce { dep: dep.into() }),
+            "{id}: {left:?}"
+        );
     }
-    assert_eq!(left.iter().find(|l| l.id == "a-own").unwrap().tag(), "blocked-not-in-force");
-    let unread = left.iter().find(|l| l.id == "a-t0").expect("a tip that is no sha is unread");
-    assert!(matches!(&unread.cause, io::Cause::InForceUnread { dep, .. } if dep == "l-t0"), "{unread:?}");
+    assert_eq!(
+        left.iter().find(|l| l.id == "a-own").unwrap().tag(),
+        "blocked-not-in-force"
+    );
+    let unread = left
+        .iter()
+        .find(|l| l.id == "a-t0")
+        .expect("a tip that is no sha is unread");
+    assert!(
+        matches!(&unread.cause, io::Cause::InForceUnread { dep, .. } if dep == "l-t0"),
+        "{unread:?}"
+    );
     assert_eq!(unread.tag(), "in-force-unread");
-    assert!(unread.line("gamma").contains("no full-sha tip"), "{}", unread.line("gamma"));
+    assert!(
+        unread.line("gamma").contains("no full-sha tip"),
+        "{}",
+        unread.line("gamma")
+    );
 
     env.repo = Ok("elsewhere".into());
     let (pool, _) = io::certified_pool_left_out(&env, &repo).expect("the pool reads");
-    assert!(pool.iter().any(|m| m.id == "a-own"), "a release of another repo says nothing about this one's own files");
+    assert!(
+        pool.iter().any(|m| m.id == "a-own"),
+        "a release of another repo says nothing about this one's own files"
+    );
     env.repo = Err("unreadable".into());
     let (_, left) = io::certified_pool_left_out(&env, &repo).expect("the pool reads");
-    let own = left.iter().find(|l| l.id == "a-own").expect("an unreadable release leaves the dependent out");
-    assert!(matches!(&own.cause, io::Cause::InForceUnread { dep, error } if dep == "b-own" && error.contains("unreadable")), "{own:?}");
+    let own = left
+        .iter()
+        .find(|l| l.id == "a-own")
+        .expect("an unreadable release leaves the dependent out");
+    assert!(
+        matches!(&own.cause, io::Cause::InForceUnread { dep, error } if dep == "b-own" && error.contains("unreadable")),
+        "{own:?}"
+    );
 }

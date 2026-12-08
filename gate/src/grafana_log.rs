@@ -7,11 +7,22 @@ pub enum Reading {
     Pending,
 }
 
-const JUDGED: &[&str] = &["provisioning", "provisioning.alerting", "provisioning.datasources", "provisioning.dashboard"];
-const FINISHED: &[&str] = &["finished to provision alerting", "finished to provision dashboards"];
+const JUDGED: &[&str] = &[
+    "provisioning",
+    "provisioning.alerting",
+    "provisioning.datasources",
+    "provisioning.dashboard",
+];
+const FINISHED: &[&str] = &[
+    "finished to provision alerting",
+    "finished to provision dashboards",
+];
 
 fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
-    line.split(" msg=").next()?.split(' ').find_map(|t| t.strip_prefix(key)?.strip_prefix('='))
+    line.split(" msg=")
+        .next()?
+        .split(' ')
+        .find_map(|t| t.strip_prefix(key)?.strip_prefix('='))
 }
 
 /// Errors from the provisioners of what the tree carries; Grafana's other error lines (a bundled
@@ -19,7 +30,10 @@ fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
 pub fn read(log: &str) -> Reading {
     let refused: Vec<String> = log
         .lines()
-        .filter(|l| field(l, "level") == Some("error") && field(l, "logger").is_some_and(|g| JUDGED.contains(&g)))
+        .filter(|l| {
+            field(l, "level") == Some("error")
+                && field(l, "logger").is_some_and(|g| JUDGED.contains(&g))
+        })
         .map(str::to_string)
         .collect();
     if !refused.is_empty() {
@@ -69,7 +83,10 @@ logger=provisioning.dashboard t=2026-12-05T05:08:53.590415938Z level=info msg="f
     #[test]
     fn a_failed_alerting_provision_is_refused_with_grafanas_line_verbatim() {
         let log = format!("{CLEAN_START}\n{FAILED_ALERTING}\n");
-        assert_eq!(read(&log), Reading::Refused(vec![FAILED_ALERTING.to_string()]));
+        assert_eq!(
+            read(&log),
+            Reading::Refused(vec![FAILED_ALERTING.to_string()])
+        );
     }
 
     #[test_id(t08tp83)]
@@ -89,6 +106,9 @@ logger=provisioning.dashboard t=2026-12-05T05:08:53.590415938Z level=info msg="f
     #[test]
     fn a_dashboard_error_in_a_log_that_finished_is_still_refused() {
         let bad = r#"logger=provisioning.dashboard type=file name=spira t=2026-12-05T05:16:33.429714539Z level=error msg="failed to load dashboard from " file=/var/lib/grafana-dashboards/runs-broken.json error="unexpected EOF""#;
-        assert_eq!(read(&format!("{CLEAN_START}\n{bad}\n")), Reading::Refused(vec![bad.to_string()]));
+        assert_eq!(
+            read(&format!("{CLEAN_START}\n{bad}\n")),
+            Reading::Refused(vec![bad.to_string()])
+        );
     }
 }

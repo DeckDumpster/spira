@@ -29,7 +29,13 @@ impl Fact {
 
     fn read(bead: &str, v: &Value) -> Fact {
         let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
-        Fact { bead: bead.to_string(), kind: text("kind"), cause: text("cause"), actor: text("actor"), at: v["at"].as_i64().unwrap_or(0) }
+        Fact {
+            bead: bead.to_string(),
+            kind: text("kind"),
+            cause: text("cause"),
+            actor: text("actor"),
+            at: v["at"].as_i64().unwrap_or(0),
+        }
     }
 }
 
@@ -37,17 +43,41 @@ impl<B: Backend> Store<B> {
     pub fn append_facts(&self, facts: &[Fact], req: &Request) -> Result<()> {
         let mut t = Txn::new();
         for (n, f) in facts.iter().enumerate() {
-            t = t.put(&keys::fact(&f.bead, &format!("{}/{n:04}", req.id)), Object::new(f.stored()));
+            t = t.put(
+                &keys::fact(&f.bead, &format!("{}/{n:04}", req.id)),
+                Object::new(f.stored()),
+            );
         }
         self.contract().txn(&t, req).map(|_| ())
     }
 
     /// The facts of `ids` (every bead's when empty), each bead's in the order they committed.
     pub fn facts(&self, ids: &[String]) -> Result<Vec<Fact>> {
-        let prefixes: Vec<String> = if ids.is_empty() { vec![keys::FACTS.to_string()] } else { ids.iter().map(|i| keys::facts_of(i)).collect() };
-        let (mut items, _) = self.contract().list(&prefixes.iter().map(String::as_str).collect::<Vec<_>>(), &Selector::Everything)?;
-        items.sort_by_key(|i| (bead_of(&i.key).to_string(), !is_carried(&i.key), if is_carried(&i.key) { Default::default() } else { i.mod_rev }, i.key.clone()));
-        Ok(items.iter().map(|i| Fact::read(bead_of(&i.key), &i.value.data)).collect())
+        let prefixes: Vec<String> = if ids.is_empty() {
+            vec![keys::FACTS.to_string()]
+        } else {
+            ids.iter().map(|i| keys::facts_of(i)).collect()
+        };
+        let (mut items, _) = self.contract().list(
+            &prefixes.iter().map(String::as_str).collect::<Vec<_>>(),
+            &Selector::Everything,
+        )?;
+        items.sort_by_key(|i| {
+            (
+                bead_of(&i.key).to_string(),
+                !is_carried(&i.key),
+                if is_carried(&i.key) {
+                    Default::default()
+                } else {
+                    i.mod_rev
+                },
+                i.key.clone(),
+            )
+        });
+        Ok(items
+            .iter()
+            .map(|i| Fact::read(bead_of(&i.key), &i.value.data))
+            .collect())
     }
 
     /// The facts of `kinds` after `since` (every one when `None`), read per kind through the
@@ -61,8 +91,17 @@ impl<B: Backend> Store<B> {
             let mut cursor: Option<(i64, String)> = None;
             loop {
                 let after = cursor.as_ref().map(|(a, k)| (*a, k.as_str()));
-                let page = contract.range_kind_since(keys::FACTS, kind, since.unwrap_or(i64::MIN), after, KIND_CHUNK, rev)?;
-                cursor = page.last().map(|i| (i.value.data["at"].as_i64().unwrap_or(0), i.key.clone()));
+                let page = contract.range_kind_since(
+                    keys::FACTS,
+                    kind,
+                    since.unwrap_or(i64::MIN),
+                    after,
+                    KIND_CHUNK,
+                    rev,
+                )?;
+                cursor = page
+                    .last()
+                    .map(|i| (i.value.data["at"].as_i64().unwrap_or(0), i.key.clone()));
                 let full = page.len() == KIND_CHUNK;
                 items.extend(page);
                 if !full {
@@ -70,9 +109,23 @@ impl<B: Backend> Store<B> {
                 }
             }
         }
-        items.sort_by_key(|i| (bead_of(&i.key).to_string(), !is_carried(&i.key), if is_carried(&i.key) { Default::default() } else { i.mod_rev }, i.key.clone()));
+        items.sort_by_key(|i| {
+            (
+                bead_of(&i.key).to_string(),
+                !is_carried(&i.key),
+                if is_carried(&i.key) {
+                    Default::default()
+                } else {
+                    i.mod_rev
+                },
+                i.key.clone(),
+            )
+        });
         items.dedup_by(|a, b| a.key == b.key);
-        Ok(items.iter().map(|i| Fact::read(bead_of(&i.key), &i.value.data)).collect())
+        Ok(items
+            .iter()
+            .map(|i| Fact::read(bead_of(&i.key), &i.value.data))
+            .collect())
     }
 }
 
@@ -81,5 +134,7 @@ fn is_carried(key: &str) -> bool {
 }
 
 fn bead_of(key: &str) -> &str {
-    key.strip_prefix(keys::FACTS).and_then(|k| k.split('/').next()).unwrap_or("")
+    key.strip_prefix(keys::FACTS)
+        .and_then(|k| k.split('/').next())
+        .unwrap_or("")
 }

@@ -140,10 +140,18 @@ pub fn body(c: &Class, cfg: &Config) -> String {
 }
 
 /// The refused events of the last `window` seconds, from the store over `client`.
-pub fn read_refusals(client: &spira_store::lc_call::LcClient, window: u64) -> Result<String, String> {
-    let r = client.call(&["ops-refusals".to_string(), window.to_string()]).map_err(String::from)?;
+pub fn read_refusals(
+    client: &spira_store::lc_call::LcClient,
+    window: u64,
+) -> Result<String, String> {
+    let r = client
+        .call(&["ops-refusals".to_string(), window.to_string()])
+        .map_err(String::from)?;
     if r.code != 0 {
-        return Err(format!("spira-lc ops-refusals exited {}: {}", r.code, r.out));
+        return Err(format!(
+            "spira-lc ops-refusals exited {}: {}",
+            r.code, r.out
+        ));
     }
     Ok(r.out)
 }

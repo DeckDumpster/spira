@@ -3,7 +3,10 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// `YYYY-MM-DDTHH:MM:SSZ`, UTC, the way `date -u +%Y-%m-%dT%H:%M:%SZ` printed it.
@@ -24,14 +27,24 @@ pub fn iso_of(secs: u64) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     let rem = secs % 86_400;
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
 
 /// The epoch seconds of a UTC `YYYY-MM-DDTHH:MM:SS` stamp (any fraction or zone suffix is ignored); `None` when it is not one.
 pub fn epoch_of_iso(iso: &str) -> Option<u64> {
     let b = iso.as_bytes();
     let num = |from: usize, to: usize| -> Option<i64> { iso.get(from..to)?.parse().ok() };
-    if b.len() < 19 || !matches!((b[4], b[7], b[10], b[13], b[16]), (b'-', b'-', b'T' | b' ', b':', b':')) {
+    if b.len() < 19
+        || !matches!(
+            (b[4], b[7], b[10], b[13], b[16]),
+            (b'-', b'-', b'T' | b' ', b':', b':')
+        )
+    {
         return None;
     }
     let (y, m, d) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
@@ -58,7 +71,10 @@ mod tests {
         for secs in [0, 1_793_166_343, 951_782_400, 4_102_444_799] {
             assert_eq!(epoch_of_iso(&iso_of(secs)), Some(secs));
         }
-        assert_eq!(epoch_of_iso("2026-10-28T05:45:43.123456789Z"), Some(1_793_166_343));
+        assert_eq!(
+            epoch_of_iso("2026-10-28T05:45:43.123456789Z"),
+            Some(1_793_166_343)
+        );
         assert_eq!(epoch_of_iso("2026-05-05"), None);
         assert_eq!(epoch_of_iso("not a stamp at all!!"), None);
     }

@@ -72,7 +72,15 @@ struct Memory {
 
 fn memory() -> &'static Mutex<Memory> {
     static M: OnceLock<Mutex<Memory>> = OnceLock::new();
-    M.get_or_init(|| Mutex::new(Memory { running: HashSet::new(), last_good: HashMap::new(), standing: HashMap::new(), workers: HashMap::new(), unbilled: HashMap::new() }))
+    M.get_or_init(|| {
+        Mutex::new(Memory {
+            running: HashSet::new(),
+            last_good: HashMap::new(),
+            standing: HashMap::new(),
+            workers: HashMap::new(),
+            unbilled: HashMap::new(),
+        })
+    })
 }
 
 fn lock() -> std::sync::MutexGuard<'static, Memory> {
@@ -82,8 +90,20 @@ fn lock() -> std::sync::MutexGuard<'static, Memory> {
 /// The fault answer: the last good values as `stale`, or `fault` with no values when there are none.
 fn fault(name: &str, fault: &'static str) -> Fragment {
     match lock().last_good.get(name) {
-        Some((at, kv)) => Fragment { name: name.into(), status: "stale", at: *at, killed: true, kv: kv.clone() },
-        None => Fragment { name: name.into(), status: fault, at: 0, killed: true, kv: Kv::new() },
+        Some((at, kv)) => Fragment {
+            name: name.into(),
+            status: "stale",
+            at: *at,
+            killed: true,
+            kv: kv.clone(),
+        },
+        None => Fragment {
+            name: name.into(),
+            status: fault,
+            at: 0,
+            killed: true,
+            kv: Kv::new(),
+        },
     }
 }
 
@@ -99,7 +119,11 @@ fn dispatch(name: &str, job: Job) -> bool {
     }
     let (tx, rx) = mpsc::channel::<Job>();
     let n = name.to_string();
-    if std::thread::Builder::new().name(format!("cockpit-{n}")).spawn(move || work(&n, rx)).is_err() {
+    if std::thread::Builder::new()
+        .name(format!("cockpit-{n}"))
+        .spawn(move || work(&n, rx))
+        .is_err()
+    {
         return false;
     }
     let sent = tx.send(job).is_ok();
@@ -119,7 +143,11 @@ pub struct Meter {
 
 impl Meter {
     pub const fn new() -> Self {
-        Meter { since: None, buckets: [(i64::MIN, 0); METER_WINDOW_S as usize], total_us: 0 }
+        Meter {
+            since: None,
+            buckets: [(i64::MIN, 0); METER_WINDOW_S as usize],
+            total_us: 0,
+        }
     }
 
     pub fn add(&mut self, now: i64, us: u64) {
@@ -142,7 +170,12 @@ impl Meter {
         if now - since < METER_WINDOW_S {
             return None;
         }
-        let us: u64 = self.buckets.iter().filter(|(t, _)| *t > now - METER_WINDOW_S && *t <= now).map(|(_, us)| us).sum();
+        let us: u64 = self
+            .buckets
+            .iter()
+            .filter(|(t, _)| *t > now - METER_WINDOW_S && *t <= now)
+            .map(|(_, us)| us)
+            .sum();
         Some(us / 1000 / METER_WINDOW_S as u64)
     }
 }
@@ -165,11 +198,28 @@ pub fn collect_cpu_ms_per_s(now: i64) -> Option<u64> {
 }
 
 fn work(n: &str, jobs: mpsc::Receiver<Job>) {
-    while let Ok(Job { run, task, cpu, children, reply, key, live_hold }) = jobs.recv() {
+    while let Ok(Job {
+        run,
+        task,
+        cpu,
+        children,
+        reply,
+        key,
+        live_hold,
+    }) = jobs.recv()
+    {
         let at = io::now();
         let from = ports::tally::thread_cpu_us();
         // Added before the reply, so the observe that waited for it finds it.
-        let got = cpu.measure(|| in_tally(children, || std::panic::catch_unwind(|| spira_store::lc_call::as_task_of(task.as_deref(), || run(n))).ok().flatten()));
+        let got = cpu.measure(|| {
+            in_tally(children, || {
+                std::panic::catch_unwind(|| {
+                    spira_store::lc_call::as_task_of(task.as_deref(), || run(n))
+                })
+                .ok()
+                .flatten()
+            })
+        });
         if let (Some(from), Some(to)) = (from, ports::tally::thread_cpu_us()) {
             meter().add(io::now(), to.saturating_sub(from));
         }
@@ -180,7 +230,14 @@ fn work(n: &str, jobs: mpsc::Receiver<Job>) {
             m.last_good.insert(n.to_string(), (at, kv.clone()));
             if let Some(key) = key {
                 let until = inputs::stands_until(n, kv, at, live_hold).min(at + key.max_age);
-                m.standing.insert(n.to_string(), Standing { digest: key.digest, until, live: live_hold > 0 && inputs::shows_live(n, kv) });
+                m.standing.insert(
+                    n.to_string(),
+                    Standing {
+                        digest: key.digest,
+                        until,
+                        live: live_hold > 0 && inputs::shows_live(n, kv),
+                    },
+                );
             }
         }
         drop(m);
@@ -204,8 +261,16 @@ pub fn observe_with(probes: &[(String, Duration)], run: fn(&str) -> Option<Kv>) 
 /// `name`'s standing answer under `key`, when its inputs are unmoved and it still stands.
 fn standing(name: &str, key: Key, now: i64) -> Option<Fragment> {
     let m = lock();
-    m.standing.get(name).filter(|s| (s.live || s.digest == key.digest) && now < s.until && !m.running.contains(name))?;
-    m.last_good.get(name).map(|(at, kv)| Fragment { name: name.into(), status: "ok", at: *at, killed: false, kv: kv.clone() })
+    m.standing.get(name).filter(|s| {
+        (s.live || s.digest == key.digest) && now < s.until && !m.running.contains(name)
+    })?;
+    m.last_good.get(name).map(|(at, kv)| Fragment {
+        name: name.into(),
+        status: "ok",
+        at: *at,
+        killed: false,
+        kv: kv.clone(),
+    })
 }
 
 /// [`observe`] over `run`, the probe library or a test's stand-in. A probe whose `key_of` is the
@@ -214,7 +279,12 @@ fn standing(name: &str, key: Key, now: i64) -> Option<Fragment> {
 /// spent and the read calls they made are added to the caller's [`cpu_charge::current`], and the
 /// programs they started to the caller's tally; what a probe that outlives this call spends or
 /// starts goes to the next observe by the same task.
-pub fn observe_gated(probes: &[(String, Duration)], run: fn(&str) -> Option<Kv>, key_of: &dyn Fn(&str) -> Option<Key>, live_hold: i64) -> Vec<Fragment> {
+pub fn observe_gated(
+    probes: &[(String, Duration)],
+    run: fn(&str) -> Option<Kv>,
+    key_of: &dyn Fn(&str) -> Option<Key>,
+    live_hold: i64,
+) -> Vec<Fragment> {
     let start = Instant::now();
     let now = io::now();
     let task = spira_store::lc_call::current_task();
@@ -234,7 +304,18 @@ pub fn observe_gated(probes: &[(String, Duration)], run: fn(&str) -> Option<Kv>,
             continue;
         }
         let (tx, rx) = mpsc::channel();
-        if dispatch(name, Job { run, task: task.clone(), cpu: cpu.clone(), children: caller.as_ref().map(|_| children.clone()), reply: tx, key, live_hold }) {
+        if dispatch(
+            name,
+            Job {
+                run,
+                task: task.clone(),
+                cpu: cpu.clone(),
+                children: caller.as_ref().map(|_| children.clone()),
+                reply: tx,
+                key,
+                live_hold,
+            },
+        ) {
             waiting.push((name.clone(), *timeout, Some(rx)));
         } else {
             lock().running.remove(name);
@@ -247,9 +328,17 @@ pub fn observe_gated(probes: &[(String, Duration)], run: fn(&str) -> Option<Kv>,
             if let Some(f) = held.remove(&name) {
                 return f;
             }
-            let Some(rx) = rx else { return fault(&name, "timeout") };
+            let Some(rx) = rx else {
+                return fault(&name, "timeout");
+            };
             match rx.recv_timeout(timeout.saturating_sub(start.elapsed())) {
-                Ok(Some((at, kv))) => Fragment { name, status: "ok", at, killed: false, kv },
+                Ok(Some((at, kv))) => Fragment {
+                    name,
+                    status: "ok",
+                    at,
+                    killed: false,
+                    kv,
+                },
                 Ok(None) | Err(mpsc::RecvTimeoutError::Disconnected) => fault(&name, "error"),
                 Err(mpsc::RecvTimeoutError::Timeout) => fault(&name, "timeout"),
             }
@@ -260,34 +349,58 @@ pub fn observe_gated(probes: &[(String, Duration)], run: fn(&str) -> Option<Kv>,
         charge.add_read_calls(cpu.take_read_calls());
     }
     if let Some(caller) = caller {
-        children.drain().into_iter().for_each(|(program, n)| caller.add(&program, n));
+        children
+            .drain()
+            .into_iter()
+            .for_each(|(program, n)| caller.add(&program, n));
     }
     fragments
 }
 
 fn parse_lines(text: &str) -> Vec<(String, String)> {
-    text.lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| !k.is_empty()).map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    text.lines()
+        .filter_map(|l| l.split_once('='))
+        .filter(|(k, _)| !k.is_empty())
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
 }
 
 /// Replaces `path` when `content` differs from what it holds.
 fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    replace_if_changed(path, content, Unchanged::Leave).map(|_| ()).map_err(|e| format!("{}: {e}", path.display()))
+    replace_if_changed(path, content, Unchanged::Leave)
+        .map(|_| ())
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Every tier's merged `Kv`, tiers in name order, the first value of a key winning.
 fn merged_tiers(dir: &Path) -> Vec<(String, String)> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "env")).collect();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "env"))
+        .collect();
     files.sort();
     let mut seen = HashSet::new();
-    files.iter().flat_map(|f| parse_lines(&std::fs::read_to_string(f).unwrap_or_default())).filter(|(k, _)| seen.insert(k.clone())).collect()
+    files
+        .iter()
+        .flat_map(|f| parse_lines(&std::fs::read_to_string(f).unwrap_or_default()))
+        .filter(|(k, _)| seen.insert(k.clone()))
+        .collect()
 }
 
 /// Writes tier `tier`'s merged `Kv` (raw `KEY=value` lines) and merges every tier's into
 /// `run/cockpit.env`, quoted as the supervisor's merge quoted it, plus `SP_WRITER` and
 /// `SP_COLLECTOR_REV`; then [`apply_inflight`]. Answers the snapshot's path.
-pub fn publish(run_dir: &Path, status_root: &Path, tier: &str, kv_text: &str) -> Result<String, String> {
+pub fn publish(
+    run_dir: &Path,
+    status_root: &Path,
+    tier: &str,
+    kv_text: &str,
+) -> Result<String, String> {
     if tier.is_empty() || tier.contains('/') {
         return Err(format!("not a tier name: {tier:?}"));
     }
@@ -299,8 +412,15 @@ pub fn publish(run_dir: &Path, status_root: &Path, tier: &str, kv_text: &str) ->
     for (k, v) in merged {
         out.push_str(&format!("{k}={}\n", quoting::self_quote(&v)));
     }
-    out.push_str(&format!("SP_WRITER={}\n", quoting::self_quote(&format!("{}:spira-runtime", std::process::id()))));
-    let rev = io::try_home_dir().ok().and_then(|h| spira_config::git_refs::head_sha(&h)).map(|s| s[..10].to_string()).unwrap_or_else(|| "unknown".into());
+    out.push_str(&format!(
+        "SP_WRITER={}\n",
+        quoting::self_quote(&format!("{}:spira-runtime", std::process::id()))
+    ));
+    let rev = io::try_home_dir()
+        .ok()
+        .and_then(|h| spira_config::git_refs::head_sha(&h))
+        .map(|s| s[..10].to_string())
+        .unwrap_or_else(|| "unknown".into());
     out.push_str(&format!("SP_COLLECTOR_REV={}\n", quoting::self_quote(&rev)));
     let snap = run_dir.join("cockpit.env");
     write_atomic(&snap, &out)?;
@@ -310,7 +430,8 @@ pub fn publish(run_dir: &Path, status_root: &Path, tier: &str, kv_text: &str) ->
 
 /// Whether tier `tier`'s file and the merged snapshot are both there to be read.
 pub fn published(run_dir: &Path, tier: &str) -> bool {
-    run_dir.join(TIER_DIR).join(format!("{tier}.env")).is_file() && run_dir.join("cockpit.env").is_file()
+    run_dir.join(TIER_DIR).join(format!("{tier}.env")).is_file()
+        && run_dir.join("cockpit.env").is_file()
 }
 
 /// The in-flight segment of the last publish under each run dir.
@@ -320,15 +441,29 @@ fn segments() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, String>> {
 }
 
 fn inflight_segment(merged: &[(String, String)]) -> String {
-    merged.iter().find(|(k, _)| k == "SP_INFLIGHT_SEG").map(|(_, v)| v.clone()).unwrap_or_default()
+    merged
+        .iter()
+        .find(|(k, _)| k == "SP_INFLIGHT_SEG")
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default()
 }
 
 /// Each status file's name, inode, length and mtime.
 type StatusFiles = Vec<(PathBuf, u64, u64, std::time::SystemTime)>;
 
 fn status_files(status_root: &Path) -> StatusFiles {
-    let entries = std::fs::read_dir(ctx_meter::status::status_dir(status_root)).into_iter().flatten().flatten();
-    let mut files: StatusFiles = entries.filter(|e| e.path().extension().is_some_and(|x| x == "json")).filter_map(|e| e.metadata().ok().and_then(|m| Some((e.path(), m.ino(), m.len(), m.modified().ok()?)))).collect();
+    let entries = std::fs::read_dir(ctx_meter::status::status_dir(status_root))
+        .into_iter()
+        .flatten()
+        .flatten();
+    let mut files: StatusFiles = entries
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter_map(|e| {
+            e.metadata()
+                .ok()
+                .and_then(|m| Some((e.path(), m.ino(), m.len(), m.modified().ok()?)))
+        })
+        .collect();
     files.sort();
     files
 }
@@ -349,12 +484,18 @@ pub fn apply_inflight(run_dir: &Path, status_root: &Path) {
             if merged.is_empty() {
                 return;
             }
-            segments().entry(run_dir.to_path_buf()).or_insert(inflight_segment(&merged)).clone()
+            segments()
+                .entry(run_dir.to_path_buf())
+                .or_insert(inflight_segment(&merged))
+                .clone()
         }
     };
     let mut applied = APPLIED.lock().unwrap_or_else(|p| p.into_inner());
     let files = status_files(status_root);
-    if applied.get(status_root).is_some_and(|(was, then)| *was == seg && *then == files) {
+    if applied
+        .get(status_root)
+        .is_some_and(|(was, then)| *was == seg && *then == files)
+    {
         return;
     }
     ctx_meter::status::set_inflight(status_root, &seg);
@@ -367,10 +508,18 @@ pub fn apply_inflight(run_dir: &Path, status_root: &Path) {
 pub fn slots_sample(run_dir: &Path, fields_text: &str) -> Result<String, String> {
     static LAST: Mutex<BTreeMap<PathBuf, Vec<(&str, String)>>> = Mutex::new(BTreeMap::new());
     let given: BTreeMap<String, String> = parse_lines(fields_text).into_iter().collect();
-    let fields: Vec<(&str, String)> = ["live", "ceiling", "ready", "capacity_paused"].iter().map(|k| (*k, given.get(*k).cloned().unwrap_or_else(|| "?".into()))).collect();
+    let fields: Vec<(&str, String)> = ["live", "ceiling", "ready", "capacity_paused"]
+        .iter()
+        .map(|k| (*k, given.get(*k).cloned().unwrap_or_else(|| "?".into())))
+        .collect();
     let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
     if last.get(run_dir) != Some(&fields) {
-        io::slots_row(run_dir, &fields, &tsd::iso_utc(io::now() as u64), &tsd::default_host())?;
+        io::slots_row(
+            run_dir,
+            &fields,
+            &tsd::iso_utc(io::now() as u64),
+            &tsd::default_host(),
+        )?;
         last.insert(run_dir.to_path_buf(), fields);
     }
     Ok(String::new())
@@ -436,9 +585,13 @@ mod tests {
         }
         let probes = [("tallied-probe".to_string(), Duration::from_secs(5))];
         for _ in 0..2 {
-            let (fragments, got) = spira_config::bounded::counting(|| observe_with(&probes, starts));
+            let (fragments, got) =
+                spira_config::bounded::counting(|| observe_with(&probes, starts));
             assert_eq!(fragments[0].status, "ok");
-            assert_eq!(got, std::collections::BTreeMap::from([("probe-program".to_string(), 1)]));
+            assert_eq!(
+                got,
+                std::collections::BTreeMap::from([("probe-program".to_string(), 1)])
+            );
         }
     }
 
@@ -459,10 +612,21 @@ mod tests {
     #[test]
     fn a_probe_thread_carries_the_task_it_was_observed_under() {
         fn task_probe(_: &str) -> Option<Kv> {
-            Some(vec![("TASK".into(), spira_store::lc_call::current_task().unwrap_or_default())])
+            Some(vec![(
+                "TASK".into(),
+                spira_store::lc_call::current_task().unwrap_or_default(),
+            )])
         }
-        let got = spira_store::lc_call::as_task("cockpit-tier-5s", || observe_with(&[("task-probe".to_string(), Duration::from_secs(5))], task_probe));
-        assert_eq!(got[0].kv, vec![("TASK".to_string(), "cockpit-tier-5s".to_string())]);
+        let got = spira_store::lc_call::as_task("cockpit-tier-5s", || {
+            observe_with(
+                &[("task-probe".to_string(), Duration::from_secs(5))],
+                task_probe,
+            )
+        });
+        assert_eq!(
+            got[0].kv,
+            vec![("TASK".to_string(), "cockpit-tier-5s".to_string())]
+        );
     }
 
     #[test_id(t2iw6sb)]
@@ -478,7 +642,10 @@ mod tests {
         }
         assert_eq!(collect_cpu_ms_per_s(io::now()), None);
         let before = meter().total_us();
-        observe_with(&[("meter-probe".to_string(), Duration::from_secs(30))], burn);
+        observe_with(
+            &[("meter-probe".to_string(), Duration::from_secs(30))],
+            burn,
+        );
         assert!(meter().total_us() - before >= BURN_US);
 
         let mut m = Meter::new();
@@ -501,7 +668,14 @@ mod tests {
             Some(Kv::new())
         }
         let charge = Charge::default();
-        let got = cpu_charge::charging(charge.clone(), || spira_store::lc_call::as_task("cpu-charge-task", || observe_with(&[("cpu-charge-probe".to_string(), Duration::from_secs(30))], burn)));
+        let got = cpu_charge::charging(charge.clone(), || {
+            spira_store::lc_call::as_task("cpu-charge-task", || {
+                observe_with(
+                    &[("cpu-charge-probe".to_string(), Duration::from_secs(30))],
+                    burn,
+                )
+            })
+        });
         assert_eq!(got[0].status, "ok");
         assert!(charge.take() >= BURN_US);
     }
@@ -516,7 +690,14 @@ mod tests {
             Some(Kv::new())
         }
         let charge = Charge::default();
-        let got = cpu_charge::charging(charge.clone(), || spira_store::lc_call::as_task("read-charge-task", || observe_with(&[("read-charge-probe".to_string(), Duration::from_secs(30))], reads)));
+        let got = cpu_charge::charging(charge.clone(), || {
+            spira_store::lc_call::as_task("read-charge-task", || {
+                observe_with(
+                    &[("read-charge-probe".to_string(), Duration::from_secs(30))],
+                    reads,
+                )
+            })
+        });
         assert_eq!(got[0].status, "ok");
         let handed = charge.take_read_calls();
         assert!(handed >= 50, "{handed}");
@@ -525,9 +706,13 @@ mod tests {
     #[test_id(trmzch4)]
     #[test]
     fn a_late_probes_read_calls_are_charged_to_the_next_observe_of_its_task() {
-        static HELD: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
+        static HELD: (Mutex<bool>, std::sync::Condvar) =
+            (Mutex::new(false), std::sync::Condvar::new());
         fn late(_: &str) -> Option<Kv> {
-            let _open = HELD.1.wait_while(HELD.0.lock().unwrap(), |open| !*open).unwrap();
+            let _open = HELD
+                .1
+                .wait_while(HELD.0.lock().unwrap(), |open| !*open)
+                .unwrap();
             for _ in 0..50 {
                 std::fs::read(std::path::Path::new(system_paths::PROC).join("version")).ok()?;
             }
@@ -538,15 +723,33 @@ mod tests {
         }
         let observe = |name: &str, wait, run: fn(&str) -> Option<Kv>| {
             let charge = Charge::default();
-            let got = cpu_charge::charging(charge.clone(), || spira_store::lc_call::as_task("late-reads-task", || observe_with(&[(name.to_string(), wait)], run)));
+            let got = cpu_charge::charging(charge.clone(), || {
+                spira_store::lc_call::as_task("late-reads-task", || {
+                    observe_with(&[(name.to_string(), wait)], run)
+                })
+            });
             (got[0].status, charge.take_read_calls())
         };
-        assert_eq!(observe("late-reads-probe", Duration::from_millis(1), late).0, "timeout");
+        assert_eq!(
+            observe("late-reads-probe", Duration::from_millis(1), late).0,
+            "timeout"
+        );
         *HELD.0.lock().unwrap() = true;
         HELD.1.notify_all();
         // The same worker takes its jobs in order, so this answer follows the late one's billing.
         let (tx, rx) = mpsc::channel();
-        assert!(dispatch("late-reads-probe", Job { run: nothing, task: None, cpu: Charge::default(), children: None, reply: tx, key: None, live_hold: 0 }));
+        assert!(dispatch(
+            "late-reads-probe",
+            Job {
+                run: nothing,
+                task: None,
+                cpu: Charge::default(),
+                children: None,
+                reply: tx,
+                key: None,
+                live_hold: 0
+            }
+        ));
         rx.recv().unwrap();
         let (status, charged) = observe("late-reads-other", Duration::from_secs(30), nothing);
         assert_eq!(status, "ok");
@@ -558,9 +761,13 @@ mod tests {
     #[test]
     fn a_late_probes_cpu_is_charged_to_the_next_observe_of_its_task() {
         const BURN_US: u64 = 20_000;
-        static HELD: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
+        static HELD: (Mutex<bool>, std::sync::Condvar) =
+            (Mutex::new(false), std::sync::Condvar::new());
         fn late(_: &str) -> Option<Kv> {
-            let _open = HELD.1.wait_while(HELD.0.lock().unwrap(), |open| !*open).unwrap();
+            let _open = HELD
+                .1
+                .wait_while(HELD.0.lock().unwrap(), |open| !*open)
+                .unwrap();
             let from = runtime::ports::thread_cpu_us()?;
             while runtime::ports::thread_cpu_us()? - from < BURN_US {
                 std::hint::black_box(0);
@@ -572,15 +779,33 @@ mod tests {
         }
         let observe = |name: &str, wait, run: fn(&str) -> Option<Kv>| {
             let charge = Charge::default();
-            let got = cpu_charge::charging(charge.clone(), || spira_store::lc_call::as_task("late-charge-task", || observe_with(&[(name.to_string(), wait)], run)));
+            let got = cpu_charge::charging(charge.clone(), || {
+                spira_store::lc_call::as_task("late-charge-task", || {
+                    observe_with(&[(name.to_string(), wait)], run)
+                })
+            });
             (got[0].status, charge.take())
         };
-        assert_eq!(observe("late-charge-probe", Duration::from_millis(1), late).0, "timeout");
+        assert_eq!(
+            observe("late-charge-probe", Duration::from_millis(1), late).0,
+            "timeout"
+        );
         *HELD.0.lock().unwrap() = true;
         HELD.1.notify_all();
         // The same worker takes its jobs in order, so this answer follows the late one's billing.
         let (tx, rx) = mpsc::channel();
-        assert!(dispatch("late-charge-probe", Job { run: nothing, task: None, cpu: Charge::default(), children: None, reply: tx, key: None, live_hold: 0 }));
+        assert!(dispatch(
+            "late-charge-probe",
+            Job {
+                run: nothing,
+                task: None,
+                cpu: Charge::default(),
+                children: None,
+                reply: tx,
+                key: None,
+                live_hold: 0
+            }
+        ));
         rx.recv().unwrap();
         let (status, charged) = observe("late-charge-other", Duration::from_secs(30), nothing);
         assert_eq!(status, "ok");
@@ -590,23 +815,45 @@ mod tests {
     #[test_id(too6wbx)]
     #[test]
     fn what_a_probe_starts_after_its_observe_gave_up_goes_to_the_tasks_next_observe() {
-        static HELD: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
+        static HELD: (Mutex<bool>, std::sync::Condvar) =
+            (Mutex::new(false), std::sync::Condvar::new());
         fn late(_: &str) -> Option<Kv> {
-            drop(HELD.1.wait_while(HELD.0.lock().unwrap(), |open| !*open).unwrap());
+            drop(
+                HELD.1
+                    .wait_while(HELD.0.lock().unwrap(), |open| !*open)
+                    .unwrap(),
+            );
             spira_config::bounded::count_start("late-probe-program".as_ref());
             Some(Kv::new())
         }
         fn nothing(_: &str) -> Option<Kv> {
             Some(Kv::new())
         }
-        let observe = |name: &str, wait, run: fn(&str) -> Option<Kv>| spira_config::bounded::counting(|| spira_store::lc_call::as_task("late-start-task", || observe_with(&[(name.to_string(), wait)], run)));
+        let observe = |name: &str, wait, run: fn(&str) -> Option<Kv>| {
+            spira_config::bounded::counting(|| {
+                spira_store::lc_call::as_task("late-start-task", || {
+                    observe_with(&[(name.to_string(), wait)], run)
+                })
+            })
+        };
         let (first, got) = observe("late-start-probe", Duration::from_millis(1), late);
         assert_eq!((first[0].status, got.len()), ("timeout", 0));
         *HELD.0.lock().unwrap() = true;
         HELD.1.notify_all();
         // The same worker takes its jobs in order, so this answer follows the late probe's end.
         let (tx, rx) = mpsc::channel();
-        assert!(dispatch("late-start-probe", Job { run: nothing, task: None, cpu: Charge::default(), children: None, reply: tx, key: None, live_hold: 0 }));
+        assert!(dispatch(
+            "late-start-probe",
+            Job {
+                run: nothing,
+                task: None,
+                cpu: Charge::default(),
+                children: None,
+                reply: tx,
+                key: None,
+                live_hold: 0
+            }
+        ));
         rx.recv().unwrap();
         let (_, got) = observe("late-start-other", Duration::from_secs(30), nothing);
         assert_eq!(got.get("late-probe-program"), Some(&1));
@@ -622,19 +869,35 @@ mod tests {
         publish(run.path(), Path::new(""), "5s", "SP_A=1\n").unwrap();
         assert_eq!(ports::state::data_writes(), before);
         publish(run.path(), Path::new(""), "5s", "SP_A=2\n").unwrap();
-        assert_eq!(ports::state::data_writes(), before + 2, "tier file and merged snapshot both changed");
+        assert_eq!(
+            ports::state::data_writes(),
+            before + 2,
+            "tier file and merged snapshot both changed"
+        );
     }
 
     #[test_id(ttkrclv)]
     #[test]
     fn each_probe_answers_ok_timeout_or_error_and_an_overrun_is_skipped_then_stale() {
-        let probes = |slow_ms| vec![("fast".to_string(), Duration::from_secs(5)), ("slow".to_string(), Duration::from_millis(slow_ms)), ("boom".to_string(), Duration::from_secs(5))];
+        let probes = |slow_ms| {
+            vec![
+                ("fast".to_string(), Duration::from_secs(5)),
+                ("slow".to_string(), Duration::from_millis(slow_ms)),
+                ("boom".to_string(), Duration::from_secs(5)),
+            ]
+        };
         let got = observe_with(&probes(50), quick);
         let status: Vec<(&str, &str)> = got.iter().map(|f| (f.name.as_str(), f.status)).collect();
-        assert_eq!(status, [("fast", "ok"), ("slow", "timeout"), ("boom", "error")]);
+        assert_eq!(
+            status,
+            [("fast", "ok"), ("slow", "timeout"), ("boom", "error")]
+        );
         assert_eq!(got[0].kv, vec![("SP_FAST".to_string(), "1".to_string())]);
         let again = observe_with(&probes(50), quick);
-        assert_eq!(again[1].status, "timeout", "a probe still running is skipped, not stacked");
+        assert_eq!(
+            again[1].status, "timeout",
+            "a probe still running is skipped, not stacked"
+        );
         open_gate();
         let mut done = false;
         for _ in 0..1000 {
@@ -650,7 +913,11 @@ mod tests {
         assert_eq!((third[1].status, third[1].killed), ("ok", false));
         lock().running.insert("slow".into());
         let fourth = observe_with(&probes(5_000), quick);
-        assert_eq!((fourth[1].status, fourth[1].kv.len()), ("stale", 1), "a fault after a good read keeps the last values");
+        assert_eq!(
+            (fourth[1].status, fourth[1].kv.len()),
+            ("stale", 1),
+            "a fault after a good read keeps the last values"
+        );
         lock().running.remove("slow");
     }
 
@@ -665,16 +932,38 @@ mod tests {
             Some(vec![("SP_RUN".into(), n.to_string())])
         }
         let observe = |name: &str, digest: u64, max_age: i64| {
-            let f = observe_gated(&[(name.to_string(), Duration::from_secs(30))], counted, &|_| Some(Key { digest, max_age }), 0).remove(0);
+            let f = observe_gated(
+                &[(name.to_string(), Duration::from_secs(30))],
+                counted,
+                &|_| Some(Key { digest, max_age }),
+                0,
+            )
+            .remove(0);
             (f.status, f.kv[0].1.clone())
         };
         let ran = |n: &str| ("ok", n.to_string());
         assert_eq!(observe("gated", 1, 600), ran("1"));
-        assert_eq!(observe("gated", 1, 600), ran("1"), "an unmoved key answers from memory");
-        assert_eq!(observe("gated", 2, 600), ran("2"), "a moved key reads again in the same pass");
+        assert_eq!(
+            observe("gated", 1, 600),
+            ran("1"),
+            "an unmoved key answers from memory"
+        );
+        assert_eq!(
+            observe("gated", 2, 600),
+            ran("2"),
+            "a moved key reads again in the same pass"
+        );
         assert_eq!(observe("expired", 1, 0), ran("1"));
-        assert_eq!(observe("expired", 1, 0), ran("2"), "an answer past its hold is read again");
-        let ungated = || observe_with(&[("ungated".to_string(), Duration::from_secs(30))], counted)[0].kv[0].1.clone();
+        assert_eq!(
+            observe("expired", 1, 0),
+            ran("2"),
+            "an answer past its hold is read again"
+        );
+        let ungated = || {
+            observe_with(&[("ungated".to_string(), Duration::from_secs(30))], counted)[0].kv[0]
+                .1
+                .clone()
+        };
         assert_eq!((ungated(), ungated()), ("1".to_string(), "2".to_string()));
     }
 
@@ -687,11 +976,49 @@ mod tests {
             Some(vec![("SP_DWARF_N".into(), "1".into())])
         }
         let probes = [("now".to_string(), Duration::from_secs(30))];
-        observe_gated(&probes, live_now, &|_| Some(Key { digest: 1, max_age: 600 }), 15);
-        observe_gated(&probes, live_now, &|_| Some(Key { digest: 1, max_age: 600 }), 15);
-        assert_eq!(RUNS.load(std::sync::atomic::Ordering::SeqCst), 1, "an unmoved key under a live hold answers from memory");
-        observe_gated(&probes, live_now, &|_| Some(Key { digest: 2, max_age: 600 }), 15);
-        assert_eq!(RUNS.load(std::sync::atomic::Ordering::SeqCst), 1, "a moved key does not cut a live hold short");
+        observe_gated(
+            &probes,
+            live_now,
+            &|_| {
+                Some(Key {
+                    digest: 1,
+                    max_age: 600,
+                })
+            },
+            15,
+        );
+        observe_gated(
+            &probes,
+            live_now,
+            &|_| {
+                Some(Key {
+                    digest: 1,
+                    max_age: 600,
+                })
+            },
+            15,
+        );
+        assert_eq!(
+            RUNS.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "an unmoved key under a live hold answers from memory"
+        );
+        observe_gated(
+            &probes,
+            live_now,
+            &|_| {
+                Some(Key {
+                    digest: 2,
+                    max_age: 600,
+                })
+            },
+            15,
+        );
+        assert_eq!(
+            RUNS.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "a moved key does not cut a live hold short"
+        );
     }
 
     // covers: UC-cockpit-observability-02
@@ -700,13 +1027,39 @@ mod tests {
     fn publish_merges_every_tier_into_the_snapshot() {
         let _env = testkit::env_read();
         let dir = testkit::TempDir::new("cc-tiers");
-        publish(dir.path(), Path::new(""), "cockpit-tier-60s", "SP_SLOTS_LIVE=2\nSP_AT=9\n").unwrap();
-        let snap = publish(dir.path(), Path::new(""), "cockpit-tier-5s", "SP_AT=100\nSP_POISON=it's\nSP_STRAND_GHOST=7\n").unwrap();
+        publish(
+            dir.path(),
+            Path::new(""),
+            "cockpit-tier-60s",
+            "SP_SLOTS_LIVE=2\nSP_AT=9\n",
+        )
+        .unwrap();
+        let snap = publish(
+            dir.path(),
+            Path::new(""),
+            "cockpit-tier-5s",
+            "SP_AT=100\nSP_POISON=it's\nSP_STRAND_GHOST=7\n",
+        )
+        .unwrap();
         let text = std::fs::read_to_string(&snap).unwrap();
-        assert!(text.contains("SP_AT='100'\n") && !text.contains("SP_AT='9'"), "the first tier by name wins a shared key: {text}");
-        assert!(text.contains("SP_SLOTS_LIVE='2'\n") && text.contains("SP_POISON='it'\\''s'\n") && text.contains("SP_WRITER="), "{text}");
-        assert!(text.contains("SP_COLLECTOR_REV="), "the collector revision is always stamped: {text}");
-        assert!(!dir.path().join("cockpit-history.csv").exists(), "no history is kept");
+        assert!(
+            text.contains("SP_AT='100'\n") && !text.contains("SP_AT='9'"),
+            "the first tier by name wins a shared key: {text}"
+        );
+        assert!(
+            text.contains("SP_SLOTS_LIVE='2'\n")
+                && text.contains("SP_POISON='it'\\''s'\n")
+                && text.contains("SP_WRITER="),
+            "{text}"
+        );
+        assert!(
+            text.contains("SP_COLLECTOR_REV="),
+            "the collector revision is always stamped: {text}"
+        );
+        assert!(
+            !dir.path().join("cockpit-history.csv").exists(),
+            "no history is kept"
+        );
         assert!(publish(dir.path(), Path::new(""), "../x", "").is_err());
     }
 
@@ -714,12 +1067,25 @@ mod tests {
     #[test]
     fn a_slots_row_is_appended_only_when_a_field_differs_from_the_last_one_appended() {
         let run = testkit::TempDir::new("slots-dedupe");
-        let rows = || std::fs::read_to_string(tsd::family_path(run.path(), "slots")).unwrap().lines().count();
+        let rows = || {
+            std::fs::read_to_string(tsd::family_path(run.path(), "slots"))
+                .unwrap()
+                .lines()
+                .count()
+        };
         let fields = "live=1\nceiling=4\nready=2\ncapacity_paused=0\n";
         slots_sample(run.path(), fields).unwrap();
         slots_sample(run.path(), fields).unwrap();
         assert_eq!(rows(), 1);
-        for (n, changed) in ["live=2\nceiling=4\nready=2\ncapacity_paused=0\n", "live=2\nceiling=5\nready=2\ncapacity_paused=0\n", "live=2\nceiling=5\nready=3\ncapacity_paused=0\n", "live=2\nceiling=5\nready=3\ncapacity_paused=1\n"].iter().enumerate() {
+        for (n, changed) in [
+            "live=2\nceiling=4\nready=2\ncapacity_paused=0\n",
+            "live=2\nceiling=5\nready=2\ncapacity_paused=0\n",
+            "live=2\nceiling=5\nready=3\ncapacity_paused=0\n",
+            "live=2\nceiling=5\nready=3\ncapacity_paused=1\n",
+        ]
+        .iter()
+        .enumerate()
+        {
             slots_sample(run.path(), changed).unwrap();
             assert_eq!(rows(), n + 2, "{changed}");
         }
@@ -733,22 +1099,45 @@ mod tests {
 
     #[test_id(tbrg734)]
     #[test]
-    fn a_changed_inflight_segment_rewrites_each_status_once_and_an_unchanged_one_leaves_the_file_alone() {
+    fn a_changed_inflight_segment_rewrites_each_status_once_and_an_unchanged_one_leaves_the_file_alone(
+    ) {
         let dir = testkit::TempDir::new("tiers-status");
         let status = dir.path().join("rt");
         std::fs::create_dir_all(status_dir(&status)).unwrap();
         let file = status_dir(&status).join("s1.json");
-        put_status(&file, &Status { inflight: "idle".into(), ..Default::default() });
+        put_status(
+            &file,
+            &Status {
+                inflight: "idle".into(),
+                ..Default::default()
+            },
+        );
         let first = ino(&file);
 
-        publish(dir.path(), &status, "cockpit-tier-5s", "SP_INFLIGHT_SEG=2 in flight\n").unwrap();
+        publish(
+            dir.path(),
+            &status,
+            "cockpit-tier-5s",
+            "SP_INFLIGHT_SEG=2 in flight\n",
+        )
+        .unwrap();
         let second = ino(&file);
         assert_ne!(second, first, "a new segment replaces the file");
         assert_eq!(read_status(&file).unwrap().inflight, "2 in flight");
 
         let applied = std::fs::metadata(&file).unwrap().modified().unwrap();
-        publish(dir.path(), &status, "cockpit-tier-5s", "SP_INFLIGHT_SEG=2 in flight\nSP_AT=9\n").unwrap();
+        publish(
+            dir.path(),
+            &status,
+            "cockpit-tier-5s",
+            "SP_INFLIGHT_SEG=2 in flight\nSP_AT=9\n",
+        )
+        .unwrap();
         assert_eq!(ino(&file), second, "the same segment keeps the file");
-        assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), applied, "and no age is kept up for the status line to read");
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().modified().unwrap(),
+            applied,
+            "and no age is kept up for the status line to read"
+        );
     }
 }

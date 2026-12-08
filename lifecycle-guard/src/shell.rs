@@ -115,7 +115,9 @@ pub fn scan(files: &[PathBuf], root: &Path) -> Result<ShellScan, String> {
         for c in &calls {
             if c.callee == "source" || c.callee == "." {
                 if let Some(rendered) = c.args.first().and_then(|a| render_source_arg(a, &pf.dir)) {
-                    if let Some(target_idx) = resolve_source_target(&rendered, &pf.dir, &parsed, root) {
+                    if let Some(target_idx) =
+                        resolve_source_target(&rendered, &pf.dir, &parsed, root)
+                    {
                         source_edges.push((file_idx, target_idx));
                     }
                 }
@@ -148,8 +150,8 @@ pub fn scan(files: &[PathBuf], root: &Path) -> Result<ShellScan, String> {
     // straight to something that (transitively) resolves to bd/bdq. The verb lives at the
     // call site, not in the wrapper, so it can only be judged there.
     let mut forward_target: HashMap<String, String> = HashMap::new(); // wrapper name -> bd|bdq
-    // Calls grouped by scope once: filtering every call per function definition was
-    // quadratic, ~20 s over the harness tree at the gate's opt-level 0 (sp-ts2qr).
+                                                                      // Calls grouped by scope once: filtering every call per function definition was
+                                                                      // quadratic, ~20 s over the harness tree at the gate's opt-level 0 (sp-ts2qr).
     let mut calls_by_scope: HashMap<&ScopeId, Vec<&CallSite>> = HashMap::new();
     for c in &all_calls {
         calls_by_scope.entry(&c.scope).or_default().push(c);
@@ -160,12 +162,17 @@ pub fn scan(files: &[PathBuf], root: &Path) -> Result<ShellScan, String> {
                 file_idx: *file_idx,
                 function: Some(name.clone()),
             };
-            let body_calls: &[&CallSite] = calls_by_scope.get(&scope).map(|v| v.as_slice()).unwrap_or(&[]);
+            let body_calls: &[&CallSite] = calls_by_scope
+                .get(&scope)
+                .map(|v| v.as_slice())
+                .unwrap_or(&[]);
             // Exactly one bd/bdq call, and it forwards "$@". Other calls in the body are
             // filters around it (`bdjson() { bdq "$@" --json | json_only; }`): they cannot
             // change the verb, so the verb is still the call site's to name (sp-hyo5e).
-            let bd_calls: Vec<&&CallSite> =
-                body_calls.iter().filter(|c| c.callee == "bd" || c.callee == "bdq").collect();
+            let bd_calls: Vec<&&CallSite> = body_calls
+                .iter()
+                .filter(|c| c.callee == "bd" || c.callee == "bdq")
+                .collect();
             if let [call] = bd_calls.as_slice() {
                 if forwards_all_args(call) {
                     forward_target.insert(name.clone(), call.callee.clone());
@@ -222,7 +229,11 @@ pub fn scan(files: &[PathBuf], root: &Path) -> Result<ShellScan, String> {
         // A forwarder's own `bdq "$@"`: its verb is judged at each of its call sites (above),
         // so the body itself is not an unresolvable verb.
         let forwarder_body = !is_forwarded
-            && call.scope.function.as_ref().is_some_and(|f| forward_target.contains_key(f))
+            && call
+                .scope
+                .function
+                .as_ref()
+                .is_some_and(|f| forward_target.contains_key(f))
             && forwards_all_args(call);
         match first {
             _ if forwarder_body => {}
@@ -346,10 +357,16 @@ pub fn scan(files: &[PathBuf], root: &Path) -> Result<ShellScan, String> {
 /// `bd -C "$DB" "$@"`), so the verb is whatever the caller passes. Only flags and expansions
 /// may precede it: `bdq show "$@"` fixes its own verb and is judged where it is written.
 fn forwards_all_args(call: &CallSite) -> bool {
-    let Some(at) = call.args.iter().position(|a| matches!(a, Arg::Dynamic(t) if t == "$@" || t == "$*")) else {
+    let Some(at) = call
+        .args
+        .iter()
+        .position(|a| matches!(a, Arg::Dynamic(t) if t == "$@" || t == "$*"))
+    else {
         return false;
     };
-    call.args[..at].iter().all(|a| a.literal().is_none_or(|l| l.starts_with('-')))
+    call.args[..at]
+        .iter()
+        .all(|a| a.literal().is_none_or(|l| l.starts_with('-')))
 }
 
 /// Every array named in the scanned tree whose contents are known statically: each plain
@@ -372,14 +389,20 @@ fn literal_arrays(parsed: &[ParsedFile]) -> HashMap<String, Vec<Arg>> {
         for child in node.children(&mut cursor) {
             match child.kind() {
                 "variable_assignment" => {
-                    if let (Some(name), Some(value)) = (child.child_by_field_name("name"), child.child_by_field_name("value")) {
+                    if let (Some(name), Some(value)) = (
+                        child.child_by_field_name("name"),
+                        child.child_by_field_name("value"),
+                    ) {
                         if name.kind() == "subscript" {
                             if let Some(n) = name.child_by_field_name("name") {
                                 seen.entry(text_of(n, source)).or_default().poisoned = true;
                             }
                         } else if value.kind() == "array" {
                             let mut c = value.walk();
-                            let elems: Vec<Arg> = value.named_children(&mut c).map(|e| classify_arg(e, source)).collect();
+                            let elems: Vec<Arg> = value
+                                .named_children(&mut c)
+                                .map(|e| classify_arg(e, source))
+                                .collect();
                             let mut c2 = child.walk();
                             let append = child.children(&mut c2).any(|t| t.kind() == "+=");
                             let entry = seen.entry(text_of(name, source)).or_default();
@@ -395,10 +418,15 @@ fn literal_arrays(parsed: &[ParsedFile]) -> HashMap<String, Vec<Arg>> {
                 }
                 "command" => {
                     if let Some(name_node) = child.child_by_field_name("name") {
-                        if matches!(text_of(name_node, source).as_str(), "mapfile" | "readarray" | "read") {
+                        if matches!(
+                            text_of(name_node, source).as_str(),
+                            "mapfile" | "readarray" | "read"
+                        ) {
                             let mut c = child.walk();
                             for a in child.children_by_field_name("argument", &mut c) {
-                                seen.entry(strip_quotes(&text_of(a, source))).or_default().poisoned = true;
+                                seen.entry(strip_quotes(&text_of(a, source)))
+                                    .or_default()
+                                    .poisoned = true;
                             }
                         }
                     }
@@ -418,7 +446,11 @@ fn literal_arrays(parsed: &[ParsedFile]) -> HashMap<String, Vec<Arg>> {
                 return None;
             }
             let first = s.bases[0].first()?.literal()?.to_string();
-            if !s.bases.iter().all(|b| b.first().and_then(Arg::literal) == Some(first.as_str())) {
+            if !s
+                .bases
+                .iter()
+                .all(|b| b.first().and_then(Arg::literal) == Some(first.as_str()))
+            {
                 return None;
             }
             let mut all: Vec<Arg> = s.bases.into_iter().flatten().collect();
@@ -459,7 +491,11 @@ fn verb_index(args: &[Arg]) -> usize {
         if !w.starts_with('-') {
             break;
         }
-        i += if BD_GLOBAL_VALUE_FLAGS.contains(&w.as_str()) { 2 } else { 1 };
+        i += if BD_GLOBAL_VALUE_FLAGS.contains(&w.as_str()) {
+            2
+        } else {
+            1
+        };
     }
     i
 }
@@ -632,7 +668,11 @@ fn resolve_captured_conditionals(root: Node, source: &[u8], calls: &mut [CallSit
     let mut cond_vars: HashSet<String> = HashSet::new();
     vars_used_in_conditionals(root, source, false, &mut cond_vars);
     for call in calls.iter_mut() {
-        if call.captured_into.as_ref().is_some_and(|v| cond_vars.contains(v)) {
+        if call
+            .captured_into
+            .as_ref()
+            .is_some_and(|v| cond_vars.contains(v))
+        {
             call.in_conditional = true;
         }
     }

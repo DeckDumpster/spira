@@ -5,7 +5,9 @@ use spira_runtime::{tasks, Settings};
 /// `key`'s value under `[spira]` in the complete fixture (`spira/testlib/complete.toml`).
 pub fn complete_fixture(key: &str) -> Option<String> {
     let doc: toml::Value = toml::from_str(&spira_config::process::complete_fixture_text()).ok()?;
-    let v = doc.get("spira")?.get(spira_config::registry::field_of(key))?;
+    let v = doc
+        .get("spira")?
+        .get(spira_config::registry::field_of(key))?;
     Some(v.as_str().map_or_else(|| v.to_string(), str::to_string))
 }
 
@@ -22,7 +24,8 @@ pub fn settings_with(set: &[(&str, &str)]) -> Settings {
             "SPIRA_TASK_MODES" => modes.join(","),
             "SPIRA_POOL_CAP_CONTAINER" => "2".into(),
             "SPIRA_LC_LIFECYCLE_ON_STORE" => "0".into(),
-            k if k.ends_with("_CALENDAR") => complete_fixture(k).ok_or_else(|| format!("{k} has no value in the complete fixture"))?,
+            k if k.ends_with("_CALENDAR") => complete_fixture(k)
+                .ok_or_else(|| format!("{k} has no value in the complete fixture"))?,
             _ => "300".into(),
         })
     })

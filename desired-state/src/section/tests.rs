@@ -76,7 +76,10 @@ fn unknown_fields_kinds_and_api_versions_are_refused_naming_the_field() {
     assert!(refused(v).field.starts_with("spec."));
 
     assert_eq!(refused(with(good(), "/kind", json!("Warp"))).field, "kind"); // not a path: JSON pointer
-    assert_eq!(refused(with(good(), "/apiVersion", json!("spira/v2"))).field, "apiVersion"); // not a path: JSON pointer
+    assert_eq!(
+        refused(with(good(), "/apiVersion", json!("spira/v2"))).field,
+        "apiVersion"
+    ); // not a path: JSON pointer
 }
 
 #[test_id(tymvmms)]
@@ -92,7 +95,11 @@ fn andon_is_refused_by_name_until_its_design_registers_it() {
 fn a_horizon_shorter_than_the_moved_fields_window_plus_target_latency_is_refused() {
     let v = with(good(), "/actions/0/moves", json!("wedged")); // not a path: JSON pointer
     let r = refused(with(v.clone(), "/actions/0/horizon", json!("5m"))); // not a path: JSON pointer
-    assert_eq!((r.field.as_str(), r.code), ("actions[0].horizon", "horizon"), "{r}");
+    assert_eq!(
+        (r.field.as_str(), r.code),
+        ("actions[0].horizon", "horizon"),
+        "{r}"
+    );
     let ok = with(v, "/actions/0/horizon", json!("65m")); // not a path: JSON pointer
     admit(&parse_section(&ok).unwrap()).expect("1h window + 5m latency = 65m");
 }
@@ -100,11 +107,30 @@ fn a_horizon_shorter_than_the_moved_fields_window_plus_target_latency_is_refused
 #[test_id(t0to3md)]
 #[test]
 fn only_bounded_steps_are_admitted() {
-    for bad in ["set to 4", "rebuild", "+30", "+N", "26% fewer", "0% more", "one", "+1 SLOT", "−0", "one rebuild"] {
+    for bad in [
+        "set to 4",
+        "rebuild",
+        "+30",
+        "+N",
+        "26% fewer",
+        "0% more",
+        "one",
+        "+1 SLOT",
+        "−0",
+        "one rebuild",
+    ] {
         let r = refused(with(good(), "/actions/0/step", json!(bad))); // not a path: JSON pointer
         assert_eq!(r.code, "step", "{bad}: {r}");
     }
-    for ok in ["+1", "-2", "−25", "+1 slot", "10% fewer", "25% more", "one member-at-tip"] {
+    for ok in [
+        "+1",
+        "-2",
+        "−25",
+        "+1 slot",
+        "10% fewer",
+        "25% more",
+        "one member-at-tip",
+    ] {
         admit(&parse_section(&with(good(), "/actions/0/step", json!(ok))).unwrap()) // not a path: JSON pointer
             .unwrap_or_else(|r| panic!("{ok}: {r}"));
     }
@@ -117,9 +143,18 @@ fn stopping_an_undeclared_condition_and_a_non_numeric_moves_are_refused() {
     assert_eq!(r.code, "stopping");
     admit(&parse_section(&with(good(), "/actions/0/stopping", json!(false))).unwrap()).unwrap(); // not a path: JSON pointer
 
-    assert_eq!(refused(with(good(), "/status/conditions/0/type", json!("Lost"))).code, "condition"); // not a path: JSON pointer
-    assert_eq!(refused(with(good(), "/actions/0/addresses/0", json!("Lost"))).code, "addresses"); // not a path: JSON pointer
-    assert_eq!(refused(with(good(), "/actions/0/moves", json!("stuck"))).code, "moves"); // not a path: JSON pointer
+    assert_eq!(
+        refused(with(good(), "/status/conditions/0/type", json!("Lost"))).code,
+        "condition"
+    ); // not a path: JSON pointer
+    assert_eq!(
+        refused(with(good(), "/actions/0/addresses/0", json!("Lost"))).code,
+        "addresses"
+    ); // not a path: JSON pointer
+    assert_eq!(
+        refused(with(good(), "/actions/0/moves", json!("stuck"))).code,
+        "moves"
+    ); // not a path: JSON pointer
 
     let mut v = with(good(), "/status/conditions/0/status", json!("Unknown")); // not a path: JSON pointer
     v = with(v, "/status/conditions/0/reason", json!(" ")); // not a path: JSON pointer
@@ -129,14 +164,33 @@ fn stopping_an_undeclared_condition_and_a_non_numeric_moves_are_refused() {
 #[test_id(tp8a3yx)]
 #[test]
 fn ownership_revision_name_flow_and_time_fields_are_checked() {
-    assert_eq!(refused(with(good(), "/metadata/owner", json!("intruder"))).code, "owner"); // not a path: JSON pointer
+    assert_eq!(
+        refused(with(good(), "/metadata/owner", json!("intruder"))).code,
+        "owner"
+    ); // not a path: JSON pointer
     let v = with(good(), "/metadata/resourceVersion", json!("7")); // not a path: JSON pointer
     assert_eq!(refused(v).code, "resource-version");
-    assert_eq!(refused(with(good(), "/metadata/name", json!("a/b"))).code, "name"); // not a path: JSON pointer
-    assert_eq!(refused(with(good(), "/flow/consumes/0", json!("slots"))).code, "flow"); // not a path: JSON pointer
-    assert_eq!(refused(with(good(), "/metadata/observedAt", json!("yesterday"))).code, "time"); // not a path: JSON pointer
-    assert_eq!(refused(with(good(), "/metadata/max_age", json!("15 min"))).code, "duration"); // not a path: JSON pointer
-    assert_eq!(refused(with(good(), "/status/depth_24h/window", json!("banana"))).code, "window", "an unreferenced field's window is checked too"); // not a path: JSON pointer
+    assert_eq!(
+        refused(with(good(), "/metadata/name", json!("a/b"))).code,
+        "name"
+    ); // not a path: JSON pointer
+    assert_eq!(
+        refused(with(good(), "/flow/consumes/0", json!("slots"))).code,
+        "flow"
+    ); // not a path: JSON pointer
+    assert_eq!(
+        refused(with(good(), "/metadata/observedAt", json!("yesterday"))).code,
+        "time"
+    ); // not a path: JSON pointer
+    assert_eq!(
+        refused(with(good(), "/metadata/max_age", json!("15 min"))).code,
+        "duration"
+    ); // not a path: JSON pointer
+    assert_eq!(
+        refused(with(good(), "/status/depth_24h/window", json!("banana"))).code,
+        "window",
+        "an unreferenced field's window is checked too"
+    ); // not a path: JSON pointer
     let mut v = good();
     let first = v["actions"][0].clone();
     v["actions"].as_array_mut().unwrap().push(first);
@@ -175,7 +229,10 @@ fn freshness_is_age_against_max_age_and_generation_lag_is_its_own_fact() {
     assert!(!caught_up(&s));
     assert_eq!(freshness(&s, observed), Freshness::Fresh);
     s.metadata.observed_at = None;
-    assert!(matches!(freshness(&s, observed), Freshness::Stale { age_secs: None, .. }));
+    assert!(matches!(
+        freshness(&s, observed),
+        Freshness::Stale { age_secs: None, .. }
+    ));
 }
 
 #[test_id(tzwaho4)]
@@ -184,7 +241,12 @@ fn times_and_durations_parse_in_the_one_form_this_harness_writes() {
     assert_eq!(parse_rfc3339("1970-01-01T00:00:00Z"), Some(0));
     let t = 1_790_294_400;
     assert_eq!(parse_rfc3339(&crate::store::format_rfc3339(t)), Some(t));
-    for bad in ["2026-13-01T00:00:00Z", "2026-10-31 19:39:58Z", "2026-10-31T19:39:58+00:00", "2026-1x-31T19:39:58Z"] {
+    for bad in [
+        "2026-13-01T00:00:00Z",
+        "2026-10-31 19:39:58Z",
+        "2026-10-31T19:39:58+00:00",
+        "2026-1x-31T19:39:58Z",
+    ] {
         assert_eq!(parse_rfc3339(bad), None, "{bad}");
     }
     assert_eq!(parse_duration("90s"), Some(90));
@@ -201,7 +263,8 @@ fn times_and_durations_parse_in_the_one_form_this_harness_writes() {
 fn keys_and_refs_name_one_section() {
     assert_eq!(section_key("Probe", "a"), "telemetry/sections/Probe/a");
     assert_eq!(parse_ref("Probe/a"), Some(("Probe", "a")));
-    for bad in ["Probe", "Probe/", "/a", "Probe/a/b"] { // not a path: JSON pointer
+    for bad in ["Probe", "Probe/", "/a", "Probe/a/b"] {
+        // not a path: JSON pointer
         assert_eq!(parse_ref(bad), None, "{bad}");
     }
 }

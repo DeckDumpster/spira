@@ -32,7 +32,13 @@ mod tests {
         let argv = vec!["apply".to_string()];
         spira_otel::metrics::Run::begin(Some(&addr), COMPONENT, operation(&argv)).end("error");
         let body = h.join().unwrap();
-        for want in ["spira_component_invocations", "spira_component_duration_seconds", COMPONENT, "apply", "error"] {
+        for want in [
+            "spira_component_invocations",
+            "spira_component_duration_seconds",
+            COMPONENT,
+            "apply",
+            "error",
+        ] {
             assert!(body.contains(want), "{want} missing from the push");
         }
     }

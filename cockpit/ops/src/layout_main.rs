@@ -7,16 +7,29 @@ use cockpit_ops::tmux::Tmux;
 
 fn default_window(tmux: &Tmux) -> String {
     if let Ok(me) = std::env::var("TMUX_PANE") {
-        if let Some(w) = tmux.stdout(&["display-message", "-p", "-t", &me, "#{session_name}:#{window_index}"]) {
+        if let Some(w) = tmux.stdout(&[
+            "display-message",
+            "-p",
+            "-t",
+            &me,
+            "#{session_name}:#{window_index}",
+        ]) {
             if !w.is_empty() {
                 return w;
             }
         }
     }
-    if let Some(list) = tmux.stdout(&["list-panes", "-a", "-F", "#{session_name}:#{window_index} #{pane_current_command}"]) {
+    if let Some(list) = tmux.stdout(&[
+        "list-panes",
+        "-a",
+        "-F",
+        "#{session_name}:#{window_index} #{pane_current_command}",
+    ]) {
         for line in list.lines() {
             let mut it = line.split_whitespace();
-            let (Some(target), Some(cmd)) = (it.next(), it.next()) else { continue };
+            let (Some(target), Some(cmd)) = (it.next(), it.next()) else {
+                continue;
+            };
             if cmd == "claude" {
                 return target.to_string();
             }
@@ -57,8 +70,16 @@ fn main() -> ExitCode {
         cockpit_ops::tmux_env::scrub_here(&tmux);
     }
 
-    let window = if matches!(action.as_str(), "up" | "down" | "status") { window.unwrap_or_else(|| default_window(&tmux)) } else { String::new() };
-    let layout = Layout { tmux, conf, pane_facts: None };
+    let window = if matches!(action.as_str(), "up" | "down" | "status") {
+        window.unwrap_or_else(|| default_window(&tmux))
+    } else {
+        String::new()
+    };
+    let layout = Layout {
+        tmux,
+        conf,
+        pane_facts: None,
+    };
 
     match action.as_str() {
         "up" => match layout.up(&window) {
@@ -86,11 +107,17 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "ensure" => {
-            let installed = std::path::Path::new(&layout.conf.spira_release).join("bin").join("layout");
+            let installed = std::path::Path::new(&layout.conf.spira_release)
+                .join("bin")
+                .join("layout");
             let installed = std::fs::canonicalize(&installed).unwrap_or(installed);
             let self_bin = std::env::current_exe().unwrap_or_else(|_| "layout".into());
             let by_hand = rest.iter().any(|a| a == "--now");
-            let healed = if by_hand { layout.ensure_by_hand(&installed, &self_bin) } else { layout.ensure(&installed, &self_bin) };
+            let healed = if by_hand {
+                layout.ensure_by_hand(&installed, &self_bin)
+            } else {
+                layout.ensure(&installed, &self_bin)
+            };
             match healed {
                 Ok(msg) => {
                     if !msg.is_empty() {

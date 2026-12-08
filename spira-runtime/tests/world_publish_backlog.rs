@@ -13,11 +13,22 @@ fn git(dir: &std::path::Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")
         .arg("-C")
         .arg(dir)
-        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+        ])
         .args(args)
         .output()
         .unwrap();
-    assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
@@ -38,17 +49,29 @@ fn a_landing_ref_at_the_forge_tip_is_recorded_as_nothing_unpublished_and_no_git_
     let tip = git(&repo, &["rev-parse", "origin/main"]);
 
     let map = dir.path().join("repos");
-    std::fs::write(&map, format!("alpha|{}|queue.local|local/main||\n", repo.display())).unwrap();
+    std::fs::write(
+        &map,
+        format!("alpha|{}|queue.local|local/main||\n", repo.display()),
+    )
+    .unwrap();
     let run = dir.path().join("run");
     let toml = spira_config::process::fixture_toml(
         &dir,
-        &[("SPIRA_RUN", &run.display().to_string()), ("SPIRA_REPO_MAP", &map.display().to_string()), ("SPIRA_HOME_REPO", "alpha"), ("SPIRA_WORKSPACES", &dir.path().display().to_string())],
+        &[
+            ("SPIRA_RUN", &run.display().to_string()),
+            ("SPIRA_REPO_MAP", &map.display().to_string()),
+            ("SPIRA_HOME_REPO", "alpha"),
+            ("SPIRA_WORKSPACES", &dir.path().display().to_string()),
+        ],
     );
     let home = spira_config::resolve::locate_home_for_process().unwrap();
     let ran = dir.path().join("git.log");
     let bin = dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    testkit::write_exe(bin.join("git"), &format!("#!/bin/sh\necho \"$*\" >> {}\nexit 1\n", ran.display()));
+    testkit::write_exe(
+        bin.join("git"),
+        &format!("#!/bin/sh\necho \"$*\" >> {}\nexit 1\n", ran.display()),
+    );
     let _env = testkit::env(&[
         ("SPIRA_TOML", Some(toml.to_str().unwrap())),
         ("SPIRA_HOME", Some(home.to_str().unwrap())),
@@ -68,14 +91,34 @@ fn a_landing_ref_at_the_forge_tip_is_recorded_as_nothing_unpublished_and_no_git_
         })
     });
 
-    let world = World { lc_socket: sock, repo_map: map, run_dir: run, home_repo: "alpha".into(), git_bin: Some(bin.join("git")), ..World::default() };
-    let snapshot = world.publish_backlog_snapshot(&spira_pub::refs::RefBus::off()).unwrap();
+    let world = World {
+        lc_socket: sock,
+        repo_map: map,
+        run_dir: run,
+        home_repo: "alpha".into(),
+        git_bin: Some(bin.join("git")),
+        ..World::default()
+    };
+    let snapshot = world
+        .publish_backlog_snapshot(&spira_pub::refs::RefBus::off())
+        .unwrap();
     assert!(snapshot.contains("\"count\":0"), "{snapshot}");
-    assert_eq!(git(&repo, &["rev-parse", "local/main"]), tip, "a fixture git call is not the scheduler's stand-in");
+    assert_eq!(
+        git(&repo, &["rev-parse", "local/main"]),
+        tip,
+        "a fixture git call is not the scheduler's stand-in"
+    );
     let git_ran = std::fs::read_to_string(&ran).unwrap_or_default();
     assert_eq!(git_ran, "", "equal tips need no git");
     let asked = asked.lock().unwrap();
     let body: serde_json::Value = serde_json::from_str(&asked[0][4]).unwrap();
-    assert_eq!((body["count"].as_u64(), body["forge_tip"].as_str(), body["landing_tip"].as_str()), (Some(0), Some(tip.as_str()), Some(tip.as_str())));
+    assert_eq!(
+        (
+            body["count"].as_u64(),
+            body["forge_tip"].as_str(),
+            body["landing_tip"].as_str()
+        ),
+        (Some(0), Some(tip.as_str()), Some(tip.as_str()))
+    );
     assert!(body["read_at"].is_u64(), "{body}");
 }

@@ -89,9 +89,16 @@ impl Git {
         use std::io::Write;
         use std::process::Stdio;
         let mut c = self.cmd();
-        c.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        c.args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         let Ok(mut child) = c.spawn() else {
-            return Run { ok: false, stdout: String::new(), stderr: "spawn failed".into() };
+            return Run {
+                ok: false,
+                stdout: String::new(),
+                stderr: "spawn failed".into(),
+            };
         };
         if let Some(mut si) = child.stdin.take() {
             let _ = si.write_all(input.as_bytes());
@@ -106,7 +113,11 @@ impl Git {
         if !r.ok {
             return Vec::new();
         }
-        r.stdout.split('\0').filter(|s| !s.is_empty()).map(String::from).collect()
+        r.stdout
+            .split('\0')
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect()
     }
 
     /// stdout trimmed, or None on failure.

@@ -86,7 +86,10 @@ fn cut(diff: &str, cap: usize, bead: &str) -> String {
     while !diff.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}\n... cut at {cap} bytes; the rest: mender diff <spec> {bead}", &diff[..end])
+    format!(
+        "{}\n... cut at {cap} bytes; the rest: mender diff <spec> {bead}",
+        &diff[..end]
+    )
 }
 
 /// The pack of a merge conflict: the hunks and both sides' diffs, then the beads (appended by the verb).
@@ -107,10 +110,21 @@ impl MergePack<'_> {
             s.batch, s.pass, m.bead, m.onto_label, m.bead, self.tip, m.onto
         );
         for h in &m.hunks {
-            out.push_str(&format!("\n### {} ({})\n\n```\n{}\n```\n", h.path, h.reason, h.quoted));
+            out.push_str(&format!(
+                "\n### {} ({})\n\n```\n{}\n```\n",
+                h.path, h.reason, h.quoted
+            ));
         }
-        out.push_str(&format!("\n## {}'s diff against the merge base\n\n```diff\n{}\n```\n", m.bead, cut(self.member_diff, self.diff_cap, &m.bead)));
-        out.push_str(&format!("\n## The other side's diff ({})\n\n```diff\n{}\n```\n", m.onto_label, cut(self.onto_diff, self.diff_cap, &m.onto)));
+        out.push_str(&format!(
+            "\n## {}'s diff against the merge base\n\n```diff\n{}\n```\n",
+            m.bead,
+            cut(self.member_diff, self.diff_cap, &m.bead)
+        ));
+        out.push_str(&format!(
+            "\n## The other side's diff ({})\n\n```diff\n{}\n```\n",
+            m.onto_label,
+            cut(self.onto_diff, self.diff_cap, &m.onto)
+        ));
         out
     }
 }
@@ -118,26 +132,45 @@ impl MergePack<'_> {
 impl Pack<'_> {
     pub fn render(&self) -> String {
         let s = self.spec;
-        let mut out = format!("# Evidence pack — {} pass {} suite {}\n\n", s.batch, s.pass, s.suite);
+        let mut out = format!(
+            "# Evidence pack — {} pass {} suite {}\n\n",
+            s.batch, s.pass, s.suite
+        );
         if let Some(t) = &s.tree {
             out.push_str(&format!("Pass tree (run the mend's checks here): {t}\n\n"));
         }
-        out.push_str("Input, not a verdict: disagree with any of it.\n\n## Suite output (tail)\n\n```\n");
+        out.push_str(
+            "Input, not a verdict: disagree with any of it.\n\n## Suite output (tail)\n\n```\n",
+        );
         out.push_str(&tail(self.output, 120));
         out.push_str("\n```\n\n## Environment signatures\n\n");
         if self.hits.is_empty() {
             out.push_str("none found in the output\n");
         }
         for h in self.hits {
-            out.push_str(&format!("- {} at output line {}: {}\n", h.name, h.line, h.text));
+            out.push_str(&format!(
+                "- {} at output line {}: {}\n",
+                h.name, h.line, h.text
+            ));
         }
         out.push_str("\n## Members\n\n");
         for m in self.members {
-            out.push_str(&format!("- {} @ {}: {}\n", m.bead, m.tip, m.files.join(", ")));
+            out.push_str(&format!(
+                "- {} @ {}: {}\n",
+                m.bead,
+                m.tip,
+                m.files.join(", ")
+            ));
         }
         out.push_str("\n## Member diffs\n");
         for m in self.members {
-            out.push_str(&format!("\n### {} @ {} ({} files)\n\n```diff\n{}\n```\n", m.bead, m.tip, m.files.len(), cut(&m.diff, self.diff_cap, &m.bead)));
+            out.push_str(&format!(
+                "\n### {} @ {} ({} files)\n\n```diff\n{}\n```\n",
+                m.bead,
+                m.tip,
+                m.files.len(),
+                cut(&m.diff, self.diff_cap, &m.bead)
+            ));
         }
         out
     }
@@ -148,24 +181,53 @@ mod tests {
     use super::*;
 
     fn member(bead: &str, files: &[&str]) -> Member {
-        Member { bead: bead.into(), tip: "abc".into(), files: files.iter().map(|f| f.to_string()).collect(), diff: format!("diff of {bead}") }
+        Member {
+            bead: bead.into(),
+            tip: "abc".into(),
+            files: files.iter().map(|f| f.to_string()).collect(),
+            diff: format!("diff of {bead}"),
+        }
     }
 
     fn spec() -> Spec {
-        Spec { batch: "r-1".into(), pass: 2, suite: "test-x.sh".into(), repo: "r".into(), base: "main".into(), output: "o".into(), tree: None, members: vec![], merge: None, probes: None }
+        Spec {
+            batch: "r-1".into(),
+            pass: 2,
+            suite: "test-x.sh".into(),
+            repo: "r".into(),
+            base: "main".into(),
+            output: "o".into(),
+            tree: None,
+            members: vec![],
+            merge: None,
+            probes: None,
+        }
     }
 
     #[test_id(ttsy749)]
     #[test]
     fn the_pack_names_signatures_members_and_every_diff() {
-        let ms = [member("sp-a", &["spira/lib.sh"]), member("sp-b", &["docs/x.md"])];
+        let ms = [
+            member("sp-a", &["spira/lib.sh"]),
+            member("sp-b", &["docs/x.md"]),
+        ];
         let hits = crate::signature::scan("a\nfork: retry: Resource temporarily unavailable\n");
         let s = spec();
-        let text = Pack { spec: &s, output: "a\nb", hits: &hits, members: &ms, diff_cap: 1000 }.render();
+        let text = Pack {
+            spec: &s,
+            output: "a\nb",
+            hits: &hits,
+            members: &ms,
+            diff_cap: 1000,
+        }
+        .render();
         assert!(text.contains("EAGAIN at output line 2"), "{text}");
         assert!(text.contains("- sp-a @ abc: spira/lib.sh"), "{text}");
         assert!(text.contains("- sp-b @ abc: docs/x.md"), "{text}");
-        assert!(text.contains("diff of sp-a") && text.contains("diff of sp-b"), "{text}");
+        assert!(
+            text.contains("diff of sp-a") && text.contains("diff of sp-b"),
+            "{text}"
+        );
     }
 
     #[test_id(teabavc)]
@@ -173,8 +235,18 @@ mod tests {
     fn the_pass_tree_is_named_when_the_spec_has_one() {
         let mut s = spec();
         s.tree = Some("pass/tree".into());
-        let text = Pack { spec: &s, output: "", hits: &[], members: &[], diff_cap: 10 }.render();
-        assert!(text.contains("Pass tree (run the mend's checks here): pass/tree"), "{text}");
+        let text = Pack {
+            spec: &s,
+            output: "",
+            hits: &[],
+            members: &[],
+            diff_cap: 10,
+        }
+        .render();
+        assert!(
+            text.contains("Pass tree (run the mend's checks here): pass/tree"),
+            "{text}"
+        );
     }
 
     #[test_id(tahs91m)]
@@ -192,12 +264,30 @@ mod tests {
             onto: "ccc".into(),
             onto_label: "sp-b".into(),
             onto_beads: vec!["sp-b".into()],
-            hunks: vec![Hunk { path: "src/x.rs".into(), reason: "both edit one body".into(), quoted: "<<<<<<< a\nmine\n=======\ntheirs\n>>>>>>> b".into() }],
+            hunks: vec![Hunk {
+                path: "src/x.rs".into(),
+                reason: "both edit one body".into(),
+                quoted: "<<<<<<< a\nmine\n=======\ntheirs\n>>>>>>> b".into(),
+            }],
         };
-        let text = MergePack { spec: &s, merge: &merge, tip: "aaa", member_diff: "+member side", onto_diff: "+other side", diff_cap: 1000 }.render();
-        for want in ["src/x.rs (both edit one body)", "<<<<<<< a", "+member side", "+other side", "with sp-b", "second parent"] {
+        let text = MergePack {
+            spec: &s,
+            merge: &merge,
+            tip: "aaa",
+            member_diff: "+member side",
+            onto_diff: "+other side",
+            diff_cap: 1000,
+        }
+        .render();
+        for want in [
+            "src/x.rs (both edit one body)",
+            "<<<<<<< a",
+            "+member side",
+            "+other side",
+            "with sp-b",
+            "second parent",
+        ] {
             assert!(text.contains(want), "{want} missing: {text}");
         }
     }
-
 }

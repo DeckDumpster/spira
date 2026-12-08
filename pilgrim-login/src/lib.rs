@@ -18,7 +18,11 @@ pub struct Tools {
 
 impl Default for Tools {
     fn default() -> Self {
-        Tools { broker: "broker".into(), claude: "claude".into(), podman: "podman".into() }
+        Tools {
+            broker: "broker".into(),
+            claude: "claude".into(),
+            podman: "podman".into(),
+        }
     }
 }
 
@@ -39,7 +43,8 @@ fn origin(url: &str) -> Result<String, String> {
 pub fn mask(text: &str) -> String {
     let esc = Regex::new(r"\x1b\][^\x07]*\x07|\x1b\[[0-9;?]*[A-Za-z]").unwrap();
     let long = Regex::new(r"[A-Za-z0-9_\-]{20,}").unwrap();
-    long.replace_all(&esc.replace_all(text, ""), "<x>").into_owned()
+    long.replace_all(&esc.replace_all(text, ""), "<x>")
+        .into_owned()
 }
 
 // batch-job: one interactive sign-in; the broker call returns when the verb does.
@@ -51,7 +56,10 @@ fn mint_code(t: &Tools) -> Result<String, String> {
         .output()
         .map_err(|e| format!("cannot run {}: {e}", t.broker))?;
     if !out.status.success() {
-        return Err(format!("{} identity-login-code refused ({})", t.broker, out.status));
+        return Err(format!(
+            "{} identity-login-code refused ({})",
+            t.broker, out.status
+        ));
     }
     let code = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if code.is_empty() || code.contains(char::is_whitespace) {
@@ -67,12 +75,23 @@ struct Pty {
 impl Pty {
     fn spawn(mut cmd: Command) -> Result<(Pty, std::process::Child), String> {
         let (mut m, mut s) = (0, 0);
-        if unsafe { libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null(), std::ptr::null()) } != 0 {
+        if unsafe {
+            libc::openpty(
+                &mut m,
+                &mut s,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        } != 0
+        {
             return Err(format!("openpty: {}", std::io::Error::last_os_error()));
         }
         let (master, slave) = unsafe { (OwnedFd::from_raw_fd(m), OwnedFd::from_raw_fd(s)) };
         let dup = |fd: &OwnedFd| fd.try_clone().map_err(|e| format!("dup: {e}"));
-        cmd.stdin(Stdio::from(dup(&slave)?)).stdout(Stdio::from(dup(&slave)?)).stderr(Stdio::from(slave));
+        cmd.stdin(Stdio::from(dup(&slave)?))
+            .stdout(Stdio::from(dup(&slave)?))
+            .stderr(Stdio::from(slave));
         unsafe {
             std::os::unix::process::CommandExt::pre_exec(&mut cmd, || {
                 libc::setsid();
@@ -80,19 +99,31 @@ impl Pty {
                 Ok(())
             });
         }
-        let child = cmd.spawn().map_err(|e| format!("cannot start {:?}: {e}", cmd.get_program()))?;
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("cannot start {:?}: {e}", cmd.get_program()))?;
         Ok((Pty { master }, child))
     }
 
     fn read_until(&self, buf: &mut String, wait: Duration, until: Option<&Regex>) {
         let end = Instant::now() + wait;
         while Instant::now() < end {
-            let mut p = libc::pollfd { fd: self.master.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            let mut p = libc::pollfd {
+                fd: self.master.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
             if unsafe { libc::poll(&mut p, 1, 500) } <= 0 {
                 continue;
             }
             let mut chunk = [0u8; 4096];
-            let n = unsafe { libc::read(self.master.as_raw_fd(), chunk.as_mut_ptr().cast(), chunk.len()) };
+            let n = unsafe {
+                libc::read(
+                    self.master.as_raw_fd(),
+                    chunk.as_mut_ptr().cast(),
+                    chunk.len(),
+                )
+            };
             if n <= 0 {
                 return;
             }
@@ -114,7 +145,8 @@ fn browser_step(t: &Tools, login: &str, auth: &str, id_origin: &str) -> Result<S
     let dir = std::env::temp_dir().join(format!("pilgrim-login-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let guard = Cleanup(dir.clone());
-    std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).map_err(|e| e.to_string())?;
+    std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .map_err(|e| e.to_string())?;
     std::fs::write(dir.join("authorize.mjs"), AUTHORIZE_JS).map_err(|e| e.to_string())?;
     let v = PLAYWRIGHT_VERSION;
     let inner = format!(
@@ -132,7 +164,12 @@ fn browser_step(t: &Tools, login: &str, auth: &str, id_origin: &str) -> Result<S
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot run {}: {e}", t.podman))?;
-    child.stdin.take().unwrap().write_all(format!("{login}\n{auth}\n").as_bytes()).map_err(|e| e.to_string())?;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(format!("{login}\n{auth}\n").as_bytes())
+        .map_err(|e| e.to_string())?;
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     drop(guard);
     eprint!("{}", mask(&String::from_utf8_lossy(&out.stderr)));
@@ -151,15 +188,27 @@ impl Drop for Cleanup {
 }
 
 /// The directory the client reads its state from: the named one, else `$HOME/.claude`.
-pub fn client_config_dir(named: Option<&std::ffi::OsStr>, home: Option<&std::ffi::OsStr>) -> Option<std::path::PathBuf> {
-    named.filter(|d| !d.is_empty()).map(std::path::PathBuf::from).or_else(|| home.map(|h| Path::new(h).join(".claude")))
+pub fn client_config_dir(
+    named: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> Option<std::path::PathBuf> {
+    named
+        .filter(|d| !d.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| home.map(|h| Path::new(h).join(".claude")))
 }
 
 pub fn clear_needs_auth(config_dir: &Path, name: &str) -> bool {
     let cache = config_dir.join("mcp-needs-auth-cache.json");
-    let Ok(text) = std::fs::read_to_string(&cache) else { return false };
-    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&text) else { return false };
-    let Some(obj) = v.as_object_mut() else { return false };
+    let Ok(text) = std::fs::read_to_string(&cache) else {
+        return false;
+    };
+    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    let Some(obj) = v.as_object_mut() else {
+        return false;
+    };
     if obj.remove(name).is_none() {
         return false;
     }
@@ -174,14 +223,18 @@ pub fn run(t: &Tools, name: &str, project: &Path, base: &str) -> Result<(), Stri
     println!("pilgrim-login: login code minted from the broker");
 
     let mut cmd = Command::new(&t.claude);
-    cmd.args(["mcp", "login", "--no-browser", name]).current_dir(project);
+    cmd.args(["mcp", "login", "--no-browser", name])
+        .current_dir(project);
     let (pty, mut child) = Pty::spawn(cmd)?;
     let url_re = Regex::new(r"https://[^\s\x07\x1b]+/authorize[^\s\x07\x1b]*").unwrap();
     let mut buf = String::new();
     pty.read_until(&mut buf, URL_WAIT, Some(&url_re));
     let Some(auth) = url_re.find(&buf).map(|m| m.as_str().to_string()) else {
         let _ = child.kill();
-        return Err(format!("claude printed no authorization URL:\n{}", mask(&buf[buf.len().saturating_sub(800)..])));
+        return Err(format!(
+            "claude printed no authorization URL:\n{}",
+            mask(&buf[buf.len().saturating_sub(800)..])
+        ));
     };
     println!("pilgrim-login: authorization URL received");
 
@@ -218,6 +271,8 @@ pub fn run(t: &Tools, name: &str, project: &Path, base: &str) -> Result<(), Stri
             }
             Ok(())
         }
-        other => Err(format!("claude mcp login did not succeed ({other:?})\n{tail}")),
+        other => Err(format!(
+            "claude mcp login did not succeed ({other:?})\n{tail}"
+        )),
     }
 }

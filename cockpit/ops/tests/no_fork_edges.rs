@@ -92,10 +92,7 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 #[test]
 fn no_unmarked_fork_edge_remains_in_src() {
     let mut files = Vec::new();
-    rust_files(
-        &testkit::manifest_dir().join("src"),
-        &mut files,
-    );
+    rust_files(&testkit::manifest_dir().join("src"), &mut files);
     assert!(!files.is_empty(), "no source files found");
     let mut bad = Vec::new();
     for f in files {
@@ -140,8 +137,15 @@ fn marks(dir: &std::path::Path) -> usize {
         if p.is_dir() {
             n += marks(&p);
         } else if p.extension().is_some_and(|x| x == "rs") {
-            let text = std::fs::read_to_string(&p).expect("read file").replace("#[cfg(test)]\n#[macro_use]\nextern crate spira_test_id;\n", "");
-            n += text.lines().take_while(|l| !l.trim_start().starts_with("#[cfg(test)]")).filter(|l| l.contains("FORK-EDGE:")).count();
+            let text = std::fs::read_to_string(&p).expect("read file").replace(
+                "#[cfg(test)]\n#[macro_use]\nextern crate spira_test_id;\n",
+                "",
+            );
+            n += text
+                .lines()
+                .take_while(|l| !l.trim_start().starts_with("#[cfg(test)]"))
+                .filter(|l| l.contains("FORK-EDGE:"))
+                .count();
         }
     }
     n
@@ -150,5 +154,9 @@ fn marks(dir: &std::path::Path) -> usize {
 #[test_id(t53e0zi)]
 #[test]
 fn the_marked_fork_edges_only_shrink() {
-    assert_eq!(marks(&testkit::manifest_dir().join("src")), MARKED_EDGES, "a FORK-EDGE mark was added or removed: move MARKED_EDGES with it");
+    assert_eq!(
+        marks(&testkit::manifest_dir().join("src")),
+        MARKED_EDGES,
+        "a FORK-EDGE mark was added or removed: move MARKED_EDGES with it"
+    );
 }

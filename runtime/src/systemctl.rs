@@ -9,13 +9,30 @@ use spira_config::bounded::Counted as _;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use crate::units::{state_of_word, Exit, UnitCompletions, UnitDetail, UnitFacts, UnitHandle, UnitRan, UnitState, Units};
+use crate::units::{
+    state_of_word, Exit, UnitCompletions, UnitDetail, UnitFacts, UnitHandle, UnitRan, UnitState,
+    Units,
+};
 use crate::{Result, RuntimeError};
 
 const DEFAULT_PROGRAM: &str = "systemctl";
 const CALL_BUDGET: Duration = Duration::from_secs(20);
 
-const PROPS: [&str; 13] = ["Id", "LoadState", "UnitFileState", "ActiveState", "SubState", "Result", "MainPID", "NRestarts", "InvocationID", "ExecMainCode", "ExecMainStatus", "Environment", "ControlGroup"];
+const PROPS: [&str; 13] = [
+    "Id",
+    "LoadState",
+    "UnitFileState",
+    "ActiveState",
+    "SubState",
+    "Result",
+    "MainPID",
+    "NRestarts",
+    "InvocationID",
+    "ExecMainCode",
+    "ExecMainStatus",
+    "Environment",
+    "ControlGroup",
+];
 
 pub struct SystemctlUnits {
     program: String,
@@ -24,7 +41,10 @@ pub struct SystemctlUnits {
 
 impl SystemctlUnits {
     pub fn new(program: &str) -> Self {
-        SystemctlUnits { program: program.into(), budget: CALL_BUDGET }
+        SystemctlUnits {
+            program: program.into(),
+            budget: CALL_BUDGET,
+        }
     }
 
     /// `systemctl` from `PATH`.
@@ -41,10 +61,20 @@ impl SystemctlUnits {
     fn run(&self, args: &[&str]) -> Result<String> {
         let what = format!("{} --user {}", self.program, args.join(" "));
         let secs = self.budget.as_secs_f64().max(0.001).to_string();
-        let out = Command::new("timeout").args(["--kill-after=2", &secs, &self.program, "--user"]).args(args).stdin(Stdio::null()).stderr(Stdio::null()).counted().output().map_err(|e| RuntimeError::new(format!("{what}: {e}")))?;
+        let out = Command::new("timeout")
+            .args(["--kill-after=2", &secs, &self.program, "--user"])
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .counted()
+            .output()
+            .map_err(|e| RuntimeError::new(format!("{what}: {e}")))?;
         match out.status.code() {
             Some(0) => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
-            Some(124 | 137) => Err(RuntimeError::new(format!("{what}: over its {} ms budget", self.budget.as_millis()))),
+            Some(124 | 137) => Err(RuntimeError::new(format!(
+                "{what}: over its {} ms budget",
+                self.budget.as_millis()
+            ))),
             Some(c) => Err(RuntimeError::new(format!("{what}: exited {c}"))),
             None => Err(RuntimeError::new(format!("{what}: killed by a signal"))),
         }
@@ -70,12 +100,20 @@ pub fn parse_show(text: &str) -> Vec<UnitDetail> {
 }
 
 fn detail_of_block(block: &str) -> Option<UnitDetail> {
-    let get = |k: &str| block.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).map(str::trim);
+    let get = |k: &str| {
+        block
+            .lines()
+            .find_map(|l| l.strip_prefix(k)?.strip_prefix('='))
+            .map(str::trim)
+    };
     let word = |k: &str| get(k).filter(|v| !v.is_empty()).map(String::from);
     let name = word("Id")?;
     let load_state = word("LoadState");
     if load_state.as_deref().is_none_or(|l| l == "not-found") {
-        return Some(UnitDetail { load_state, ..UnitDetail::absent(&name) });
+        return Some(UnitDetail {
+            load_state,
+            ..UnitDetail::absent(&name)
+        });
     }
     let active_state = word("ActiveState");
     let number = |k: &str| get(k).and_then(|v| v.parse::<i64>().ok());
@@ -88,25 +126,35 @@ fn detail_of_block(block: &str) -> Option<UnitDetail> {
     };
     let invocation = word("InvocationID").filter(|i| i.bytes().any(|b| b != b'0'));
     Some(UnitDetail {
-        state: active_state.as_deref().map_or(UnitState::Inactive, state_of_word),
+        state: active_state
+            .as_deref()
+            .map_or(UnitState::Inactive, state_of_word),
         exit,
         load_state,
         unit_file_state: word("UnitFileState"),
         active_state,
         sub_state: word("SubState"),
         result: word("Result"),
-        main_pid: number("MainPID").and_then(|p| u32::try_from(p).ok()).filter(|p| *p != 0),
+        main_pid: number("MainPID")
+            .and_then(|p| u32::try_from(p).ok())
+            .filter(|p| *p != 0),
         n_restarts: number("NRestarts").and_then(|n| u32::try_from(n).ok()),
         invocation_id: invocation,
         control_group: word("ControlGroup"),
-        environment: get("Environment").map(environment_words).unwrap_or_default(),
+        environment: get("Environment")
+            .map(environment_words)
+            .unwrap_or_default(),
         ..UnitDetail::absent(&name)
     })
 }
 
 /// `Environment=` prints its entries space-separated, each quoted when it holds a space.
 fn environment_words(value: &str) -> Vec<String> {
-    value.split_whitespace().map(|w| w.trim_matches(['"', '\'']).to_string()).filter(|w| w.contains('=')).collect()
+    value
+        .split_whitespace()
+        .map(|w| w.trim_matches(['"', '\'']).to_string())
+        .filter(|w| w.contains('='))
+        .collect()
 }
 
 /// `list-unit-files --no-legend`: the first column of each row is a unit file's name.
@@ -114,14 +162,20 @@ fn unit_file_rows(text: &str) -> Vec<(String, String)> {
     text.lines()
         .filter_map(|l| {
             let mut cols = l.split_whitespace();
-            Some((cols.next()?.to_string(), cols.next().unwrap_or_default().to_string()))
+            Some((
+                cols.next()?.to_string(),
+                cols.next().unwrap_or_default().to_string(),
+            ))
         })
         .collect()
 }
 
 impl Units for SystemctlUnits {
     fn start(&self, spec: &crate::units::UnitSpec) -> Result<UnitHandle> {
-        Err(RuntimeError::refused(format!("{} cannot start task {}: transient units need the manager's own API", self.program, spec.task)))
+        Err(RuntimeError::refused(format!(
+            "{} cannot start task {}: transient units need the manager's own API",
+            self.program, spec.task
+        )))
     }
 
     fn stop(&self, h: &UnitHandle) -> Result<()> {
@@ -137,12 +191,23 @@ impl Units for SystemctlUnits {
     }
 
     fn detail(&self, h: &UnitHandle) -> Result<UnitDetail> {
-        Ok(self.show(&[&h.name])?.into_iter().next().unwrap_or_else(|| UnitDetail::absent(&h.name)))
+        Ok(self
+            .show(&[&h.name])?
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| UnitDetail::absent(&h.name)))
     }
 
     fn list(&self, glob: &str) -> Result<Vec<UnitDetail>> {
-        let mut out: std::collections::BTreeMap<String, UnitDetail> = self.show(&[glob])?.into_iter().filter(|d| d.state != UnitState::Absent).map(|d| (d.name.clone(), d)).collect();
-        for (name, state) in unit_file_rows(&self.run(&["list-unit-files", "--no-legend", "--no-pager", glob])?) {
+        let mut out: std::collections::BTreeMap<String, UnitDetail> = self
+            .show(&[glob])?
+            .into_iter()
+            .filter(|d| d.state != UnitState::Absent)
+            .map(|d| (d.name.clone(), d))
+            .collect();
+        for (name, state) in
+            unit_file_rows(&self.run(&["list-unit-files", "--no-legend", "--no-pager", glob])?)
+        {
             out.entry(name.clone()).or_insert_with(|| UnitDetail {
                 state: UnitState::Inactive,
                 unit_file_state: Some(state).filter(|s| !s.is_empty()),
@@ -173,7 +238,10 @@ impl Units for SystemctlUnits {
 
 impl UnitCompletions for SystemctlUnits {
     fn ran(&self) -> Result<Vec<UnitRan>> {
-        Err(RuntimeError::refused(format!("{} cannot report which runs ended", self.program)))
+        Err(RuntimeError::refused(format!(
+            "{} cannot report which runs ended",
+            self.program
+        )))
     }
 }
 
@@ -194,10 +262,31 @@ mod tests {
     fn a_show_block_becomes_a_typed_detail_and_a_missing_unit_is_absent() {
         let d = parse_show(SHOW);
         assert_eq!(d.len(), 2);
-        assert_eq!((d[0].state, d[0].exit, d[0].result.as_deref(), d[0].n_restarts, d[0].main_pid), (UnitState::Failed, Some(Exit::Signal(15)), Some("signal"), Some(3), None));
-        assert_eq!(d[0].invocation_id.as_deref(), Some("0123456789abcdef0123456789abcdef"));
+        assert_eq!(
+            (
+                d[0].state,
+                d[0].exit,
+                d[0].result.as_deref(),
+                d[0].n_restarts,
+                d[0].main_pid
+            ),
+            (
+                UnitState::Failed,
+                Some(Exit::Signal(15)),
+                Some("signal"),
+                Some(3),
+                None
+            )
+        );
+        assert_eq!(
+            d[0].invocation_id.as_deref(),
+            Some("0123456789abcdef0123456789abcdef")
+        );
         assert_eq!(d[0].environment[0], "SPIRA_RELEASE=/r/abc");
-        assert_eq!(d[0].control_group.as_deref(), Some("user.slice/spira-a.service"));
+        assert_eq!(
+            d[0].control_group.as_deref(),
+            Some("user.slice/spira-a.service")
+        );
         assert_eq!(d[1].state, UnitState::Absent);
     }
 
@@ -207,9 +296,17 @@ mod tests {
         let tmp = testkit::TempDir::new("sysctl-units");
         let dir = tmp.path().to_path_buf();
         let silent = SystemctlUnits::new(&stub(&dir, "exit 0"));
-        assert_eq!(silent.facts(&UnitHandle::named("x.service")).unwrap().state, UnitState::Absent);
+        assert_eq!(
+            silent.facts(&UnitHandle::named("x.service")).unwrap().state,
+            UnitState::Absent
+        );
         let loud = SystemctlUnits::new(&stub(&dir, &format!("cat <<'EOF'\n{SHOW}EOF")));
-        assert_eq!(loud.facts(&UnitHandle::named("spira-a.service")).unwrap().state, UnitState::Failed);
+        assert_eq!(
+            loud.facts(&UnitHandle::named("spira-a.service"))
+                .unwrap()
+                .state,
+            UnitState::Failed
+        );
     }
 
     #[test_id(tqut2ks)]
@@ -227,7 +324,8 @@ mod tests {
     fn a_program_over_its_budget_is_stopped_and_reported() {
         let tmp = testkit::TempDir::new("sysctl-units");
         let dir = tmp.path().to_path_buf();
-        let u = SystemctlUnits::new(&stub(&dir, "sleep 30")).with_budget(Duration::from_millis(100));
+        let u =
+            SystemctlUnits::new(&stub(&dir, "sleep 30")).with_budget(Duration::from_millis(100));
         let e = u.detail(&UnitHandle::named("x.service")).unwrap_err();
         assert!(e.0.contains("budget"), "{e}");
     }
@@ -239,7 +337,18 @@ mod tests {
         let dir = tmp.path().to_path_buf();
         let body = format!("case \"$2\" in\n  show) cat <<'EOF'\n{SHOW}EOF\n;;\n  list-unit-files) printf 'spira-a.service enabled -\\nspira-off.service disabled -\\n';;\nesac");
         let u = SystemctlUnits::new(&stub(&dir, &body));
-        let rows: Vec<(String, UnitState)> = u.list("spira-*").unwrap().into_iter().map(|d| (d.name, d.state)).collect();
-        assert_eq!(rows, [("spira-a.service".to_string(), UnitState::Failed), ("spira-off.service".to_string(), UnitState::Inactive)]);
+        let rows: Vec<(String, UnitState)> = u
+            .list("spira-*")
+            .unwrap()
+            .into_iter()
+            .map(|d| (d.name, d.state))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("spira-a.service".to_string(), UnitState::Failed),
+                ("spira-off.service".to_string(), UnitState::Inactive)
+            ]
+        );
     }
 }

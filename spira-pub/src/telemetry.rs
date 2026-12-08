@@ -28,19 +28,36 @@ pub struct Telemetry {
 
 impl Telemetry {
     pub fn start(sink: Option<MetricsSink>, publisher: &str) -> Telemetry {
-        let Some(sink) = sink else { return Telemetry { tx: None, done: None } };
+        let Some(sink) = sink else {
+            return Telemetry {
+                tx: None,
+                done: None,
+            };
+        };
         let (tx, rx) = sync_channel::<Sample>(BACKLOG);
         let (done_tx, done_rx) = sync_channel(1);
         let publisher = publisher.to_string();
-        let spawned = std::thread::Builder::new().name("spira-pub-otel".into()).spawn(move || {
-            while let Ok(first) = rx.recv() {
-                push(&sink, &publisher, std::iter::once(first).chain(rx.try_iter()));
-            }
-            let _ = done_tx.send(());
-        });
+        let spawned = std::thread::Builder::new()
+            .name("spira-pub-otel".into())
+            .spawn(move || {
+                while let Ok(first) = rx.recv() {
+                    push(
+                        &sink,
+                        &publisher,
+                        std::iter::once(first).chain(rx.try_iter()),
+                    );
+                }
+                let _ = done_tx.send(());
+            });
         match spawned {
-            Ok(_) => Telemetry { tx: Some(tx), done: Some(done_rx.into()) },
-            Err(_) => Telemetry { tx: None, done: None },
+            Ok(_) => Telemetry {
+                tx: Some(tx),
+                done: Some(done_rx.into()),
+            },
+            Err(_) => Telemetry {
+                tx: None,
+                done: None,
+            },
         }
     }
 
@@ -76,11 +93,26 @@ fn push(sink: &MetricsSink, publisher: &str, samples: impl Iterator<Item = Sampl
     }
     if let Some(depth) = depth {
         sink.push(
-            &[Point::Count { name: PUBLISHES, value: published }, Point::Gauge { name: QUEUE_DEPTH, value: depth as f64 }],
+            &[
+                Point::Count {
+                    name: PUBLISHES,
+                    value: published,
+                },
+                Point::Gauge {
+                    name: QUEUE_DEPTH,
+                    value: depth as f64,
+                },
+            ],
             &[("publisher", publisher)],
         );
     }
     for (reason, value) in failed {
-        sink.push(&[Point::Count { name: FAILURES, value }], &[("publisher", publisher), ("reason", reason)]);
+        sink.push(
+            &[Point::Count {
+                name: FAILURES,
+                value,
+            }],
+            &[("publisher", publisher), ("reason", reason)],
+        );
     }
 }

@@ -47,8 +47,11 @@ impl Build {
         if self.slowest.is_empty() {
             return "-".into();
         }
-        let u: Vec<String> =
-            self.slowest.iter().map(|u| format!("{}/{}:{:.1}@{:.1}", u.package, u.kind, u.secs, u.start)).collect();
+        let u: Vec<String> = self
+            .slowest
+            .iter()
+            .map(|u| format!("{}/{}:{:.1}@{:.1}", u.package, u.kind, u.secs, u.start))
+            .collect();
         u.join(",")
     }
 
@@ -77,16 +80,28 @@ fn kind(target: &str) -> String {
 }
 
 fn summary(html: &str, label: &str) -> Option<u64> {
-    html.split_once(&format!("<td>{label}:</td><td>"))?.1.split('<').next()?.trim().parse().ok()
+    html.split_once(&format!("<td>{label}:</td><td>"))?
+        .1
+        .split('<')
+        .next()?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// The report's units and counts. None when the report is not a cargo timing report.
 pub fn parse(html: &str) -> Option<Build> {
     let data = html.split_once("const UNIT_DATA = ")?.1;
-    let units = serde_json::Deserializer::from_str(data).into_iter::<Value>().next()?.ok()?;
+    let units = serde_json::Deserializer::from_str(data)
+        .into_iter::<Value>()
+        .next()?
+        .ok()?;
     let units = units.as_array()?;
     let text = |u: &Value, field: &str| u[field].as_str().unwrap_or("").to_string();
-    let keys = units.iter().map(|u| (text(u, "name"), text(u, "target"), text(u, "mode"))).collect();
+    let keys = units
+        .iter()
+        .map(|u| (text(u, "name"), text(u, "target"), text(u, "mode")))
+        .collect();
     let mut all: Vec<Unit> = units
         .iter()
         .map(|u| Unit {
@@ -154,7 +169,9 @@ const x = 1;
     #[test]
     fn the_gate_log_suffix_has_every_field() {
         let b = parse(REPORT_HTML).unwrap();
-        assert!(b.suffix().starts_with(" compiled=7 fresh=3 slowest=runtime/lib:88.4@4.2,"));
+        assert!(b
+            .suffix()
+            .starts_with(" compiled=7 fresh=3 slowest=runtime/lib:88.4@4.2,"));
         assert!(b.suffix().contains(" twice="), "{}", b.suffix());
     }
 

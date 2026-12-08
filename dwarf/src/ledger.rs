@@ -24,7 +24,11 @@ impl Ledger {
             return;
         }
         let line = format!("{} {rest}\n", iso_utc(now));
-        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&self.path) {
+        if let Ok(mut f) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+        {
             let _ = f.write_all(line.as_bytes());
         }
     }
@@ -37,13 +41,23 @@ impl Ledger {
         self.write(now, &format!("awake {rune} {what}"));
     }
 
-    pub fn done(&self, now: i64, rune: &str, bead: &str, rc: i32, status: &str, fields: &SessionFields) {
+    pub fn done(
+        &self,
+        now: i64,
+        rune: &str,
+        bead: &str,
+        rc: i32,
+        status: &str,
+        fields: &SessionFields,
+    ) {
         self.write(now, &done_rest(rune, bead, rc, status, fields));
     }
 
     /// Bounded here rather than by logrotate: >20,000 lines keeps the last 5,000.
     pub fn trim(&self) {
-        let Ok(text) = std::fs::read_to_string(&self.path) else { return };
+        let Ok(text) = std::fs::read_to_string(&self.path) else {
+            return;
+        };
         let n = text.lines().count();
         if n <= TRIM_OVER {
             return;
@@ -57,7 +71,10 @@ impl Ledger {
 }
 
 pub fn done_rest(rune: &str, bead: &str, rc: i32, status: &str, fields: &SessionFields) -> String {
-    format!("done {rune} {bead} rc={rc} status={status} {}", fields.render())
+    format!(
+        "done {rune} {bead} rc={rc} status={status} {}",
+        fields.render()
+    )
 }
 
 /// What a session spent, parsed from its trace's `result` records. `None` renders `?`.
@@ -132,7 +149,9 @@ pub fn session_fields(segment: &str) -> SessionFields {
         }
         t
     };
-    let last = |f: &dyn Fn(&serde_json::Value) -> Option<f64>| -> Option<f64> { recs.iter().filter_map(f).last() };
+    let last = |f: &dyn Fn(&serde_json::Value) -> Option<f64>| -> Option<f64> {
+        recs.iter().filter_map(f).last()
+    };
     let usage = |d: &serde_json::Value, k: &str| obj(d, "usage").and_then(|u| numeric(u.get(k)));
     let r = |v: Option<f64>, div: f64| v.map(|x| round_half_even(x / div));
     SessionFields {
@@ -143,7 +162,11 @@ pub fn session_fields(segment: &str) -> SessionFields {
         cache_read_tok: r(sum(&|d| usage(d, "cache_read_input_tokens")), 1.0),
         out_tok: r(sum(&|d| usage(d, "output_tokens")), 1.0),
         think_tok: r(
-            sum(&|d| obj(d, "usage").and_then(|u| obj(u, "output_tokens_details")).and_then(|o| numeric(o.get("thinking_tokens")))),
+            sum(&|d| {
+                obj(d, "usage")
+                    .and_then(|u| obj(u, "output_tokens_details"))
+                    .and_then(|o| numeric(o.get("thinking_tokens")))
+            }),
             1.0,
         ),
         cost_usd: last(&|d| numeric(d.get("total_cost_usd"))),
@@ -154,7 +177,9 @@ pub fn session_fields(segment: &str) -> SessionFields {
 /// the end; the whole file when it holds no mark; at most `cap` trailing bytes when cap > 0.
 /// Read backwards in 64 KiB chunks so the cost does not grow with the bead's history.
 pub fn attempt_trace(path: &Path, cap: u64, mark: &str) -> Vec<u8> {
-    attempt_trace_at(path, cap, mark).map(|(_, bytes)| bytes).unwrap_or_default()
+    attempt_trace_at(path, cap, mark)
+        .map(|(_, bytes)| bytes)
+        .unwrap_or_default()
 }
 
 /// [`attempt_trace`] and the offset in the file its bytes start at; `None` when it cannot be opened.
@@ -185,7 +210,11 @@ pub fn attempt_trace_at(path: &Path, cap: u64, mark: &str) -> Option<(u64, Vec<u
         }
         carry = buf[..keep.min(buf.len())].to_vec();
     }
-    let from = if cap > 0 { start.max(size.saturating_sub(cap)) } else { start };
+    let from = if cap > 0 {
+        start.max(size.saturating_sub(cap))
+    } else {
+        start
+    };
     let mut out = Vec::new();
     if fh.seek(SeekFrom::Start(from)).is_ok() {
         let _ = fh.read_to_end(&mut out);
@@ -197,13 +226,17 @@ fn rfind(hay: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.len() > hay.len() {
         return None;
     }
-    (0..=hay.len() - needle.len()).rev().find(|&i| &hay[i..i + needle.len()] == needle)
+    (0..=hay.len() - needle.len())
+        .rev()
+        .find(|&i| &hay[i..i + needle.len()] == needle)
 }
 
 /// `session_result_fields <file>`: every field `?` for an absent or unreadable file.
 pub fn session_result_fields(path: Option<&Path>, mark: &str) -> SessionFields {
     match path {
-        Some(p) if p.is_file() => session_fields(&String::from_utf8_lossy(&attempt_trace(p, 0, mark))),
+        Some(p) if p.is_file() => {
+            session_fields(&String::from_utf8_lossy(&attempt_trace(p, 0, mark)))
+        }
         _ => SessionFields::default(),
     }
 }
@@ -222,9 +255,18 @@ pub fn trace_mark_line(path: &Path, who: &str, mark: &str, now: i64) -> String {
     let kept = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let prefix = format!("{mark} ");
     let n = std::fs::read(path)
-        .map(|b| String::from_utf8_lossy(&b).lines().filter(|l| l.starts_with(&prefix)).count())
+        .map(|b| {
+            String::from_utf8_lossy(&b)
+                .lines()
+                .filter(|l| l.starts_with(&prefix))
+                .count()
+        })
         .unwrap_or(0);
-    format!("{mark} {} dwarf={who} at={} kept={kept}", n + 1, iso_utc(now))
+    format!(
+        "{mark} {} dwarf={who} at={} kept={kept}",
+        n + 1,
+        iso_utc(now)
+    )
 }
 
 #[cfg(test)]
@@ -239,12 +281,24 @@ mod tests {
     #[test]
     fn ledger_formats_are_pinned() {
         let d = tmp("fmt");
-        let l = Ledger { path: d.join("dwarf-ledger.log"), dry: false };
+        let l = Ledger {
+            path: d.join("dwarf-ledger.log"),
+            dry: false,
+        };
         l.born(0, "builder", 4242);
         l.awake(1, "builder", "sp-a");
         l.awake(2, "builder", "claim-error epic_rank_rows failed rc=2");
         l.done(3, "builder", "sp-a", 0, "closed", &SessionFields::default());
-        let f = SessionFields { wall_s: Some(12), api_s: Some(9), turns: Some(3), in_tok: Some(10), cache_read_tok: Some(20), out_tok: Some(30), think_tok: Some(0), cost_usd: Some(0.12345) };
+        let f = SessionFields {
+            wall_s: Some(12),
+            api_s: Some(9),
+            turns: Some(3),
+            in_tok: Some(10),
+            cache_read_tok: Some(20),
+            out_tok: Some(30),
+            think_tok: Some(0),
+            cost_usd: Some(0.12345),
+        };
         l.done(4, "ops", "sweep", 1, "sweep", &f);
         let text = std::fs::read_to_string(d.join("dwarf-ledger.log")).unwrap();
         assert_eq!(
@@ -264,7 +318,10 @@ mod tests {
     #[test]
     fn dry_run_writes_nothing() {
         let d = tmp("dry");
-        let l = Ledger { path: d.join("dwarf-ledger.log"), dry: true };
+        let l = Ledger {
+            path: d.join("dwarf-ledger.log"),
+            dry: true,
+        };
         l.born(0, "builder", 1);
         l.awake(0, "builder", "capacity");
         assert!(!d.join("dwarf-ledger.log").exists());
@@ -277,13 +334,21 @@ mod tests {
         let p = d.join("dwarf-ledger.log");
         let body: String = (0..20_001).map(|i| format!("l{i}\n")).collect();
         std::fs::write(&p, body).unwrap();
-        Ledger { path: p.clone(), dry: false }.trim();
+        Ledger {
+            path: p.clone(),
+            dry: false,
+        }
+        .trim();
         let t = std::fs::read_to_string(&p).unwrap();
         assert_eq!(t.lines().count(), 5000);
         assert_eq!(t.lines().next(), Some("l15001"));
         let small: String = (0..20_000).map(|i| format!("l{i}\n")).collect();
         std::fs::write(&p, &small).unwrap();
-        Ledger { path: p.clone(), dry: false }.trim();
+        Ledger {
+            path: p.clone(),
+            dry: false,
+        }
+        .trim();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), small);
     }
 
@@ -307,7 +372,10 @@ mod tests {
         assert_eq!(f.cache_read_tok, None, "null is unknown, not 0");
         assert_eq!(f.think_tok, Some(7));
         assert_eq!(f.cost_usd, Some(0.25));
-        assert_eq!(session_fields("").render(), SessionFields::default().render());
+        assert_eq!(
+            session_fields("").render(),
+            SessionFields::default().render()
+        );
     }
 
     #[test_id(t0suzgn)]
@@ -316,10 +384,20 @@ mod tests {
         let d = tmp("seg");
         let p = d.join("sp-a.log");
         let mark = "=== spira attempt";
-        std::fs::write(&p, "old\n=== spira attempt 1 dwarf=x\nfirst\n=== spira attempt 2 dwarf=y\nsecond\n").unwrap();
-        assert_eq!(attempt_trace(&p, 0, mark), b"=== spira attempt 2 dwarf=y\nsecond\n");
+        std::fs::write(
+            &p,
+            "old\n=== spira attempt 1 dwarf=x\nfirst\n=== spira attempt 2 dwarf=y\nsecond\n",
+        )
+        .unwrap();
+        assert_eq!(
+            attempt_trace(&p, 0, mark),
+            b"=== spira attempt 2 dwarf=y\nsecond\n"
+        );
         std::fs::write(&p, "=== spira attempt 1 dwarf=x\nonly\n").unwrap();
-        assert_eq!(attempt_trace(&p, 0, mark), b"=== spira attempt 1 dwarf=x\nonly\n");
+        assert_eq!(
+            attempt_trace(&p, 0, mark),
+            b"=== spira attempt 1 dwarf=x\nonly\n"
+        );
         std::fs::write(&p, "no marks at all\n").unwrap();
         assert_eq!(attempt_trace(&p, 0, mark), b"no marks at all\n");
         assert_eq!(attempt_trace(&p, 6, mark), b"t all\n");
@@ -328,7 +406,10 @@ mod tests {
         big.push_str(&"x".repeat(70_000));
         big.push_str("\n=== spira attempt 2 dwarf=b\ntail\n");
         std::fs::write(&p, &big).unwrap();
-        assert_eq!(attempt_trace(&p, 0, mark), b"=== spira attempt 2 dwarf=b\ntail\n");
+        assert_eq!(
+            attempt_trace(&p, 0, mark),
+            b"=== spira attempt 2 dwarf=b\ntail\n"
+        );
         assert!(attempt_trace(&d.join("missing"), 0, mark).is_empty());
     }
 
@@ -337,10 +418,16 @@ mod tests {
     fn trace_segment_is_none_for_a_missing_or_absent_path() {
         let d = tmp("seg2");
         assert_eq!(trace_segment(None, 0, "=== spira attempt"), None);
-        assert_eq!(trace_segment(Some(&d.join("missing")), 0, "=== spira attempt"), None);
+        assert_eq!(
+            trace_segment(Some(&d.join("missing")), 0, "=== spira attempt"),
+            None
+        );
         let p = d.join("a.log");
         std::fs::write(&p, "hi\n").unwrap();
-        assert_eq!(trace_segment(Some(&p), 0, "=== spira attempt"), Some("hi\n".to_string()));
+        assert_eq!(
+            trace_segment(Some(&p), 0, "=== spira attempt"),
+            Some("hi\n".to_string())
+        );
     }
 
     #[test_id(tohpgm0)]
@@ -348,9 +435,15 @@ mod tests {
     fn trace_mark_counts_prior_attempts() {
         let d = tmp("mark");
         let p = d.join("sp-a.log");
-        assert_eq!(trace_mark_line(&p, "eitri", "=== spira attempt", 0), "=== spira attempt 1 dwarf=eitri at=1970-01-01T00:00:00Z kept=0");
+        assert_eq!(
+            trace_mark_line(&p, "eitri", "=== spira attempt", 0),
+            "=== spira attempt 1 dwarf=eitri at=1970-01-01T00:00:00Z kept=0"
+        );
         std::fs::write(&p, "=== spira attempt 1 dwarf=x at=t kept=0\nbody\n").unwrap();
         let l = trace_mark_line(&p, "andvari", "=== spira attempt", 0);
-        assert!(l.starts_with("=== spira attempt 2 dwarf=andvari at=1970-01-01T00:00:00Z kept="), "{l}");
+        assert!(
+            l.starts_with("=== spira attempt 2 dwarf=andvari at=1970-01-01T00:00:00Z kept="),
+            "{l}"
+        );
     }
 }

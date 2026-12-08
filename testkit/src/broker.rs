@@ -31,9 +31,16 @@ impl Process {
         let notify_path = dir.join("n");
         let _ = std::fs::remove_file(&notify_path);
         let notify = UnixDatagram::bind(&notify_path).expect("bind the readiness socket");
-        notify.set_read_timeout(Some(POLL)).expect("bound each readiness read");
+        notify
+            .set_read_timeout(Some(POLL))
+            .expect("bound each readiness read");
         let mut command = Command::new("mosquitto");
-        command.arg("-c").arg(conf).current_dir(dir).env("NOTIFY_SOCKET", &notify_path).stdin(Stdio::null());
+        command
+            .arg("-c")
+            .arg(conf)
+            .current_dir(dir)
+            .env("NOTIFY_SOCKET", &notify_path)
+            .stdin(Stdio::null());
         let mut process = Process(ChildGuard::spawn(&mut command));
         let mut buf = [0u8; 64];
         let deadline = std::time::Instant::now() + FAILSAFE;
@@ -46,7 +53,10 @@ impl Process {
                 panic!("mosquitto exited before it reported ready: {status}");
             }
             let timed_out = matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut);
-            assert!(timed_out && std::time::Instant::now() < deadline, "mosquitto never reported ready: {error}");
+            assert!(
+                timed_out && std::time::Instant::now() < deadline,
+                "mosquitto never reported ready: {error}"
+            );
         };
         assert_eq!(&buf[..n], b"READY=1", "mosquitto's first notification");
         process
@@ -62,9 +72,16 @@ impl Process {
             if let Some(status) = (self.0).0.try_wait().expect("poll mosquitto") {
                 break status;
             }
-            assert!(std::time::Instant::now() < deadline, "mosquitto ignored SIGTERM for {FAILSAFE:?}");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "mosquitto ignored SIGTERM for {FAILSAFE:?}"
+            );
             // SAFETY: a plain signal(2) to a child this value has not reaped, so the pid is its own.
-            assert_eq!(unsafe { libc::kill(self.0.id() as i32, libc::SIGTERM) }, 0, "signal mosquitto");
+            assert_eq!(
+                unsafe { libc::kill(self.0.id() as i32, libc::SIGTERM) },
+                0,
+                "signal mosquitto"
+            );
             std::thread::sleep(POLL);
         };
         assert!(status.success(), "mosquitto did not exit cleanly: {status}");
@@ -80,7 +97,10 @@ pub struct Subscriber {
 enum Link {
     V3(rumqttc::Client, Box<rumqttc::Connection>),
     /// The client is held because dropping it ends the connection.
-    V5(#[allow(dead_code)] rumqttc::v5::Client, Box<rumqttc::v5::Connection>),
+    V5(
+        #[allow(dead_code)] rumqttc::v5::Client,
+        Box<rumqttc::v5::Connection>,
+    ),
 }
 
 /// One delivered message.
@@ -95,7 +115,12 @@ pub struct Delivered {
 
 impl From<rumqttc::Publish> for Delivered {
     fn from(p: rumqttc::Publish) -> Delivered {
-        Delivered { topic: p.topic, payload: p.payload.to_vec(), retain: p.retain, user_properties: Vec::new() }
+        Delivered {
+            topic: p.topic,
+            payload: p.payload.to_vec(),
+            retain: p.retain,
+            user_properties: Vec::new(),
+        }
     }
 }
 
@@ -103,13 +128,21 @@ impl From<rumqttc::v5::mqttbytes::v5::Publish> for Delivered {
     fn from(p: rumqttc::v5::mqttbytes::v5::Publish) -> Delivered {
         let topic = String::from_utf8_lossy(&p.topic).into_owned();
         let user_properties = p.properties.map(|p| p.user_properties).unwrap_or_default();
-        Delivered { topic, payload: p.payload.to_vec(), retain: p.retain, user_properties }
+        Delivered {
+            topic,
+            payload: p.payload.to_vec(),
+            retain: p.retain,
+            user_properties,
+        }
     }
 }
 
 fn client_id() -> String {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    format!("sub-{}", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    format!(
+        "sub-{}",
+        N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
 }
 
 impl Subscriber {
@@ -117,12 +150,18 @@ impl Subscriber {
     /// them all, so nothing published afterwards is missed.
     pub fn to(socket: &Path, filters: &[&str]) -> Subscriber {
         use rumqttc::{Client, Event, MqttOptions, Packet, QoS, Transport};
-        let mut options = MqttOptions::new(client_id(), socket.to_str().expect("a UTF-8 socket path"), 0);
+        let mut options = MqttOptions::new(
+            client_id(),
+            socket.to_str().expect("a UTF-8 socket path"),
+            0,
+        );
         options.set_transport(Transport::Unix);
         options.set_keep_alive(Duration::ZERO);
         let (client, mut connection) = Client::new(options, 64);
         for f in filters {
-            client.subscribe(*f, QoS::AtLeastOnce).expect("queue the subscription");
+            client
+                .subscribe(*f, QoS::AtLeastOnce)
+                .expect("queue the subscription");
         }
         let mut acked = 0;
         let mut early = VecDeque::new();
@@ -134,7 +173,10 @@ impl Subscriber {
                 other => panic!("the broker never acknowledged the subscription: {other:?}"),
             }
         }
-        Subscriber { link: Link::V3(client, Box::new(connection)), early }
+        Subscriber {
+            link: Link::V3(client, Box::new(connection)),
+            early,
+        }
     }
 
     /// [`to`](Subscriber::to) over MQTT 5, so each message arrives with its user properties.
@@ -142,11 +184,17 @@ impl Subscriber {
         use rumqttc::v5::mqttbytes::v5::Packet;
         use rumqttc::v5::mqttbytes::QoS;
         use rumqttc::v5::{Client, Event, MqttOptions};
-        let mut options = MqttOptions::new(client_id(), socket.to_str().expect("a UTF-8 socket path"), 0);
+        let mut options = MqttOptions::new(
+            client_id(),
+            socket.to_str().expect("a UTF-8 socket path"),
+            0,
+        );
         options.set_transport(rumqttc::Transport::Unix);
         let (client, mut connection) = Client::new(options, 64);
         for f in filters {
-            client.subscribe(*f, QoS::AtLeastOnce).expect("queue the subscription");
+            client
+                .subscribe(*f, QoS::AtLeastOnce)
+                .expect("queue the subscription");
         }
         let mut acked = 0;
         let mut early = VecDeque::new();
@@ -158,7 +206,10 @@ impl Subscriber {
                 other => panic!("the broker never acknowledged the subscription: {other:?}"),
             }
         }
-        Subscriber { link: Link::V5(client, Box::new(connection)), early }
+        Subscriber {
+            link: Link::V5(client, Box::new(connection)),
+            early,
+        }
     }
 
     /// The next message; panics when none arrives.
@@ -190,20 +241,29 @@ impl Subscriber {
 /// acknowledged them all.
 pub fn retain(socket: &Path, values: &[(String, String)]) {
     use rumqttc::{Client, Event, MqttOptions, Packet, QoS, Transport};
-    let mut options = MqttOptions::new(client_id(), socket.to_str().expect("a UTF-8 socket path"), 0);
+    let mut options = MqttOptions::new(
+        client_id(),
+        socket.to_str().expect("a UTF-8 socket path"),
+        0,
+    );
     options.set_transport(Transport::Unix);
     options.set_keep_alive(Duration::ZERO);
     // Room for every request: they are all queued before the connection is first polled.
     let (client, mut connection) = Client::new(options, values.len() + 1);
     for (topic, payload) in values {
-        client.publish(topic.as_str(), QoS::AtLeastOnce, true, payload.as_str()).expect("queue the publish");
+        client
+            .publish(topic.as_str(), QoS::AtLeastOnce, true, payload.as_str())
+            .expect("queue the publish");
     }
     let mut acked = 0;
     while acked < values.len() {
         match connection.recv_timeout(FAILSAFE) {
             Ok(Ok(Event::Incoming(Packet::PubAck(_)))) => acked += 1,
             Ok(Ok(_)) => {}
-            other => panic!("the broker acknowledged {acked} of {} publishes: {other:?}", values.len()),
+            other => panic!(
+                "the broker acknowledged {acked} of {} publishes: {other:?}",
+                values.len()
+            ),
         }
     }
 }
@@ -212,11 +272,19 @@ pub fn retain(socket: &Path, values: &[(String, String)]) {
 pub fn retained(socket: &Path, filter: &str) -> Vec<(String, String)> {
     use rumqttc::{Event, Packet, QoS, RecvTimeoutError};
     let Subscriber { link, mut early } = Subscriber::to(socket, &[filter]);
-    let Link::V3(client, mut connection) = link else { unreachable!("Subscriber::to speaks 3.1.1") };
+    let Link::V3(client, mut connection) = link else {
+        unreachable!("Subscriber::to speaks 3.1.1")
+    };
     // The broker works through one connection in order, so what `filter` holds is sent
     // ahead of a marker published and subscribed to after its acknowledgement.
-    client.publish(END_TOPIC, QoS::AtLeastOnce, true, "end").expect("queue the end marker");
-    let ask_for_marker = || client.subscribe(END_TOPIC, QoS::AtLeastOnce).expect("queue the end subscription");
+    client
+        .publish(END_TOPIC, QoS::AtLeastOnce, true, "end")
+        .expect("queue the end marker");
+    let ask_for_marker = || {
+        client
+            .subscribe(END_TOPIC, QoS::AtLeastOnce)
+            .expect("queue the end subscription")
+    };
     ask_for_marker();
     let mut held = Vec::new();
     let mut deadline = std::time::Instant::now() + FAILSAFE;
@@ -238,7 +306,10 @@ pub fn retained(socket: &Path, filter: &str) -> Vec<(String, String)> {
         if got.topic == END_TOPIC {
             return held;
         }
-        held.push((got.topic, String::from_utf8_lossy(&got.payload).into_owned()));
+        held.push((
+            got.topic,
+            String::from_utf8_lossy(&got.payload).into_owned(),
+        ));
         deadline = std::time::Instant::now() + FAILSAFE;
     }
 }
@@ -254,10 +325,20 @@ impl Broker {
     pub fn up() -> Broker {
         let dir = TempDir::new("mq");
         let socket = dir.join("s");
-        assert!(TEMPLATE.contains(SOCKET_SLOT), "the shipped broker config names no {SOCKET_SLOT}");
-        std::fs::write(dir.join("mosquitto.conf"), TEMPLATE.replace(SOCKET_SLOT, &socket.display().to_string()))
-            .expect("write the broker config");
-        let mut broker = Broker { child: None, socket, dir };
+        assert!(
+            TEMPLATE.contains(SOCKET_SLOT),
+            "the shipped broker config names no {SOCKET_SLOT}"
+        );
+        std::fs::write(
+            dir.join("mosquitto.conf"),
+            TEMPLATE.replace(SOCKET_SLOT, &socket.display().to_string()),
+        )
+        .expect("write the broker config");
+        let mut broker = Broker {
+            child: None,
+            socket,
+            dir,
+        };
         broker.start();
         broker
     }
@@ -285,7 +366,10 @@ impl Broker {
     /// A clean stop (SIGTERM, as systemd restarts it) and a start on the same socket: what the
     /// broker persists comes back.
     pub fn restart_clean(&mut self) {
-        self.child.take().expect("the broker is running").stop_clean();
+        self.child
+            .take()
+            .expect("the broker is running")
+            .stop_clean();
         self.start();
     }
 

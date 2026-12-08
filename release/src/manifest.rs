@@ -101,14 +101,18 @@ impl Manifest {
             m.entries.insert(p.to_string(), Entry::File(h.to_string()));
         }
         if !crate::is_sha(&m.commit) {
-            return Err(format!("MANIFEST has no commit line naming a full sha (got {:?})", m.commit));
+            return Err(format!(
+                "MANIFEST has no commit line naming a full sha (got {:?})",
+                m.commit
+            ));
         }
         Ok(m)
     }
 
     pub fn load(root: &Path) -> Result<Manifest, String> {
         let p = root.join(FILE);
-        let text = std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
+        let text =
+            std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
         Manifest::parse(&text)
     }
 
@@ -120,10 +124,18 @@ impl Manifest {
         for (p, want) in &self.entries {
             match (want, actual.get(p)) {
                 (_, None) => problems.push(format!("{p}: listed in MANIFEST but missing")),
-                (Entry::File(w), Some(Entry::File(g))) if w != g => problems.push(format!("{p}: sha256 {g}, MANIFEST says {w}")),
-                (Entry::Link(w), Some(Entry::Link(g))) if w != g => problems.push(format!("{p}: points at {g}, MANIFEST says {w}")),
-                (Entry::File(_), Some(Entry::Link(_))) => problems.push(format!("{p}: a symlink, MANIFEST says a file")),
-                (Entry::Link(_), Some(Entry::File(_))) => problems.push(format!("{p}: a file, MANIFEST says a symlink")),
+                (Entry::File(w), Some(Entry::File(g))) if w != g => {
+                    problems.push(format!("{p}: sha256 {g}, MANIFEST says {w}"))
+                }
+                (Entry::Link(w), Some(Entry::Link(g))) if w != g => {
+                    problems.push(format!("{p}: points at {g}, MANIFEST says {w}"))
+                }
+                (Entry::File(_), Some(Entry::Link(_))) => {
+                    problems.push(format!("{p}: a symlink, MANIFEST says a file"))
+                }
+                (Entry::Link(_), Some(Entry::File(_))) => {
+                    problems.push(format!("{p}: a file, MANIFEST says a symlink"))
+                }
                 _ => {}
             }
         }

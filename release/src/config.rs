@@ -125,9 +125,15 @@ fn nonempty_opt(v: Option<&String>) -> Option<String> {
 pub fn unit_dir_from_env(env: &Env) -> Result<PathBuf, String> {
     nonempty_opt(env.get("SPIRA_UNIT_DIR"))
         .map(PathBuf::from)
-        .or_else(|| nonempty_opt(env.get("XDG_CONFIG_HOME")).map(|x| PathBuf::from(x).join("systemd/user")))
-        .or_else(|| nonempty_opt(env.get("HOME")).map(|h| PathBuf::from(h).join(".config/systemd/user")))
-        .ok_or_else(|| "no systemd unit directory: set SPIRA_UNIT_DIR, XDG_CONFIG_HOME or HOME".to_string())
+        .or_else(|| {
+            nonempty_opt(env.get("XDG_CONFIG_HOME")).map(|x| PathBuf::from(x).join("systemd/user"))
+        })
+        .or_else(|| {
+            nonempty_opt(env.get("HOME")).map(|h| PathBuf::from(h).join(".config/systemd/user"))
+        })
+        .ok_or_else(|| {
+            "no systemd unit directory: set SPIRA_UNIT_DIR, XDG_CONFIG_HOME or HOME".to_string()
+        })
 }
 
 impl Config {
@@ -136,7 +142,9 @@ impl Config {
     /// `cfg_parse`. `Err` on the first key that cannot resolve, naming it — never a default.
     pub fn resolve(flags: &Flags, env: &Env) -> Result<Config, String> {
         use spira_config::process::cfg;
-        let doc = spira_config::discover(None).map(|p| spira_config::load(&p)).transpose()?;
+        let doc = spira_config::discover(None)
+            .map(|p| spira_config::load(&p))
+            .transpose()?;
         let broker_socket = cfg(spira_config::broker::SOCKET_KEY);
         let reg = Registered {
             releases: cfg("SPIRA_RELEASES")?,
@@ -163,7 +171,10 @@ impl Config {
             broker_socket: broker_socket.unwrap_or_default(),
         };
         let cfg = Config::resolve_with(flags, env, doc, &reg)?;
-        Ok(Config { lc_system_mode: spira_config::resolve::lc_system_mode(), ..cfg })
+        Ok(Config {
+            lc_system_mode: spira_config::resolve::lc_system_mode(),
+            ..cfg
+        })
     }
 
     /// The pure half of resolution: `flags` override `reg` (every registered key, already
@@ -172,13 +183,21 @@ impl Config {
     /// (also not registered). No `spira_config::process` call happens in here, so a test can
     /// drive every path by constructing `Registered`/`Env`/`doc` directly, independent of the
     /// per-process config cache.
-    pub fn resolve_with(flags: &Flags, env: &Env, doc: Option<SpiraToml>, reg: &Registered) -> Result<Config, String> {
+    pub fn resolve_with(
+        flags: &Flags,
+        env: &Env,
+        doc: Option<SpiraToml>,
+        reg: &Registered,
+    ) -> Result<Config, String> {
         let releases = flags
             .releases
             .clone()
             .or_else(|| nonempty(&reg.releases).map(PathBuf::from))
             .ok_or("no releases directory: pass --releases, or set spira.releases (SPIRA_RELEASES) in the config file")?;
-        let run = flags.run.clone().or_else(|| nonempty(&reg.run).map(PathBuf::from));
+        let run = flags
+            .run
+            .clone()
+            .or_else(|| nonempty(&reg.run).map(PathBuf::from));
         let keep = match flags.keep {
             Some(k) => k,
             None => reg
@@ -187,10 +206,17 @@ impl Config {
                 .parse::<usize>()
                 .ok()
                 .filter(|k| *k >= 1)
-                .ok_or_else(|| format!("SPIRA_RELEASES_KEEP must be a whole number >= 1, got {:?}", reg.releases_keep))?,
+                .ok_or_else(|| {
+                    format!(
+                        "SPIRA_RELEASES_KEEP must be a whole number >= 1, got {:?}",
+                        reg.releases_keep
+                    )
+                })?,
         };
         let unit_dir = unit_dir_from_env(env)?;
-        let hotfix_alert_hours_toml = doc.and_then(|t| t.spira).and_then(|s| spira_config::said(s.get_u32("SPIRA_HOTFIX_ALERT_HOURS")));
+        let hotfix_alert_hours_toml = doc
+            .and_then(|t| t.spira)
+            .and_then(|s| spira_config::said(s.get_u32("SPIRA_HOTFIX_ALERT_HOURS")));
         Ok(Config {
             releases,
             run,
@@ -228,10 +254,10 @@ impl Config {
 
     /// `$SPIRA_RUN/release`, where the history and the hotfix record live.
     pub fn state_dir(&self) -> Result<PathBuf, String> {
-        self.run
-            .as_ref()
-            .map(|r| r.join("release"))
-            .ok_or_else(|| "no run directory: pass --run, or set spira.run (SPIRA_RUN) in the config file".to_string())
+        self.run.as_ref().map(|r| r.join("release")).ok_or_else(|| {
+            "no run directory: pass --run, or set spira.run (SPIRA_RUN) in the config file"
+                .to_string()
+        })
     }
 
     /// A non-registered ambient key (`DOLT`, `PATH` via [`Config::which`],
@@ -242,7 +268,9 @@ impl Config {
     }
 
     pub fn home(&self) -> Result<PathBuf, String> {
-        self.env("HOME").map(PathBuf::from).ok_or_else(|| "HOME is unset".to_string())
+        self.env("HOME")
+            .map(PathBuf::from)
+            .ok_or_else(|| "HOME is unset".to_string())
     }
 
     /// The instance suffix of per-instance unit names (`SPIRA_INSTANCE`).
@@ -276,31 +304,78 @@ impl Config {
     /// `Err` only for `SPIRA_PATH_TAIL` (sp-c7b85): see [`Config::path_tail`].
     pub fn host_values(&self) -> Result<BTreeMap<String, String>, String> {
         let mut m = BTreeMap::new();
-        m.insert("SPIRA_RUN".into(), self.run.as_ref().map(|p| p.display().to_string()).unwrap_or_default());
+        m.insert(
+            "SPIRA_RUN".into(),
+            self.run
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+        );
         m.insert("SPIRA_DB".into(), self.db.clone());
         m.insert("SPIRA_INSTANCE".into(), self.instance());
         m.insert("SPIRA_DOLT_DATA".into(), self.dolt_data.clone());
         m.insert("SPIRA_SNAP_STALE_S".into(), self.snap_stale_s.clone());
-        m.insert("SPIRA_WATCHTOWER_START_TIMEOUT_S".into(), self.watchtower_start_timeout_s.clone());
+        m.insert(
+            "SPIRA_WATCHTOWER_START_TIMEOUT_S".into(),
+            self.watchtower_start_timeout_s.clone(),
+        );
         // DOLT is not a registered config key (spira/conf.d) — ambient env, else a PATH lookup.
-        let env_bin = self.env("HOME").map(|h| spira_config::spira_env_bin(&h)).unwrap_or_default();
+        let env_bin = self
+            .env("HOME")
+            .map(|h| spira_config::spira_env_bin(&h))
+            .unwrap_or_default();
         let env_dolt = PathBuf::from(&env_bin).join("dolt");
         m.insert("SPIRA_ENV_PATH".into(), env_bin);
-        m.insert("DOLT".into(), self.env("DOLT").or_else(|| crate::fsutil::is_executable(&env_dolt).then(|| env_dolt.display().to_string())).or_else(|| self.which("dolt")).unwrap_or_default());
-        m.insert(crate::units::SCCACHE_DAV_ADDR_KEY.into(), self.sccache_dav_addr.clone());
+        m.insert(
+            "DOLT".into(),
+            self.env("DOLT")
+                .or_else(|| {
+                    crate::fsutil::is_executable(&env_dolt).then(|| env_dolt.display().to_string())
+                })
+                .or_else(|| self.which("dolt"))
+                .unwrap_or_default(),
+        );
+        m.insert(
+            crate::units::SCCACHE_DAV_ADDR_KEY.into(),
+            self.sccache_dav_addr.clone(),
+        );
         // Empty means the run directory's store, as `install` resolves it (bootstrap.rs).
-        let run = self.run.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
-        let dav_root = if self.sccache_dav_root.is_empty() && !run.is_empty() { format!("{run}/sccache-dav") } else { self.sccache_dav_root.clone() };
+        let run = self
+            .run
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        let dav_root = if self.sccache_dav_root.is_empty() && !run.is_empty() {
+            format!("{run}/sccache-dav")
+        } else {
+            self.sccache_dav_root.clone()
+        };
         m.insert("SPIRA_SCCACHE_DAV_ROOT".into(), dav_root);
         let socket = spira_config::broker::socket_path(&run, &|_| Ok(self.broker_socket.clone()));
-        m.insert(spira_config::broker::SOCKET_KEY.into(), socket.unwrap_or_default());
-        m.insert("SPIRA_LC_PASSWORD_FILE".into(), self.lc_password_file.clone());
+        m.insert(
+            spira_config::broker::SOCKET_KEY.into(),
+            socket.unwrap_or_default(),
+        );
+        m.insert(
+            "SPIRA_LC_PASSWORD_FILE".into(),
+            self.lc_password_file.clone(),
+        );
         m.insert("SPIRA_LC_STORE_PATH".into(), self.lc_store_path.clone());
         // The spec every unit runs under (the one source); empty refuses any template using it.
-        m.insert("SPIRA_TOML".into(), self.env("SPIRA_TOML").unwrap_or_default());
+        m.insert(
+            "SPIRA_TOML".into(),
+            self.env("SPIRA_TOML").unwrap_or_default(),
+        );
         m.insert("SPIRA_REPO_MAP".into(), self.repo_map.clone());
         let tail = self.path_tail()?;
-        m.insert("SPIRA_PATH_TAIL".into(), if tail.is_empty() { String::new() } else { format!(":{tail}") });
+        m.insert(
+            "SPIRA_PATH_TAIL".into(),
+            if tail.is_empty() {
+                String::new()
+            } else {
+                format!(":{tail}")
+            },
+        );
         Ok(m)
     }
 
@@ -318,7 +393,9 @@ impl Config {
                 .parse::<u64>()
                 .ok()
                 .filter(|h| *h >= 1)
-                .ok_or_else(|| format!("SPIRA_HOTFIX_ALERT_HOURS must be a whole number >= 1, got {s:?}"));
+                .ok_or_else(|| {
+                    format!("SPIRA_HOTFIX_ALERT_HOURS must be a whole number >= 1, got {s:?}")
+                });
         }
         match self.hotfix_alert_hours_toml {
             None => Ok(DEFAULT_HOTFIX_ALERT_HOURS),
@@ -330,12 +407,30 @@ impl Config {
     /// `DOLT` is not a registered config key — a `PATH` lookup, then the install locations
     /// a scrubbed `PATH` omits, so activation renders the same unit from any caller.
     fn which(&self, prog: &str) -> Option<String> {
-        let mut dirs: Vec<PathBuf> = self.env("PATH").map(|p| p.split(':').filter(|d| !d.is_empty()).map(PathBuf::from).collect()).unwrap_or_default();
+        let mut dirs: Vec<PathBuf> = self
+            .env("PATH")
+            .map(|p| {
+                p.split(':')
+                    .filter(|d| !d.is_empty())
+                    .map(PathBuf::from)
+                    .collect()
+            })
+            .unwrap_or_default();
         if let Some(h) = self.env("HOME") {
             dirs.push(PathBuf::from(&h).join(".local/bin"));
             dirs.push(PathBuf::from(&h).join("go/bin"));
         }
-        dirs.extend([system_paths::USR_LOCAL_BIN, system_paths::USR_BIN, system_paths::BIN].map(PathBuf::from));
-        dirs.iter().map(|d| d.join(prog)).find(|p| crate::fsutil::is_executable(p)).map(|p| p.display().to_string())
+        dirs.extend(
+            [
+                system_paths::USR_LOCAL_BIN,
+                system_paths::USR_BIN,
+                system_paths::BIN,
+            ]
+            .map(PathBuf::from),
+        );
+        dirs.iter()
+            .map(|d| d.join(prog))
+            .find(|p| crate::fsutil::is_executable(p))
+            .map(|p| p.display().to_string())
     }
 }

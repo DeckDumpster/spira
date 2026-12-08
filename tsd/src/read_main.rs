@@ -29,67 +29,145 @@ fn usage() -> Failure {
 }
 
 fn bad(what: &str, v: &str) -> Failure {
-    Failure { code: 2, message: format!("tsd-read: bad {what} {v:?}") }
+    Failure {
+        code: 2,
+        message: format!("tsd-read: bad {what} {v:?}"),
+    }
 }
 
 fn hours(v: Option<&String>) -> Result<Option<u64>, Failure> {
-    v.map(|h| h.parse::<u64>().map_err(|_| bad("hours", h))).transpose()
+    v.map(|h| h.parse::<u64>().map_err(|_| bad("hours", h)))
+        .transpose()
 }
 
 fn ident<'a>(v: Option<&'a String>, what: &str) -> Result<&'a str, Failure> {
     let v = v.ok_or_else(usage)?;
     let mut c = v.chars();
-    let ok = matches!(c.next(), Some(f) if f.is_ascii_lowercase() || f == '_') && c.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
-    if ok { Ok(v) } else { Err(bad(what, v)) }
+    let ok = matches!(c.next(), Some(f) if f.is_ascii_lowercase() || f == '_')
+        && c.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
+    if ok {
+        Ok(v)
+    } else {
+        Err(bad(what, v))
+    }
 }
 
 fn family(v: Option<&String>) -> Result<&str, Failure> {
     let v = v.ok_or_else(usage)?;
-    if tsd::valid_family(v) { Ok(v) } else { Err(bad("family", v)) }
+    if tsd::valid_family(v) {
+        Ok(v)
+    } else {
+        Err(bad("family", v))
+    }
 }
 
 fn run(args: &[String]) -> Result<String, Failure> {
     if args.first().map(String::as_str) == Some("moved") {
         return match args.get(1) {
             Some(f) if tsd::store::moved(f) => Ok(String::new()),
-            _ => Err(Failure { code: 1, message: String::new() }),
+            _ => Err(Failure {
+                code: 1,
+                message: String::new(),
+            }),
         };
     }
-    let root = PathBuf::from(std::env::var("SPIRA_RUN").map_err(|_| Failure { code: 2, message: "tsd-read: SPIRA_RUN is not set".into() })?);
+    let root = PathBuf::from(std::env::var("SPIRA_RUN").map_err(|_| Failure {
+        code: 2,
+        message: "tsd-read: SPIRA_RUN is not set".into(),
+    })?);
     let endpoint = tsd::store::endpoint();
     let now = match std::env::var("SPIRA_TSD_NOW") {
         Ok(v) => v.parse().map_err(|_| bad("SPIRA_TSD_NOW", &v))?,
-        Err(_) => SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+        Err(_) => SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
     };
     let reader = Reader::new(endpoint.as_deref()).ok();
-    let src = Source { reader: reader.as_ref(), root: &root };
+    let src = Source {
+        reader: reader.as_ref(),
+        root: &root,
+    };
     let a = |i: usize| args.get(i);
     let json = |v: Result<serde_json::Value, Failure>| v.map(|v| v.to_string());
     match args.first().map(String::as_str) {
         Some("where") => json(query::wip(&src, now, hours(a(1))?.unwrap_or(DEFAULT_HOURS))),
-        Some("rework") => json(query::rework(&src, now, hours(a(1))?.unwrap_or(DEFAULT_HOURS))),
-        Some("sentinel") => json(query::sentinel(&src, now, hours(a(1))?.unwrap_or(DEFAULT_HOURS))),
-        Some("time") => json(query::time(&src, now, hours(a(1))?.unwrap_or(DEFAULT_HOURS))),
+        Some("rework") => json(query::rework(
+            &src,
+            now,
+            hours(a(1))?.unwrap_or(DEFAULT_HOURS),
+        )),
+        Some("sentinel") => json(query::sentinel(
+            &src,
+            now,
+            hours(a(1))?.unwrap_or(DEFAULT_HOURS),
+        )),
+        Some("time") => json(query::time(
+            &src,
+            now,
+            hours(a(1))?.unwrap_or(DEFAULT_HOURS),
+        )),
         Some("bead") => {
             let id = a(1).ok_or_else(usage)?;
-            if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.') {
+            if !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+            {
                 return Err(bad("bead", id));
             }
             json(query::bead(&src, id))
         }
-        Some("baseline") => json(query::baseline(&src, family(a(1))?, ident(a(2), "field")?, now, hours(a(3))?.ok_or_else(usage)?)),
-        Some("rate") => json(query::rate(&src, family(a(1))?, now, hours(a(2))?.ok_or_else(usage)?)),
+        Some("baseline") => json(query::baseline(
+            &src,
+            family(a(1))?,
+            ident(a(2), "field")?,
+            now,
+            hours(a(3))?.ok_or_else(usage)?,
+        )),
+        Some("rate") => json(query::rate(
+            &src,
+            family(a(1))?,
+            now,
+            hours(a(2))?.ok_or_else(usage)?,
+        )),
         Some("dwell") => {
             let p = a(3).ok_or_else(usage)?;
-            let pv: f64 = p.parse().ok().filter(|v| (0.0..=1.0).contains(v)).ok_or_else(|| bad("percentile", p))?;
-            json(query::dwell(&src, family(a(1))?, ident(a(2), "field")?, pv, now, hours(a(4))?))
+            let pv: f64 = p
+                .parse()
+                .ok()
+                .filter(|v| (0.0..=1.0).contains(v))
+                .ok_or_else(|| bad("percentile", p))?;
+            json(query::dwell(
+                &src,
+                family(a(1))?,
+                ident(a(2), "field")?,
+                pv,
+                now,
+                hours(a(4))?,
+            ))
         }
-        Some("by-group") => query::by_group(&src, family(a(1))?, ident(a(2), "group")?, ident(a(3), "field")?, now, hours(a(4))?),
+        Some("by-group") => query::by_group(
+            &src,
+            family(a(1))?,
+            ident(a(2), "group")?,
+            ident(a(3), "field")?,
+            now,
+            hours(a(4))?,
+        ),
         Some("rows") => {
-            let rows = src.rows(family(a(1))?, now.saturating_sub(hours(a(2))?.unwrap_or(DEFAULT_HOURS) * 3600))?;
+            let rows = src.rows(
+                family(a(1))?,
+                now.saturating_sub(hours(a(2))?.unwrap_or(DEFAULT_HOURS) * 3600),
+            )?;
             Ok(rows.iter().map(|r| format!("{r}\n")).collect())
         }
-        Some("count-by") => query::count_by(&src, family(a(1))?, ident(a(2), "group")?, now, hours(a(3))?),
+        Some("count-by") => query::count_by(
+            &src,
+            family(a(1))?,
+            ident(a(2), "group")?,
+            now,
+            hours(a(3))?,
+        ),
         _ => Err(usage()),
     }
 }
@@ -98,7 +176,11 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
         Ok(out) => {
-            if out.is_empty() || out.ends_with('\n') { print!("{out}") } else { println!("{out}") }
+            if out.is_empty() || out.ends_with('\n') {
+                print!("{out}")
+            } else {
+                println!("{out}")
+            }
             ExitCode::SUCCESS
         }
         Err(f) => {

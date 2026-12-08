@@ -12,7 +12,9 @@ pub fn main(args: &[String]) -> i32 {
         [flag, repo] if flag == "--repo" => PathBuf::from(repo),
         [one] if one.starts_with("--repo=") => PathBuf::from(&one["--repo=".len()..]),
         _ => {
-            eprintln!("gate check-crates: usage: gate check-crates [--repo <path>] < changed-paths");
+            eprintln!(
+                "gate check-crates: usage: gate check-crates [--repo <path>] < changed-paths"
+            );
             return EXIT_USAGE;
         }
     };

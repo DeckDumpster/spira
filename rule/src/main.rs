@@ -13,10 +13,12 @@ use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rule::{
+    audit::{audit, finding_title},
     book::{read_mirrored, Book, Memories, Stop},
     code,
-    audit::{audit, finding_title}, list_body, parse_enact_args, slugify, word_count, word_limit_refusal,
-    hook::synth, CommitOutcome, EnactError, ToolDecl, USAGE,
+    hook::synth,
+    list_body, parse_enact_args, slugify, word_count, word_limit_refusal, CommitOutcome,
+    EnactError, ToolDecl, USAGE,
 };
 
 fn main() {
@@ -45,7 +47,11 @@ fn main() {
     let cmd = args.next().unwrap_or_default();
     let rest: Vec<String> = args.collect();
 
-    spira_otel::metrics::process::begin(spira_config::process::metrics_endpoint().as_deref(), "spira-rule", &cmd);
+    spira_otel::metrics::process::begin(
+        spira_config::process::metrics_endpoint().as_deref(),
+        "spira-rule",
+        &cmd,
+    );
 
     let rc = match cmd.as_str() {
         "enact" => with_book(|book| cmd_enact(book, &home, &rest)),
@@ -63,7 +69,11 @@ fn main() {
         }
     };
     if rc == 0 && matches!(cmd.as_str(), "enact" | "retire") {
-        spira_otel::metrics::process::count("spira_statutes_changed", 1, &[("change", if cmd == "enact" { "enacted" } else { "retired" })]);
+        spira_otel::metrics::process::count(
+            "spira_statutes_changed",
+            1,
+            &[("change", if cmd == "enact" { "enacted" } else { "retired" })],
+        );
     }
     spira_otel::metrics::process::finish_and_exit(rc);
 }
@@ -93,7 +103,8 @@ fn statute_dir_from(dir: &str, run: &str) -> Option<std::path::PathBuf> {
 fn statute_dir() -> Result<std::path::PathBuf, String> {
     let dir = spira_config::process::cfg("SPIRA_STATUTE_DIR")?;
     let run = spira_config::process::cfg("SPIRA_RUN").unwrap_or_default();
-    statute_dir_from(&dir, &run).ok_or_else(|| "SPIRA_STATUTE_DIR and SPIRA_RUN are both empty in spira_config".to_string())
+    statute_dir_from(&dir, &run)
+        .ok_or_else(|| "SPIRA_STATUTE_DIR and SPIRA_RUN are both empty in spira_config".to_string())
 }
 
 /// Reads of the book come from the on-disk mirror, so a book already mirrored needs no store.
@@ -104,7 +115,8 @@ fn read_book() -> Result<Memories, String> {
 /// Mirrors `book`; a failure is the caller's to roll back, because a statute in the store
 /// that readers cannot see is not in force.
 fn mirror_book(book: &BTreeMap<String, serde_json::Value>) -> Result<(), String> {
-    rule::mirror::sync(&statute_dir()?, book).map_err(|e| format!("rule: statute mirror not written: {e}"))
+    rule::mirror::sync(&statute_dir()?, book)
+        .map_err(|e| format!("rule: statute mirror not written: {e}"))
 }
 
 /// `SPIRA_MEMORIES_CACHE`, a registered config key (spira/conf.d) — the one source of config,
@@ -114,7 +126,9 @@ fn mirror_book(book: &BTreeMap<String, serde_json::Value>) -> Result<(), String>
 /// never exported to a child" category `SPIRA_REPO_MAP`/`SPIRA_RUNES` carry — so a caller
 /// that no longer re-exports it must resolve it itself instead.
 fn memories_cache_path() -> Option<String> {
-    spira_config::process::cfg("SPIRA_MEMORIES_CACHE").ok().filter(|p| !p.is_empty())
+    spira_config::process::cfg("SPIRA_MEMORIES_CACHE")
+        .ok()
+        .filter(|p| !p.is_empty())
 }
 
 fn rm_memories_cache() {
@@ -133,12 +147,19 @@ fn resolve_hook(home: &str) -> Result<String, String> {
     let hook = spira_config::process::cfg("SPIRA_WIKI_HOOK")
         .ok()
         .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| Path::new(home).join(SYNTH_HOOK_NAME).to_string_lossy().into_owned());
+        .unwrap_or_else(|| {
+            Path::new(home)
+                .join(SYNTH_HOOK_NAME)
+                .to_string_lossy()
+                .into_owned()
+        });
     rule::hook::check(&hook)
 }
 
 fn refuse_hook(e: &str) -> i32 {
-    eprintln!("rule: {e} — wiki page NOT regenerated; nothing written, the statute book is unchanged.");
+    eprintln!(
+        "rule: {e} — wiki page NOT regenerated; nothing written, the statute book is unchanged."
+    );
     1
 }
 
@@ -147,7 +168,8 @@ fn wiki_commit(home: &str, wiki: &str, msg: &str, paths: &[String]) -> Result<()
     let script = format!("{home}/wiki-commit.sh");
     let finish = format!("run: printf '%s\\n' <paths> | bash {script} {wiki} '{msg}'");
     let failed = |why: String| format!("{}; {finish}", why.trim());
-    let envs = spira_config::release_env::child_path_env_for_process().map_err(|e| failed(e.to_string()))?;
+    let envs = spira_config::release_env::child_path_env_for_process()
+        .map_err(|e| failed(e.to_string()))?;
     // batch-job: runs a gate, build or forge script that takes as long as its work
     let mut child = Command::new("bash")
         .envs(envs)
@@ -166,7 +188,11 @@ fn wiki_commit(home: &str, wiki: &str, msg: &str, paths: &[String]) -> Result<()
     }
     match child.wait_with_output() {
         Ok(out) if out.status.success() => Ok(()),
-        Ok(out) => Err(failed(format!("{} ({})", String::from_utf8_lossy(&out.stderr).trim(), out.status))),
+        Ok(out) => Err(failed(format!(
+            "{} ({})",
+            String::from_utf8_lossy(&out.stderr).trim(),
+            out.status
+        ))),
         Err(e) => Err(failed(format!("{script}: {e}"))),
     }
 }
@@ -178,8 +204,13 @@ fn commit_common_law(home: &str, verb: &str, key: &str) -> CommitOutcome {
         Ok(w) if !w.is_empty() && Path::new(&w).join(".git").is_dir() => w,
         _ => return CommitOutcome::Skipped,
     };
-    let Some(page) = spira_config::process::cfg("SPIRA_STATUTE_PAGE").ok().filter(|p| !p.is_empty()) else {
-        return CommitOutcome::Failed("SPIRA_STATUTE_PAGE is not resolvable from spira_config".to_string());
+    let Some(page) = spira_config::process::cfg("SPIRA_STATUTE_PAGE")
+        .ok()
+        .filter(|p| !p.is_empty())
+    else {
+        return CommitOutcome::Failed(
+            "SPIRA_STATUTE_PAGE is not resolvable from spira_config".to_string(),
+        );
     };
     match wiki_commit(home, &wiki, &format!("law: {verb} {key}"), &[page]) {
         Ok(()) => CommitOutcome::Committed,
@@ -278,13 +309,21 @@ fn cmd_enact(book: &Book, home: &str, rest: &[String]) -> i32 {
 
     if let Some(m) = rule::vocabulary_refusal(&key, &text) {
         eprintln!("{m}");
-        spira_otel::metrics::process::count("spira_statute_refused", 1, &[("reason", "retired-vocabulary")]);
+        spira_otel::metrics::process::count(
+            "spira_statute_refused",
+            1,
+            &[("reason", "retired-vocabulary")],
+        );
         return 1;
     }
 
     if let Some(m) = rule::inventory_refusal(&text) {
         eprintln!("{m}");
-        spira_otel::metrics::process::count("spira_statute_refused", 1, &[("reason", "inventory-fence")]);
+        spira_otel::metrics::process::count(
+            "spira_statute_refused",
+            1,
+            &[("reason", "inventory-fence")],
+        );
         return 1;
     }
 
@@ -337,7 +376,16 @@ fn cmd_enact(book: &Book, home: &str, rest: &[String]) -> i32 {
 
     let mut after = before.clone();
     after.insert(key.clone(), serde_json::Value::String(text.clone()));
-    let rc = finish_write(book, home, &hook, "enact", &key, &before, &after, "Statute is live in every agent session at its next call.");
+    let rc = finish_write(
+        book,
+        home,
+        &hook,
+        "enact",
+        &key,
+        &before,
+        &after,
+        "Statute is live in every agent session at its next call.",
+    );
     if rc != 0 {
         return rc;
     }
@@ -345,7 +393,15 @@ fn cmd_enact(book: &Book, home: &str, rest: &[String]) -> i32 {
     let landed = code::book_dir().and_then(|dir| {
         let pointers = read_pointers_for_write(&dir, &texts)?;
         let before_pointers = pointers.clone();
-        let (caught, pointers) = code::catch_up(&toc, &pointers, &texts, Some((key.as_str(), part)), &code::numbers_on_disk(&dir), &today()).map_err(|e| format!("rule: {e}"))?;
+        let (caught, pointers) = code::catch_up(
+            &toc,
+            &pointers,
+            &texts,
+            Some((key.as_str(), part)),
+            &code::numbers_on_disk(&dir),
+            &today(),
+        )
+        .map_err(|e| format!("rule: {e}"))?;
         let change = code::book_change(&toc, &before_pointers, &caught, &pointers);
         Ok((land_book(home, "enact", &key, &caught, &pointers, &texts)? > 0).then_some(change))
     });
@@ -368,14 +424,31 @@ fn cmd_enact(book: &Book, home: &str, rest: &[String]) -> i32 {
 }
 
 fn log_law_book_failure(verb: &str, key: &str, err: &str) {
-    let at = spira_config::bounded::bounded("date").args(["-u", "+%Y-%m-%dT%H:%M:%SZ"]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-    let line = format!("{at} rule: {verb} {key}: the book was not committed: {}; run rule.sh code --land\n", err.split_whitespace().collect::<Vec<_>>().join(" "));
-    let wrote = spira_config::process::cfg("SPIRA_RUN").map_err(|e| e.to_string()).and_then(|run| {
-        let log = Path::new(&run).join("law-book.log");
-        std::fs::OpenOptions::new().create(true).append(true).open(&log).and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes())).map_err(|e| format!("{}: {e}", log.display()))
-    });
+    let at = spira_config::bounded::bounded("date")
+        .args(["-u", "+%Y-%m-%dT%H:%M:%SZ"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    let line = format!(
+        "{at} rule: {verb} {key}: the book was not committed: {}; run rule.sh code --land\n",
+        err.split_whitespace().collect::<Vec<_>>().join(" ")
+    );
+    let wrote = spira_config::process::cfg("SPIRA_RUN")
+        .map_err(|e| e.to_string())
+        .and_then(|run| {
+            let log = Path::new(&run).join("law-book.log");
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log)
+                .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()))
+                .map_err(|e| format!("{}: {e}", log.display()))
+        });
     if let Err(e) = wrote {
-        eprintln!("rule: the law-book log line could not be written ({e}): {}", line.trim_end());
+        eprintln!(
+            "rule: the law-book log line could not be written ({e}): {}",
+            line.trim_end()
+        );
     }
 }
 
@@ -389,9 +462,20 @@ fn cmd_land_book(home: &str) -> i32 {
         let toc = read_toc(&dir)?;
         let book = strings(&read_book()?);
         let pointers = read_pointers_for_write(&dir, &book)?;
-        let (caught, caught_pointers) = code::catch_up(&toc, &pointers, &book, None, &code::numbers_on_disk(&dir), &today()).map_err(|e| format!("rule: {e}"))?;
+        let (caught, caught_pointers) = code::catch_up(
+            &toc,
+            &pointers,
+            &book,
+            None,
+            &code::numbers_on_disk(&dir),
+            &today(),
+        )
+        .map_err(|e| format!("rule: {e}"))?;
         let change = code::book_change(&toc, &pointers, &caught, &caught_pointers);
-        Ok((land_book(home, "code", "book", &caught, &caught_pointers, &book)? > 0).then_some(change))
+        Ok(
+            (land_book(home, "code", "book", &caught, &caught_pointers, &book)? > 0)
+                .then_some(change),
+        )
     };
     match run() {
         Ok(None) => {
@@ -412,14 +496,27 @@ fn cmd_land_book(home: &str) -> i32 {
 
 /// Renders the book into the wiki checkout and commits and pushes only the paths that changed.
 /// Returns how many paths were committed; 0 when the book already matched the store.
-fn land_book(home: &str, verb: &str, key: &str, toc: &[code::Part], pointers: &code::Pointers, book: &BTreeMap<String, String>) -> Result<usize, String> {
+fn land_book(
+    home: &str,
+    verb: &str,
+    key: &str,
+    toc: &[code::Part],
+    pointers: &code::Pointers,
+    book: &BTreeMap<String, String>,
+) -> Result<usize, String> {
     let (wiki, rel) = code::wiki_and_book()?;
     code::write_law(&wiki.join(&rel), toc, pointers, book, &today())?;
     let paths = code::changed_paths(&wiki, &rel)?;
     if paths.is_empty() {
         return Ok(0);
     }
-    wiki_commit(home, &wiki.to_string_lossy(), &format!("law: {verb} {key}"), &paths).map_err(|e| format!("rule: the book could not be committed: {e}"))?;
+    wiki_commit(
+        home,
+        &wiki.to_string_lossy(),
+        &format!("law: {verb} {key}"),
+        &paths,
+    )
+    .map_err(|e| format!("rule: the book could not be committed: {e}"))?;
     Ok(paths.len())
 }
 
@@ -430,35 +527,45 @@ fn today() -> String {
         .output()
         .ok()
         .filter(|o| o.status.success())
-        .map_or_else(String::new, |o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .map_or_else(String::new, |o| {
+            String::from_utf8_lossy(&o.stdout).trim().to_string()
+        })
 }
 
 fn read_pointers(law: &Path) -> Result<code::Pointers, String> {
     match std::fs::read_to_string(law.join(code::POINTERS_FILE)) {
         Ok(t) => code::parse_pointers(&t).map_err(|e| format!("rule: {e}")),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(code::Pointers::default()),
-        Err(e) => Err(format!("rule: {}: {e}", law.join(code::POINTERS_FILE).display())),
+        Err(e) => Err(format!(
+            "rule: {}: {e}",
+            law.join(code::POINTERS_FILE).display()
+        )),
     }
 }
 
-fn read_pointers_for_write(book_dir: &Path, book: &BTreeMap<String, String>) -> Result<code::Pointers, String> {
+fn read_pointers_for_write(
+    book_dir: &Path,
+    book: &BTreeMap<String, String>,
+) -> Result<code::Pointers, String> {
     read_pointers(book_dir).map(|p| code::with_store_pointers(p, book))
 }
 
 fn read_toc(law: &Path) -> Result<Vec<code::Part>, String> {
     let file = law.join("toc.toml");
-    let text = std::fs::read_to_string(&file).map_err(|e| format!("rule: {}: {e}", file.display()))?;
+    let text =
+        std::fs::read_to_string(&file).map_err(|e| format!("rule: {}: {e}", file.display()))?;
     code::parse_toc(&text).map_err(|e| format!("rule: {e}"))
 }
 
 fn strings(book: &BTreeMap<String, serde_json::Value>) -> BTreeMap<String, String> {
-    book.iter().filter_map(|(k, v)| v.as_str().map(|t| (k.clone(), t.to_string()))).collect()
+    book.iter()
+        .filter_map(|(k, v)| v.as_str().map(|t| (k.clone(), t.to_string())))
+        .collect()
 }
 
 fn book_texts(book: &BTreeMap<String, serde_json::Value>) -> impl Fn(&str) -> Option<String> + '_ {
     move |slug| book.get(slug).and_then(|v| v.as_str()).map(str::to_string)
 }
-
 
 fn cmd_code(rest: &[String]) -> i32 {
     let (mut check, mut texts) = (false, None);
@@ -494,7 +601,10 @@ fn cmd_code(rest: &[String]) -> i32 {
             if let Ok(rd) = std::fs::read_dir(dir) {
                 for e in rd.flatten() {
                     let p = e.path();
-                    if let (Some(stem), Ok(t)) = (p.file_stem().and_then(|s| s.to_str()), std::fs::read_to_string(&p)) {
+                    if let (Some(stem), Ok(t)) = (
+                        p.file_stem().and_then(|s| s.to_str()),
+                        std::fs::read_to_string(&p),
+                    ) {
                         m.insert(stem.to_string(), serde_json::Value::String(t));
                     }
                 }
@@ -510,9 +620,15 @@ fn cmd_code(rest: &[String]) -> i32 {
         },
     };
     let loaded_toc = toc.clone();
-    let recorded_retired: Vec<String> = on_disk.as_ref().map_or(Vec::new(), |p| p.retired.iter().map(|r| r.slug.clone()).collect());
+    let recorded_retired: Vec<String> = on_disk.as_ref().map_or(Vec::new(), |p| {
+        p.retired.iter().map(|r| r.slug.clone()).collect()
+    });
     let on_disk = on_disk.map(|p| code::with_store_pointers(p, &strings(&book)));
-    let (toc, pointers) = match on_disk.as_ref().map_err(String::clone).and_then(|p| code::in_force(&toc, p, &strings(&book), &numbers, &today())) {
+    let (toc, pointers) = match on_disk
+        .as_ref()
+        .map_err(String::clone)
+        .and_then(|p| code::in_force(&toc, p, &strings(&book), &numbers, &today()))
+    {
         Ok(p) => p,
         Err(e) => {
             eprintln!("{}", e.trim_start_matches("rule: "));
@@ -521,9 +637,20 @@ fn cmd_code(rest: &[String]) -> i32 {
     };
     let old = on_disk.unwrap_or_default();
     let new_moves = &pointers.moved[old.moved.len()..];
-    let unrecorded: Vec<&str> = pointers.retired.iter().map(|r| r.slug.as_str()).filter(|s| !recorded_retired.iter().any(|r| r == s)).collect();
+    let unrecorded: Vec<&str> = pointers
+        .retired
+        .iter()
+        .map(|r| r.slug.as_str())
+        .filter(|s| !recorded_retired.iter().any(|r| r == s))
+        .collect();
     if check {
-        let expected = code::generate(&toc, &pointers, book_texts(&book), &code::read_pages(&law), &today());
+        let expected = code::generate(
+            &toc,
+            &pointers,
+            book_texts(&book),
+            &code::read_pages(&law),
+            &today(),
+        );
         if let Err(e) = code::require_dates(&expected) {
             eprintln!("{e}");
             return 1;
@@ -531,24 +658,46 @@ fn cmd_code(rest: &[String]) -> i32 {
         let mut drift = code::drift(&law, &expected);
         if toc != loaded_toc {
             let store = strings(&book);
-            let lacked: Vec<&str> = loaded_toc.iter().flat_map(|p| p.slugs.iter().map(String::as_str)).filter(|s| !store.contains_key(*s)).collect();
+            let lacked: Vec<&str> = loaded_toc
+                .iter()
+                .flat_map(|p| p.slugs.iter().map(String::as_str))
+                .filter(|s| !store.contains_key(*s))
+                .collect();
             if lacked.is_empty() {
                 drift.push("toc.toml: differs from the book the store generates".to_string());
             } else {
-                drift.push(format!("toc.toml: lists statutes the store lacks: {}", lacked.join(", ")));
+                drift.push(format!(
+                    "toc.toml: lists statutes the store lacks: {}",
+                    lacked.join(", ")
+                ));
             }
         }
         if !unrecorded.is_empty() {
-            drift.push(format!("{}: retirements in the store not yet recorded: {}", code::POINTERS_FILE, unrecorded.join(", ")));
+            drift.push(format!(
+                "{}: retirements in the store not yet recorded: {}",
+                code::POINTERS_FILE,
+                unrecorded.join(", ")
+            ));
         }
         drift.extend(code::check_pointers(&toc, &pointers));
-        drift.extend(new_moves.iter().map(|m| format!("{}: §{} moved to {}, not yet recorded", code::POINTERS_FILE, m.section, code::section_of(&toc, &m.slug).unwrap_or_default())));
+        drift.extend(new_moves.iter().map(|m| {
+            format!(
+                "{}: §{} moved to {}, not yet recorded",
+                code::POINTERS_FILE,
+                m.section,
+                code::section_of(&toc, &m.slug).unwrap_or_default()
+            )
+        }));
         for d in &drift {
             eprintln!("{}/{d}", book_name());
         }
         let behind = code::behind(&toc, &pointers, &strings(&book));
         if !behind.is_empty() {
-            eprintln!("behind the store by {}: {}", behind.len(), behind.join(", "));
+            eprintln!(
+                "behind the store by {}: {}",
+                behind.len(),
+                behind.join(", ")
+            );
             return 1;
         }
         return if drift.is_empty() { 0 } else { 1 };
@@ -561,7 +710,12 @@ fn cmd_code(rest: &[String]) -> i32 {
         return 1;
     }
     for m in new_moves {
-        println!("§{} moved: {} is now §{}", m.section, m.slug, code::section_of(&toc, &m.slug).unwrap_or_default());
+        println!(
+            "§{} moved: {} is now §{}",
+            m.section,
+            m.slug,
+            code::section_of(&toc, &m.slug).unwrap_or_default()
+        );
     }
     match code::write_law(&law, &toc, &pointers, &strings(&book), &today()) {
         Ok(()) => 0,
@@ -596,23 +750,40 @@ fn prompt_audit(home: &str) -> Result<PromptAudit, String> {
         .filter(|n| n.ends_with(".md"))
         .collect();
     if names.is_empty() {
-        return Err(format!("rule: audit found no persona prompts (*.md) in {} — refusing to report them clean", dir.display()));
+        return Err(format!(
+            "rule: audit found no persona prompts (*.md) in {} — refusing to report them clean",
+            dir.display()
+        ));
     }
     names.sort();
-    let root = Path::new(home).parent().map(Path::to_path_buf).unwrap_or_default();
-    let bins: std::collections::BTreeSet<String> =
-        std::fs::read_dir(root.join("bin")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    let root = Path::new(home)
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    let bins: std::collections::BTreeSet<String> = std::fs::read_dir(root.join("bin"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
     let resolve = rule::audit::placeholder_resolver(&root, &bins);
     let lookup = rule::audit::release_lookup(home);
     let mut findings = Vec::new();
     for n in &names {
-        let text = std::fs::read_to_string(dir.join(n)).map_err(|e| format!("rule: audit cannot read {}: {e}", dir.join(n).display()))?;
+        let text = std::fs::read_to_string(dir.join(n))
+            .map_err(|e| format!("rule: audit cannot read {}: {e}", dir.join(n).display()))?;
         let missing = rule::audit::prompt_findings(n, &text, &resolve, &lookup);
         if !missing.is_empty() {
-            findings.push(rule::audit::Finding { slug: format!("runes/{n}"), missing });
+            findings.push(rule::audit::Finding {
+                slug: format!("runes/{n}"),
+                missing,
+            });
         }
     }
-    Ok(PromptAudit { findings, total: names.len() })
+    Ok(PromptAudit {
+        findings,
+        total: names.len(),
+    })
 }
 
 fn cmd_audit(book: &Book, home: &str, rest: &[String]) -> i32 {
@@ -639,7 +810,11 @@ fn cmd_audit(book: &Book, home: &str, rest: &[String]) -> i32 {
     if file && repo.is_none() {
         repo = spira_config::process::cfg("SPIRA_HOME_REPO")
             .ok()
-            .and_then(|p| Path::new(&p).file_name().map(|n| n.to_string_lossy().into_owned()));
+            .and_then(|p| {
+                Path::new(&p)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+            });
     }
     if file && (persona.is_none() || repo.is_none()) {
         eprintln!("rule: audit --file needs --for <persona>, and --repo <name> where SPIRA_HOME_REPO does not name the harness repo");
@@ -656,7 +831,11 @@ fn cmd_audit(book: &Book, home: &str, rest: &[String]) -> i32 {
     for f in &findings {
         println!("{}: {}", f.slug, f.missing.join(", "));
     }
-    println!("{} of {} statutes name something the release does not have", findings.len(), memories.keys().filter(|k| k.starts_with("law-")).count());
+    println!(
+        "{} of {} statutes name something the release does not have",
+        findings.len(),
+        memories.keys().filter(|k| k.starts_with("law-")).count()
+    );
     let prompts = match prompt_audit(home) {
         Ok(p) => p,
         Err(e) => {
@@ -669,7 +848,11 @@ fn cmd_audit(book: &Book, home: &str, rest: &[String]) -> i32 {
             println!("{}", t);
         }
     }
-    println!("{} of {} persona prompts name something the release does not have", prompts.findings.len(), prompts.total);
+    println!(
+        "{} of {} persona prompts name something the release does not have",
+        prompts.findings.len(),
+        prompts.total
+    );
     let mut findings = findings;
     findings.extend(prompts.findings);
     if !file {
@@ -687,7 +870,16 @@ fn cmd_audit(book: &Book, home: &str, rest: &[String]) -> i32 {
         let body = rule::audit::bead_body(&title);
         let bead_sh = Path::new(home).join("bead.sh");
         let child = Command::new(&bead_sh) // batch-job: bead.sh file writes the store under its lock
-            .args(["file", &title, "--for", persona.as_deref().unwrap_or(""), "--repo", repo.as_deref().unwrap_or(""), "--body-file", "-"])
+            .args([
+                "file",
+                &title,
+                "--for",
+                persona.as_deref().unwrap_or(""),
+                "--repo",
+                repo.as_deref().unwrap_or(""),
+                "--body-file",
+                "-",
+            ])
             .stdin(Stdio::piped())
             .spawn();
         let Ok(mut child) = child else {
@@ -719,7 +911,11 @@ fn parse_retire_args(rest: &[String]) -> Result<RetireArgs, String> {
     let (mut key, mut reason, mut replaced_by, mut merged_into) = (None, None, None, None);
     let mut it = rest.iter();
     while let Some(a) = it.next() {
-        let mut value = |flag: &str| it.next().cloned().ok_or_else(|| format!("rule: {flag} needs a value"));
+        let mut value = |flag: &str| {
+            it.next()
+                .cloned()
+                .ok_or_else(|| format!("rule: {flag} needs a value"))
+        };
         match a.as_str() {
             "--reason" => reason = Some(value("--reason")?),
             "--replaced-by" => replaced_by = Some(slugify(&value("--replaced-by")?)),
@@ -734,7 +930,12 @@ fn parse_retire_args(rest: &[String]) -> Result<RetireArgs, String> {
     if replaced_by.is_some() && merged_into.is_some() {
         return Err("rule: pass --replaced-by or --merged-into, not both".to_string());
     }
-    Ok(RetireArgs { key, reason, replaced_by, merged_into })
+    Ok(RetireArgs {
+        key,
+        reason,
+        replaced_by,
+        merged_into,
+    })
 }
 
 fn cmd_retire(book: &Book, home: &str, rest: &[String]) -> i32 {
@@ -742,7 +943,12 @@ fn cmd_retire(book: &Book, home: &str, rest: &[String]) -> i32 {
         println!("{USAGE}");
         return 1;
     }
-    let RetireArgs { key, reason, replaced_by, merged_into } = match parse_retire_args(rest) {
+    let RetireArgs {
+        key,
+        reason,
+        replaced_by,
+        merged_into,
+    } = match parse_retire_args(rest) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
@@ -820,12 +1026,22 @@ fn cmd_retire(book: &Book, home: &str, rest: &[String]) -> i32 {
         return rc;
     }
     let texts = strings(&after);
-    let landed = code::catch_up(&toc, &pointers, &texts, None, &code::numbers_on_disk(&law), &today())
-        .map_err(|e| format!("rule: {e}"))
-        .and_then(|(caught, pointers)| land_book(home, "retire", &key, &caught, &pointers, &texts));
+    let landed = code::catch_up(
+        &toc,
+        &pointers,
+        &texts,
+        None,
+        &code::numbers_on_disk(&law),
+        &today(),
+    )
+    .map_err(|e| format!("rule: {e}"))
+    .and_then(|(caught, pointers)| land_book(home, "retire", &key, &caught, &pointers, &texts));
     match landed {
         Ok(_) => {
-            println!("law: {key} leaves the book and its pointer stays; committed and pushed to {}.", book_name());
+            println!(
+                "law: {key} leaves the book and its pointer stays; committed and pushed to {}.",
+                book_name()
+            );
             0
         }
         Err(e) => {
@@ -837,15 +1053,32 @@ fn cmd_retire(book: &Book, home: &str, rest: &[String]) -> i32 {
     }
 }
 
-fn retirement_record(from: &str, reason: &str, replaced_by: Option<&str>, before: &BTreeMap<String, serde_json::Value>) -> String {
+fn retirement_record(
+    from: &str,
+    reason: &str,
+    replaced_by: Option<&str>,
+    before: &BTreeMap<String, serde_json::Value>,
+) -> String {
     use sop::ports::Clock;
     let (epoch, at) = sop::real::RealClock { tz: "UTC".into() }.now();
     let by = std::env::var("BEADS_ACTOR")
         .ok()
         .or_else(|| std::env::var("USER").ok())
         .unwrap_or_else(|| "unknown".to_string());
-    let text = before.get(from).and_then(|v| v.as_str()).unwrap_or_default().to_string();
-    sop::shelf::Retired { by, at, epoch, reason: reason.into(), text, replaced_by: replaced_by.map(String::from) }.to_json()
+    let text = before
+        .get(from)
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    sop::shelf::Retired {
+        by,
+        at,
+        epoch,
+        reason: reason.into(),
+        text,
+        replaced_by: replaced_by.map(String::from),
+    }
+    .to_json()
 }
 
 fn cmd_list() -> i32 {
@@ -894,7 +1127,10 @@ fn cmd_show(rest: &[String]) -> i32 {
                 (Some(ret), _) => println!("{}", code::retired_body(ret, &toc)),
                 (None, Some(text)) => println!("{}", text.trim_end_matches('\n')),
                 (None, None) => {
-                    eprintln!("rule: {} (§{}) is in the code but not in force", r.slug, r.section);
+                    eprintln!(
+                        "rule: {} (§{}) is in the code but not in force",
+                        r.slug, r.section
+                    );
                     return 1;
                 }
             }
@@ -905,7 +1141,10 @@ fn cmd_show(rest: &[String]) -> i32 {
             1
         }
         Ok((Err(code::Miss::Unknown), _)) | Err(_) => {
-            eprintln!("rule: no statute '{}'", if is_number { numbered } else { &key });
+            eprintln!(
+                "rule: no statute '{}'",
+                if is_number { numbered } else { &key }
+            );
             eprintln!("rule: `rule.sh list` shows what is in force");
             1
         }
@@ -949,7 +1188,9 @@ fn cmd_render_memories(home: &str, rest: &[String]) -> i32 {
     let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     // SPIRA_REPO is this copy's checkout — an identity fact, never a config key (resolve()
     // deliberately never returns it): the same derivation every crate uses for it.
-    let harness = spira_config::resolve::derive_home_repo(std::path::Path::new(home), &env).to_string_lossy().into_owned();
+    let harness = spira_config::resolve::derive_home_repo(std::path::Path::new(home), &env)
+        .to_string_lossy()
+        .into_owned();
 
     let mem_json = match memories_json_cached() {
         Ok(j) => j,
@@ -958,7 +1199,10 @@ fn cmd_render_memories(home: &str, rest: &[String]) -> i32 {
             return 1;
         }
     };
-    println!("{}", rule::memories::render(&mem_json, &prefixes, budget, &core_csv, &harness));
+    println!(
+        "{}",
+        rule::memories::render(&mem_json, &prefixes, budget, &core_csv, &harness)
+    );
     0
 }
 
@@ -990,14 +1234,19 @@ fn memories_json_cached() -> Result<String, String> {
         if let Ok(meta) = std::fs::metadata(path) {
             let mtime = meta.modified().map(epoch_secs).unwrap_or(0);
             if epoch_secs(SystemTime::now()) - mtime < age {
-                mem_json = std::fs::read_to_string(path).unwrap_or_default().trim_end_matches('\n').to_string();
+                mem_json = std::fs::read_to_string(path)
+                    .unwrap_or_default()
+                    .trim_end_matches('\n')
+                    .to_string();
             }
         }
     }
     if mem_json.is_empty() {
         mem_json = fetch_memories_json();
         if !seam {
-            if let (Ok(serde_json::Value::Object(o)), Ok(dir)) = (serde_json::from_str(&mem_json), statute_dir()) {
+            if let (Ok(serde_json::Value::Object(o)), Ok(dir)) =
+                (serde_json::from_str(&mem_json), statute_dir())
+            {
                 let _ = rule::mirror::sync(&dir, &o.into_iter().collect());
             }
         }
@@ -1027,14 +1276,19 @@ fn fetch_memories_json() -> String {
                 }
             };
             // batch-job: runs a gate, build or forge script that takes as long as its work
-            return Command::new("bash").envs(envs)
+            return Command::new("bash")
+                .envs(envs)
                 .arg("-c")
                 .arg(&cmd)
                 .stdin(Stdio::null())
                 .stderr(Stdio::null())
                 .output()
                 .ok()
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim_end_matches('\n').to_string())
+                .map(|o| {
+                    String::from_utf8_lossy(&o.stdout)
+                        .trim_end_matches('\n')
+                        .to_string()
+                })
                 .unwrap_or_default();
         }
     }

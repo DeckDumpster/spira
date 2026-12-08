@@ -22,7 +22,11 @@ fn a_red_run_exits_with_cargo_tests_status_and_still_keeps_its_units() {
 #[test_id(tagsbid)]
 #[test]
 fn a_second_run_after_the_root_manifest_alone_differs_keeps_the_units() {
-    two_runs(0, false, Some("[workspace]\nmembers = [\"a\"]\n# another tree's manifest\n"));
+    two_runs(
+        0,
+        false,
+        Some("[workspace]\nmembers = [\"a\"]\n# another tree's manifest\n"),
+    );
 }
 
 /// In the container the script's user can neither create nor remove a file in the checkout's
@@ -43,7 +47,10 @@ fn a_clean_that_fails_without_a_report_leaves_no_stale_copy() {
 #[test]
 fn a_clean_that_fails_after_removing_something_still_leaves_its_report() {
     let report = r#"{"at":"2026-09-29T19:18:40.000000000Z","rc":1,"acts":[]}"#;
-    failed_clean(&format!("echo '{report}' > \"$CARGO_TARGET_DIR/.target-clean-report.json\"; exit 1"), Some(1));
+    failed_clean(
+        &format!("echo '{report}' > \"$CARGO_TARGET_DIR/.target-clean-report.json\"; exit 1"),
+        Some(1),
+    );
 }
 
 /// Both ways the script can meet an old copy: one it can remove, and one it can only rewrite.
@@ -60,9 +67,19 @@ fn failed_clean(clean: &str, report_rc: Option<i32>) {
         std::fs::write(tree.join("spira/target-clean.sh"), format!("{clean}\n")).unwrap();
         std::fs::write(tree.join("target/unit-tests.crates"), "crate-a\n").unwrap();
         let copy = tree.join("target/unit-tests.clean.json");
-        std::fs::write(&copy, r#"{"at":"2026-09-29T19:18:40.000000000Z","rc":0,"acts":[]}"#).unwrap();
-        assert!(spira_config::build_dir::clean_report_at(&copy).is_some(), "positive control: the old copy parses");
-        let lock = |m| std::fs::set_permissions(tree.join("target"), std::fs::Permissions::from_mode(m)).unwrap();
+        std::fs::write(
+            &copy,
+            r#"{"at":"2026-09-29T19:18:40.000000000Z","rc":0,"acts":[]}"#,
+        )
+        .unwrap();
+        assert!(
+            spira_config::build_dir::clean_report_at(&copy).is_some(),
+            "positive control: the old copy parses"
+        );
+        let lock = |m| {
+            std::fs::set_permissions(tree.join("target"), std::fs::Permissions::from_mode(m))
+                .unwrap()
+        };
         lock(mode);
         let out = Command::new("bash")
             .arg(tree.join("spira/unit-tests.sh"))
@@ -72,8 +89,17 @@ fn failed_clean(clean: &str, report_rc: Option<i32>) {
             .output()
             .expect("unit-tests.sh runs");
         lock(0o755);
-        assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
-        assert_eq!(spira_config::build_dir::clean_report_at(&copy).map(|r| r.rc), report_rc, "target mode {mode:o}");
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            spira_config::build_dir::clean_report_at(&copy).map(|r| r.rc),
+            report_rc,
+            "target mode {mode:o}"
+        );
     }
 }
 
@@ -82,8 +108,17 @@ fn failed_clean(clean: &str, report_rc: Option<i32>) {
 fn a_run_whose_build_step_fails_records_no_build_seconds() {
     let f = fixture("unit-tests-script-red-build", "false\n");
     let out = f.run(&f.d.path().join("cargo-target"));
-    assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(!f.d.path().join("cargo-target/debug/.lease-first-build-secs").exists());
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!f
+        .d
+        .path()
+        .join("cargo-target/debug/.lease-first-build-secs")
+        .exists());
 }
 
 /// A cap's cut stops the script while its tests run, so nothing after them executes.
@@ -107,7 +142,12 @@ fn a_run_whose_bins_step_fails_keeps_the_units_it_did_build() {
 
 /// The first compile step builds a unit, then does `build_then`; the test step does `test_step`.
 /// With `bins` naming a crate that first step is the `--bins` build.
-fn a_cut_run_keeps_what_its_build_step_built(bins: &str, build_then: &str, test_step: &str, status: Option<i32>) {
+fn a_cut_run_keeps_what_its_build_step_built(
+    bins: &str,
+    build_then: &str,
+    test_step: &str,
+    status: Option<i32>,
+) {
     let f = fixture("unit-tests-script-cut", "cargo\ncompile\n");
     std::fs::write(f.tree.join("target/unit-tests.bins"), bins).unwrap();
     let target = f.d.path().join("cargo-target");
@@ -125,9 +165,14 @@ fn a_cut_run_keeps_what_its_build_step_built(bins: &str, build_then: &str, test_
     assert!(unit.exists(), "the stub built a unit");
     std::fs::write(unit.join("marker"), "first run").unwrap();
     let said = run();
-    let report = spira_config::build_dir::clean_report_at(&f.tree.join("target/unit-tests.clean.json")).expect("the copy parses");
+    let report =
+        spira_config::build_dir::clean_report_at(&f.tree.join("target/unit-tests.clean.json"))
+            .expect("the copy parses");
     assert_eq!(report.acts, [], "{said}");
-    assert!(unit.join("marker").exists(), "the second run keeps the unit: {said}");
+    assert!(
+        unit.join("marker").exists(),
+        "the second run keeps the unit: {said}"
+    );
 }
 
 #[test_id(tm4w2qt)]
@@ -140,10 +185,17 @@ fn the_built_marker_is_written_after_every_compile_step_and_before_the_tests() {
     std::fs::write(f.tree.join("target/unit-tests.bins"), "crate-a\n").unwrap();
     testkit::write_exe(
         f.d.path().join("bin/cargo"),
-        &format!("#!/bin/sh\nif [ -s {} ]; then s=built; else s=compiling; fi\necho \"$1 $s\" >> {}\n", marker.display(), seen.display()),
+        &format!(
+            "#!/bin/sh\nif [ -s {} ]; then s=built; else s=compiling; fi\necho \"$1 $s\" >> {}\n",
+            marker.display(),
+            seen.display()
+        ),
     );
     f.run_expecting(&f.d.path().join("cargo-target"), Some(0));
-    assert_eq!(std::fs::read_to_string(seen).unwrap(), "clean compiling\nbuild compiling\ncompile compiling\ntest built\n");
+    assert_eq!(
+        std::fs::read_to_string(seen).unwrap(),
+        "clean compiling\nbuild compiling\ncompile compiling\ntest built\n"
+    );
 }
 
 /// A tree's own target whose `debug/` links into a leased folder.
@@ -155,8 +207,17 @@ fn a_run_through_a_linked_debug_directory_records_the_seconds_in_the_leased_one(
     std::fs::create_dir_all(&leased).unwrap();
     std::os::unix::fs::symlink(&leased, f.tree.join("target/debug")).unwrap();
     let out = f.run(&f.tree.join("target"));
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(f.d.path().join("lease/debug/.lease-first-build-secs").is_file());
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(f
+        .d
+        .path()
+        .join("lease/debug/.lease-first-build-secs")
+        .is_file());
 }
 
 fn two_runs_keep_the_unit(test_exit: i32) {
@@ -193,7 +254,10 @@ fn fixture(name: &str, build: &str) -> Fixture {
     }
     // The sandbox entry needs bwrap; this stand-in only runs what follows `--around`.
     std::fs::create_dir_all(tree.join("tools/test-sandbox")).unwrap();
-    testkit::write_exe(tree.join("tools/test-sandbox/runner"), "#!/bin/sh\nshift\nexec \"$@\"\n");
+    testkit::write_exe(
+        tree.join("tools/test-sandbox/runner"),
+        "#!/bin/sh\nshift\nexec \"$@\"\n",
+    );
     std::fs::create_dir_all(d.path().join("bin")).unwrap();
     testkit::write_exe(d.path().join("bin/cargo"), "#!/bin/sh\nexit 0\n");
     Fixture { d, tree }
@@ -201,7 +265,11 @@ fn fixture(name: &str, build: &str) -> Fixture {
 
 impl Fixture {
     fn run(&self, target: &std::path::Path) -> std::process::Output {
-        let path = format!("{}:{}", self.d.path().join("bin").display(), std::env::var("PATH").unwrap_or_default());
+        let path = format!(
+            "{}:{}",
+            self.d.path().join("bin").display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
         Command::new("bash")
             .arg(self.tree.join("spira/unit-tests.sh"))
             .env_clear()
@@ -214,7 +282,8 @@ impl Fixture {
     /// Runs the script, requires `status` (`None` when a signal ended it) and returns what it said.
     fn run_expecting(&self, target: &std::path::Path, status: Option<i32>) -> String {
         let out = self.run(target);
-        let said = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+        let said = String::from_utf8_lossy(&out.stdout).to_string()
+            + &String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), status, "{said}");
         said
     }
@@ -224,11 +293,18 @@ fn two_runs(test_exit: i32, locked_target: bool, root_manifest_between: Option<&
     let f = fixture("unit-tests-script", "true\n");
     let (d, tree) = (&f.d, &f.tree);
     let copy = tree.join("target/unit-tests.clean.json");
-    let lock = |mode| std::fs::set_permissions(tree.join("target"), std::fs::Permissions::from_mode(mode)).unwrap();
+    let lock = |mode| {
+        std::fs::set_permissions(tree.join("target"), std::fs::Permissions::from_mode(mode))
+            .unwrap()
+    };
     if locked_target {
         // No built marker: a testenv that leaves none must still get its tests run.
         testenv::unit::prepare_clean_report(tree).unwrap();
-        assert_eq!(std::fs::metadata(&copy).unwrap().permissions().mode() & 0o777, 0o666, "another uid can rewrite it");
+        assert_eq!(
+            std::fs::metadata(&copy).unwrap().permissions().mode() & 0o777,
+            0o666,
+            "another uid can rewrite it"
+        );
         lock(0o555);
     }
     let report = || spira_config::build_dir::clean_report_at(&copy);
@@ -250,7 +326,11 @@ fn two_runs(test_exit: i32, locked_target: bool, root_manifest_between: Option<&
     assert!(unit.exists(), "the stub built a unit");
     assert!(copy.exists(), "the run leaves a copy of its clean's report");
     let first = report().expect("the copy parses");
-    let acts: Vec<(&str, &str)> = first.acts.iter().map(|a| (a.branch.as_str(), a.cause.as_str())).collect();
+    let acts: Vec<(&str, &str)> = first
+        .acts
+        .iter()
+        .map(|a| (a.branch.as_str(), a.cause.as_str()))
+        .collect();
     assert_eq!(acts, [("whole-workspace", "missing-record")]);
     // The stub's `test` would recreate a dropped unit, so the message and a marker tell.
     std::fs::write(unit.join("marker"), "first run").unwrap();
@@ -258,8 +338,15 @@ fn two_runs(test_exit: i32, locked_target: bool, root_manifest_between: Option<&
         std::fs::write(tree.join("Cargo.toml"), manifest).unwrap();
     }
     let said = run();
-    assert_eq!(std::fs::read_to_string(&noted).unwrap(), "999\n", "the first build wins");
-    assert!(unit.join("marker").exists(), "the second run keeps the unit: {said}");
+    assert_eq!(
+        std::fs::read_to_string(&noted).unwrap(),
+        "999\n",
+        "the first build wins"
+    );
+    assert!(
+        unit.join("marker").exists(),
+        "the second run keeps the unit: {said}"
+    );
     assert!(!said.contains("built since"), "{said}");
     assert_eq!(report().expect("the second copy parses").acts, [], "{said}");
     if locked_target {

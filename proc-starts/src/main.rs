@@ -56,12 +56,16 @@ fn status() -> Result<String, String> {
 
 fn start() -> Result<(), String> {
     spira_config::process::check_config(&[])?;
-    let release = spira_config::release_env::release_root_for_process()?.display().to_string();
+    let release = spira_config::release_env::release_root_for_process()?
+        .display()
+        .to_string();
     caps::check(&status()?, &release)?;
     let mut kernel = Kernel::load(release.clone())?;
     caps::drop_all()?;
     caps::check_dropped(&status()?)?;
-    let started_on = std::fs::read_link(&release).ok().map(|p| p.display().to_string());
+    let started_on = std::fs::read_link(&release)
+        .ok()
+        .map(|p| p.display().to_string());
     run::run(&mut kernel, &WallClock, started_on);
     Ok(())
 }
@@ -76,15 +80,37 @@ mod object_tests {
         let manifest = include_str!("../bpf/proc_starts.bpf.manifest");
         let mut fields = std::collections::BTreeMap::new();
         for line in manifest.lines() {
-            let (key, value) = line.split_once('=').unwrap_or_else(|| panic!("bpf/proc_starts.bpf.manifest: line without '=': {line}"));
-            assert!(["source_sha256", "object_sha256", "clang", "flags"].contains(&key), "bpf/proc_starts.bpf.manifest: unknown key {key}");
-            assert!(fields.insert(key, value).is_none(), "bpf/proc_starts.bpf.manifest: duplicate key {key}");
+            let (key, value) = line.split_once('=').unwrap_or_else(|| {
+                panic!("bpf/proc_starts.bpf.manifest: line without '=': {line}")
+            });
+            assert!(
+                ["source_sha256", "object_sha256", "clang", "flags"].contains(&key),
+                "bpf/proc_starts.bpf.manifest: unknown key {key}"
+            );
+            assert!(
+                fields.insert(key, value).is_none(),
+                "bpf/proc_starts.bpf.manifest: duplicate key {key}"
+            );
         }
-        let recorded = |key: &str| *fields.get(key).unwrap_or_else(|| panic!("{key} missing from bpf/proc_starts.bpf.manifest: run proc-starts/bpf/regen.sh"));
+        let recorded = |key: &str| {
+            *fields.get(key).unwrap_or_else(|| {
+                panic!(
+                    "{key} missing from bpf/proc_starts.bpf.manifest: run proc-starts/bpf/regen.sh"
+                )
+            })
+        };
         for key in ["clang", "flags"] {
-            assert!(!recorded(key).is_empty(), "{key} empty in bpf/proc_starts.bpf.manifest: run proc-starts/bpf/regen.sh");
+            assert!(
+                !recorded(key).is_empty(),
+                "{key} empty in bpf/proc_starts.bpf.manifest: run proc-starts/bpf/regen.sh"
+            );
         }
-        let sha256 = |bytes: &[u8]| Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let sha256 = |bytes: &[u8]| {
+            Sha256::digest(bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
         assert_eq!(sha256(include_bytes!("../bpf/proc_starts.bpf.c")), recorded("source_sha256"), "bpf/proc_starts.bpf.c changed without its object: run proc-starts/bpf/regen.sh and commit both");
         assert_eq!(sha256(include_bytes!("../bpf/proc_starts.bpf.o")), recorded("object_sha256"), "bpf/proc_starts.bpf.o was changed outside proc-starts/bpf/regen.sh: run proc-starts/bpf/regen.sh and commit the object with its manifest");
     }
@@ -93,8 +119,23 @@ mod object_tests {
     #[test]
     fn committed_bpf_object_carries_the_programs_and_maps() {
         let object = include_bytes!("../bpf/proc_starts.bpf.o");
-        for name in ["tp_btf/sched_process_fork", "tp_btf/sched_process_exec", "tp_btf/sched_process_exit", "tp_btf/cgroup_mkdir", "pending", "starts", "threads", "execs", "names", "cost", "dropped"] {
-            assert!(object.windows(name.len()).any(|w| w == name.as_bytes()), "{name} missing from the committed object: run proc-starts/bpf/regen.sh");
+        for name in [
+            "tp_btf/sched_process_fork",
+            "tp_btf/sched_process_exec",
+            "tp_btf/sched_process_exit",
+            "tp_btf/cgroup_mkdir",
+            "pending",
+            "starts",
+            "threads",
+            "execs",
+            "names",
+            "cost",
+            "dropped",
+        ] {
+            assert!(
+                object.windows(name.len()).any(|w| w == name.as_bytes()),
+                "{name} missing from the committed object: run proc-starts/bpf/regen.sh"
+            );
         }
     }
 }

@@ -44,17 +44,30 @@ fn tool_name(path: &str) -> &str {
 
 /// Command names the registry's rows are the doors of, and the files their usage is read from.
 fn covered(registry: &str) -> Result<(Vec<String>, Vec<String>), LintError> {
-    let doc: toml::Value = registry.parse().map_err(|e| LintError::Refused(format!("{REGISTRY}: {e}")))?;
+    let doc: toml::Value = registry
+        .parse()
+        .map_err(|e| LintError::Refused(format!("{REGISTRY}: {e}")))?;
     let (mut names, mut files) = (Vec::new(), Vec::new());
-    for r in doc.get("resource").and_then(|r| r.as_array()).into_iter().flatten() {
+    for r in doc
+        .get("resource")
+        .and_then(|r| r.as_array())
+        .into_iter()
+        .flatten()
+    {
         let words = |v: Option<&toml::Value>| -> Vec<String> {
             match v {
                 Some(toml::Value::String(s)) => vec![s.clone()],
-                Some(toml::Value::Array(a)) => a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(),
+                Some(toml::Value::Array(a)) => a
+                    .iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect(),
                 _ => Vec::new(),
             }
         };
-        for w in words(r.get("door")).into_iter().chain(words(r.get("door_commands"))) {
+        for w in words(r.get("door"))
+            .into_iter()
+            .chain(words(r.get("door_commands")))
+        {
             if let Some(first) = w.split_whitespace().next() {
                 names.push(tool_name(first).to_string());
             }
@@ -85,14 +98,28 @@ impl Rule for DoorsCoverage {
         for e in &scope {
             let Some(c) = tree.content(e) else { continue };
             let text = String::from_utf8_lossy(c);
-            let Some((line, claim)) = header(&text).find(|(_, l)| claims_re().is_match(l)) else { continue };
+            let Some((line, claim)) = header(&text).find(|(_, l)| claims_re().is_match(l)) else {
+                continue;
+            };
             let has_row = names.iter().any(|n| n == tool_name(&e.path)) || files.contains(&e.path);
             if !has_row && !allow.iter().any(|a| a.trim() == e.path) {
-                out.push(Finding { rule: NAME, path: e.path.clone(), line: Some(line), message: format!("says it is the only path ({}) and has no row in {REGISTRY}", claim.trim_start_matches('#').trim()) });
+                out.push(Finding {
+                    rule: NAME,
+                    path: e.path.clone(),
+                    line: Some(line),
+                    message: format!(
+                        "says it is the only path ({}) and has no row in {REGISTRY}",
+                        claim.trim_start_matches('#').trim()
+                    ),
+                });
             }
         }
         for (n, a) in allow.iter().enumerate() {
-            if !tree.entries.iter().any(|e| e.path == a.trim() && tree.root.join(a.trim()).is_file()) {
+            if !tree
+                .entries
+                .iter()
+                .any(|e| e.path == a.trim() && tree.root.join(a.trim()).is_file())
+            {
                 out.push(Finding { rule: NAME, path: ALLOW_FILE.to_string(), line: Some(n + 1), message: format!("lists {}, which no longer exists — remove the line (the list only shrinks)", a.trim()) });
             }
         }
@@ -119,7 +146,12 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Vec<String> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        DoorsCoverage.check(&tree).unwrap().iter().map(|f| f.to_string()).collect()
+        DoorsCoverage
+            .check(&tree)
+            .unwrap()
+            .iter()
+            .map(|f| f.to_string())
+            .collect()
     }
 
     #[test_id(t4jd91t)]
@@ -127,14 +159,35 @@ mod tests {
     fn a_tool_claiming_to_be_the_only_path_without_a_row_is_flagged_and_one_with_a_row_is_not() {
         let t = TempDir::new("dc");
         t.write(REGISTRY, ROW);
-        t.write("spira/orphan.sh", "#!/usr/bin/env bash\n# orphan.sh — the ONE way to move the thing.\nset -u\n");
-        t.write("spira/guarded.sh", "#!/usr/bin/env bash\n# guarded.sh — the only path for x.\n");
-        t.write("spira/plain.sh", "#!/usr/bin/env bash\n# plain.sh — does a thing.\n");
+        t.write(
+            "spira/orphan.sh",
+            "#!/usr/bin/env bash\n# orphan.sh — the ONE way to move the thing.\nset -u\n",
+        );
+        t.write(
+            "spira/guarded.sh",
+            "#!/usr/bin/env bash\n# guarded.sh — the only path for x.\n",
+        );
+        t.write(
+            "spira/plain.sh",
+            "#!/usr/bin/env bash\n# plain.sh — does a thing.\n",
+        );
         t.write("spira/body.sh", "#!/usr/bin/env bash\n# body.sh — does a thing.\nset -u\n# the ONE in a later comment is not a usage block\n");
         t.write("spira/test-suite.sh", "#!/usr/bin/env bash\n# the ONE\n");
-        let got = run(&t, &["spira/orphan.sh", "spira/guarded.sh", "spira/plain.sh", "spira/body.sh", "spira/test-suite.sh"]);
+        let got = run(
+            &t,
+            &[
+                "spira/orphan.sh",
+                "spira/guarded.sh",
+                "spira/plain.sh",
+                "spira/body.sh",
+                "spira/test-suite.sh",
+            ],
+        );
         assert_eq!(got.len(), 1, "{got:?}");
-        assert!(got[0].starts_with("doors-coverage: spira/orphan.sh:2:"), "{got:?}");
+        assert!(
+            got[0].starts_with("doors-coverage: spira/orphan.sh:2:"),
+            "{got:?}"
+        );
     }
 
     #[test_id(tr3qby6)]

@@ -13,7 +13,14 @@ pub enum State {
     Done,
 }
 
-pub const STATES: [State; 6] = [State::Waiting, State::Walking, State::DefectsFiled, State::Clean, State::ConciergeWalk, State::Done];
+pub const STATES: [State; 6] = [
+    State::Waiting,
+    State::Walking,
+    State::DefectsFiled,
+    State::Clean,
+    State::ConciergeWalk,
+    State::Done,
+];
 
 impl State {
     pub fn name(self) -> &'static str {
@@ -32,12 +39,19 @@ impl State {
 pub enum Event {
     Opened,
     /// Walk `n` began; `landed_at` is when the last dependency landed.
-    WalkStarted { n: u32, landed_at: u64 },
-    DefectsFiled { count: u32 },
+    WalkStarted {
+        n: u32,
+        landed_at: u64,
+    },
+    DefectsFiled {
+        count: u32,
+    },
     /// The filed defects are the pilgrimage's dependencies now; it waits for them to land.
     Waiting,
     Clean,
-    ConciergeWalkAsked { ask: String },
+    ConciergeWalkAsked {
+        ask: String,
+    },
     Done,
 }
 
@@ -95,11 +109,22 @@ impl Event {
         let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
         let event = match v.get("event")?.as_str()? {
             "opened" => Event::Opened,
-            "walk_started" => Event::WalkStarted { n: n("n") as u32, landed_at: n("landed_at") },
-            "defects_filed" => Event::DefectsFiled { count: n("count") as u32 },
+            "walk_started" => Event::WalkStarted {
+                n: n("n") as u32,
+                landed_at: n("landed_at"),
+            },
+            "defects_filed" => Event::DefectsFiled {
+                count: n("count") as u32,
+            },
             "waiting" => Event::Waiting,
             "clean" => Event::Clean,
-            "concierge_walk_asked" => Event::ConciergeWalkAsked { ask: v.get("ask").and_then(Value::as_str).unwrap_or_default().to_string() },
+            "concierge_walk_asked" => Event::ConciergeWalkAsked {
+                ask: v
+                    .get("ask")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            },
             "done" => Event::Done,
             _ => return None,
         };
@@ -121,7 +146,10 @@ pub struct Pilgrimage {
 
 impl Pilgrimage {
     pub fn new(id: &str) -> Pilgrimage {
-        Pilgrimage { id: id.into(), events: Vec::new() }
+        Pilgrimage {
+            id: id.into(),
+            events: Vec::new(),
+        }
     }
 
     pub fn state(&self) -> Option<State> {
@@ -129,23 +157,50 @@ impl Pilgrimage {
     }
 
     pub fn walks(&self) -> u32 {
-        self.events.iter().filter(|r| matches!(r.event, Event::WalkStarted { .. })).count() as u32
+        self.events
+            .iter()
+            .filter(|r| matches!(r.event, Event::WalkStarted { .. }))
+            .count() as u32
     }
 
     pub fn defects(&self) -> u32 {
-        self.events.iter().map(|r| if let Event::DefectsFiled { count } = r.event { count } else { 0 }).sum()
+        self.events
+            .iter()
+            .map(|r| {
+                if let Event::DefectsFiled { count } = r.event {
+                    count
+                } else {
+                    0
+                }
+            })
+            .sum()
     }
 
     pub fn landed_at(&self) -> Option<u64> {
-        self.events.iter().find_map(|r| if let Event::WalkStarted { landed_at, .. } = r.event { Some(landed_at) } else { None })
+        self.events.iter().find_map(|r| {
+            if let Event::WalkStarted { landed_at, .. } = r.event {
+                Some(landed_at)
+            } else {
+                None
+            }
+        })
     }
 
     pub fn clean_at(&self) -> Option<u64> {
-        self.events.iter().find(|r| r.event == Event::Clean).map(|r| r.at)
+        self.events
+            .iter()
+            .find(|r| r.event == Event::Clean)
+            .map(|r| r.at)
     }
 
     pub fn ask(&self) -> Option<&str> {
-        self.events.iter().find_map(|r| if let Event::ConciergeWalkAsked { ask } = &r.event { Some(ask.as_str()) } else { None })
+        self.events.iter().find_map(|r| {
+            if let Event::ConciergeWalkAsked { ask } = &r.event {
+                Some(ask.as_str())
+            } else {
+                None
+            }
+        })
     }
 
     pub fn refusal(&self, event: &Event) -> Option<String> {
@@ -164,8 +219,16 @@ impl Pilgrimage {
             return None;
         }
         let from = state.map_or("unrecorded", State::name);
-        let why = if legal { " (a walk is numbered after the last, and defects are at least one)" } else { "" };
-        Some(format!("{} is {from}; it cannot take {}{why}", self.id, event.kind()))
+        let why = if legal {
+            " (a walk is numbered after the last, and defects are at least one)"
+        } else {
+            ""
+        };
+        Some(format!(
+            "{} is {from}; it cannot take {}{why}",
+            self.id,
+            event.kind()
+        ))
     }
 
     pub fn record(&mut self, event: Event, at: u64) -> Result<(), String> {
@@ -181,11 +244,21 @@ impl Pilgrimage {
     }
 
     pub fn from_json(text: &str) -> Result<Pilgrimage, String> {
-        let v: Value = serde_json::from_str(text).map_err(|e| format!("not a pilgrimage record: {e}"))?;
-        let id = v.get("id").and_then(Value::as_str).ok_or("pilgrimage record has no id")?;
+        let v: Value =
+            serde_json::from_str(text).map_err(|e| format!("not a pilgrimage record: {e}"))?;
+        let id = v
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or("pilgrimage record has no id")?;
         let mut out = Pilgrimage::new(id);
-        for e in v.get("events").and_then(Value::as_array).ok_or("pilgrimage record has no events")? {
-            let (event, at) = Event::from_json(e).ok_or_else(|| format!("pilgrimage record of {id} has an event of an unknown kind"))?;
+        for e in v
+            .get("events")
+            .and_then(Value::as_array)
+            .ok_or("pilgrimage record has no events")?
+        {
+            let (event, at) = Event::from_json(e).ok_or_else(|| {
+                format!("pilgrimage record of {id} has an event of an unknown kind")
+            })?;
             out.events.push(Recorded { event, at });
         }
         Ok(out)

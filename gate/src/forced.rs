@@ -27,14 +27,25 @@ mod tests {
     use super::*;
 
     fn tree_steps() -> String {
-        std::fs::read_to_string(spira_config::resolve::checkout_root_for_process().unwrap().join(crate::def::PATH)).unwrap()
+        std::fs::read_to_string(
+            spira_config::resolve::checkout_root_for_process()
+                .unwrap()
+                .join(crate::def::PATH),
+        )
+        .unwrap()
     }
 
     #[test_id(t8m0aug)]
     #[test]
     fn this_trees_definition_keeps_a_listed_fence_and_drops_the_image_stem() {
         let steps = tree_steps();
-        assert_eq!(forced("fence-round-image-preflight,fence-round-image", Some(&steps)), "fence-round-image-preflight");
+        assert_eq!(
+            forced(
+                "fence-round-image-preflight,fence-round-image",
+                Some(&steps)
+            ),
+            "fence-round-image-preflight"
+        );
     }
 
     #[test_id(tcio27q)]
@@ -50,7 +61,13 @@ mod tests {
     #[test_id(txkpzyu)]
     #[test]
     fn suites_stay_and_a_missing_or_broken_definition_lists_no_fence() {
-        assert_eq!(forced("test-a.sh,fence-x,release-verify", None), "test-a.sh");
-        assert_eq!(forced("test-a.sh,fence-x", Some("bogus directive")), "test-a.sh");
+        assert_eq!(
+            forced("test-a.sh,fence-x,release-verify", None),
+            "test-a.sh"
+        );
+        assert_eq!(
+            forced("test-a.sh,fence-x", Some("bogus directive")),
+            "test-a.sh"
+        );
     }
 }

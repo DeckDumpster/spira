@@ -36,7 +36,8 @@ pub trait World {
 
 fn dependency_line<'a>(manifest: &'a str, crate_name: &str) -> Option<&'a str> {
     manifest.lines().map(str::trim).find(|l| {
-        l.strip_prefix(crate_name).is_some_and(|r| r.trim_start().starts_with('='))
+        l.strip_prefix(crate_name)
+            .is_some_and(|r| r.trim_start().starts_with('='))
     })
 }
 
@@ -64,7 +65,10 @@ pub fn parse_locked(lock: &str, crate_name: &str) -> Option<String> {
     while let Some(l) = lines.next() {
         if first_quoted(l).is_some_and(|n| l.starts_with("name") && n == crate_name) {
             let v = lines.next()?;
-            return v.starts_with("version").then(|| first_quoted(v).map(str::to_string)).flatten();
+            return v
+                .starts_with("version")
+                .then(|| first_quoted(v).map(str::to_string))
+                .flatten();
         }
     }
     None
@@ -96,14 +100,27 @@ pub fn site_specs(spec: &str) -> Vec<(String, String)> {
 
 pub fn title(site: &Site, crate_name: &str, release: &str, breaking: bool) -> String {
     if breaking {
-        format!("upgrade {crate_name} to {release} (breaking) in {}", site.name)
+        format!(
+            "upgrade {crate_name} to {release} (breaking) in {}",
+            site.name
+        )
     } else {
         format!("update {crate_name} lockfile to {release} in {}", site.name)
     }
 }
 
-pub fn body(site: &Site, crate_name: &str, req: &str, locked: &str, release: &str, breaking: bool) -> String {
-    let mut b = format!("`{crate_name}` {release} is published; `{}` of {} locks {locked}.\n\n", site.file, site.name);
+pub fn body(
+    site: &Site,
+    crate_name: &str,
+    req: &str,
+    locked: &str,
+    release: &str,
+    breaking: bool,
+) -> String {
+    let mut b = format!(
+        "`{crate_name}` {release} is published; `{}` of {} locks {locked}.\n\n",
+        site.file, site.name
+    );
     if breaking {
         b.push_str(&format!(
             "The release is outside the requirement `{req}`: this is a breaking upgrade. Raise the requirement in `{}` to admit {release}, adapt the site to the new API, and refresh the lockfile.\n",

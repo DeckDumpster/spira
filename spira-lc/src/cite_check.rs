@@ -19,23 +19,41 @@ fn parse_log(out: &str) -> Vec<(String, String)> {
 const THIS_MESSAGE: &str = "this message";
 
 /// Judges one commit message that is not yet a commit.
-pub fn message_verdict(message: &str, prefix: &str, known: &mut spira_config::cite::Lookup<'_>) -> (i32, String) {
-    crate::work::phantom_refusal(&[(THIS_MESSAGE.to_string(), message.to_string())], prefix, known).unwrap_or((0, String::new()))
+pub fn message_verdict(
+    message: &str,
+    prefix: &str,
+    known: &mut spira_config::cite::Lookup<'_>,
+) -> (i32, String) {
+    crate::work::phantom_refusal(
+        &[(THIS_MESSAGE.to_string(), message.to_string())],
+        prefix,
+        known,
+    )
+    .unwrap_or((0, String::new()))
 }
 
 pub fn run(args: &[String]) -> (i32, String) {
     if flag(args, "--message").as_deref() == Some("-") {
         let mut message = String::new();
         if let Err(e) = std::io::Read::read_to_string(&mut std::io::stdin(), &mut message) {
-            return (CANNOT_TELL, format!("cannot tell: reading the message on stdin: {e}"));
+            return (
+                CANNOT_TELL,
+                format!("cannot tell: reading the message on stdin: {e}"),
+            );
         }
         let prefix = match spira_config::process::cfg("SPIRA_ID_PREFIX") {
             Ok(p) => p,
             Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
         };
-        return message_verdict(&message, &prefix, &mut |ids| crate::callers::Bd::known(&mut crate::bd::LiveBd, ids));
+        return message_verdict(&message, &prefix, &mut |ids| {
+            crate::callers::Bd::known(&mut crate::bd::LiveBd, ids)
+        });
     }
-    let (Some(repo), Some(base), Some(branch)) = (flag(args, "--repo"), flag(args, "--base"), flag(args, "--branch")) else {
+    let (Some(repo), Some(base), Some(branch)) = (
+        flag(args, "--repo"),
+        flag(args, "--base"),
+        flag(args, "--branch"),
+    ) else {
         return (CANNOT_TELL, "cite-check: usage: cite-check --repo <path> --base <ref> --branch <ref> | cite-check --message -".into());
     };
     let prefix = match spira_config::process::cfg("SPIRA_ID_PREFIX") {
@@ -43,15 +61,30 @@ pub fn run(args: &[String]) -> (i32, String) {
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
     };
     let out = state_store::phases::child("git", || {
-        crate::proc::bounded("git").map_err(std::io::Error::other)?.arg("-C").arg(&repo).args(["log", "-z", "--format=%H%n%B", &format!("{base}..{branch}")]).output()
+        crate::proc::bounded("git")
+            .map_err(std::io::Error::other)?
+            .arg("-C")
+            .arg(&repo)
+            .args(["log", "-z", "--format=%H%n%B", &format!("{base}..{branch}")])
+            .output()
     });
     let commits = match out {
         Ok(o) if o.status.success() => parse_log(&String::from_utf8_lossy(&o.stdout)),
-        Ok(o) => return (CANNOT_TELL, format!("cannot tell: {base} or {branch} does not resolve in {repo}: {}", String::from_utf8_lossy(&o.stderr).trim_end())),
+        Ok(o) => {
+            return (
+                CANNOT_TELL,
+                format!(
+                    "cannot tell: {base} or {branch} does not resolve in {repo}: {}",
+                    String::from_utf8_lossy(&o.stderr).trim_end()
+                ),
+            )
+        }
         Err(e) => return (CANNOT_TELL, format!("cannot tell: git: {e}")),
     };
-    crate::work::phantom_refusal(&commits, &prefix, &mut |ids| crate::callers::Bd::known(&mut crate::bd::LiveBd, ids))
-        .unwrap_or((0, String::new()))
+    crate::work::phantom_refusal(&commits, &prefix, &mut |ids| {
+        crate::callers::Bd::known(&mut crate::bd::LiveBd, ids)
+    })
+    .unwrap_or((0, String::new()))
 }
 
 #[cfg(test)]
@@ -62,13 +95,21 @@ mod tests {
     #[test]
     fn the_verb_exits_0_for_clean_and_fixture_ids_3_for_a_phantom_and_2_for_a_silent_store() {
         let held = ["sp-real1".to_string()];
-        let mut store = |ids: &[String]| Ok(ids.iter().filter(|i| held.contains(i)).cloned().collect());
+        let mut store =
+            |ids: &[String]| Ok(ids.iter().filter(|i| held.contains(i)).cloned().collect());
         let run = |msg: &str, known: &mut spira_config::cite::Lookup<'_>| {
-            crate::work::phantom_refusal(&[("0123456789abcdef".into(), msg.into())], "sp", known).map_or(0, |(c, _)| c)
+            crate::work::phantom_refusal(&[("0123456789abcdef".into(), msg.into())], "sp", known)
+                .map_or(0, |(c, _)| c)
         };
         assert_eq!(run("sp-real1: x\n\nanswers sp-a and sp-b", &mut store), 0);
-        assert_eq!(run("sp-real1: x\n\nsee sp-zzzzzz", &mut store), crate::REFUSED);
-        assert_eq!(run("sp-real1: x", &mut |_| Err("down".into())), crate::CANNOT_TELL);
+        assert_eq!(
+            run("sp-real1: x\n\nsee sp-zzzzzz", &mut store),
+            crate::REFUSED
+        );
+        assert_eq!(
+            run("sp-real1: x", &mut |_| Err("down".into())),
+            crate::CANNOT_TELL
+        );
     }
 
     #[test_id(thg2ce0)]

@@ -26,18 +26,34 @@ pub struct Filing<'a> {
 pub fn argv(f: &Filing) -> Vec<String> {
     let mut a: Vec<String> = match f.persona {
         Some(p) => vec!["file".into(), f.title.into(), "--for".into(), p.into()],
-        None => vec!["create".into(), f.title.into(), "--type".into(), f.kind.into(), "--label".into(), f.labels.join(","), "--silent".into()],
+        None => vec![
+            "create".into(),
+            f.title.into(),
+            "--type".into(),
+            f.kind.into(),
+            "--label".into(),
+            f.labels.join(","),
+            "--silent".into(),
+        ],
     };
     if let (Some(_), Some(r)) = (f.persona, f.repo) {
         a.extend(["--repo".into(), r.into()]);
     }
-    a.extend(["--priority".into(), f.priority.to_string(), "--body-file".into(), "-".into()]);
+    a.extend([
+        "--priority".into(),
+        f.priority.to_string(),
+        "--body-file".into(),
+        "-".into(),
+    ]);
     a
 }
 
 /// The id a filing printed: its last non-empty line, trimmed.
 pub fn printed_id(out: &str) -> Option<String> {
-    out.lines().map(str::trim).rfind(|l| !l.is_empty()).map(str::to_string)
+    out.lines()
+        .map(str::trim)
+        .rfind(|l| !l.is_empty())
+        .map(str::to_string)
 }
 
 /// Files `f` and returns its id. A persona bead then gets the labels `bead file` did not write
@@ -47,8 +63,12 @@ pub fn file(lc: &LcClient, f: &Filing) -> Result<String, String> {
         Some(_) => ("bead", file_persona(f)?),
         None => {
             // The store's content door: every protection bdq applies, the body as the request body.
-            let a: Vec<String> = std::iter::once("content".to_string()).chain(argv(f)).collect();
-            let r = lc.call_stdin(&a, f.body).map_err(|e| format!("content create: {e}"))?;
+            let a: Vec<String> = std::iter::once("content".to_string())
+                .chain(argv(f))
+                .collect();
+            let r = lc
+                .call_stdin(&a, f.body)
+                .map_err(|e| format!("content create: {e}"))?;
             if r.code != 0 {
                 return Err(format!("content create exited {}: {}", r.code, r.why()));
             }
@@ -64,9 +84,14 @@ pub fn file(lc: &LcClient, f: &Filing) -> Result<String, String> {
         if f.labels.is_empty() {
             return Ok(id);
         }
-        let r = lc.call(&a).map_err(|e| format!("{id} filed but its labels were not added: {e}"))?;
+        let r = lc
+            .call(&a)
+            .map_err(|e| format!("{id} filed but its labels were not added: {e}"))?;
         if r.code != 0 {
-            return Err(format!("{id} filed but its labels were not added: {}", r.why()));
+            return Err(format!(
+                "{id} filed but its labels were not added: {}",
+                r.why()
+            ));
         }
         return Ok(id);
     }
@@ -86,11 +111,29 @@ pub fn file(lc: &LcClient, f: &Filing) -> Result<String, String> {
 fn file_persona(f: &Filing) -> Result<String, String> {
     let program = spira_config::release_env::tool("bead")?;
     // FORK-EDGE: `bead file` is the operator filing tool — its contract (rune labels, lane admission) is not the content door's
-    let mut child = spira_config::bounded::bounded(&program).args(argv(f)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("cannot run bead: {e}"))?;
-    child.stdin.take().ok_or("no stdin")?.write_all(f.body.as_bytes()).map_err(|e| format!("bead: writing the body: {e}"))?;
+    let mut child = spira_config::bounded::bounded(&program)
+        .args(argv(f))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run bead: {e}"))?;
+    child
+        .stdin
+        .take()
+        .ok_or("no stdin")?
+        .write_all(f.body.as_bytes())
+        .map_err(|e| format!("bead: writing the body: {e}"))?;
     let out = child.wait_with_output().map_err(|e| format!("bead: {e}"))?;
     if !out.status.success() {
-        return Err(format!("bead exited {}: {}", out.status, String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("")));
+        return Err(format!(
+            "bead exited {}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+                .lines()
+                .next()
+                .unwrap_or("")
+        ));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -103,10 +146,27 @@ mod tests {
     struct Script(std::sync::Mutex<Vec<(Vec<String>, Option<String>)>>);
 
     impl spira_store::lc_call::Transport for Script {
-        fn exchange(&self, argv: &[String], stdin: Option<&str>, _: std::time::Duration) -> Result<spira_store::lc_call::Reply, String> {
-            self.0.lock().unwrap().push((argv.to_vec(), stdin.map(str::to_string)));
-            let out = if argv.first().map(String::as_str) == Some("content") { "sp-new\n".to_string() } else { String::new() };
-            Ok(spira_store::lc_call::Reply { code: 0, out, err: String::new(), read_ended: false })
+        fn exchange(
+            &self,
+            argv: &[String],
+            stdin: Option<&str>,
+            _: std::time::Duration,
+        ) -> Result<spira_store::lc_call::Reply, String> {
+            self.0
+                .lock()
+                .unwrap()
+                .push((argv.to_vec(), stdin.map(str::to_string)));
+            let out = if argv.first().map(String::as_str) == Some("content") {
+                "sp-new\n".to_string()
+            } else {
+                String::new()
+            };
+            Ok(spira_store::lc_call::Reply {
+                code: 0,
+                out,
+                err: String::new(),
+                read_ended: false,
+            })
         }
     }
 
@@ -114,14 +174,46 @@ mod tests {
     #[test]
     fn a_plain_trigger_is_filed_through_the_content_door_and_forks_nothing() {
         let l = labels();
-        let f = Filing { title: "T", kind: "task", priority: 3, labels: &l, body: "the body", persona: None, repo: Some("spira") };
+        let f = Filing {
+            title: "T",
+            kind: "task",
+            priority: 3,
+            labels: &l,
+            body: "the body",
+            persona: None,
+            repo: Some("spira"),
+        };
         let script = std::sync::Arc::new(Script(Default::default()));
         let lc = LcClient::over(script.clone(), true);
         assert_eq!(file(&lc, &f), Ok("sp-new".to_string()));
         let calls = script.0.lock().unwrap();
-        assert_eq!(calls[0].0, ["content", "create", "T", "--type", "task", "--label", "spira,warden-sweep", "--silent", "--priority", "3", "--body-file", "-"]);
-        assert_eq!(calls[0].1.as_deref(), Some("the body"), "the body is the request body");
-        assert_eq!(calls[1].0, ["create-bead", "sp-new", "--ready", "--repo", "spira"], "then its row, with no planning field");
+        assert_eq!(
+            calls[0].0,
+            [
+                "content",
+                "create",
+                "T",
+                "--type",
+                "task",
+                "--label",
+                "spira,warden-sweep",
+                "--silent",
+                "--priority",
+                "3",
+                "--body-file",
+                "-"
+            ]
+        );
+        assert_eq!(
+            calls[0].1.as_deref(),
+            Some("the body"),
+            "the body is the request body"
+        );
+        assert_eq!(
+            calls[1].0,
+            ["create-bead", "sp-new", "--ready", "--repo", "spira"],
+            "then its row, with no planning field"
+        );
     }
 
     fn labels() -> Vec<String> {
@@ -132,16 +224,61 @@ mod tests {
     #[test]
     fn a_plain_trigger_is_a_bdq_create_with_its_labels_and_the_body_on_stdin() {
         let l = labels();
-        let f = Filing { title: "T", kind: "task", priority: 3, labels: &l, body: "b", persona: None, repo: None };
-        assert_eq!(argv(&f), ["create", "T", "--type", "task", "--label", "spira,warden-sweep", "--silent", "--priority", "3", "--body-file", "-"]);
+        let f = Filing {
+            title: "T",
+            kind: "task",
+            priority: 3,
+            labels: &l,
+            body: "b",
+            persona: None,
+            repo: None,
+        };
+        assert_eq!(
+            argv(&f),
+            [
+                "create",
+                "T",
+                "--type",
+                "task",
+                "--label",
+                "spira,warden-sweep",
+                "--silent",
+                "--priority",
+                "3",
+                "--body-file",
+                "-"
+            ]
+        );
     }
 
     #[test_id(tfia8o7)]
     #[test]
     fn a_persona_trigger_is_a_bead_file_for_the_persona_and_repo() {
         let l = labels();
-        let f = Filing { title: "T", kind: "task", priority: 3, labels: &l, body: "b", persona: Some("groomer"), repo: Some("spira") };
-        assert_eq!(argv(&f), ["file", "T", "--for", "groomer", "--repo", "spira", "--priority", "3", "--body-file", "-"]);
+        let f = Filing {
+            title: "T",
+            kind: "task",
+            priority: 3,
+            labels: &l,
+            body: "b",
+            persona: Some("groomer"),
+            repo: Some("spira"),
+        };
+        assert_eq!(
+            argv(&f),
+            [
+                "file",
+                "T",
+                "--for",
+                "groomer",
+                "--repo",
+                "spira",
+                "--priority",
+                "3",
+                "--body-file",
+                "-"
+            ]
+        );
     }
 
     #[test_id(tg4hpmy)]

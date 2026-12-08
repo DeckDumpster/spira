@@ -35,8 +35,10 @@ impl TestIdRowOrphan {
                 "no deny list to check against — pass --deny-list <file> ({DENY_LIST_ENV}, from `test-registry deny-list`)"
             )));
         };
-        let text = std::fs::read_to_string(&path).map_err(|e| LintError::Refused(format!("{DENY_LIST_ENV} {path}: {e}")))?;
-        let list = DenyList::parse(&text).map_err(|e| LintError::Refused(format!("{DENY_LIST_ENV} {path}: {e}")))?;
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| LintError::Refused(format!("{DENY_LIST_ENV} {path}: {e}")))?;
+        let list = DenyList::parse(&text)
+            .map_err(|e| LintError::Refused(format!("{DENY_LIST_ENV} {path}: {e}")))?;
         Ok((path, list))
     }
 }
@@ -57,7 +59,11 @@ impl Rule for TestIdRowOrphan {
         }
         let (deny_path, list) = Self::deny_list(tree)?;
         let rows = list.test_rows();
-        *self.read.lock().unwrap() = Some(Read { path: deny_path.clone(), rows: list.len(), test_rows: rows.len() });
+        *self.read.lock().unwrap() = Some(Read {
+            path: deny_path.clone(),
+            rows: list.len(),
+            test_rows: rows.len(),
+        });
         if rows.is_empty() {
             return Ok(Vec::new());
         }
@@ -73,7 +79,9 @@ impl Rule for TestIdRowOrphan {
             if carried.contains(id) || tree.is_gate_bead(bead) {
                 continue;
             }
-            let path = self.file_at(tree, &base, id).unwrap_or_else(|| deny_path.clone());
+            let path = self
+                .file_at(tree, &base, id)
+                .unwrap_or_else(|| deny_path.clone());
             out.push(Finding {
                 rule: NAME,
                 path,
@@ -94,7 +102,13 @@ test: its landing clears the row."
 
     fn checked(&self) -> Option<(usize, String)> {
         Some(match &*self.read.lock().unwrap() {
-            Some(r) => (1, format!("registry ({}: {} rows, {} test rows)", r.path, r.rows, r.test_rows)),
+            Some(r) => (
+                1,
+                format!(
+                    "registry ({}: {} rows, {} test rows)",
+                    r.path, r.rows, r.test_rows
+                ),
+            ),
             None => (0, "registry (none read)".into()),
         })
     }
@@ -102,7 +116,18 @@ test: its landing clears the row."
 
 impl TestIdRowOrphan {
     fn file_at(&self, tree: &Tree, base: &str, id: &str) -> Option<String> {
-        let out = tree.git(&["grep", "-l", "-F", "-e", &format!("test_id({id})"), base, "--", "*.rs"]).ok()?;
+        let out = tree
+            .git(&[
+                "grep",
+                "-l",
+                "-F",
+                "-e",
+                &format!("test_id({id})"),
+                base,
+                "--",
+                "*.rs",
+            ])
+            .ok()?;
         String::from_utf8_lossy(&out)
             .lines()
             .filter_map(|l| l.strip_prefix(base)?.strip_prefix(':'))
@@ -129,13 +154,19 @@ mod tests {
             .with_deny_list(deny.exists().then(|| deny.to_str().unwrap().to_string()));
         let Some(base_src) = base else { return tree };
         let base_src = base_src.to_string();
-        tree.with_base(Some("main".into())).with_git(Box::new(move |a| match a[0] {
-            "rev-parse" => Ok(b"B\n".to_vec()),
-            "merge-base" => Ok(b"F\n".to_vec()),
-            "grep" if base_src.contains(a[4].trim_start_matches("test_id(").trim_end_matches(')')) => Ok(b"F:c/src/old.rs\n".to_vec()),
-            "grep" => Ok(Vec::new()),
-            _ => Err("unexpected".into()),
-        }))
+        tree.with_base(Some("main".into()))
+            .with_git(Box::new(move |a| match a[0] {
+                "rev-parse" => Ok(b"B\n".to_vec()),
+                "merge-base" => Ok(b"F\n".to_vec()),
+                "grep"
+                    if base_src
+                        .contains(a[4].trim_start_matches("test_id(").trim_end_matches(')')) =>
+                {
+                    Ok(b"F:c/src/old.rs\n".to_vec())
+                }
+                "grep" => Ok(Vec::new()),
+                _ => Err("unexpected".into()),
+            }))
     }
 
     const WITH_ID: &str = "#[test_id(t0aaaaa)]\n#[test]\nfn a() {}\n";
@@ -161,7 +192,10 @@ mod tests {
         let t = TempDir::new("tidorphan-kept");
         t.write("deny", ROW);
         let r = TestIdRowOrphan::default();
-        assert!(r.check(&tree(&t, WITH_ID, Some(WITH_ID))).unwrap().is_empty());
+        assert!(r
+            .check(&tree(&t, WITH_ID, Some(WITH_ID)))
+            .unwrap()
+            .is_empty());
     }
 
     #[test_id(trxjoco)]
@@ -180,23 +214,45 @@ mod tests {
         let t = TempDir::new("tidorphan-several");
         t.write("deny", "disabled\ttest:t0aaaaa\tsp-a\t-\ndisabled\ttest:t0bbbbb\tsp-b\t-\ndisabled\ttest:t0ccccc\tsp-c\t-\n");
         let argv = ["--gate-bead", "sp-a", "--gate-bead", "sp-b"].map(String::from);
-        let Ok(crate::args::Parsed::Run(a)) = crate::args::parse_args(argv.into_iter(), None) else { panic!() };
+        let Ok(crate::args::Parsed::Run(a)) = crate::args::parse_args(argv.into_iter(), None)
+        else {
+            panic!()
+        };
         let base = "#[test_id(t0aaaaa)]\n#[test_id(t0bbbbb)]\n#[test_id(t0ccccc)]\n";
-        let got = TestIdRowOrphan::default().check(&tree(&t, "fn a() {}\n", Some(base)).with_gate_bead(a.gate_bead)).unwrap();
+        let got = TestIdRowOrphan::default()
+            .check(&tree(&t, "fn a() {}\n", Some(base)).with_gate_bead(a.gate_bead))
+            .unwrap();
         assert_eq!(got.len(), 1, "{got:?}");
-        assert!(got[0].message.starts_with("test:t0ccccc is disabled on sp-c "), "{got:?}");
+        assert!(
+            got[0]
+                .message
+                .starts_with("test:t0ccccc is disabled on sp-c "),
+            "{got:?}"
+        );
     }
 
     #[test_id(thstu9t)]
     #[test]
     fn a_merged_tree_excuses_a_stacked_parent_members_deleted_test_and_no_outsiders() {
         let t = TempDir::new("tidorphan-stacked");
-        t.write("deny", "disabled\ttest:t0aaaaa\tsp-parent\t-\ndisabled\ttest:t0bbbbb\tsp-outsider\t-\n");
-        let merged = tree(&t, "fn a() {}\n", Some("#[test_id(t0aaaaa)]\n#[test_id(t0bbbbb)]\n"))
-            .with_gate_bead(["sp-staged".to_string(), "sp-parent".to_string()]);
+        t.write(
+            "deny",
+            "disabled\ttest:t0aaaaa\tsp-parent\t-\ndisabled\ttest:t0bbbbb\tsp-outsider\t-\n",
+        );
+        let merged = tree(
+            &t,
+            "fn a() {}\n",
+            Some("#[test_id(t0aaaaa)]\n#[test_id(t0bbbbb)]\n"),
+        )
+        .with_gate_bead(["sp-staged".to_string(), "sp-parent".to_string()]);
         let got = TestIdRowOrphan::default().check(&merged).unwrap();
         assert_eq!(got.len(), 1, "{got:?}");
-        assert!(got[0].message.starts_with("test:t0bbbbb is disabled on sp-outsider "), "{got:?}");
+        assert!(
+            got[0]
+                .message
+                .starts_with("test:t0bbbbb is disabled on sp-outsider "),
+            "{got:?}"
+        );
     }
 
     #[test_id(tbdekdl)]
@@ -222,7 +278,10 @@ mod tests {
         assert!(r.check(&tree(&t, "fn a() {}\n", None)).unwrap().is_empty());
         let (n, unit) = r.checked().unwrap();
         assert_eq!(n, 1);
-        assert!(unit.contains("deny") && unit.contains("0 rows, 0 test rows"), "{unit}");
+        assert!(
+            unit.contains("deny") && unit.contains("0 rows, 0 test rows"),
+            "{unit}"
+        );
     }
 
     #[test_id(tfjba2u)]
@@ -268,7 +327,13 @@ mod tests {
         r.check(&tree(&t, WITH_ID, Some(WITH_ID))).unwrap();
         let (n, unit) = r.checked().unwrap();
         let path = t.path().join("deny");
-        assert_eq!((n, unit), (1, format!("registry ({}: 1 rows, 1 test rows)", path.display())));
+        assert_eq!(
+            (n, unit),
+            (
+                1,
+                format!("registry ({}: 1 rows, 1 test rows)", path.display())
+            )
+        );
     }
 
     #[test_id(t3cbq2a)]
@@ -276,8 +341,14 @@ mod tests {
     fn a_tree_handed_no_deny_file_is_refused_and_reports_none_read() {
         let t = TempDir::new("tidorphan-unhanded");
         let r = TestIdRowOrphan::default();
-        assert!(matches!(r.check(&tree(&t, "fn a() {}\n", None)), Err(LintError::Refused(_))));
-        assert_eq!(r.checked().unwrap(), (0, "registry (none read)".to_string()));
+        assert!(matches!(
+            r.check(&tree(&t, "fn a() {}\n", None)),
+            Err(LintError::Refused(_))
+        ));
+        assert_eq!(
+            r.checked().unwrap(),
+            (0, "registry (none read)".to_string())
+        );
     }
 
     #[test_id(t2bm14f)]
@@ -295,7 +366,8 @@ mod tests {
     fn a_missing_deny_file_is_refused_naming_the_path() {
         let t = TempDir::new("tidorphan-missing");
         let missing = t.path().join("nope");
-        let tr = tree(&t, "fn a() {}\n", None).with_deny_list(Some(missing.to_str().unwrap().into()));
+        let tr =
+            tree(&t, "fn a() {}\n", None).with_deny_list(Some(missing.to_str().unwrap().into()));
         match TestIdRowOrphan::default().check(&tr) {
             Err(LintError::Refused(m)) => assert!(m.contains(missing.to_str().unwrap()), "{m}"),
             other => panic!("{:?}", other.map(|v| v.len())),

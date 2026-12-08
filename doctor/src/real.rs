@@ -27,15 +27,23 @@ impl Real {
     /// captures conf.sh's derived environment once. A missing declaration is a refusal naming it.
     pub fn try_new() -> Result<Real, String> {
         crate::require_spec(spira_config::process::spec().ok().as_deref())?;
-        let home = spira_config::resolve::locate_home_for_process().map_err(|e| format!("doctor: {e}"))?;
+        let home =
+            spira_config::resolve::locate_home_for_process().map_err(|e| format!("doctor: {e}"))?;
         if !home.join("conf.sh").is_file() {
             return Err(format!("doctor: {} holds no conf.sh", home.display()));
         }
         std::env::set_var("SPIRA_HOME", &home);
-        let child_env = spira_config::release_env::child_path_env_for_process().map_err(|e| format!("doctor: {e}"))?;
+        let child_env = spira_config::release_env::child_path_env_for_process()
+            .map_err(|e| format!("doctor: {e}"))?;
         let mut env = Self::capture_env(&home, &child_env);
-        env.entry("SPIRA_HOME".to_string()).or_insert_with(|| home.display().to_string());
-        Ok(Real { home, env, lc: spira_config::release_env::tool("spira-lc")?, child_env })
+        env.entry("SPIRA_HOME".to_string())
+            .or_insert_with(|| home.display().to_string());
+        Ok(Real {
+            home,
+            env,
+            lc: spira_config::release_env::tool("spira-lc")?,
+            child_env,
+        })
     }
 
     pub fn new() -> Real {
@@ -83,8 +91,22 @@ impl Real {
             self.home.display(),
             self.home.display()
         );
-        let out = spira_config::bounded::bounded("bash").arg("-c").arg(script).arg("--").args(args).envs(self.child_env.iter().cloned()).stdin(Stdio::null()).stderr(Stdio::null()).output();
-        out.ok().map(|o| String::from_utf8_lossy(&o.stdout).trim_end_matches('\n').to_string()).unwrap_or_default()
+        let out = spira_config::bounded::bounded("bash")
+            .arg("-c")
+            .arg(script)
+            .arg("--")
+            .args(args)
+            .envs(self.child_env.iter().cloned())
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output();
+        out.ok()
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .trim_end_matches('\n')
+                    .to_string()
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -125,10 +147,16 @@ impl World for Real {
 
     fn which(&self, name: &str) -> Option<PathBuf> {
         if name.contains('/') {
-            return if self.is_executable_file(name) { Some(PathBuf::from(name)) } else { None };
+            return if self.is_executable_file(name) {
+                Some(PathBuf::from(name))
+            } else {
+                None
+            };
         }
         let path = self.env("PATH")?;
-        std::env::split_paths(&path).map(|d| d.join(name)).find(|p| is_exec(p))
+        std::env::split_paths(&path)
+            .map(|d| d.join(name))
+            .find(|p| is_exec(p))
     }
 
     fn is_executable_file(&self, p: &str) -> bool {
@@ -137,35 +165,76 @@ impl World for Real {
 
     fn claude_plugin_list(&self) -> Result<String, String> {
         let claude = self.which("claude").ok_or("claude is not on PATH")?;
-        let out = spira_config::bounded::bounded(claude).args(["plugin", "list", "--json"]).stdin(Stdio::null()).output();
+        let out = spira_config::bounded::bounded(claude)
+            .args(["plugin", "list", "--json"])
+            .stdin(Stdio::null())
+            .output();
         let out = out.map_err(|e| format!("claude plugin list --json could not run: {e}"))?;
         if !out.status.success() {
-            return Err(format!("claude plugin list --json failed ({}): {}", out.status, String::from_utf8_lossy(&out.stderr).trim()));
+            return Err(format!(
+                "claude plugin list --json failed ({}): {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
     fn claude_config_dirs(&self) -> Vec<(String, PathBuf)> {
-        let Some(spec) = self.env(spira_config::process::TOML_ENV).filter(|s| !s.is_empty()) else { return Vec::new() };
-        let Ok(doc) = spira_config::load(Path::new(&spec)) else { return Vec::new() };
-        doc.persona.iter().flat_map(|(name, p)| p.claude_config_dirs().into_iter().map(move |d| (name.clone(), d))).collect()
+        let Some(spec) = self
+            .env(spira_config::process::TOML_ENV)
+            .filter(|s| !s.is_empty())
+        else {
+            return Vec::new();
+        };
+        let Ok(doc) = spira_config::load(Path::new(&spec)) else {
+            return Vec::new();
+        };
+        doc.persona
+            .iter()
+            .flat_map(|(name, p)| {
+                p.claude_config_dirs()
+                    .into_iter()
+                    .map(move |d| (name.clone(), d))
+            })
+            .collect()
     }
 
     fn deps_list_release(&self) -> Vec<String> {
-        self.seam("spira_deps_list release", &[]).lines().map(str::to_string).filter(|l| !l.is_empty()).collect()
+        self.seam("spira_deps_list release", &[])
+            .lines()
+            .map(str::to_string)
+            .filter(|l| !l.is_empty())
+            .collect()
     }
 
     fn release_status(&self) -> String {
-        let Ok(release) = spira_config::release_env::tool("release") else { return String::new() };
+        let Ok(release) = spira_config::release_env::tool("release") else {
+            return String::new();
+        };
         // batch-job: release runs for as long as its work does
-        Command::new(release).arg("status").stdin(Stdio::null()).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+        Command::new(release)
+            .arg("status")
+            .stdin(Stdio::null())
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default()
     }
 
     fn spira_config_validate(&self, toml_path: &Path) -> Result<(), String> {
-        let out = spira_config::bounded::bounded("spira-config").arg("validate").arg(toml_path).stdin(Stdio::null()).output();
+        let out = spira_config::bounded::bounded("spira-config")
+            .arg("validate")
+            .arg(toml_path)
+            .stdin(Stdio::null())
+            .output();
         match out {
             Ok(o) if o.status.success() => Ok(()),
-            Ok(o) => Err(format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))),
+            Ok(o) => Err(format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            )),
             Err(e) => Err(e.to_string()),
         }
     }
@@ -197,7 +266,10 @@ impl World for Real {
     }
 
     fn overrides_doctor(&self) -> Result<String, String> {
-        let out = spira_config::bounded::bounded("overrides.sh").arg("doctor").stdin(Stdio::null()).output();
+        let out = spira_config::bounded::bounded("overrides.sh")
+            .arg("doctor")
+            .stdin(Stdio::null())
+            .output();
         match out {
             Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
             Ok(o) => Err(String::from_utf8_lossy(&o.stdout).into_owned()),
@@ -206,7 +278,10 @@ impl World for Real {
     }
 
     fn repo_names(&self) -> Vec<String> {
-        self.seam("repo_names", &[]).lines().map(str::to_string).collect()
+        self.seam("repo_names", &[])
+            .lines()
+            .map(str::to_string)
+            .collect()
     }
     fn repo_field(&self, name: &str, field: &str) -> Option<String> {
         let out = self.seam("repo_field \"$1\" \"$2\" 2>/dev/null", &[name, field]);
@@ -217,16 +292,42 @@ impl World for Real {
         }
     }
     fn ref_has_cargo_toml_within(&self, path: &Path, base: &str) -> bool {
-        let out = std::process::Command::new("timeout").arg("5").arg("git").arg("-C").arg(path).args(["ls-tree", "-r", "--name-only", base]).stdin(Stdio::null()).output();
+        let out = std::process::Command::new("timeout")
+            .arg("5")
+            .arg("git")
+            .arg("-C")
+            .arg(path)
+            .args(["ls-tree", "-r", "--name-only", base])
+            .stdin(Stdio::null())
+            .output();
         out.is_ok_and(|o| {
-            o.status.success() && lists_cargo_toml_within_two_levels(&String::from_utf8_lossy(&o.stdout))
+            o.status.success()
+                && lists_cargo_toml_within_two_levels(&String::from_utf8_lossy(&o.stdout))
         })
     }
-    fn gate_definition(&self, home: &Path, name: &str) -> Result<spira_config::gate_source::DefinitionAnswer, String> {
-        let out = spira_config::bounded::bounded("gate").arg("--home").arg(home).args(["--definition", "--json"]).arg(name).stdin(Stdio::null()).output();
+    fn gate_definition(
+        &self,
+        home: &Path,
+        name: &str,
+    ) -> Result<spira_config::gate_source::DefinitionAnswer, String> {
+        let out = spira_config::bounded::bounded("gate")
+            .arg("--home")
+            .arg(home)
+            .args(["--definition", "--json"])
+            .arg(name)
+            .stdin(Stdio::null())
+            .output();
         match out {
-            Ok(o) if o.status.success() => spira_config::gate_source::DefinitionAnswer::from_json(&String::from_utf8_lossy(&o.stdout)),
-            Ok(o) => Err(format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)).trim().to_string()),
+            Ok(o) if o.status.success() => spira_config::gate_source::DefinitionAnswer::from_json(
+                &String::from_utf8_lossy(&o.stdout),
+            ),
+            Ok(o) => Err(format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            )
+            .trim()
+            .to_string()),
             Err(e) => Err(e.to_string()),
         }
     }
@@ -250,7 +351,11 @@ impl World for Real {
             .output();
         match out {
             Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
-            Ok(o) => Err(format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))),
+            Ok(o) => Err(format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            )),
             Err(e) => Err(e.to_string()),
         }
     }
@@ -258,38 +363,52 @@ impl World for Real {
         let text = std::fs::read_to_string(metadata_json).ok()?;
         Some(StoreMeta {
             dolt_mode: json_string_field(&text, "dolt_mode"),
-            dolt_server_host: json_string_field(&text, "dolt_server_host").unwrap_or_else(|| "127.0.0.1".to_string()),
+            dolt_server_host: json_string_field(&text, "dolt_server_host")
+                .unwrap_or_else(|| "127.0.0.1".to_string()),
             dolt_server_port: json_string_field(&text, "dolt_server_port")
                 .or_else(|| json_number_field(&text, "dolt_server_port"))
                 .and_then(|s| s.parse().ok()),
         })
     }
     fn systemd_user_is_active(&self, unit: &str) -> bool {
-        spira_config::bounded::bounded(self.env("SPIRA_SYSTEMCTL").unwrap_or_else(|| "systemctl".to_string()))
-            .args(["--user", "is-active", "--quiet", unit])
-            .stdin(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
+        spira_config::bounded::bounded(
+            self.env("SPIRA_SYSTEMCTL")
+                .unwrap_or_else(|| "systemctl".to_string()),
+        )
+        .args(["--user", "is-active", "--quiet", unit])
+        .stdin(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
     }
     fn tcp_connect(&self, host: &str, port: u16) -> bool {
         let addr = format!("{host}:{port}");
         match addr.to_socket_addrs() {
-            Ok(mut addrs) => addrs.next().map(|a| TcpStream::connect_timeout(&a, Duration::from_secs(2)).is_ok()).unwrap_or(false),
+            Ok(mut addrs) => addrs
+                .next()
+                .map(|a| TcpStream::connect_timeout(&a, Duration::from_secs(2)).is_ok())
+                .unwrap_or(false),
             Err(_) => false,
         }
     }
 
     fn dolt_metrics_disabled(&self) -> bool {
-        spira_config::bounded::bounded(self.env("SPIRA_DOLT_BIN").unwrap_or_else(|| "dolt".to_string())) // STORE_DOOR_CONSIDERED="dolt's own global config file, read for one key; no database and no bead"
-            .args(["config", "--global", "--get", "metrics.disabled"])
-            .stdin(Stdio::null())
-            .output()
-            .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "true")
-            .unwrap_or(false)
+        spira_config::bounded::bounded(
+            self.env("SPIRA_DOLT_BIN")
+                .unwrap_or_else(|| "dolt".to_string()),
+        ) // STORE_DOOR_CONSIDERED="dolt's own global config file, read for one key; no database and no bead"
+        .args(["config", "--global", "--get", "metrics.disabled"])
+        .stdin(Stdio::null())
+        .output()
+        .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "true")
+        .unwrap_or(false)
     }
     fn dolt_events_count(&self) -> usize {
-        let dir = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".dolt").join("eventsData");
+        let dir = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default()
+            .join(".dolt")
+            .join("eventsData");
         std::fs::read_dir(dir).map(|d| d.count()).unwrap_or(0)
     }
 
@@ -297,16 +416,31 @@ impl World for Real {
         if !self.tcp_connect(host, port) {
             return None;
         }
-        let out = spira_config::bounded::bounded(self.env("SPIRA_DOLT_BIN").unwrap_or_else(|| "dolt".to_string())) // STORE_DOOR_CONSIDERED="probes whether the server lets root in with no password: a login check on the server itself, reads no bead"
-            .args(["--host", host, "--port", &port.to_string(), "--user", "root", "--no-tls", "sql", "-q", "SELECT 1"])
-            .env("DOLT_CLI_PASSWORD", "")
-            .stdin(Stdio::null())
-            .output()
-            .ok()?;
+        let out = spira_config::bounded::bounded(
+            self.env("SPIRA_DOLT_BIN")
+                .unwrap_or_else(|| "dolt".to_string()),
+        ) // STORE_DOOR_CONSIDERED="probes whether the server lets root in with no password: a login check on the server itself, reads no bead"
+        .args([
+            "--host",
+            host,
+            "--port",
+            &port.to_string(),
+            "--user",
+            "root",
+            "--no-tls",
+            "sql",
+            "-q",
+            "SELECT 1",
+        ])
+        .env("DOLT_CLI_PASSWORD", "")
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
         if out.status.success() {
             return Some(true);
         }
-        let text = String::from_utf8_lossy(&out.stderr).to_lowercase() + &String::from_utf8_lossy(&out.stdout).to_lowercase();
+        let text = String::from_utf8_lossy(&out.stderr).to_lowercase()
+            + &String::from_utf8_lossy(&out.stdout).to_lowercase();
         text.contains("access denied").then_some(false)
     }
 
@@ -326,7 +460,19 @@ impl World for Real {
             self.home.display(),
             self.home.display()
         );
-        spira_config::bounded::bounded("bash").arg("-c").arg(script).arg("--").arg(id).arg(kind.as_str()).arg(actor).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+        spira_config::bounded::bounded("bash")
+            .arg("-c")
+            .arg(script)
+            .arg("--")
+            .arg(id)
+            .arg(kind.as_str())
+            .arg(actor)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
     }
     fn counter_events_query(&self, id: &str, etype: &str) -> String {
         let out = self.seam("_counter_events_query \"$1\" \"$2\"", &[id, etype]);
@@ -338,26 +484,53 @@ impl World for Real {
     }
 
     fn systemd_failed_units(&self, pattern: &str) -> Result<Vec<String>, String> {
-        let out = spira_config::bounded::bounded(self.env("SPIRA_SYSTEMCTL").unwrap_or_else(|| "systemctl".to_string()))
-            .args(["--user", "list-units", "--state=failed", "--no-legend", "--plain"])
-            .arg(pattern)
-            .stdin(Stdio::null())
-            .output();
+        let out = spira_config::bounded::bounded(
+            self.env("SPIRA_SYSTEMCTL")
+                .unwrap_or_else(|| "systemctl".to_string()),
+        )
+        .args([
+            "--user",
+            "list-units",
+            "--state=failed",
+            "--no-legend",
+            "--plain",
+        ])
+        .arg(pattern)
+        .stdin(Stdio::null())
+        .output();
         match out {
-            Ok(o) if o.status.success() => Ok(loaded_failed_units(&String::from_utf8_lossy(&o.stdout))),
-            Ok(o) => Err(format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))),
+            Ok(o) if o.status.success() => {
+                Ok(loaded_failed_units(&String::from_utf8_lossy(&o.stdout)))
+            }
+            Ok(o) => Err(format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            )),
             Err(e) => Err(e.to_string()),
         }
     }
     fn systemd_installed_unit_execs(&self) -> Result<Vec<(String, String, String)>, String> {
-        let sc = self.env("SPIRA_SYSTEMCTL").unwrap_or_else(|| "systemctl".to_string());
+        let sc = self
+            .env("SPIRA_SYSTEMCTL")
+            .unwrap_or_else(|| "systemctl".to_string());
         let out = spira_config::bounded::bounded(&sc)
-            .args(["--user", "list-unit-files", "--no-legend", "--plain", "spira-*.service"])
+            .args([
+                "--user",
+                "list-unit-files",
+                "--no-legend",
+                "--plain",
+                "spira-*.service",
+            ])
             .stdin(Stdio::null())
             .output()
             .map_err(|e| e.to_string())?;
         if !out.status.success() {
-            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
             // No unit matched: systemd answers exit 1 with no output at all — a fresh host
             // before install. That is an empty list; any real failure prints its reason and still
             // errors (sp-47myv).
@@ -369,10 +542,22 @@ impl World for Real {
         let mut rows = Vec::new();
         for line in String::from_utf8_lossy(&out.stdout).lines() {
             let mut f = line.split_whitespace();
-            let (Some(unit), Some(state)) = (f.next(), f.next()) else { continue };
-            let show = spira_config::bounded::bounded(&sc).args(["--user", "show", unit, "-p", "ExecStart", "--value"]).stdin(Stdio::null()).output();
-            let text = show.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-            let path = text.split("path=").nth(1).and_then(|r| r.split([' ', ';']).next()).unwrap_or("").to_string();
+            let (Some(unit), Some(state)) = (f.next(), f.next()) else {
+                continue;
+            };
+            let show = spira_config::bounded::bounded(&sc)
+                .args(["--user", "show", unit, "-p", "ExecStart", "--value"])
+                .stdin(Stdio::null())
+                .output();
+            let text = show
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                .unwrap_or_default();
+            let path = text
+                .split("path=")
+                .nth(1)
+                .and_then(|r| r.split([' ', ';']).next())
+                .unwrap_or("")
+                .to_string();
             rows.push((unit.to_string(), state.to_string(), path));
         }
         Ok(rows)
@@ -392,7 +577,6 @@ impl World for Real {
         now.duration_since(modified).ok().map(|d| d.as_secs())
     }
 
-
     fn concierge_stray_holders(&self, concierge_sh: &Path) -> Vec<String> {
         spira_config::bounded::bounded("bash")
             .arg(concierge_sh)
@@ -401,7 +585,13 @@ impl World for Real {
             .stderr(Stdio::null())
             .output()
             .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).lines().filter(|l| !l.is_empty()).map(str::to_string).collect())
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -413,7 +603,9 @@ impl World for Real {
         // actually lives; it is not part of a release's own `bin/`). `which` already
         // resolved the right path for the caller's own FAIL message; this call used to
         // throw that resolution away and search PATH a second time, blind, and lose.
-        let bin = self.which("sccache").unwrap_or_else(|| PathBuf::from("sccache"));
+        let bin = self
+            .which("sccache")
+            .unwrap_or_else(|| PathBuf::from("sccache"));
         spira_config::bounded::bounded(bin)
             .arg("--help")
             .stdin(Stdio::null())
@@ -428,15 +620,25 @@ impl World for Real {
         // spawn (none was running) starts on the right backend — harmless when one is
         // already running, since sccache's client only ever queries an existing daemon's
         // socket and never re-applies a later invocation's environment to it.
-        let bin = self.which("sccache").unwrap_or_else(|| PathBuf::from("sccache"));
+        let bin = self
+            .which("sccache")
+            .unwrap_or_else(|| PathBuf::from("sccache"));
         let mut cmd = spira_config::bounded::bounded(bin);
-        cmd.arg("--show-stats").stdin(Stdio::null()).stderr(Stdio::null());
+        cmd.arg("--show-stats")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null());
         if let Some(addr) = self.sccache_dav_addr() {
-            let endpoint = if addr.contains("://") { addr } else { format!("http://{addr}") };
+            let endpoint = if addr.contains("://") {
+                addr
+            } else {
+                format!("http://{addr}")
+            };
             cmd.env("SCCACHE_WEBDAV_ENDPOINT", endpoint);
             cmd.env("SCCACHE_WEBDAV_KEY_PREFIX", "/");
         }
-        cmd.output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        cmd.output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
     }
 
     /// `SPIRA_SCCACHE_DAV_ADDR` is a registered key (spira/conf.d) with no registry
@@ -444,7 +646,9 @@ impl World for Real {
     /// `spira_config::process::cfg`, never the raw environment and never a second,
     /// crate-local document discovery.
     fn sccache_dav_addr(&self) -> Option<String> {
-        let v = spira_config::process::cfg("SPIRA_SCCACHE_DAV_ADDR").ok().filter(|v| !v.is_empty())?;
+        let v = spira_config::process::cfg("SPIRA_SCCACHE_DAV_ADDR")
+            .ok()
+            .filter(|v| !v.is_empty())?;
         spira_config::hostaddr::resolve_hostport(&v).ok()
     }
 
@@ -458,85 +662,159 @@ impl World for Real {
 
     fn placement_roots(&self) -> Vec<(String, Option<PathBuf>)> {
         let mut roots = podman_placement_roots(|field| self.podman_store_path(field));
-        roots.extend(placement_roots_from(|k| spira_config::process::cfg(k).ok(), spira_config::build_dir::configured_bases()));
+        roots.extend(placement_roots_from(
+            |k| spira_config::process::cfg(k).ok(),
+            spira_config::build_dir::configured_bases(),
+        ));
         roots
     }
 
     fn placement_of(&self, p: &Path) -> Placement {
-        let mounts = std::fs::read_to_string(Path::new(system_paths::PROC_SELF).join("mounts")).unwrap_or_default();
+        let mounts = std::fs::read_to_string(Path::new(system_paths::PROC_SELF).join("mounts"))
+            .unwrap_or_default();
         judge_placement(p, Path::new(system_paths::ROOT), &mounts)
     }
 
     fn mounted_disks(&self) -> Result<Vec<String>, String> {
-        runtime::usage::mounted_disks(&Path::new(system_paths::PROC_SELF).join("mountinfo"), Path::new(system_paths::SYS))
+        runtime::usage::mounted_disks(
+            &Path::new(system_paths::PROC_SELF).join("mountinfo"),
+            Path::new(system_paths::SYS),
+        )
     }
 
     fn root_writers(&self) -> RootScan {
-        scan_root_writers(Path::new(system_paths::PROC), Path::new(system_paths::ROOT), std::process::id())
+        scan_root_writers(
+            Path::new(system_paths::PROC),
+            Path::new(system_paths::ROOT),
+            std::process::id(),
+        )
     }
 
     fn root_targets(&self) -> Vec<PathBuf> {
         let mut parents = vec![PathBuf::from(system_paths::VAR_TMP)];
-        parents.extend(self.env("HOME").filter(|h| !h.is_empty()).map(PathBuf::from));
-        parents.iter().flat_map(|p| target_roots_in(p, Path::new(system_paths::ROOT))).collect()
+        parents.extend(
+            self.env("HOME")
+                .filter(|h| !h.is_empty())
+                .map(PathBuf::from),
+        );
+        parents
+            .iter()
+            .flat_map(|p| target_roots_in(p, Path::new(system_paths::ROOT)))
+            .collect()
     }
 
     fn git_daemon_base_paths(&self, port: u16) -> Vec<String> {
-        let Ok(rd) = std::fs::read_dir(system_paths::PROC) else { return Vec::new() };
+        let Ok(rd) = std::fs::read_dir(system_paths::PROC) else {
+            return Vec::new();
+        };
         rd.flatten()
             .filter_map(|e| std::fs::read(e.path().join("cmdline")).ok())
-            .filter_map(|raw| daemon_base_path(&String::from_utf8_lossy(&raw).split('\0').map(String::from).collect::<Vec<_>>(), port))
+            .filter_map(|raw| {
+                daemon_base_path(
+                    &String::from_utf8_lossy(&raw)
+                        .split('\0')
+                        .map(String::from)
+                        .collect::<Vec<_>>(),
+                    port,
+                )
+            })
             .collect()
     }
 
     fn git_hooks_path(&self, repo: &Path) -> Option<String> {
-        let o = std::process::Command::new("timeout").arg("5").arg("git").arg("-C").arg(repo).args(["config", "--get", "core.hooksPath"]).output().ok()?;
+        let o = std::process::Command::new("timeout")
+            .arg("5")
+            .arg("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["config", "--get", "core.hooksPath"])
+            .output()
+            .ok()?;
         let v = String::from_utf8_lossy(&o.stdout).trim().to_string();
         (o.status.success() && !v.is_empty()).then_some(v)
     }
 
     fn deps_provided_by_spira_env(&self) -> Vec<String> {
-        self.seam("spira-config deps provided spira-env", &[]).lines().map(str::to_string).filter(|l| !l.is_empty()).collect()
+        self.seam("spira-config deps provided spira-env", &[])
+            .lines()
+            .map(str::to_string)
+            .filter(|l| !l.is_empty())
+            .collect()
     }
 
     fn spira_env_installed(&self) -> Option<String> {
         let home = self.env("HOME").filter(|h| !h.is_empty())?;
-        std::fs::canonicalize(Path::new(&home).join(spira_config::SPIRA_ENV_REL)).ok().map(|p| p.display().to_string())
+        std::fs::canonicalize(Path::new(&home).join(spira_config::SPIRA_ENV_REL))
+            .ok()
+            .map(|p| p.display().to_string())
     }
 
     fn spira_env_recorded(&self) -> Option<String> {
         let home = self.env("HOME").filter(|h| !h.is_empty())?;
-        let stamp = std::fs::read_to_string(Path::new(&home).join(spira_config::SPIRA_ENV_SOURCE_REL)).ok()?;
+        let stamp =
+            std::fs::read_to_string(Path::new(&home).join(spira_config::SPIRA_ENV_SOURCE_REL))
+                .ok()?;
         Some(stamp.trim().to_string()).filter(|s| !s.is_empty())
     }
 
     fn spira_env_wanted(&self) -> Result<String, String> {
-        spira_config::flake_digest(self.home.parent().ok_or("no release root above SPIRA_HOME")?)
+        spira_config::flake_digest(
+            self.home
+                .parent()
+                .ok_or("no release root above SPIRA_HOME")?,
+        )
     }
 
     fn env_file_exists(&self, name: &str) -> bool {
         let home = self.env("HOME").unwrap_or_default();
-        Path::new(&spira_config::spira_env_bin(&home)).join(name).exists()
+        Path::new(&spira_config::spira_env_bin(&home))
+            .join(name)
+            .exists()
     }
 
     fn tool_version_line(&self, path: &Path) -> Option<String> {
-        let o = spira_config::bounded::bounded(path).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-        String::from_utf8_lossy(&o.stdout).lines().next().map(str::to_string)
+        let o = spira_config::bounded::bounded(path)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .next()
+            .map(str::to_string)
     }
 
     fn submission_status(&self) -> Option<String> {
         let bin = self.which("spira-submission")?;
-        let o = spira_config::bounded::bounded(&bin).arg("status").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-        o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+        let o = spira_config::bounded::bounded(&bin)
+            .arg("status")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        o.status
+            .success()
+            .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
     }
 
     fn funnel_documents(&self) -> Option<(String, String)> {
         let bin = self.which("tailscale")?;
         let read = |args: &[&str]| {
-            let o = spira_config::bounded::bounded(&bin).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-            o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+            let o = spira_config::bounded::bounded(&bin)
+                .args(args)
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .ok()?;
+            o.status
+                .success()
+                .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
         };
-        Some((read(&["status", "--json"])?, read(&["serve", "status", "--json"])?))
+        Some((
+            read(&["status", "--json"])?,
+            read(&["serve", "status", "--json"])?,
+        ))
     }
 
     fn out(&self, s: &str) {
@@ -546,7 +824,9 @@ impl World for Real {
 
 /// `--base-path` of a `git daemon` argv serving `port`; None for any other process.
 pub(crate) fn daemon_base_path(argv: &[String], port: u16) -> Option<String> {
-    let is_git = argv.first().is_some_and(|a| a == "git" || a.ends_with("/git"));
+    let is_git = argv
+        .first()
+        .is_some_and(|a| a == "git" || a.ends_with("/git"));
     if !is_git || !argv.iter().any(|a| a == "daemon") {
         return None;
     }
@@ -554,26 +834,35 @@ pub(crate) fn daemon_base_path(argv: &[String], port: u16) -> Option<String> {
     if !argv.contains(&want) {
         return None;
     }
-    argv.iter().find_map(|a| a.strip_prefix("--base-path=")).map(String::from)
+    argv.iter()
+        .find_map(|a| a.strip_prefix("--base-path="))
+        .map(String::from)
 }
 
 /// Names from `list-units --state=failed --plain`; a unit whose file is gone lists as
 /// `not-found` and is not a failure of anything installed.
 pub fn loaded_failed_units(listing: &str) -> Vec<String> {
-    listing.lines().filter_map(|l| {
-        let mut cols = l.split_whitespace();
-        let name = cols.next()?;
-        (cols.next() != Some("not-found")).then(|| name.to_string())
-    }).collect()
+    listing
+        .lines()
+        .filter_map(|l| {
+            let mut cols = l.split_whitespace();
+            let name = cols.next()?;
+            (cols.next() != Some("not-found")).then(|| name.to_string())
+        })
+        .collect()
 }
 
 fn is_exec(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(p).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+    std::fs::metadata(p)
+        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
 }
 
 pub(crate) fn lists_cargo_toml_within_two_levels(ls_tree: &str) -> bool {
-    ls_tree.lines().any(|l| l == "Cargo.toml" || (l.ends_with("/Cargo.toml") && l.matches('/').count() == 1))
+    ls_tree
+        .lines()
+        .any(|l| l == "Cargo.toml" || (l.ends_with("/Cargo.toml") && l.matches('/').count() == 1))
 }
 
 /// Tiny, fixed-shape JSON helpers — the same "not worth a crate" call `skew` makes for
@@ -595,7 +884,9 @@ fn json_number_field(text: &str, key: &str) -> Option<String> {
     let rest = &text[idx + pat.len()..];
     let colon = rest.find(':')?;
     let rest = rest[colon + 1..].trim_start();
-    let end = rest.find(|c: char| c == ',' || c == '}' || c.is_whitespace()).unwrap_or(rest.len());
+    let end = rest
+        .find(|c: char| c == ',' || c == '}' || c.is_whitespace())
+        .unwrap_or(rest.len());
     let num = rest[..end].trim();
     if num.is_empty() || num == "null" {
         None
@@ -610,7 +901,9 @@ impl Real {
     fn podman_store_path(&self, field: &str) -> Option<PathBuf> {
         let bin = self.which("podman")?;
         let mut cmd = spira_config::bounded::bounded(bin);
-        cmd.args(["info", "--format", &format!("{{{{.Store.{field}}}}}")]).stdin(Stdio::null()).stderr(Stdio::null());
+        cmd.args(["info", "--format", &format!("{{{{.Store.{field}}}}}")])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null());
         let o = cmd.output().ok().filter(|o| o.status.success())?;
         let v = String::from_utf8_lossy(&o.stdout).trim().to_string();
         (!v.is_empty()).then(|| PathBuf::from(v))
@@ -618,12 +911,20 @@ impl Real {
 }
 
 /// Podman's graphroot and volume path; a field podman does not answer is a root with no path.
-pub fn podman_placement_roots(store_path: impl Fn(&str) -> Option<PathBuf>) -> Vec<(String, Option<PathBuf>)> {
-    vec![("podman graphroot".into(), store_path("GraphRoot")), ("podman volume path".into(), store_path("VolumePath"))]
+pub fn podman_placement_roots(
+    store_path: impl Fn(&str) -> Option<PathBuf>,
+) -> Vec<(String, Option<PathBuf>)> {
+    vec![
+        ("podman graphroot".into(), store_path("GraphRoot")),
+        ("podman volume path".into(), store_path("VolumePath")),
+    ]
 }
 
 /// The config-keyed heavy-write roots, one per key; an unset key is a root with no path.
-pub fn placement_roots_from(cfg: impl Fn(&str) -> Option<String>, dwarf_bases: Vec<PathBuf>) -> Vec<(String, Option<PathBuf>)> {
+pub fn placement_roots_from(
+    cfg: impl Fn(&str) -> Option<String>,
+    dwarf_bases: Vec<PathBuf>,
+) -> Vec<(String, Option<PathBuf>)> {
     let path = |key: &str| cfg(key).filter(|v| !v.is_empty()).map(PathBuf::from);
     let mut roots: Vec<(String, Option<PathBuf>)> = [
         "SPIRA_TESTENV_SCRATCH_ROOT",
@@ -636,8 +937,15 @@ pub fn placement_roots_from(cfg: impl Fn(&str) -> Option<String>, dwarf_bases: V
     .iter()
     .map(|k| (k.to_string(), path(k)))
     .collect();
-    roots.push(("SPIRA_LC_STORE_PATH (directory)".into(), path("SPIRA_LC_STORE_PATH").and_then(|p| p.parent().map(Path::to_path_buf))));
-    roots.extend(dwarf_bases.into_iter().map(|b| (format!("SPIRA_DWARF_BUILD_BASE {}", b.display()), Some(b))));
+    roots.push((
+        "SPIRA_LC_STORE_PATH (directory)".into(),
+        path("SPIRA_LC_STORE_PATH").and_then(|p| p.parent().map(Path::to_path_buf)),
+    ));
+    roots.extend(
+        dwarf_bases
+            .into_iter()
+            .map(|b| (format!("SPIRA_DWARF_BUILD_BASE {}", b.display()), Some(b))),
+    );
     roots
 }
 
@@ -649,7 +957,13 @@ pub fn judge_placement(p: &Path, root: &Path, mounts: &str) -> Placement {
         Err(e) => return Placement::Unresolved(format!("{}: {e}", p.display())),
     };
     match same_device(&canonical, root) {
-        None => return Placement::Unresolved(format!("cannot stat {} or {}", canonical.display(), root.display())),
+        None => {
+            return Placement::Unresolved(format!(
+                "cannot stat {} or {}",
+                canonical.display(),
+                root.display()
+            ))
+        }
         Some(false) => return Placement::Elsewhere,
         Some(true) => {}
     }
@@ -685,10 +999,14 @@ pub fn fdinfo_writable(fdinfo: &str) -> bool {
 fn build_env_of(environ: &[u8]) -> (bool, Option<String>) {
     let (mut wrapper, mut target) = (false, None);
     for kv in environ.split(|b| *b == 0) {
-        let Some(at) = kv.iter().position(|b| *b == b'=') else { continue };
+        let Some(at) = kv.iter().position(|b| *b == b'=') else {
+            continue;
+        };
         match &kv[..at] {
             b"RUSTC_WRAPPER" => wrapper = true,
-            b"CARGO_TARGET_DIR" if at + 1 < kv.len() => target = Some(String::from_utf8_lossy(&kv[at + 1..]).into_owned()),
+            b"CARGO_TARGET_DIR" if at + 1 < kv.len() => {
+                target = Some(String::from_utf8_lossy(&kv[at + 1..]).into_owned())
+            }
             _ => {}
         }
     }
@@ -698,55 +1016,99 @@ fn build_env_of(environ: &[u8]) -> (bool, Option<String>) {
 /// A build env key, or a container scope in the cgroup path.
 pub fn is_build(environ: &[u8], cgroup: &str) -> bool {
     let (wrapper, target) = build_env_of(environ);
-    wrapper || target.is_some() || cgroup_path(cgroup).split('/').any(|c| c.starts_with("libpod-") && c.ends_with(".scope"))
+    wrapper
+        || target.is_some()
+        || cgroup_path(cgroup)
+            .split('/')
+            .any(|c| c.starts_with("libpod-") && c.ends_with(".scope"))
 }
 
 fn cgroup_path(cgroup: &str) -> &str {
-    cgroup.lines().find_map(|l| l.strip_prefix("0::")).unwrap_or("").trim()
+    cgroup
+        .lines()
+        .find_map(|l| l.strip_prefix("0::"))
+        .unwrap_or("")
+        .trim()
 }
 
 /// The last component of the `0::` cgroup path.
 pub fn cgroup_unit(cgroup: &str) -> String {
-    cgroup_path(cgroup).rsplit('/').next().unwrap_or("").to_string()
+    cgroup_path(cgroup)
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_string()
 }
 
 pub fn scan_root_writers(proc: &Path, root: &Path, own: u32) -> RootScan {
-    let Ok(rd) = std::fs::read_dir(proc) else { return RootScan::Blind(format!("cannot read {}", proc.display())) };
+    let Ok(rd) = std::fs::read_dir(proc) else {
+        return RootScan::Blind(format!("cannot read {}", proc.display()));
+    };
     let (mut readable, mut out) = (0usize, Vec::new());
     for e in rd.flatten() {
-        let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()).filter(|p| *p != own) else { continue };
+        let Some(pid) = e
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u32>().ok())
+            .filter(|p| *p != own)
+        else {
+            continue;
+        };
         let dir = e.path();
-        let Ok(fds) = std::fs::read_dir(dir.join("fd")) else { continue };
+        let Ok(fds) = std::fs::read_dir(dir.join("fd")) else {
+            continue;
+        };
         readable += 1;
         let environ = std::fs::read(dir.join("environ")).unwrap_or_default();
         let cgroup = std::fs::read_to_string(dir.join("cgroup")).unwrap_or_default();
         let mut paths: Vec<PathBuf> = fds
             .flatten()
-            .filter(|f| std::fs::read_to_string(dir.join("fdinfo").join(f.file_name())).is_ok_and(|i| fdinfo_writable(&i)))
+            .filter(|f| {
+                std::fs::read_to_string(dir.join("fdinfo").join(f.file_name()))
+                    .is_ok_and(|i| fdinfo_writable(&i))
+            })
             .filter_map(|f| std::fs::read_link(f.path()).ok())
             .filter(|l| l.is_absolute())
             .collect();
         paths.extend(build_env_of(&environ).1.map(PathBuf::from));
         paths.sort();
         paths.dedup();
-        let comm = std::fs::read_to_string(dir.join("comm")).unwrap_or_default().trim().to_string();
+        let comm = std::fs::read_to_string(dir.join("comm"))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
         let (unit, build) = (cgroup_unit(&cgroup), is_build(&environ, &cgroup));
         out.extend(
             paths
                 .into_iter()
                 .filter(|p| same_device(p, root) == Some(true))
-                .map(|path| RootWriter { pid, comm: comm.clone(), unit: unit.clone(), path, build }),
+                .map(|path| RootWriter {
+                    pid,
+                    comm: comm.clone(),
+                    unit: unit.clone(),
+                    path,
+                    build,
+                }),
         );
     }
     if readable == 0 {
-        return RootScan::Blind(format!("no {}/<pid>/fd directory could be read", proc.display()));
+        return RootScan::Blind(format!(
+            "no {}/<pid>/fd directory could be read",
+            proc.display()
+        ));
     }
     RootScan::Seen(out)
 }
 
 pub fn target_roots_in(parent: &Path, root: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = std::fs::read_dir(parent) else { return Vec::new() };
-    let mut v: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.join("CACHEDIR.TAG").is_file() && same_device(p, root) == Some(true)).collect();
+    let Ok(rd) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut v: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.join("CACHEDIR.TAG").is_file() && same_device(p, root) == Some(true))
+        .collect();
     v.sort();
     v
 }
@@ -760,7 +1122,10 @@ mod failed_listing_tests {
     #[test]
     fn a_retired_unit_listed_not_found_is_not_a_failed_unit() {
         let listing = "spira-vm-pool-section-prod.service not-found failed failed spira vm pool\nspira-sentinel-prod.service loaded failed failed Sentinel\n";
-        assert_eq!(loaded_failed_units(listing), vec!["spira-sentinel-prod.service".to_string()]);
+        assert_eq!(
+            loaded_failed_units(listing),
+            vec!["spira-sentinel-prod.service".to_string()]
+        );
     }
 
     #[test_id(tc0f0z1)]
@@ -772,7 +1137,12 @@ mod failed_listing_tests {
         testkit::write_exe(&fake, "#!/bin/sh\nprintf '%s\\n' 'spira-vm-pool-section-prod.service not-found failed failed gone' 'spira-sentinel-prod.service loaded failed failed Sentinel'\n");
         let mut env = std::collections::BTreeMap::new();
         env.insert("SPIRA_SYSTEMCTL".to_string(), fake.display().to_string());
-        let w = Real { home: dir.clone(), env, lc: String::new(), child_env: vec![] };
+        let w = Real {
+            home: dir.clone(),
+            env,
+            lc: String::new(),
+            child_env: vec![],
+        };
         let got = w.systemd_failed_units("spira-*").unwrap();
         assert_eq!(got, vec!["spira-sentinel-prod.service".to_string()]);
     }
@@ -791,13 +1161,27 @@ mod door_tests {
         let lc = tmp.path().join("lc");
         testkit::write_exe(
             &lc,
-            &format!("#!/bin/sh\necho \"$*\" >> '{}'\necho '[{{\"id\":\"sp-9\"}}]'\n", log.display()),
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\necho '[{{\"id\":\"sp-9\"}}]'\n",
+                log.display()
+            ),
         );
-        let real = Real { home: tmp.path().to_path_buf(), env: BTreeMap::new(), lc: lc.to_string_lossy().into_owned(), child_env: Vec::new() };
+        let real = Real {
+            home: tmp.path().to_path_buf(),
+            env: BTreeMap::new(),
+            lc: lc.to_string_lossy().into_owned(),
+            child_env: Vec::new(),
+        };
         assert!(real.bd_list(5).is_ok());
         assert_eq!(real.bd_first_id().as_deref(), Some("sp-9"));
         let calls = std::fs::read_to_string(&log).unwrap();
-        assert_eq!(calls.lines().collect::<Vec<_>>(), ["content list --limit 1 --json", "content list --limit 1 --json"]);
+        assert_eq!(
+            calls.lines().collect::<Vec<_>>(),
+            [
+                "content list --limit 1 --json",
+                "content list --limit 1 --json"
+            ]
+        );
     }
 }
 
@@ -814,7 +1198,12 @@ mod claude_plugin_list_tests {
             testkit::write_exe(dir.join("claude"), body);
         }
         let env = BTreeMap::from([("PATH".to_string(), dir.display().to_string())]);
-        Real { home: dir.to_path_buf(), env, lc: String::new(), child_env: Vec::new() }
+        Real {
+            home: dir.to_path_buf(),
+            env,
+            lc: String::new(),
+            child_env: Vec::new(),
+        }
     }
 
     #[test_id(t0zgwwq)]
@@ -825,7 +1214,15 @@ mod claude_plugin_list_tests {
         assert!(absent.contains("claude is not on PATH"), "{absent}");
         let said = world(td.path(), Some("#!/bin/sh\necho \"[$*]\"\n")).claude_plugin_list();
         assert_eq!(said.as_deref(), Ok("[plugin list --json]\n"));
-        let failed = world(td.path(), Some("#!/bin/sh\necho '[]'\necho broken >&2\nexit 3\n")).claude_plugin_list().unwrap_err();
-        assert!(failed.contains('3') && failed.contains("broken"), "{failed}");
+        let failed = world(
+            td.path(),
+            Some("#!/bin/sh\necho '[]'\necho broken >&2\nexit 3\n"),
+        )
+        .claude_plugin_list()
+        .unwrap_err();
+        assert!(
+            failed.contains('3') && failed.contains("broken"),
+            "{failed}"
+        );
     }
 }

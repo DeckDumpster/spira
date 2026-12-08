@@ -33,9 +33,15 @@ impl Report {
 }
 
 fn usage(conn: &Connection, path: &Path) -> Result<(u64, u64)> {
-    let page: i64 = conn.pragma_query_value(None, "page_size", |r| r.get(0)).map_err(db)?;
-    let free: i64 = conn.pragma_query_value(None, "freelist_count", |r| r.get(0)).map_err(db)?;
-    let bytes = std::fs::metadata(path).map_err(|e| Error::Backend(format!("{}: {e}", path.display())))?.len();
+    let page: i64 = conn
+        .pragma_query_value(None, "page_size", |r| r.get(0))
+        .map_err(db)?;
+    let free: i64 = conn
+        .pragma_query_value(None, "freelist_count", |r| r.get(0))
+        .map_err(db)?;
+    let bytes = std::fs::metadata(path)
+        .map_err(|e| Error::Backend(format!("{}: {e}", path.display())))?
+        .len();
     Ok((bytes, u64::try_from(page * free).unwrap_or(0)))
 }
 
@@ -50,10 +56,17 @@ pub fn compact(path: &Path) -> Result<Report> {
     let conn = Connection::open(path).map_err(db)?;
     let (bytes_before, free_bytes_before) = usage(&conn, path)?;
     conn.pragma_update(None, "auto_vacuum", 2).map_err(db)?;
-    conn.prepare("VACUUM").and_then(|mut s| s.execute([])).map_err(db)?;
-    let auto_vacuum: i64 = conn.pragma_query_value(None, "auto_vacuum", |r| r.get(0)).map_err(db)?;
+    conn.prepare("VACUUM")
+        .and_then(|mut s| s.execute([]))
+        .map_err(db)?;
+    let auto_vacuum: i64 = conn
+        .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+        .map_err(db)?;
     if auto_vacuum != 2 {
-        return Err(Error::Backend(format!("{}: auto_vacuum reads {auto_vacuum} after VACUUM, not 2", path.display())));
+        return Err(Error::Backend(format!(
+            "{}: auto_vacuum reads {auto_vacuum} after VACUUM, not 2",
+            path.display()
+        )));
     }
     let (bytes_after, free_bytes_after) = usage(&conn, path)?;
     Ok(Report {

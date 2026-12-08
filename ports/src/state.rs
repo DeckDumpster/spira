@@ -24,12 +24,21 @@ pub fn data_writes() -> usize {
 /// Whether `path` can be left as it is; a refused touch answers no, so the file is rewritten.
 fn kept(path: &Path, content: &[u8], unchanged: Unchanged) -> bool {
     std::fs::read(path).is_ok_and(|have| have == content)
-        && (unchanged == Unchanged::Leave || std::fs::OpenOptions::new().write(true).open(path).and_then(|f| f.set_modified(SystemTime::now())).is_ok())
+        && (unchanged == Unchanged::Leave
+            || std::fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .and_then(|f| f.set_modified(SystemTime::now()))
+                .is_ok())
 }
 
 /// Writes `content` to `path` only when it differs from what is there. Answers whether data
 /// was written.
-pub fn write_if_changed(path: &Path, content: impl AsRef<[u8]>, unchanged: Unchanged) -> std::io::Result<bool> {
+pub fn write_if_changed(
+    path: &Path,
+    content: impl AsRef<[u8]>,
+    unchanged: Unchanged,
+) -> std::io::Result<bool> {
     let content = content.as_ref();
     if kept(path, content, unchanged) {
         return Ok(false);
@@ -39,7 +48,11 @@ pub fn write_if_changed(path: &Path, content: impl AsRef<[u8]>, unchanged: Uncha
 }
 
 /// [`write_if_changed`] through a temp file and rename, so a reader never sees a partial file.
-pub fn replace_if_changed(path: &Path, content: &str, unchanged: Unchanged) -> std::io::Result<bool> {
+pub fn replace_if_changed(
+    path: &Path,
+    content: &str,
+    unchanged: Unchanged,
+) -> std::io::Result<bool> {
     if kept(path, content.as_bytes(), unchanged) {
         return Ok(false);
     }
@@ -62,7 +75,12 @@ mod tests {
 
     fn aged(path: &Path) -> SystemTime {
         let past = UNIX_EPOCH + Duration::from_secs(1_000_000);
-        std::fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(past).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
         past
     }
 
@@ -76,7 +94,10 @@ mod tests {
         let d = testkit::TempDir::new("ports-state");
         for (i, write) in BOTH.iter().enumerate() {
             let p = d.join(format!("f{i}"));
-            assert!(write(&p, "a", Unchanged::Leave).unwrap(), "a missing file is written");
+            assert!(
+                write(&p, "a", Unchanged::Leave).unwrap(),
+                "a missing file is written"
+            );
             let past = aged(&p);
             let before = data_writes();
             assert!(!write(&p, "a", Unchanged::Leave).unwrap());
@@ -85,9 +106,16 @@ mod tests {
             assert!(mtime(&p) > past);
             assert_eq!(data_writes(), before);
             assert!(write(&p, "b", Unchanged::Leave).unwrap());
-            assert_eq!((data_writes(), std::fs::read_to_string(&p).unwrap()), (before + 1, "b".to_string()));
+            assert_eq!(
+                (data_writes(), std::fs::read_to_string(&p).unwrap()),
+                (before + 1, "b".to_string())
+            );
         }
-        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 2, "no temp file is left");
+        assert_eq!(
+            std::fs::read_dir(d.path()).unwrap().count(),
+            2,
+            "no temp file is left"
+        );
     }
 
     #[test_id(txhzxl7)]

@@ -11,12 +11,24 @@ pub struct State {
 }
 
 fn file(dir: &Path, session: &str) -> PathBuf {
-    let safe: String = session.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+    let safe: String = session
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
     dir.join(format!("{safe}.json"))
 }
 
 pub fn load(dir: &Path, session: &str) -> State {
-    std::fs::read_to_string(file(dir, session)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    std::fs::read_to_string(file(dir, session))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
 }
 
 pub fn save(dir: &Path, session: &str, st: &State) {

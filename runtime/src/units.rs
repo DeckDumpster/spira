@@ -121,7 +121,13 @@ impl UnitProps {
     pub fn run_flags(&self) -> Result<Vec<String>> {
         let mut flags = Vec::new();
         let mut set = |name: &str, value: String| flags.push(format!("--property={name}={value}"));
-        let secs = |ms: u64| if ms.is_multiple_of(1000) { (ms / 1000).to_string() } else { format!("{ms}ms") };
+        let secs = |ms: u64| {
+            if ms.is_multiple_of(1000) {
+                (ms / 1000).to_string()
+            } else {
+                format!("{ms}ms")
+            }
+        };
         if let Some(ms) = self.start_timeout_ms {
             set("TimeoutStartSec", secs(ms));
         }
@@ -148,7 +154,10 @@ impl UnitProps {
             set("MemoryMax", b.to_string());
         }
         for argv in &self.exec_stop_post {
-            if argv.iter().any(|a| a.is_empty() || a.contains(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == '\\')) {
+            if argv.iter().any(|a| {
+                a.is_empty()
+                    || a.contains(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == '\\')
+            }) {
                 return Err(RuntimeError::refused(format!("ExecStopPost {argv:?}: an argument with whitespace or a quote cannot be carried as one flag")));
             }
             set("ExecStopPost", argv.join(" "));
@@ -162,7 +171,20 @@ impl UnitProps {
 
     /// The `IOSchedulingClass` number, or a refusal naming a word systemd does not know.
     pub fn io_class_number(&self) -> Result<Option<i32>> {
-        self.io_class.as_deref().map(|c| IO_CLASSES.iter().find(|(w, _)| *w == c).map(|(_, n)| *n).ok_or_else(|| RuntimeError::refused(format!("IOSchedulingClass {c:?} is not one of realtime, best-effort, idle")))).transpose()
+        self.io_class
+            .as_deref()
+            .map(|c| {
+                IO_CLASSES
+                    .iter()
+                    .find(|(w, _)| *w == c)
+                    .map(|(_, n)| *n)
+                    .ok_or_else(|| {
+                        RuntimeError::refused(format!(
+                            "IOSchedulingClass {c:?} is not one of realtime, best-effort, idle"
+                        ))
+                    })
+            })
+            .transpose()
     }
 }
 
@@ -170,8 +192,15 @@ impl UnitProps {
 /// `TimeoutStartSec`, `cpu_weight` (`SPIRA_BUILD_CPU_WEIGHT`) as `CPUWeight`, no IO class or weight
 /// (a builder competes for the disk as its gate does), no `ExecStopPost`.
 pub fn dwarf_props(timeout_secs: &str, cpu_weight: u64) -> std::result::Result<UnitProps, String> {
-    let secs: u64 = timeout_secs.trim().parse().map_err(|_| format!("RUNE_TIMEOUT_SECONDS must be whole seconds, got {timeout_secs:?}"))?;
-    Ok(UnitProps { start_timeout_ms: Some(secs * 1000), cpu_weight: Some(cpu_weight), ..UnitProps::default() })
+    let secs: u64 = timeout_secs
+        .trim()
+        .parse()
+        .map_err(|_| format!("RUNE_TIMEOUT_SECONDS must be whole seconds, got {timeout_secs:?}"))?;
+    Ok(UnitProps {
+        start_timeout_ms: Some(secs * 1000),
+        cpu_weight: Some(cpu_weight),
+        ..UnitProps::default()
+    })
 }
 
 /// The `unit.start` input: the unit and the properties it starts under.
@@ -195,7 +224,9 @@ impl UnitHandle {
     }
 
     pub fn of(task: &str, key: &str) -> Result<Self> {
-        Ok(UnitHandle { name: unit_name(task, key)? })
+        Ok(UnitHandle {
+            name: unit_name(task, key)?,
+        })
     }
 
     /// `(task, key)` when the unit was started under the naming rule.
@@ -235,7 +266,12 @@ pub struct UnitFacts {
 
 impl UnitFacts {
     pub fn absent() -> Self {
-        UnitFacts { state: UnitState::Absent, main_pid: None, exit: None, since_ms: None }
+        UnitFacts {
+            state: UnitState::Absent,
+            main_pid: None,
+            exit: None,
+            since_ms: None,
+        }
     }
 }
 
@@ -252,12 +288,17 @@ impl UnitRan {
     }
 
     pub fn from_event_kind(k: &EventKind) -> Option<UnitRan> {
-        (k.tag == UNIT_RAN).then(|| serde_json::from_str(&k.body).ok()).flatten()
+        (k.tag == UNIT_RAN)
+            .then(|| serde_json::from_str(&k.body).ok())
+            .flatten()
     }
 
     /// The key of this run when `task` started it.
     pub fn key_for(&self, task: &str) -> Option<String> {
-        self.handle.owner().filter(|(t, _)| t == task).map(|(_, k)| k)
+        self.handle
+            .owner()
+            .filter(|(t, _)| t == task)
+            .map(|(_, k)| k)
     }
 }
 
@@ -296,16 +337,31 @@ pub struct UnitDetail {
 
 impl UnitDetail {
     pub fn absent(name: &str) -> Self {
-        UnitDetail { name: name.into(), ..UnitDetail::default() }
+        UnitDetail {
+            name: name.into(),
+            ..UnitDetail::default()
+        }
     }
 
     /// The summary alone; every fact the summary does not hold is unanswered.
     pub fn from_facts(name: &str, f: &UnitFacts) -> Self {
-        UnitDetail { name: name.into(), state: f.state, exit: f.exit, since_ms: f.since_ms, main_pid: f.main_pid, ..UnitDetail::default() }
+        UnitDetail {
+            name: name.into(),
+            state: f.state,
+            exit: f.exit,
+            since_ms: f.since_ms,
+            main_pid: f.main_pid,
+            ..UnitDetail::default()
+        }
     }
 
     pub fn facts(&self) -> UnitFacts {
-        UnitFacts { state: self.state, main_pid: self.main_pid, exit: self.exit, since_ms: self.since_ms }
+        UnitFacts {
+            state: self.state,
+            main_pid: self.main_pid,
+            exit: self.exit,
+            since_ms: self.since_ms,
+        }
     }
 }
 
@@ -342,12 +398,25 @@ pub struct ScopeSpec {
 
 impl ScopeSpec {
     pub fn new(unit: UnitSpec) -> Self {
-        ScopeSpec { unit, cpu_quota_pct: None, cpu_weight: None, memory_max_bytes: None }
+        ScopeSpec {
+            unit,
+            cpu_quota_pct: None,
+            cpu_weight: None,
+            memory_max_bytes: None,
+        }
     }
 
     /// The limits this spec sets, by their systemd names.
     pub fn limits(&self) -> Vec<&'static str> {
-        [(self.cpu_quota_pct.is_some(), "CPUQuota"), (self.cpu_weight.is_some(), "CPUWeight"), (self.memory_max_bytes.is_some(), "MemoryMax")].into_iter().filter(|(on, _)| *on).map(|(_, n)| n).collect()
+        [
+            (self.cpu_quota_pct.is_some(), "CPUQuota"),
+            (self.cpu_weight.is_some(), "CPUWeight"),
+            (self.memory_max_bytes.is_some(), "MemoryMax"),
+        ]
+        .into_iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, n)| n)
+        .collect()
     }
 }
 
@@ -370,7 +439,10 @@ pub struct RanOutput {
 
 impl RanOutput {
     pub fn captured(stdout: &[u8], stderr: &[u8]) -> Self {
-        RanOutput { stdout_tail: Some(tail(stdout)), stderr_tail: Some(tail(stderr)) }
+        RanOutput {
+            stdout_tail: Some(tail(stdout)),
+            stderr_tail: Some(tail(stderr)),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -379,7 +451,9 @@ impl RanOutput {
 
     /// The tails a `unit.ran` event carries, if any.
     pub fn from_event_kind(k: &EventKind) -> Option<RanOutput> {
-        (k.tag == UNIT_RAN).then(|| serde_json::from_str(&k.body).ok()).flatten()
+        (k.tag == UNIT_RAN)
+            .then(|| serde_json::from_str(&k.body).ok())
+            .flatten()
     }
 }
 
@@ -413,7 +487,10 @@ impl UnitRan {
         if out.is_empty() {
             return self.event_kind();
         }
-        EventKind::new(UNIT_RAN, &serde_json::to_string(&RanBody { ran: self, out }).unwrap_or_default())
+        EventKind::new(
+            UNIT_RAN,
+            &serde_json::to_string(&RanBody { ran: self, out }).unwrap_or_default(),
+        )
     }
 }
 
@@ -432,7 +509,14 @@ pub trait Units: Send + Sync {
         if props.is_empty() {
             return self.start(spec);
         }
-        Err(unsupported("this backend", &format!("start task {} under {}", spec.task, props.names().join(", "))))
+        Err(unsupported(
+            "this backend",
+            &format!(
+                "start task {} under {}",
+                spec.task,
+                props.names().join(", ")
+            ),
+        ))
     }
     fn stop(&self, h: &UnitHandle) -> Result<()>;
     fn restart(&self, h: &UnitHandle) -> Result<()>;
@@ -445,23 +529,36 @@ pub trait Units: Send + Sync {
 
     /// Every unit, loaded or only installed, whose name matches the fnmatch `glob`, by name.
     fn list(&self, glob: &str) -> Result<Vec<UnitDetail>> {
-        Err(unsupported("this backend", &format!("list units matching {glob}")))
+        Err(unsupported(
+            "this backend",
+            &format!("list units matching {glob}"),
+        ))
     }
 
     /// The names and states of the units matching `glob`, by name, for a caller that reads
     /// nothing else. A backend may leave out units that are installed but not loaded.
     fn live_states(&self, glob: &str) -> Result<Vec<(String, UnitState)>> {
-        Ok(self.list(glob)?.into_iter().map(|d| (d.name, d.state)).collect())
+        Ok(self
+            .list(glob)?
+            .into_iter()
+            .map(|d| (d.name, d.state))
+            .collect())
     }
 
     /// Every loaded timer matching `glob`, by name, with its next elapse.
     fn timers(&self, glob: &str) -> Result<Vec<TimerFacts>> {
-        Err(unsupported("this backend", &format!("list timers matching {glob}")))
+        Err(unsupported(
+            "this backend",
+            &format!("list timers matching {glob}"),
+        ))
     }
 
     /// Start an installed unit by its own name (`StartUnit`).
     fn start_installed(&self, h: &UnitHandle) -> Result<()> {
-        Err(unsupported("this backend", &format!("start installed unit {}", h.name)))
+        Err(unsupported(
+            "this backend",
+            &format!("start installed unit {}", h.name),
+        ))
     }
 
     /// Enable an installed unit's file, then reload the manager.
@@ -482,12 +579,18 @@ pub trait Units: Send + Sync {
     /// Start a unit under `spec`'s limits whose stdout and stderr come back on its `unit.ran`
     /// ([`UnitCompletions::ended`]), bounded to [`TAIL_MAX`] each.
     fn run_scope(&self, spec: &ScopeSpec) -> Result<ScopeHandle> {
-        Err(unsupported("this backend", &format!("run a scope for task {}", spec.unit.task)))
+        Err(unsupported(
+            "this backend",
+            &format!("run a scope for task {}", spec.unit.task),
+        ))
     }
 
     /// The processes now in the unit's cgroup.
     fn processes(&self, h: &UnitHandle) -> Result<Vec<UnitProcess>> {
-        Err(unsupported("this backend", &format!("list the processes of {}", h.name)))
+        Err(unsupported(
+            "this backend",
+            &format!("list the processes of {}", h.name),
+        ))
     }
 }
 
@@ -534,7 +637,11 @@ pub trait UnitCompletions: Send + Sync {
 
     /// `ran` with each run's captured output; a backend that captures nothing reports none.
     fn ended(&self) -> Result<Vec<(UnitRan, RanOutput)>> {
-        Ok(self.ran()?.into_iter().map(|r| (r, RanOutput::default())).collect())
+        Ok(self
+            .ran()?
+            .into_iter()
+            .map(|r| (r, RanOutput::default()))
+            .collect())
     }
 }
 
@@ -558,10 +665,13 @@ pub fn glob_match(pat: &str, name: &str) -> bool {
             Some((b'*', rest)) => (0..=n.len()).any(|i| m(rest, &n[i..])),
             Some((b'?', rest)) => !n.is_empty() && m(rest, &n[1..]),
             Some((b'[', rest)) => {
-                let Some(close) = rest.iter().skip(1).position(|c| *c == b']').map(|i| i + 1) else {
+                let Some(close) = rest.iter().skip(1).position(|c| *c == b']').map(|i| i + 1)
+                else {
                     return n.first() == Some(&b'[') && m(rest, &n[1..]);
                 };
-                let Some((&c, n_rest)) = n.split_first() else { return false };
+                let Some((&c, n_rest)) = n.split_first() else {
+                    return false;
+                };
                 let (neg, set) = match rest[..close].split_first() {
                     Some((b'!' | b'^', s)) if !s.is_empty() => (true, s),
                     _ => (false, &rest[..close]),
@@ -599,10 +709,24 @@ pub const UNIT_RESET_FAILED: &str = "unit.reset_failed";
 pub const UNIT_RUN_SCOPE: &str = "unit.run_scope";
 /// The effect names a `Units` backend answers, each through [`effect`], that the simulator's
 /// shared doubles register.
-pub const EFFECTS: [&str; 5] = [UNIT_START, UNIT_STOP, UNIT_RESTART, UNIT_FACTS, UNIT_START_INSTALLED];
+pub const EFFECTS: [&str; 5] = [
+    UNIT_START,
+    UNIT_STOP,
+    UNIT_RESTART,
+    UNIT_FACTS,
+    UNIT_START_INSTALLED,
+];
 /// The rest [`effect`] answers. Not in [`EFFECTS`] until a task needs one: the simulator's
 /// registry names a double for every effect it lists.
-pub const EXTENDED_EFFECTS: [&str; 7] = [UNIT_DETAIL, UNIT_LIST, UNIT_TIMERS, UNIT_ENABLE, UNIT_DISABLE, UNIT_RESET_FAILED, UNIT_RUN_SCOPE];
+pub const EXTENDED_EFFECTS: [&str; 7] = [
+    UNIT_DETAIL,
+    UNIT_LIST,
+    UNIT_TIMERS,
+    UNIT_ENABLE,
+    UNIT_DISABLE,
+    UNIT_RESET_FAILED,
+    UNIT_RUN_SCOPE,
+];
 
 /// One unit effect on `units`: `unit.start` takes a [`UnitSpec`] and answers its [`UnitHandle`];
 /// `unit.stop` and `unit.restart` take a handle and answer nothing; `unit.facts` takes a handle
@@ -610,7 +734,10 @@ pub const EXTENDED_EFFECTS: [&str; 7] = [UNIT_DETAIL, UNIT_LIST, UNIT_TIMERS, UN
 /// Of the extended set, `unit.list` and `unit.timers` take the glob as a JSON string,
 /// `unit.run_scope` a [`ScopeSpec`], and the rest a handle.
 pub fn effect(units: &dyn Units, name: &str, input: &str) -> std::result::Result<String, String> {
-    fn arg<T: serde::de::DeserializeOwned>(name: &str, input: &str) -> std::result::Result<T, String> {
+    fn arg<T: serde::de::DeserializeOwned>(
+        name: &str,
+        input: &str,
+    ) -> std::result::Result<T, String> {
         serde_json::from_str(input).map_err(|e| format!("{name}: bad input: {e}"))
     }
     fn out<T: Serialize>(v: &T) -> std::result::Result<String, String> {
@@ -621,17 +748,39 @@ pub fn effect(units: &dyn Units, name: &str, input: &str) -> std::result::Result
             let s = arg::<StartSpec>(name, input)?;
             out(&units.start_with(&s.unit, &s.props).map_err(|e| e.0)?)
         }
-        UNIT_STOP => units.stop(&arg(name, input)?).map(|_| String::new()).map_err(|e| e.0),
-        UNIT_RESTART => units.restart(&arg(name, input)?).map(|_| String::new()).map_err(|e| e.0),
+        UNIT_STOP => units
+            .stop(&arg(name, input)?)
+            .map(|_| String::new())
+            .map_err(|e| e.0),
+        UNIT_RESTART => units
+            .restart(&arg(name, input)?)
+            .map(|_| String::new())
+            .map_err(|e| e.0),
         UNIT_FACTS => out(&units.facts(&arg(name, input)?).map_err(|e| e.0)?),
         UNIT_DETAIL => out(&units.detail(&arg(name, input)?).map_err(|e| e.0)?),
         UNIT_LIST => out(&units.list(&arg::<String>(name, input)?).map_err(|e| e.0)?),
-        UNIT_TIMERS => out(&units.timers(&arg::<String>(name, input)?).map_err(|e| e.0)?),
-        UNIT_START_INSTALLED => units.start_installed(&arg(name, input)?).map(|_| String::new()).map_err(|e| e.0),
-        UNIT_ENABLE => units.enable(&arg(name, input)?).map(|_| String::new()).map_err(|e| e.0),
-        UNIT_DISABLE => units.disable(&arg(name, input)?).map(|_| String::new()).map_err(|e| e.0),
-        UNIT_RESET_FAILED => units.reset_failed(&arg(name, input)?).map(|_| String::new()).map_err(|e| e.0),
-        UNIT_RUN_SCOPE => out(&units.run_scope(&arg::<ScopeSpec>(name, input)?).map_err(|e| e.0)?),
+        UNIT_TIMERS => out(&units
+            .timers(&arg::<String>(name, input)?)
+            .map_err(|e| e.0)?),
+        UNIT_START_INSTALLED => units
+            .start_installed(&arg(name, input)?)
+            .map(|_| String::new())
+            .map_err(|e| e.0),
+        UNIT_ENABLE => units
+            .enable(&arg(name, input)?)
+            .map(|_| String::new())
+            .map_err(|e| e.0),
+        UNIT_DISABLE => units
+            .disable(&arg(name, input)?)
+            .map(|_| String::new())
+            .map_err(|e| e.0),
+        UNIT_RESET_FAILED => units
+            .reset_failed(&arg(name, input)?)
+            .map(|_| String::new())
+            .map_err(|e| e.0),
+        UNIT_RUN_SCOPE => out(&units
+            .run_scope(&arg::<ScopeSpec>(name, input)?)
+            .map_err(|e| e.0)?),
         _ => Err(format!("{name} is not a unit effect")),
     }
 }
@@ -641,7 +790,15 @@ fn keep(b: u8) -> bool {
 }
 
 fn escape(s: &str) -> String {
-    s.bytes().map(|b| if keep(b) { (b as char).to_string() } else { format!("_{b:02x}") }).collect()
+    s.bytes()
+        .map(|b| {
+            if keep(b) {
+                (b as char).to_string()
+            } else {
+                format!("_{b:02x}")
+            }
+        })
+        .collect()
 }
 
 fn unescape(s: &str) -> Option<String> {
@@ -672,11 +829,16 @@ fn unescape(s: &str) -> Option<String> {
 /// `spira-run-<task>-<key>.service`, each part escaped so `-` appears only as the separator.
 pub fn unit_name(task: &str, key: &str) -> Result<String> {
     if task.is_empty() || key.is_empty() {
-        return Err(RuntimeError::refused(format!("a unit needs a task and a key (task {task:?}, key {key:?})")));
+        return Err(RuntimeError::refused(format!(
+            "a unit needs a task and a key (task {task:?}, key {key:?})"
+        )));
     }
     let name = format!("{PREFIX}{}-{}{SUFFIX}", escape(task), escape(key));
     if name.len() > NAME_MAX {
-        return Err(RuntimeError::refused(format!("unit name for task {task:?} is {} bytes, over systemd's {NAME_MAX}", name.len())));
+        return Err(RuntimeError::refused(format!(
+            "unit name for task {task:?} is {} bytes, over systemd's {NAME_MAX}",
+            name.len()
+        )));
     }
     Ok(name)
 }
@@ -697,7 +859,9 @@ pub fn task_glob(task: &str) -> String {
 
 /// A short stable digest of `s` (FNV-1a), so a unit name stays under systemd's bound.
 pub fn digest(s: &str) -> String {
-    let h = s.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3));
+    let h = s.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
     format!("{h:016x}")
 }
 
@@ -721,7 +885,10 @@ const ROUND_SCOPE_PREFIX: &str = "spira-round-";
 /// The transient scope a round's `round-vm run` is fenced in (`systemd-run --scope --unit=`), without
 /// the `.scope` suffix; `tag` tells the round's successive runs apart.
 pub fn round_scope_unit(repo: &str, round: &str, tag: &str) -> String {
-    format!("{ROUND_SCOPE_PREFIX}{}-{tag}", escape(&round_stem(repo, round)))
+    format!(
+        "{ROUND_SCOPE_PREFIX}{}-{tag}",
+        escape(&round_stem(repo, round))
+    )
 }
 
 const GATE_QUOTA_SCOPE_PREFIX: &str = "spira-gate-quota-";
@@ -740,12 +907,18 @@ pub fn testenv_run_scope_unit(pid: u32) -> String {
 
 /// Whether `name` is a scope [`round_scope_unit`] or [`gate_quota_scope_unit`] named.
 pub fn is_round_or_gate_scope(name: &str) -> bool {
-    name.ends_with(".scope") && [ROUND_SCOPE_PREFIX, GATE_QUOTA_SCOPE_PREFIX].iter().any(|p| name.starts_with(p))
+    name.ends_with(".scope")
+        && [ROUND_SCOPE_PREFIX, GATE_QUOTA_SCOPE_PREFIX]
+            .iter()
+            .any(|p| name.starts_with(p))
 }
 
 /// Every scope [`round_scope_unit`] names for `round` in `repo`, as a [`Units::list`] glob.
 pub fn round_scope_glob(repo: &str, round: &str) -> String {
-    format!("{ROUND_SCOPE_PREFIX}{}-*.scope", escape(&round_stem(repo, round)))
+    format!(
+        "{ROUND_SCOPE_PREFIX}{}-*.scope",
+        escape(&round_stem(repo, round))
+    )
 }
 
 /// The commands a pass runs as: `round-vm run` under its `timeout`. A pass has ended when
@@ -758,32 +931,70 @@ pub enum PassScope {
     /// The pass's main process is still running.
     Running(String),
     /// The pass's main process has exited and the scope is still held open by `left`.
-    Ended { unit: String, left: Vec<UnitProcess> },
+    Ended {
+        unit: String,
+        left: Vec<UnitProcess>,
+    },
 }
 
 /// The live pass scopes of `round` in `repo`, each as running or as ended with what was left in it.
-pub fn round_pass_scopes(units: &dyn Units, repo: &str, round: &str) -> std::result::Result<Vec<PassScope>, String> {
+pub fn round_pass_scopes(
+    units: &dyn Units,
+    repo: &str,
+    round: &str,
+) -> std::result::Result<Vec<PassScope>, String> {
     let mut out = vec![];
     for unit in live_pass_scopes(units, repo, round)? {
-        let procs = units.processes(&UnitHandle::named(&unit)).map_err(|e| format!("cannot list the processes of {unit}: {}", e.0))?;
-        out.push(if procs.iter().any(|p| PASS_MAIN_COMMS.contains(&p.comm.as_str())) { PassScope::Running(unit) } else { PassScope::Ended { unit, left: procs } });
+        let procs = units
+            .processes(&UnitHandle::named(&unit))
+            .map_err(|e| format!("cannot list the processes of {unit}: {}", e.0))?;
+        out.push(
+            if procs
+                .iter()
+                .any(|p| PASS_MAIN_COMMS.contains(&p.comm.as_str()))
+            {
+                PassScope::Running(unit)
+            } else {
+                PassScope::Ended { unit, left: procs }
+            },
+        );
     }
     Ok(out)
 }
 
 /// Whether a pass of `round` in `repo` is running: a scope alive whose main process has not exited.
-pub fn round_scope_live(units: &dyn Units, repo: &str, round: &str) -> std::result::Result<bool, String> {
-    Ok(round_pass_scopes(units, repo, round)?.iter().any(|s| matches!(s, PassScope::Running(_))))
+pub fn round_scope_live(
+    units: &dyn Units,
+    repo: &str,
+    round: &str,
+) -> std::result::Result<bool, String> {
+    Ok(round_pass_scopes(units, repo, round)?
+        .iter()
+        .any(|s| matches!(s, PassScope::Running(_))))
 }
 
 /// Stops each scope of `round`'s ended passes and waits for it; one line per scope naming what was left in it.
-pub fn stop_ended_pass_scopes(units: &dyn Units, repo: &str, round: &str) -> std::result::Result<Vec<String>, String> {
+pub fn stop_ended_pass_scopes(
+    units: &dyn Units,
+    repo: &str,
+    round: &str,
+) -> std::result::Result<Vec<String>, String> {
     let mut lines = vec![];
     for scope in round_pass_scopes(units, repo, round)? {
         if let PassScope::Ended { unit, left } = scope {
-            let names: Vec<String> = left.iter().map(|p| format!("{}[{}]", p.comm, p.pid)).collect();
+            let names: Vec<String> = left
+                .iter()
+                .map(|p| format!("{}[{}]", p.comm, p.pid))
+                .collect();
             stop_and_wait(units, vec![unit.clone()])?;
-            lines.push(format!("stopped {unit}: its pass had exited; left in it: {}", if names.is_empty() { "nothing".into() } else { names.join(" ") }));
+            lines.push(format!(
+                "stopped {unit}: its pass had exited; left in it: {}",
+                if names.is_empty() {
+                    "nothing".into()
+                } else {
+                    names.join(" ")
+                }
+            ));
         }
     }
     Ok(lines)
@@ -793,52 +1004,103 @@ const STOP_POLL_MS: u64 = 100;
 const STOP_POLLS: u32 = 300;
 
 pub fn is_live(state: UnitState) -> bool {
-    matches!(state, UnitState::Active | UnitState::Activating | UnitState::Deactivating)
+    matches!(
+        state,
+        UnitState::Active | UnitState::Activating | UnitState::Deactivating
+    )
 }
 
-fn live_matching(units: &dyn Units, globs: &[String], spare: &dyn Fn(&str) -> bool) -> std::result::Result<Vec<String>, String> {
+fn live_matching(
+    units: &dyn Units,
+    globs: &[String],
+    spare: &dyn Fn(&str) -> bool,
+) -> std::result::Result<Vec<String>, String> {
     let mut live: Vec<String> = vec![];
     for glob in globs {
-        let listed = units.list(glob).map_err(|e| format!("cannot list {glob}: {}", e.0))?;
-        live.extend(listed.into_iter().filter(|d| is_live(d.state) && !spare(&d.name)).map(|d| d.name));
+        let listed = units
+            .list(glob)
+            .map_err(|e| format!("cannot list {glob}: {}", e.0))?;
+        live.extend(
+            listed
+                .into_iter()
+                .filter(|d| is_live(d.state) && !spare(&d.name))
+                .map(|d| d.name),
+        );
     }
     Ok(live)
 }
 
 fn stop_and_wait(units: &dyn Units, live: Vec<String>) -> std::result::Result<Vec<String>, String> {
     for name in &live {
-        units.stop(&UnitHandle::named(name)).map_err(|e| format!("cannot stop {name}: {}", e.0))?;
+        units
+            .stop(&UnitHandle::named(name))
+            .map_err(|e| format!("cannot stop {name}: {}", e.0))?;
     }
     let mut left = live.clone();
     for _ in 0..STOP_POLLS {
-        left.retain(|n| units.facts(&UnitHandle::named(n)).map_or(true, |f| is_live(f.state)));
+        left.retain(|n| {
+            units
+                .facts(&UnitHandle::named(n))
+                .map_or(true, |f| is_live(f.state))
+        });
         if left.is_empty() {
             return Ok(live);
         }
         std::thread::sleep(std::time::Duration::from_millis(STOP_POLL_MS));
     }
-    Err(format!("{} still running after its stop: {}", left.len(), left.join(" ")))
+    Err(format!(
+        "{} still running after its stop: {}",
+        left.len(),
+        left.join(" ")
+    ))
 }
 
 /// The live units and scopes of `round`'s legs in `repo`, less those `spare` accepts.
-pub fn live_round_units(units: &dyn Units, repo: &str, round: &str, spare: &dyn Fn(&str) -> bool) -> std::result::Result<Vec<String>, String> {
-    live_matching(units, &[round_leg_glob(repo, round), round_scope_glob(repo, round)], spare)
+pub fn live_round_units(
+    units: &dyn Units,
+    repo: &str,
+    round: &str,
+    spare: &dyn Fn(&str) -> bool,
+) -> std::result::Result<Vec<String>, String> {
+    live_matching(
+        units,
+        &[round_leg_glob(repo, round), round_scope_glob(repo, round)],
+        spare,
+    )
 }
 
 /// The live legs and pass scopes of any round of `repo`.
-pub fn live_repo_round_units(units: &dyn Units, repo: &str) -> std::result::Result<Vec<String>, String> {
+pub fn live_repo_round_units(
+    units: &dyn Units,
+    repo: &str,
+) -> std::result::Result<Vec<String>, String> {
     let stem = escape(&repo_stem_prefix(repo));
-    live_matching(units, &[format!("{PREFIX}*-{stem}*{SUFFIX}"), format!("{ROUND_SCOPE_PREFIX}{stem}*.scope")], &|_| false)
+    live_matching(
+        units,
+        &[
+            format!("{PREFIX}*-{stem}*{SUFFIX}"),
+            format!("{ROUND_SCOPE_PREFIX}{stem}*.scope"),
+        ],
+        &|_| false,
+    )
 }
 
 /// The live scopes `round`'s passes run `round-vm` in: a pass, apart from the legs that drive it.
-pub fn live_pass_scopes(units: &dyn Units, repo: &str, round: &str) -> std::result::Result<Vec<String>, String> {
+pub fn live_pass_scopes(
+    units: &dyn Units,
+    repo: &str,
+    round: &str,
+) -> std::result::Result<Vec<String>, String> {
     live_matching(units, &[round_scope_glob(repo, round)], &|_| false)
 }
 
 /// Stops the live pass scopes of `round` and waits until each has exited; the names it stopped.
 /// The legs that drive the round are left running.
-pub fn stop_pass_scopes(units: &dyn Units, repo: &str, round: &str) -> std::result::Result<Vec<String>, String> {
+pub fn stop_pass_scopes(
+    units: &dyn Units,
+    repo: &str,
+    round: &str,
+) -> std::result::Result<Vec<String>, String> {
     stop_and_wait(units, live_pass_scopes(units, repo, round)?)
 }
 
@@ -846,7 +1108,12 @@ pub fn stop_pass_scopes(units: &dyn Units, repo: &str, round: &str) -> std::resu
 /// returns the names it stopped. `Err` names the units that outlived the wait, or the
 /// listing or stop that failed: an abandon must not go on to free a tree a leg still writes. A unit whose name
 /// `spare` accepts (the caller's own) is left running.
-pub fn stop_round_legs(units: &dyn Units, repo: &str, round: &str, spare: &dyn Fn(&str) -> bool) -> std::result::Result<Vec<String>, String> {
+pub fn stop_round_legs(
+    units: &dyn Units,
+    repo: &str,
+    round: &str,
+    spare: &dyn Fn(&str) -> bool,
+) -> std::result::Result<Vec<String>, String> {
     stop_and_wait(units, live_round_units(units, repo, round, spare)?)
 }
 
@@ -867,8 +1134,16 @@ pub fn directed_unit_stem(rune_name: &str, epoch: i64) -> String {
 /// Whether `name` is a dwarf directed onto a named bead (`dwarf direct`): a dwarf unit that
 /// counts in every cap while live, though starting it checks none.
 pub fn is_directed(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix(DWARF_PREFIX).and_then(|r| r.strip_suffix(SUFFIX)) else { return false };
-    rest.rsplit_once(DIRECTED_MARK).is_some_and(|(rune, epoch)| !rune.is_empty() && !epoch.is_empty() && epoch.bytes().all(|b| b.is_ascii_digit()))
+    let Some(rest) = name
+        .strip_prefix(DWARF_PREFIX)
+        .and_then(|r| r.strip_suffix(SUFFIX))
+    else {
+        return false;
+    };
+    rest.rsplit_once(DIRECTED_MARK)
+        .is_some_and(|(rune, epoch)| {
+            !rune.is_empty() && !epoch.is_empty() && epoch.bytes().all(|b| b.is_ascii_digit())
+        })
 }
 
 /// The globs that together list every dwarf unit, by either name.
@@ -879,14 +1154,19 @@ pub fn dwarf_globs() -> [String; 2] {
 /// Whether `name` is a dwarf unit: started by name under [`DWARF_PREFIX`], or by
 /// [`DWARF_TASK`] under the naming rule.
 pub fn is_dwarf_unit(name: &str) -> bool {
-    (name.starts_with(DWARF_PREFIX) && name.ends_with(SUFFIX)) || parse_unit_name(name).is_some_and(|(t, _)| t == DWARF_TASK)
+    (name.starts_with(DWARF_PREFIX) && name.ends_with(SUFFIX))
+        || parse_unit_name(name).is_some_and(|(t, _)| t == DWARF_TASK)
 }
 
 /// Whether a unit in `state` is a live dwarf: the one rule the fleet ceiling
 /// (`SPIRA_MAX_LIVE_DWARVES`), dwarves.sh and world.sh's drain count by. A dwarf still
 /// deactivating holds its slot until it is gone.
 pub fn is_live_dwarf(name: &str, state: UnitState) -> bool {
-    is_dwarf_unit(name) && matches!(state, UnitState::Active | UnitState::Activating | UnitState::Deactivating)
+    is_dwarf_unit(name)
+        && matches!(
+            state,
+            UnitState::Active | UnitState::Activating | UnitState::Deactivating
+        )
 }
 
 /// The rune a dwarf [`DWARF_TASK`] started was called for: its key is `<rune>-<at>-<n>`.
@@ -897,7 +1177,10 @@ pub fn dwarf_rune(name: &str) -> Option<String> {
     if task != DWARF_TASK {
         return None;
     }
-    key.rsplitn(3, '-').nth(2).filter(|r| !r.is_empty()).map(str::to_string)
+    key.rsplitn(3, '-')
+        .nth(2)
+        .filter(|r| !r.is_empty())
+        .map(str::to_string)
 }
 
 /// Whether `name` is a dwarf of `rune`: a unit [`DWARF_TASK`] started for `rune`, or a unit
@@ -906,7 +1189,9 @@ pub fn dwarf_rune(name: &str) -> Option<String> {
 pub fn is_dwarf_of(name: &str, rune: &str, rune_name: &str) -> bool {
     match dwarf_rune(name) {
         Some(r) => r == rune,
-        None => name.strip_prefix(DWARF_PREFIX).is_some_and(|rest| rest.ends_with(SUFFIX) && rest.starts_with(&format!("{rune_name}-"))),
+        None => name.strip_prefix(DWARF_PREFIX).is_some_and(|rest| {
+            rest.ends_with(SUFFIX) && rest.starts_with(&format!("{rune_name}-"))
+        }),
     }
 }
 
@@ -914,7 +1199,10 @@ pub fn is_dwarf_of(name: &str, rune: &str, rune_name: &str) -> bool {
 /// one: the first field is the unit (a leading `●` dropped), the third its `ActiveState`, and
 /// liveness is [`is_live_dwarf`].
 pub fn live_dwarf_in_list_line(line: &str) -> Option<&str> {
-    let mut f = line.split_whitespace().map(|t| t.trim_start_matches('●')).filter(|t| !t.is_empty());
+    let mut f = line
+        .split_whitespace()
+        .map(|t| t.trim_start_matches('●'))
+        .filter(|t| !t.is_empty());
     let unit = f.next()?;
     let active = f.nth(1)?;
     is_live_dwarf(unit, state_of_word(active)).then_some(unit)
@@ -922,7 +1210,10 @@ pub fn live_dwarf_in_list_line(line: &str) -> Option<&str> {
 
 /// The dwarf units a `/proc/<pid>/cgroup` text runs under, in path order.
 pub fn dwarf_units_in_cgroup(cgroup: &str) -> Vec<&str> {
-    cgroup.split(|c: char| c == '/' || c.is_whitespace()).filter(|seg| is_dwarf_unit(seg)).collect()
+    cgroup
+        .split(|c: char| c == '/' || c.is_whitespace())
+        .filter(|seg| is_dwarf_unit(seg))
+        .collect()
 }
 
 /// The state systemd's `ActiveState` word names, as the systemd backend reads it.
@@ -977,7 +1268,12 @@ fn ended_state(exit: Exit) -> UnitState {
 }
 
 /// A run this backend started: running since `started_ms`, or ended with `exit`.
-fn run_detail(name: &str, started_ms: u64, pid: Option<u32>, ended: Option<(Exit, u64)>) -> UnitDetail {
+fn run_detail(
+    name: &str,
+    started_ms: u64,
+    pid: Option<u32>,
+    ended: Option<(Exit, u64)>,
+) -> UnitDetail {
     let state = ended.map_or(UnitState::Active, |(e, _)| ended_state(e));
     let (active_state, sub_state) = state_words(state);
     UnitDetail {
@@ -1034,7 +1330,18 @@ struct Running {
 
 /// What a plain child cannot honour: its scheduling and its cgroup.
 fn process_refuses(p: &UnitProps) -> Vec<&'static str> {
-    [(p.io_class.is_some(), "IOSchedulingClass"), (p.io_weight.is_some(), "IOWeight"), (p.nice.is_some(), "Nice"), (p.cpu_quota_pct.is_some(), "CPUQuota"), (p.cpu_weight.is_some(), "CPUWeight"), (p.memory_max_bytes.is_some(), "MemoryMax")].into_iter().filter(|(on, _)| *on).map(|(_, n)| n).collect()
+    [
+        (p.io_class.is_some(), "IOSchedulingClass"),
+        (p.io_weight.is_some(), "IOWeight"),
+        (p.nice.is_some(), "Nice"),
+        (p.cpu_quota_pct.is_some(), "CPUQuota"),
+        (p.cpu_weight.is_some(), "CPUWeight"),
+        (p.memory_max_bytes.is_some(), "MemoryMax"),
+    ]
+    .into_iter()
+    .filter(|(on, _)| *on)
+    .map(|(_, n)| n)
+    .collect()
 }
 
 pub struct ProcessUnits {
@@ -1060,29 +1367,58 @@ fn exit_of(s: std::process::ExitStatus) -> Exit {
 
 impl ProcessUnits {
     pub fn new(clock: Arc<dyn Clock>) -> Self {
-        ProcessUnits { clock, units: Mutex::new(BTreeMap::new()), ended: Mutex::new(VecDeque::new()) }
+        ProcessUnits {
+            clock,
+            units: Mutex::new(BTreeMap::new()),
+            ended: Mutex::new(VecDeque::new()),
+        }
     }
 
     // batch-job: a unit's process runs for its task's life; UnitProps' own timeout bounds it, not a call cap
-    fn spawn(name: &str, spec: &UnitSpec, capture: bool, props: &UnitProps) -> Result<(Child, Option<Captured>)> {
-        let (prog, args) = spec.argv.split_first().ok_or_else(|| RuntimeError::refused(format!("unit for task {} has an empty argv", spec.task)))?;
+    fn spawn(
+        name: &str,
+        spec: &UnitSpec,
+        capture: bool,
+        props: &UnitProps,
+    ) -> Result<(Child, Option<Captured>)> {
+        let (prog, args) = spec.argv.split_first().ok_or_else(|| {
+            RuntimeError::refused(format!("unit for task {} has an empty argv", spec.task))
+        })?;
         let mut c = Command::new(prog);
-        c.args(args).envs(spec.env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null());
+        c.args(args)
+            .envs(spec.env.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::null());
         if capture {
             c.stdout(Stdio::piped()).stderr(Stdio::piped());
         } else if let Some(path) = &props.output_append {
-            let open = || std::fs::OpenOptions::new().create(true).append(true).open(path).map_err(|e| RuntimeError::new(format!("{name}: output {}: {e}", path.display())));
+            let open = || {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .map_err(|e| {
+                        RuntimeError::new(format!("{name}: output {}: {e}", path.display()))
+                    })
+            };
             c.stdout(open()?).stderr(open()?);
         }
         if let Some(d) = &spec.cwd {
             c.current_dir(d);
         }
-        let mut child = c.counted().spawn().map_err(|e| RuntimeError::new(format!("spawn {prog}: {e}")))?;
+        let mut child = c
+            .counted()
+            .spawn()
+            .map_err(|e| RuntimeError::new(format!("spawn {prog}: {e}")))?;
         if !capture {
             return Ok((child, None));
         }
         let reader = |pipe: Box<dyn std::io::Read + Send>| {
-            ::ports::drain(&format!("unit-out-{name}"), pipe, ::ports::Keep::Tail(TAIL_MAX)).map_err(|e| RuntimeError::new(format!("output reader for {name}: {e}")))
+            ::ports::drain(
+                &format!("unit-out-{name}"),
+                pipe,
+                ::ports::Keep::Tail(TAIL_MAX),
+            )
+            .map_err(|e| RuntimeError::new(format!("output reader for {name}: {e}")))
         };
         let pipes = match (child.stdout.take(), child.stderr.take()) {
             (Some(o), Some(e)) => reader(Box::new(o)).and_then(|o| Ok((o, reader(Box::new(e))?))),
@@ -1105,7 +1441,14 @@ impl ProcessUnits {
         r.ended_ms = Some(now);
         let out = r.captured.take().map(|c| drain(&c)).unwrap_or_default();
         Self::stop_post(name, r);
-        lock(&self.ended).push_back((UnitRan { handle: UnitHandle::named(name), exit, duration_ms: now.saturating_sub(r.started_ms) }, out));
+        lock(&self.ended).push_back((
+            UnitRan {
+                handle: UnitHandle::named(name),
+                exit,
+                duration_ms: now.saturating_sub(r.started_ms),
+            },
+            out,
+        ));
     }
 
     /// `ExecStopPost`: each command runs once the main process has ended, with the unit's own
@@ -1113,14 +1456,22 @@ impl ProcessUnits {
     // batch-job: ExecStopPost cleanup runs to its own exit on a reaper thread, never on the caller's path
     fn stop_post(name: &str, r: &Running) {
         for argv in &r.props.exec_stop_post {
-            let Some((prog, args)) = argv.split_first() else { continue };
+            let Some((prog, args)) = argv.split_first() else {
+                continue;
+            };
             let mut c = Command::new(prog);
-            c.args(args).envs(r.spec.env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            c.args(args)
+                .envs(r.spec.env.iter().map(|(k, v)| (k, v)))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
             if let Some(d) = &r.spec.cwd {
                 c.current_dir(d);
             }
             if let Ok(mut child) = c.counted().spawn() {
-                let _ = std::thread::Builder::new().name(format!("unit-post-{name}")).spawn(move || child.wait());
+                let _ = std::thread::Builder::new()
+                    .name(format!("unit-post-{name}"))
+                    .spawn(move || child.wait());
             }
         }
     }
@@ -1136,7 +1487,11 @@ impl ProcessUnits {
             };
             if let Some(exit) = done {
                 self.end(name, r, exit);
-            } else if r.child.is_some() && r.props.runtime_max_ms.is_some_and(|max| now.saturating_sub(r.started_ms) >= max) {
+            } else if r.child.is_some()
+                && r.props
+                    .runtime_max_ms
+                    .is_some_and(|max| now.saturating_sub(r.started_ms) >= max)
+            {
                 // `RuntimeMaxSec`: a run past its bound is killed, as systemd stops it.
                 self.kill(name, r);
             }
@@ -1160,15 +1515,35 @@ impl ProcessUnits {
         self.reap();
         let mut units = lock(&self.units);
         if units.get(&h.name).is_some_and(|r| r.child.is_some()) {
-            return Err(RuntimeError::refused(format!("{} is already running", h.name)));
+            return Err(RuntimeError::refused(format!(
+                "{} is already running",
+                h.name
+            )));
         }
         let (child, captured) = Self::spawn(&h.name, spec, scope, props)?;
-        units.insert(h.name.clone(), Running { spec: spec.clone(), pid: Some(child.id()), child: Some(child), started_ms: self.clock.now_ms(), exit: None, ended_ms: None, scope, captured, props: props.clone() });
+        units.insert(
+            h.name.clone(),
+            Running {
+                spec: spec.clone(),
+                pid: Some(child.id()),
+                child: Some(child),
+                started_ms: self.clock.now_ms(),
+                exit: None,
+                ended_ms: None,
+                scope,
+                captured,
+                props: props.clone(),
+            },
+        );
         Ok(h)
     }
 
     fn detail_of(name: &str, r: &Running) -> UnitDetail {
-        let ended = if r.child.is_some() { None } else { r.exit.map(|e| (e, r.ended_ms.unwrap_or(r.started_ms))) };
+        let ended = if r.child.is_some() {
+            None
+        } else {
+            r.exit.map(|e| (e, r.ended_ms.unwrap_or(r.started_ms)))
+        };
         run_detail(name, r.started_ms, r.pid, ended)
     }
 }
@@ -1186,14 +1561,18 @@ impl Units for ProcessUnits {
 
     fn stop(&self, h: &UnitHandle) -> Result<()> {
         let mut units = lock(&self.units);
-        let r = units.get_mut(&h.name).ok_or_else(|| RuntimeError::refused(format!("{} was not started by this backend", h.name)))?;
+        let r = units.get_mut(&h.name).ok_or_else(|| {
+            RuntimeError::refused(format!("{} was not started by this backend", h.name))
+        })?;
         self.kill(&h.name, r);
         Ok(())
     }
 
     fn restart(&self, h: &UnitHandle) -> Result<()> {
         let mut units = lock(&self.units);
-        let r = units.get_mut(&h.name).ok_or_else(|| RuntimeError::refused(format!("{} was not started by this backend", h.name)))?;
+        let r = units.get_mut(&h.name).ok_or_else(|| {
+            RuntimeError::refused(format!("{} was not started by this backend", h.name))
+        })?;
         self.kill(&h.name, r);
         let (child, captured) = Self::spawn(&h.name, &r.spec, r.scope, &r.props)?;
         r.pid = Some(child.id());
@@ -1212,36 +1591,57 @@ impl Units for ProcessUnits {
     /// a plain process is never restarted automatically.
     fn detail(&self, h: &UnitHandle) -> Result<UnitDetail> {
         self.reap();
-        Ok(lock(&self.units).get(&h.name).map_or_else(|| UnitDetail::absent(&h.name), |r| Self::detail_of(&h.name, r)))
+        Ok(lock(&self.units).get(&h.name).map_or_else(
+            || UnitDetail::absent(&h.name),
+            |r| Self::detail_of(&h.name, r),
+        ))
     }
 
     /// Its own children only: a plain process sees no other unit.
     fn list(&self, glob: &str) -> Result<Vec<UnitDetail>> {
         self.reap();
-        Ok(lock(&self.units).iter().filter(|(n, _)| glob_match(glob, n)).map(|(n, r)| Self::detail_of(n, r)).collect())
+        Ok(lock(&self.units)
+            .iter()
+            .filter(|(n, _)| glob_match(glob, n))
+            .map(|(n, r)| Self::detail_of(n, r))
+            .collect())
     }
 
     fn timers(&self, glob: &str) -> Result<Vec<TimerFacts>> {
-        Err(unsupported(PROCESS, &format!("list timers matching {glob}: a plain process has no timers")))
+        Err(unsupported(
+            PROCESS,
+            &format!("list timers matching {glob}: a plain process has no timers"),
+        ))
     }
 
     fn start_installed(&self, h: &UnitHandle) -> Result<()> {
-        Err(unsupported(PROCESS, &format!("start {}: a plain process has no installed units", h.name)))
+        Err(unsupported(
+            PROCESS,
+            &format!("start {}: a plain process has no installed units", h.name),
+        ))
     }
 
     fn enable(&self, h: &UnitHandle) -> Result<()> {
-        Err(unsupported(PROCESS, &format!("enable {}: a plain process has no unit files", h.name)))
+        Err(unsupported(
+            PROCESS,
+            &format!("enable {}: a plain process has no unit files", h.name),
+        ))
     }
 
     fn disable(&self, h: &UnitHandle) -> Result<()> {
-        Err(unsupported(PROCESS, &format!("disable {}: a plain process has no unit files", h.name)))
+        Err(unsupported(
+            PROCESS,
+            &format!("disable {}: a plain process has no unit files", h.name),
+        ))
     }
 
     /// A failed run of its own is forgotten, as systemd collects a reset transient unit.
     fn reset_failed(&self, h: &UnitHandle) -> Result<()> {
         self.reap();
         let mut units = lock(&self.units);
-        let r = units.get(&h.name).ok_or_else(|| RuntimeError::refused(format!("{} was not started by this backend", h.name)))?;
+        let r = units.get(&h.name).ok_or_else(|| {
+            RuntimeError::refused(format!("{} was not started by this backend", h.name))
+        })?;
         if r.child.is_none() && r.exit.is_some_and(|e| ended_state(e) == UnitState::Failed) {
             units.remove(&h.name);
         }
@@ -1253,9 +1653,18 @@ impl Units for ProcessUnits {
     fn run_scope(&self, spec: &ScopeSpec) -> Result<ScopeHandle> {
         let limits = spec.limits();
         if !limits.is_empty() {
-            return Err(unsupported(PROCESS, &format!("enforce {} for task {}: a plain process has no cgroup", limits.join(", "), spec.unit.task)));
+            return Err(unsupported(
+                PROCESS,
+                &format!(
+                    "enforce {} for task {}: a plain process has no cgroup",
+                    limits.join(", "),
+                    spec.unit.task
+                ),
+            ));
         }
-        Ok(ScopeHandle { unit: self.launch(&spec.unit, true, &UnitProps::default())? })
+        Ok(ScopeHandle {
+            unit: self.launch(&spec.unit, true, &UnitProps::default())?,
+        })
     }
 }
 
@@ -1310,7 +1719,10 @@ pub struct ScriptedUnits {
 
 impl ScriptedUnits {
     pub fn new(clock: Arc<dyn Clock>) -> Self {
-        ScriptedUnits { clock, s: Mutex::new(Script::default()) }
+        ScriptedUnits {
+            clock,
+            s: Mutex::new(Script::default()),
+        }
     }
 
     /// How every unit `task` starts behaves: it runs `duration_ms`, then exits with `exit`.
@@ -1321,7 +1733,14 @@ impl ScriptedUnits {
     /// An installed unit (the scheduler's own, say) and the facts it reports until changed.
     pub fn install(&self, name: &str, facts: UnitFacts) {
         let mut d = UnitDetail::from_facts(name, &facts);
-        d.load_state = Some(if facts.state == UnitState::Absent { "not-found" } else { "loaded" }.into());
+        d.load_state = Some(
+            if facts.state == UnitState::Absent {
+                "not-found"
+            } else {
+                "loaded"
+            }
+            .into(),
+        );
         (d.active_state, d.sub_state) = state_words(facts.state);
         self.install_detail(d);
     }
@@ -1351,7 +1770,9 @@ impl ScriptedUnits {
 
     /// What every scope `task` runs writes, delivered with its `unit.ran`.
     pub fn script_output(&self, task: &str, stdout: &[u8], stderr: &[u8]) {
-        lock(&self.s).outputs.insert(task.into(), RanOutput::captured(stdout, stderr));
+        lock(&self.s)
+            .outputs
+            .insert(task.into(), RanOutput::captured(stdout, stderr));
     }
 
     /// Every scope started, with the limits it asked for.
@@ -1377,36 +1798,72 @@ impl ScriptedUnits {
     /// When the earliest running unit ends on the virtual clock: the time a completion
     /// source next has something to deliver.
     pub fn next_end_at(&self) -> Option<u64> {
-        lock(&self.s).live.values().map(|l| l.start + l.duration).min()
+        lock(&self.s)
+            .live
+            .values()
+            .map(|l| l.start + l.duration)
+            .min()
     }
 
     fn settle(&self, s: &mut Script) {
         let now = self.clock.now_ms();
-        let done: Vec<String> = s.live.iter().filter(|(_, l)| l.start + l.duration <= now).map(|(n, _)| n.clone()).collect();
+        let done: Vec<String> = s
+            .live
+            .iter()
+            .filter(|(_, l)| l.start + l.duration <= now)
+            .map(|(n, _)| n.clone())
+            .collect();
         for n in done {
             if let Some(l) = s.live.remove(&n) {
-                s.last.insert(n.clone(), (l.exit, l.start, l.start + l.duration));
+                s.last
+                    .insert(n.clone(), (l.exit, l.start, l.start + l.duration));
                 if s.unwatched.remove(&n) {
                     continue;
                 }
-                s.ended.push_back((UnitRan { handle: UnitHandle::named(&n), exit: l.exit, duration_ms: l.duration }, l.out));
+                s.ended.push_back((
+                    UnitRan {
+                        handle: UnitHandle::named(&n),
+                        exit: l.exit,
+                        duration_ms: l.duration,
+                    },
+                    l.out,
+                ));
             }
         }
     }
 
-    fn launch(&self, spec: &UnitSpec, verb: &str, out: impl FnOnce(&Script) -> RanOutput) -> Result<UnitHandle> {
+    fn launch(
+        &self,
+        spec: &UnitSpec,
+        verb: &str,
+        out: impl FnOnce(&Script) -> RanOutput,
+    ) -> Result<UnitHandle> {
         let h = UnitHandle::of(&spec.task, &spec.key)?;
         let mut s = lock(&self.s);
         self.settle(&mut s);
-        let (duration, exit) = *s.runs.get(&spec.task).ok_or_else(|| RuntimeError::refused(format!("no script for task {}", spec.task)))?;
+        let (duration, exit) = *s
+            .runs
+            .get(&spec.task)
+            .ok_or_else(|| RuntimeError::refused(format!("no script for task {}", spec.task)))?;
         if s.live.contains_key(&h.name) {
-            return Err(RuntimeError::refused(format!("{} is already running", h.name)));
+            return Err(RuntimeError::refused(format!(
+                "{} is already running",
+                h.name
+            )));
         }
         let out = out(&s);
         s.calls.push(format!("{verb} {}", h.name));
         s.argvs.insert(h.name.clone(), spec.argv.clone());
         s.unwatched.remove(&h.name);
-        s.live.insert(h.name.clone(), Live { start: self.clock.now_ms(), duration, exit, out });
+        s.live.insert(
+            h.name.clone(),
+            Live {
+                start: self.clock.now_ms(),
+                duration,
+                exit,
+                out,
+            },
+        );
         Ok(h)
     }
 
@@ -1415,17 +1872,35 @@ impl ScriptedUnits {
             return d.clone();
         }
         if let Some(l) = s.live.get(name) {
-            return UnitDetail { unit_file_state: Some("transient".into()), ..run_detail(name, l.start, None, None) };
+            return UnitDetail {
+                unit_file_state: Some("transient".into()),
+                ..run_detail(name, l.start, None, None)
+            };
         }
         match s.last.get(name) {
-            Some((exit, start, end)) => UnitDetail { unit_file_state: Some("transient".into()), ..run_detail(name, *start, None, Some((*exit, *end))) },
+            Some((exit, start, end)) => UnitDetail {
+                unit_file_state: Some("transient".into()),
+                ..run_detail(name, *start, None, Some((*exit, *end)))
+            },
             None => UnitDetail::absent(name),
         }
     }
 
     /// An installed unit that is there (not scripted as absent), for `verb`.
-    fn installed_mut<'a>(s: &'a mut Script, h: &UnitHandle, verb: &str) -> Result<&'a mut UnitDetail> {
-        s.installed.get_mut(&h.name).filter(|d| d.state != UnitState::Absent).ok_or_else(|| RuntimeError::refused(format!("cannot {verb} {}: it is not installed in this script", h.name)))
+    fn installed_mut<'a>(
+        s: &'a mut Script,
+        h: &UnitHandle,
+        verb: &str,
+    ) -> Result<&'a mut UnitDetail> {
+        s.installed
+            .get_mut(&h.name)
+            .filter(|d| d.state != UnitState::Absent)
+            .ok_or_else(|| {
+                RuntimeError::refused(format!(
+                    "cannot {verb} {}: it is not installed in this script",
+                    h.name
+                ))
+            })
     }
 }
 
@@ -1437,7 +1912,11 @@ fn set_state(d: &mut UnitDetail, state: UnitState, now: u64) {
 
 impl Units for ScriptedUnits {
     fn processes(&self, h: &UnitHandle) -> Result<Vec<UnitProcess>> {
-        Ok(lock(&self.s).processes.get(&h.name).cloned().unwrap_or_default())
+        Ok(lock(&self.s)
+            .processes
+            .get(&h.name)
+            .cloned()
+            .unwrap_or_default())
     }
 
     fn start(&self, spec: &UnitSpec) -> Result<UnitHandle> {
@@ -1464,8 +1943,16 @@ impl Units for ScriptedUnits {
             d.main_pid = None;
             d.exit = Some(Exit::Signal(15));
         } else if let Some(l) = s.live.remove(&h.name) {
-            s.last.insert(h.name.clone(), (Exit::Signal(15), l.start, now));
-            s.ended.push_back((UnitRan { handle: h.clone(), exit: Exit::Signal(15), duration_ms: now.saturating_sub(l.start) }, l.out));
+            s.last
+                .insert(h.name.clone(), (Exit::Signal(15), l.start, now));
+            s.ended.push_back((
+                UnitRan {
+                    handle: h.clone(),
+                    exit: Exit::Signal(15),
+                    duration_ms: now.saturating_sub(l.start),
+                },
+                l.out,
+            ));
         }
         Ok(())
     }
@@ -1479,7 +1966,10 @@ impl Units for ScriptedUnits {
                 set_state(d, UnitState::Active, now);
                 Ok(())
             }
-            None => Err(RuntimeError::refused(format!("{} is not installed in this script", h.name))),
+            None => Err(RuntimeError::refused(format!(
+                "{} is not installed in this script",
+                h.name
+            ))),
         }
     }
 
@@ -1496,12 +1986,27 @@ impl Units for ScriptedUnits {
     fn list(&self, glob: &str) -> Result<Vec<UnitDetail>> {
         let mut s = lock(&self.s);
         self.settle(&mut s);
-        let names: BTreeSet<&String> = s.installed.keys().chain(s.live.keys()).chain(s.last.keys()).filter(|n| glob_match(glob, n)).collect();
-        Ok(names.into_iter().map(|n| Self::detail_in(&s, n)).filter(|d| d.state != UnitState::Absent).collect())
+        let names: BTreeSet<&String> = s
+            .installed
+            .keys()
+            .chain(s.live.keys())
+            .chain(s.last.keys())
+            .filter(|n| glob_match(glob, n))
+            .collect();
+        Ok(names
+            .into_iter()
+            .map(|n| Self::detail_in(&s, n))
+            .filter(|d| d.state != UnitState::Absent)
+            .collect())
     }
 
     fn timers(&self, glob: &str) -> Result<Vec<TimerFacts>> {
-        Ok(lock(&self.s).timers.values().filter(|t| glob_match(glob, &t.name)).cloned().collect())
+        Ok(lock(&self.s)
+            .timers
+            .values()
+            .filter(|t| glob_match(glob, &t.name))
+            .cloned()
+            .collect())
     }
 
     fn start_installed(&self, h: &UnitHandle) -> Result<()> {
@@ -1535,7 +2040,11 @@ impl Units for ScriptedUnits {
         let now = self.clock.now_ms();
         let mut s = lock(&self.s);
         self.settle(&mut s);
-        if let Some(d) = s.installed.get_mut(&h.name).filter(|d| d.state != UnitState::Absent) {
+        if let Some(d) = s
+            .installed
+            .get_mut(&h.name)
+            .filter(|d| d.state != UnitState::Absent)
+        {
             if d.state == UnitState::Failed {
                 set_state(d, UnitState::Inactive, now);
                 d.result = Some("success".into());
@@ -1546,7 +2055,10 @@ impl Units for ScriptedUnits {
                 s.last.remove(&h.name);
             }
         } else if !s.live.contains_key(&h.name) {
-            return Err(RuntimeError::refused(format!("cannot reset {}: this script knows no such unit", h.name)));
+            return Err(RuntimeError::refused(format!(
+                "cannot reset {}: this script knows no such unit",
+                h.name
+            )));
         }
         s.calls.push(format!("reset-failed {}", h.name));
         Ok(())
@@ -1555,7 +2067,12 @@ impl Units for ScriptedUnits {
     /// Any limits are accepted and recorded ([`ScriptedUnits::scopes`]); the run ends with the
     /// output [`ScriptedUnits::script_output`] gave its task.
     fn run_scope(&self, spec: &ScopeSpec) -> Result<ScopeHandle> {
-        let unit = self.launch(&spec.unit, "run-scope", |s| s.outputs.get(&spec.unit.task).cloned().unwrap_or_else(|| RanOutput::captured(b"", b"")))?;
+        let unit = self.launch(&spec.unit, "run-scope", |s| {
+            s.outputs
+                .get(&spec.unit.task)
+                .cloned()
+                .unwrap_or_else(|| RanOutput::captured(b"", b""))
+        })?;
         lock(&self.s).scopes.push(spec.clone());
         Ok(ScopeHandle { unit })
     }
@@ -1573,7 +2090,11 @@ impl UnitCompletions for ScriptedUnits {
     fn following(&self) -> Result<Vec<String>> {
         let mut s = lock(&self.s);
         self.settle(&mut s);
-        Ok(s.live.keys().filter(|n| !s.unwatched.contains(*n)).cloned().collect())
+        Ok(s.live
+            .keys()
+            .filter(|n| !s.unwatched.contains(*n))
+            .cloned()
+            .collect())
     }
 
     fn ran(&self) -> Result<Vec<UnitRan>> {
@@ -1591,7 +2112,10 @@ impl UnitCompletions for ScriptedUnits {
 // SystemdUnits: the user manager over D-Bus, with unit-run's connection and signal tracker.
 
 #[cfg(target_os = "linux")]
-pub use systemd::{encode_args, encode_call_body, scope_args, start_transient_args, start_transient_args_with, Arg, Bus, SystemdUnits};
+pub use systemd::{
+    encode_args, encode_call_body, scope_args, start_transient_args, start_transient_args_with,
+    Arg, Bus, SystemdUnits,
+};
 
 #[cfg(target_os = "linux")]
 mod systemd {
@@ -1711,7 +2235,14 @@ mod systemd {
     }
 
     /// A METHOD_CALL carrying `args`: the general form of unit-run's one-string `encode_call`.
-    pub fn encode_call_body(serial: u32, dest: &str, path: &str, iface: &str, member: &str, args: &[Arg]) -> Vec<u8> {
+    pub fn encode_call_body(
+        serial: u32,
+        dest: &str,
+        path: &str,
+        iface: &str,
+        member: &str,
+        args: &[Arg],
+    ) -> Vec<u8> {
         let (sig, body) = encode_args(args);
         unit_run::dbus::encode_call_with(serial, dest, path, iface, member, &sig, &body)
     }
@@ -1755,13 +2286,27 @@ mod systemd {
             if let Some(max) = props.memory_max_bytes {
                 p.push(prop("MemoryMax", Arg::T(max)));
             }
-            let post: Vec<Arg> = props.exec_stop_post.iter().filter_map(|argv| argv.first().map(|prog| Arg::Struct(vec![Arg::S(prog.clone()), strings(argv), Arg::B(false)]))).collect();
+            let post: Vec<Arg> = props
+                .exec_stop_post
+                .iter()
+                .filter_map(|argv| {
+                    argv.first().map(|prog| {
+                        Arg::Struct(vec![Arg::S(prog.clone()), strings(argv), Arg::B(false)])
+                    })
+                })
+                .collect();
             if !post.is_empty() {
                 p.push(prop("ExecStopPost", Arg::Arr("(sasb)", post)));
             }
             if let Some(path) = &props.output_append {
-                p.push(prop("StandardOutputFileToAppend", Arg::S(path.display().to_string())));
-                p.push(prop("StandardErrorFileToAppend", Arg::S(path.display().to_string())));
+                p.push(prop(
+                    "StandardOutputFileToAppend",
+                    Arg::S(path.display().to_string()),
+                ));
+                p.push(prop(
+                    "StandardErrorFileToAppend",
+                    Arg::S(path.display().to_string()),
+                ));
             }
         }
         Ok(args)
@@ -1770,12 +2315,24 @@ mod systemd {
     /// `StartTransientUnit(name, "fail", properties, [])` for `spec`.
     pub fn start_transient_args(spec: &UnitSpec) -> Result<Vec<Arg>> {
         let name = unit_name(&spec.task, &spec.key)?;
-        let prog = spec.argv.first().ok_or_else(|| RuntimeError::refused(format!("unit for task {} has an empty argv", spec.task)))?;
+        let prog = spec.argv.first().ok_or_else(|| {
+            RuntimeError::refused(format!("unit for task {} has an empty argv", spec.task))
+        })?;
         let mut props = vec![
             prop("Description", Arg::S(description(&spec.task, &spec.key))),
             prop("Type", Arg::S("exec".into())),
             prop("CollectMode", Arg::S("inactive-or-failed".into())),
-            prop("ExecStart", Arg::Arr("(sasb)", vec![Arg::Struct(vec![Arg::S(prog.clone()), strings(&spec.argv), Arg::B(false)])])),
+            prop(
+                "ExecStart",
+                Arg::Arr(
+                    "(sasb)",
+                    vec![Arg::Struct(vec![
+                        Arg::S(prog.clone()),
+                        strings(&spec.argv),
+                        Arg::B(false),
+                    ])],
+                ),
+            ),
             // What a unit used is read from its cgroup (`usage::sample`), so every unit
             // counts it whatever the manager's defaults say.
             prop("CPUAccounting", Arg::B(true)),
@@ -1783,21 +2340,45 @@ mod systemd {
             prop("MemoryAccounting", Arg::B(true)),
         ];
         if !spec.env.is_empty() {
-            props.push(prop("Environment", strings(&spec.env.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>())));
+            props.push(prop(
+                "Environment",
+                strings(
+                    &spec
+                        .env
+                        .iter()
+                        .map(|(k, v)| format!("{k}={v}"))
+                        .collect::<Vec<_>>(),
+                ),
+            ));
         }
         if let Some(d) = &spec.cwd {
             props.push(prop("WorkingDirectory", Arg::S(d.display().to_string())));
         }
-        Ok(vec![Arg::S(name), Arg::S("fail".into()), Arg::Arr("(sv)", props), Arg::Arr("(sa(sv))", vec![])])
+        Ok(vec![
+            Arg::S(name),
+            Arg::S("fail".into()),
+            Arg::Arr("(sv)", props),
+            Arg::Arr("(sa(sv))", vec![]),
+        ])
     }
 
     /// `StartTransientUnit` for a scope run: [`start_transient_args`] plus its limits and the two
     /// files its stdout and stderr are written to, read back when it ends.
-    pub fn scope_args(spec: &ScopeSpec, stdout: &std::path::Path, stderr: &std::path::Path) -> Result<Vec<Arg>> {
+    pub fn scope_args(
+        spec: &ScopeSpec,
+        stdout: &std::path::Path,
+        stderr: &std::path::Path,
+    ) -> Result<Vec<Arg>> {
         let mut args = start_transient_args(&spec.unit)?;
         if let Some(Arg::Arr(_, props)) = args.get_mut(2) {
-            props.push(prop("StandardOutputFile", Arg::S(stdout.display().to_string())));
-            props.push(prop("StandardErrorFile", Arg::S(stderr.display().to_string())));
+            props.push(prop(
+                "StandardOutputFile",
+                Arg::S(stdout.display().to_string()),
+            ));
+            props.push(prop(
+                "StandardErrorFile",
+                Arg::S(stderr.display().to_string()),
+            ));
             if let Some(pct) = spec.cpu_quota_pct {
                 props.push(prop("CPUQuotaPerSecUSec", Arg::T(u64::from(pct) * 10_000)));
             }
@@ -1812,7 +2393,14 @@ mod systemd {
     }
 
     pub trait Bus: Send {
-        fn call(&mut self, dest: &str, path: &str, iface: &str, member: &str, args: &[Arg]) -> std::result::Result<Vec<Val>, String>;
+        fn call(
+            &mut self,
+            dest: &str,
+            path: &str,
+            iface: &str,
+            member: &str,
+            args: &[Arg],
+        ) -> std::result::Result<Vec<Val>, String>;
         fn next_signal(&mut self, timeout: Duration) -> std::result::Result<Option<Msg>, String>;
         fn unread(&mut self, m: Msg);
         fn try_clone_fd(&self) -> std::result::Result<std::os::fd::OwnedFd, String>;
@@ -1820,7 +2408,14 @@ mod systemd {
     }
 
     impl Bus for Conn {
-        fn call(&mut self, dest: &str, path: &str, iface: &str, member: &str, args: &[Arg]) -> std::result::Result<Vec<Val>, String> {
+        fn call(
+            &mut self,
+            dest: &str,
+            path: &str,
+            iface: &str,
+            member: &str,
+            args: &[Arg],
+        ) -> std::result::Result<Vec<Val>, String> {
             let (sig, body) = encode_args(args);
             Conn::call_body(self, dest, path, iface, member, &sig, &body)
         }
@@ -1892,7 +2487,11 @@ mod systemd {
 
     /// Whether a PropertiesChanged signal says something new of a service or timer.
     fn news(said: &mut Said, m: &Msg) -> bool {
-        m.path.as_deref().and_then(unit_run::watch::unit_name).is_some_and(|n| service_or_timer(&n)) && heard(said, m)
+        m.path
+            .as_deref()
+            .and_then(unit_run::watch::unit_name)
+            .is_some_and(|n| service_or_timer(&n))
+            && heard(said, m)
     }
 
     pub struct SystemdUnits<B: Bus> {
@@ -1924,14 +2523,19 @@ mod systemd {
     fn type_iface(name: &str) -> String {
         let ty = name.rsplit_once('.').map_or("", |(_, t)| t);
         let mut c = ty.chars();
-        let cap: String = c.next().map(|f| f.to_ascii_uppercase().to_string() + c.as_str()).unwrap_or_default();
+        let cap: String = c
+            .next()
+            .map(|f| f.to_ascii_uppercase().to_string() + c.as_str())
+            .unwrap_or_default();
         format!("org.freedesktop.systemd1.{cap}")
     }
 
     /// The last [`TAIL_MAX`] bytes of a file as a tail; empty for a file that is not there.
     fn read_tail(p: &std::path::Path) -> String {
         use std::io::{Read, Seek, SeekFrom};
-        let Ok(mut f) = std::fs::File::open(p) else { return String::new() };
+        let Ok(mut f) = std::fs::File::open(p) else {
+            return String::new();
+        };
         let len = f.metadata().map_or(0, |m| m.len());
         let _ = f.seek(SeekFrom::Start(len.saturating_sub(TAIL_MAX as u64)));
         let mut b = Vec::new();
@@ -1951,12 +2555,31 @@ mod systemd {
         /// Subscribes to unit signals and job ends, so a run ending after this is a `unit.ran`.
         pub fn new(mut bus: B, clock: Arc<dyn Clock>) -> Result<Self> {
             for rule in MATCH_RULES.iter().chain([JOB_REMOVED_RULE].iter()) {
-                bus.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch", &[s(rule)]).map_err(fault)?;
+                bus.call(
+                    "org.freedesktop.DBus",
+                    "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus",
+                    "AddMatch",
+                    &[s(rule)],
+                )
+                .map_err(fault)?;
             }
-            bus.call(MANAGER, ROOT, MANAGER_IFACE, "Subscribe", &[]).map_err(fault)?;
+            bus.call(MANAGER, ROOT, MANAGER_IFACE, "Subscribe", &[])
+                .map_err(fault)?;
             let since_us = clock.now_ms().saturating_mul(1000);
-            let capture_dir = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()).map(|d| PathBuf::from(d).join("spira-units"));
-            Ok(SystemdUnits { bus: Mutex::new(bus), clock, tracker: Mutex::new(Tracker::new(since_us)), capture_dir, seen: Mutex::default(), scopes: Mutex::default(), pending: Arc::default(), said: Mutex::default() })
+            let capture_dir = std::env::var_os("XDG_RUNTIME_DIR")
+                .filter(|d| !d.is_empty())
+                .map(|d| PathBuf::from(d).join("spira-units"));
+            Ok(SystemdUnits {
+                bus: Mutex::new(bus),
+                clock,
+                tracker: Mutex::new(Tracker::new(since_us)),
+                capture_dir,
+                seen: Mutex::default(),
+                scopes: Mutex::default(),
+                pending: Arc::default(),
+                said: Mutex::default(),
+            })
         }
 
         /// Where a scope run's stdout and stderr files go; `$XDG_RUNTIME_DIR/spira-units` unless
@@ -1967,37 +2590,65 @@ mod systemd {
         }
 
         fn unit_path(bus: &mut B, name: &str) -> Result<String> {
-            let r = bus.call(MANAGER, ROOT, MANAGER_IFACE, "LoadUnit", &[s(name)]).map_err(fault)?;
-            r.first().and_then(Val::as_str).map(String::from).ok_or_else(|| fault(format!("LoadUnit {name}: no object path")))
+            let r = bus
+                .call(MANAGER, ROOT, MANAGER_IFACE, "LoadUnit", &[s(name)])
+                .map_err(fault)?;
+            r.first()
+                .and_then(Val::as_str)
+                .map(String::from)
+                .ok_or_else(|| fault(format!("LoadUnit {name}: no object path")))
         }
 
         fn unit_call(&self, h: &UnitHandle, member: &str) -> Result<()> {
             let mut bus = lock(&self.bus);
             let path = Self::unit_path(&mut bus, &h.name)?;
-            bus.call(MANAGER, &path, UNIT_IFACE, member, &[s("replace")]).map_err(fault).map(|_| ())
+            bus.call(MANAGER, &path, UNIT_IFACE, member, &[s("replace")])
+                .map_err(fault)
+                .map(|_| ())
         }
 
         fn manager(&self, member: &str, args: &[Arg]) -> Result<Vec<Val>> {
-            lock(&self.bus).call(MANAGER, ROOT, MANAGER_IFACE, member, args).map_err(fault)
+            lock(&self.bus)
+                .call(MANAGER, ROOT, MANAGER_IFACE, member, args)
+                .map_err(fault)
         }
 
         /// `ListUnitsByPatterns` rows matching `glob`: (name, active state, object path).
         fn loaded(bus: &mut B, glob: &str) -> Result<Vec<(String, String, String)>> {
-            let r = bus.call(MANAGER, ROOT, MANAGER_IFACE, "ListUnitsByPatterns", &[names(&[]), names(&[glob])]).map_err(fault)?;
-            let Some(Val::Arr(rows)) = r.first() else { return Err(fault("ListUnitsByPatterns: unexpected reply".into())) };
+            let r = bus
+                .call(
+                    MANAGER,
+                    ROOT,
+                    MANAGER_IFACE,
+                    "ListUnitsByPatterns",
+                    &[names(&[]), names(&[glob])],
+                )
+                .map_err(fault)?;
+            let Some(Val::Arr(rows)) = r.first() else {
+                return Err(fault("ListUnitsByPatterns: unexpected reply".into()));
+            };
             Ok(rows
                 .iter()
                 .filter_map(|row| {
                     let f = row.fields()?;
-                    Some((f.first()?.as_str()?.to_string(), f.get(3)?.as_str()?.to_string(), f.get(6)?.as_str()?.to_string()))
+                    Some((
+                        f.first()?.as_str()?.to_string(),
+                        f.get(3)?.as_str()?.to_string(),
+                        f.get(6)?.as_str()?.to_string(),
+                    ))
                 })
                 .collect())
         }
 
         /// The tails of a scope run's capture files, which go once read.
         fn output_of(&self, name: &str) -> RanOutput {
-            let Some((o, e)) = lock(&self.scopes).remove(name) else { return RanOutput::default() };
-            let out = RanOutput { stdout_tail: Some(read_tail(&o)), stderr_tail: Some(read_tail(&e)) };
+            let Some((o, e)) = lock(&self.scopes).remove(name) else {
+                return RanOutput::default();
+            };
+            let out = RanOutput {
+                stdout_tail: Some(read_tail(&o)),
+                stderr_tail: Some(read_tail(&e)),
+            };
             let _ = std::fs::remove_file(&o);
             let _ = std::fs::remove_file(&e);
             out
@@ -2021,7 +2672,11 @@ mod systemd {
                     return None;
                 }
             }
-            Some(UnitRan { handle: UnitHandle::named(unit), exit: Exit::Unknown, duration_ms: 0 })
+            Some(UnitRan {
+                handle: UnitHandle::named(unit),
+                exit: Exit::Unknown,
+                duration_ms: 0,
+            })
         }
 
         fn mark(&self, path: &str, live: bool) {
@@ -2040,7 +2695,10 @@ mod systemd {
     }
 
     fn get_all(bus: &mut impl Bus, path: &str, iface: &str) -> Vec<(String, Val)> {
-        bus.call(MANAGER, path, PROPS, "GetAll", &[Arg::S(iface.into())]).ok().and_then(|b| b.first().map(Val::dict)).unwrap_or_default()
+        bus.call(MANAGER, path, PROPS, "GetAll", &[Arg::S(iface.into())])
+            .ok()
+            .and_then(|b| b.first().map(Val::dict))
+            .unwrap_or_default()
     }
 
     fn find<'a>(d: &'a [(String, Val)], k: &str) -> Option<&'a Val> {
@@ -2049,31 +2707,60 @@ mod systemd {
 
     /// The facts a unit's `Unit` and `Service` property sets state.
     pub(super) fn facts_from(unit: &[(String, Val)], service: &[(String, Val)]) -> UnitFacts {
-        if find(unit, "LoadState").and_then(Val::as_str).is_none_or(|l| l == "not-found") {
+        if find(unit, "LoadState")
+            .and_then(Val::as_str)
+            .is_none_or(|l| l == "not-found")
+        {
             return UnitFacts::absent();
         }
-        let state = find(unit, "ActiveState").and_then(Val::as_str).map_or(UnitState::Inactive, super::state_of_word);
+        let state = find(unit, "ActiveState")
+            .and_then(Val::as_str)
+            .map_or(UnitState::Inactive, super::state_of_word);
         let code = find(service, "ExecMainCode").and_then(Val::as_i64);
-        let status = find(service, "ExecMainStatus").and_then(Val::as_i64).and_then(|v| i32::try_from(v).ok());
+        let status = find(service, "ExecMainStatus")
+            .and_then(Val::as_i64)
+            .and_then(|v| i32::try_from(v).ok());
         let exit = match (code, status) {
             (Some(1), Some(st)) => Some(Exit::Code(st)),
             (Some(2 | 3), Some(st)) => Some(Exit::Signal(st)),
             (Some(c), _) if c > 0 => Some(Exit::Unknown),
             _ => None,
         };
-        let main_pid = find(service, "MainPID").and_then(Val::as_u64).and_then(|p| u32::try_from(p).ok()).filter(|p| *p != 0);
-        let since_ms = find(unit, "StateChangeTimestamp").and_then(Val::as_u64).filter(|u| *u != 0).map(|u| u / 1000);
-        UnitFacts { state, main_pid, exit, since_ms }
+        let main_pid = find(service, "MainPID")
+            .and_then(Val::as_u64)
+            .and_then(|p| u32::try_from(p).ok())
+            .filter(|p| *p != 0);
+        let since_ms = find(unit, "StateChangeTimestamp")
+            .and_then(Val::as_u64)
+            .filter(|u| *u != 0)
+            .map(|u| u / 1000);
+        UnitFacts {
+            state,
+            main_pid,
+            exit,
+            since_ms,
+        }
     }
 
     fn usec_ms(v: Option<&Val>) -> Option<u64> {
-        v.and_then(Val::as_u64).filter(|u| *u != 0 && *u != u64::MAX).map(|u| u / 1000)
+        v.and_then(Val::as_u64)
+            .filter(|u| *u != 0 && *u != u64::MAX)
+            .map(|u| u / 1000)
     }
 
     /// The detail a unit's `Unit` and type-specific property sets state.
-    pub(super) fn detail_from(name: &str, unit: &[(String, Val)], ty: &[(String, Val)]) -> UnitDetail {
+    pub(super) fn detail_from(
+        name: &str,
+        unit: &[(String, Val)],
+        ty: &[(String, Val)],
+    ) -> UnitDetail {
         let f = facts_from(unit, ty);
-        let text = |d: &[(String, Val)], k: &str| find(d, k).and_then(Val::as_str).filter(|s| !s.is_empty()).map(String::from);
+        let text = |d: &[(String, Val)], k: &str| {
+            find(d, k)
+                .and_then(Val::as_str)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        };
         UnitDetail {
             name: name.into(),
             state: f.state,
@@ -2085,8 +2772,13 @@ mod systemd {
             sub_state: text(unit, "SubState"),
             result: text(ty, "Result"),
             main_pid: f.main_pid,
-            n_restarts: find(ty, "NRestarts").and_then(Val::as_u64).and_then(|n| u32::try_from(n).ok()),
-            invocation_id: find(unit, "InvocationID").and_then(Val::as_bytes).filter(|b| b.iter().any(|x| *x != 0)).map(|b| b.iter().map(|x| format!("{x:02x}")).collect()),
+            n_restarts: find(ty, "NRestarts")
+                .and_then(Val::as_u64)
+                .and_then(|n| u32::try_from(n).ok()),
+            invocation_id: find(unit, "InvocationID")
+                .and_then(Val::as_bytes)
+                .filter(|b| b.iter().any(|x| *x != 0))
+                .map(|b| b.iter().map(|x| format!("{x:02x}")).collect()),
             exec_main_start_ms: usec_ms(find(ty, "ExecMainStartTimestamp")),
             control_group: text(ty, "ControlGroup"),
             environment: strings_of(find(ty, "Environment")),
@@ -2096,13 +2788,18 @@ mod systemd {
     fn strings_of(v: Option<&Val>) -> Vec<String> {
         match v {
             Some(Val::Var(inner)) => strings_of(Some(inner)),
-            Some(Val::Arr(items)) => items.iter().filter_map(|i| i.as_str().map(String::from)).collect(),
+            Some(Val::Arr(items)) => items
+                .iter()
+                .filter_map(|i| i.as_str().map(String::from))
+                .collect(),
             _ => Vec::new(),
         }
     }
 
     fn live_invocation(d: &[(String, Val)]) -> bool {
-        find(d, "InvocationID").and_then(Val::as_bytes).is_some_and(|b| b.iter().any(|x| *x != 0))
+        find(d, "InvocationID")
+            .and_then(Val::as_bytes)
+            .is_some_and(|b| b.iter().any(|x| *x != 0))
     }
 
     impl<B: Bus> Units for SystemdUnits<B> {
@@ -2146,11 +2843,25 @@ mod systemd {
                 let ty = get_all(&mut *bus, &path, &type_iface(&name));
                 out.insert(name.clone(), detail_from(&name, &unit, &ty));
             }
-            let files = bus.call(MANAGER, ROOT, MANAGER_IFACE, "ListUnitFilesByPatterns", &[names(&[]), names(&[glob])]).map_err(fault)?;
-            let Some(Val::Arr(rows)) = files.first() else { return Err(fault("ListUnitFilesByPatterns: unexpected reply".into())) };
+            let files = bus
+                .call(
+                    MANAGER,
+                    ROOT,
+                    MANAGER_IFACE,
+                    "ListUnitFilesByPatterns",
+                    &[names(&[]), names(&[glob])],
+                )
+                .map_err(fault)?;
+            let Some(Val::Arr(rows)) = files.first() else {
+                return Err(fault("ListUnitFilesByPatterns: unexpected reply".into()));
+            };
             for row in rows {
-                let Some([path, state]) = row.fields() else { continue };
-                let (Some(path), Some(state)) = (path.as_str(), state.as_str()) else { continue };
+                let Some([path, state]) = row.fields() else {
+                    continue;
+                };
+                let (Some(path), Some(state)) = (path.as_str(), state.as_str()) else {
+                    continue;
+                };
                 let name = path.rsplit('/').next().unwrap_or(path).to_string();
                 out.entry(name.clone()).or_insert_with(|| UnitDetail {
                     name,
@@ -2166,7 +2877,10 @@ mod systemd {
 
         fn live_states(&self, glob: &str) -> Result<Vec<(String, UnitState)>> {
             let rows = Self::loaded(&mut lock(&self.bus), glob)?;
-            let mut out: Vec<_> = rows.into_iter().map(|(name, active, _)| (name, super::state_of_word(&active))).collect();
+            let mut out: Vec<_> = rows
+                .into_iter()
+                .map(|(name, active, _)| (name, super::state_of_word(&active)))
+                .collect();
             out.sort_by(|a, b| a.0.cmp(&b.0));
             Ok(out)
         }
@@ -2181,7 +2895,10 @@ mod systemd {
                 }
                 let t = get_all(&mut *bus, &path, TIMER_IFACE);
                 out.push(TimerFacts {
-                    unit: find(&t, "Unit").and_then(Val::as_str).filter(|u| !u.is_empty()).map(String::from),
+                    unit: find(&t, "Unit")
+                        .and_then(Val::as_str)
+                        .filter(|u| !u.is_empty())
+                        .map(String::from),
                     active_state: Some(active),
                     next_elapse_ms: usec_ms(find(&t, "NextElapseUSecRealtime")),
                     next_elapse_monotonic_ms: usec_ms(find(&t, "NextElapseUSecMonotonic")),
@@ -2194,11 +2911,15 @@ mod systemd {
         }
 
         fn start_installed(&self, h: &UnitHandle) -> Result<()> {
-            self.manager("StartUnit", &[s(&h.name), s("replace")]).map(|_| ())
+            self.manager("StartUnit", &[s(&h.name), s("replace")])
+                .map(|_| ())
         }
 
         fn enable(&self, h: &UnitHandle) -> Result<()> {
-            self.manager("EnableUnitFiles", &[names(&[&h.name]), Arg::B(false), Arg::B(false)])?;
+            self.manager(
+                "EnableUnitFiles",
+                &[names(&[&h.name]), Arg::B(false), Arg::B(false)],
+            )?;
             self.manager("Reload", &[]).map(|_| ())
         }
 
@@ -2216,10 +2937,16 @@ mod systemd {
                 let mut bus = lock(&self.bus);
                 let path = Self::unit_path(&mut bus, &h.name)?;
                 let props = get_all(&mut *bus, &path, &type_iface(&h.name));
-                find(&props, "ControlGroup").and_then(Val::as_str).filter(|g| !g.is_empty()).map(String::from)
+                find(&props, "ControlGroup")
+                    .and_then(Val::as_str)
+                    .filter(|g| !g.is_empty())
+                    .map(String::from)
             };
-            let Some(group) = group else { return Ok(vec![]) };
-            let dir = std::path::Path::new(system_paths::SYS_FS_CGROUP).join(group.trim_start_matches('/'));
+            let Some(group) = group else {
+                return Ok(vec![]);
+            };
+            let dir = std::path::Path::new(system_paths::SYS_FS_CGROUP)
+                .join(group.trim_start_matches('/'));
             let text = match std::fs::read_to_string(dir.join("cgroup.procs")) {
                 Ok(t) => t,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
@@ -2229,8 +2956,13 @@ mod systemd {
                 .lines()
                 .filter_map(|l| l.trim().parse::<u32>().ok())
                 .filter_map(|pid| {
-                    let comm = std::fs::read_to_string(format!("{}/{pid}/comm", system_paths::PROC)).ok()?;
-                    Some(UnitProcess { pid, comm: comm.trim().to_string() })
+                    let comm =
+                        std::fs::read_to_string(format!("{}/{pid}/comm", system_paths::PROC))
+                            .ok()?;
+                    Some(UnitProcess {
+                        pid,
+                        comm: comm.trim().to_string(),
+                    })
                 })
                 .collect())
         }
@@ -2239,15 +2971,26 @@ mod systemd {
         /// directory; its `unit.ran` carries their tails and removes them.
         fn run_scope(&self, spec: &ScopeSpec) -> Result<ScopeHandle> {
             let h = UnitHandle::of(&spec.unit.task, &spec.unit.key)?;
-            let dir = self.capture_dir.as_ref().ok_or_else(|| RuntimeError::refused(format!("cannot capture {}: neither XDG_RUNTIME_DIR nor a capture directory is set", h.name)))?;
-            std::fs::create_dir_all(dir).map_err(|e| RuntimeError::new(format!("{}: {e}", dir.display())))?;
-            let (o, e) = (dir.join(format!("{}.stdout", h.name)), dir.join(format!("{}.stderr", h.name)));
+            let dir = self.capture_dir.as_ref().ok_or_else(|| {
+                RuntimeError::refused(format!(
+                    "cannot capture {}: neither XDG_RUNTIME_DIR nor a capture directory is set",
+                    h.name
+                ))
+            })?;
+            std::fs::create_dir_all(dir)
+                .map_err(|e| RuntimeError::new(format!("{}: {e}", dir.display())))?;
+            let (o, e) = (
+                dir.join(format!("{}.stdout", h.name)),
+                dir.join(format!("{}.stderr", h.name)),
+            );
             for p in [&o, &e] {
-                std::fs::File::create(p).map_err(|err| RuntimeError::new(format!("{}: {err}", p.display())))?;
+                std::fs::File::create(p)
+                    .map_err(|err| RuntimeError::new(format!("{}: {err}", p.display())))?;
             }
             // Registered before the start, so an end read on another thread finds its files.
             lock(&self.scopes).insert(h.name.clone(), (o.clone(), e.clone()));
-            let started = scope_args(spec, &o, &e).and_then(|args| self.manager("StartTransientUnit", &args));
+            let started =
+                scope_args(spec, &o, &e).and_then(|args| self.manager("StartTransientUnit", &args));
             if let Err(err) = started {
                 lock(&self.scopes).remove(&h.name);
                 let _ = std::fs::remove_file(&o);
@@ -2265,15 +3008,28 @@ mod systemd {
         if m.kind != SIGNAL || m.member.as_deref() != Some("PropertiesChanged") {
             return None;
         }
-        Some((m.path.clone()?, m.body.first()?.as_str()?.to_string(), m.body.get(1)?.dict()))
+        Some((
+            m.path.clone()?,
+            m.body.first()?.as_str()?.to_string(),
+            m.body.get(1)?.dict(),
+        ))
     }
 
     impl<B: Bus> UnitChanges for SystemdUnits<B> {
         fn follow_changes(&self) -> Result<Wake> {
             for rule in FILE_RULES {
-                lock(&self.bus).call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch", &[s(rule)]).map_err(fault)?;
+                lock(&self.bus)
+                    .call(
+                        "org.freedesktop.DBus",
+                        "/org/freedesktop/DBus",
+                        "org.freedesktop.DBus",
+                        "AddMatch",
+                        &[s(rule)],
+                    )
+                    .map_err(fault)?;
             }
-            self.wake()?.ok_or_else(|| fault("no wake for the bus connection".into()))
+            self.wake()?
+                .ok_or_else(|| fault("no wake for the bus connection".into()))
         }
 
         fn drain_changes(&self) -> Result<bool> {
@@ -2283,14 +3039,23 @@ mod systemd {
             while let Some(m) = bus.next_signal(Duration::ZERO).map_err(fault)? {
                 changed |= match m.member.as_deref() {
                     Some("NameOwnerChanged") => {
-                        if m.body.get(2).and_then(Val::as_str).is_some_and(|new| !new.is_empty()) {
-                            bus.call(MANAGER, ROOT, MANAGER_IFACE, "Subscribe", &[]).map_err(fault)?;
+                        if m.body
+                            .get(2)
+                            .and_then(Val::as_str)
+                            .is_some_and(|new| !new.is_empty())
+                        {
+                            bus.call(MANAGER, ROOT, MANAGER_IFACE, "Subscribe", &[])
+                                .map_err(fault)?;
                         }
                         said.clear();
                         true
                     }
                     Some("UnitFilesChanged" | "Reloading") => true,
-                    Some("JobRemoved") => m.body.get(2).and_then(Val::as_str).is_some_and(service_or_timer),
+                    Some("JobRemoved") => m
+                        .body
+                        .get(2)
+                        .and_then(Val::as_str)
+                        .is_some_and(service_or_timer),
                     Some("PropertiesChanged") => news(&mut said, &m),
                     _ => false,
                 };
@@ -2315,7 +3080,10 @@ mod systemd {
             for name in names {
                 let path = Self::unit_path(&mut bus, name)?;
                 let ty = type_iface(name);
-                let (unit, props) = (get_all(&mut *bus, &path, UNIT_IFACE), get_all(&mut *bus, &path, &ty));
+                let (unit, props) = (
+                    get_all(&mut *bus, &path, UNIT_IFACE),
+                    get_all(&mut *bus, &path, &ty),
+                );
                 t.apply(&path, UNIT_IFACE, &unit, false);
                 t.apply(&path, &ty, &props, false);
                 t.adopt(&path);
@@ -2325,7 +3093,11 @@ mod systemd {
         }
 
         fn following(&self) -> Result<Vec<String>> {
-            Ok(lock(&self.seen).0.iter().filter_map(|p| unit_run::watch::unit_name(p)).collect())
+            Ok(lock(&self.seen)
+                .0
+                .iter()
+                .filter_map(|p| unit_run::watch::unit_name(p))
+                .collect())
         }
 
         fn ran(&self) -> Result<Vec<UnitRan>> {
@@ -2335,7 +3107,13 @@ mod systemd {
         /// A held lock, a failed read, or a signal that ends a run, starts one not yet read, or
         /// needs a call: each is left for `ended`.
         fn settled(&self) -> bool {
-            let (Ok(mut bus), Ok(mut t), Ok(said)) = (self.bus.try_lock(), self.tracker.try_lock(), self.said.try_lock()) else { return false };
+            let (Ok(mut bus), Ok(mut t), Ok(said)) = (
+                self.bus.try_lock(),
+                self.tracker.try_lock(),
+                self.said.try_lock(),
+            ) else {
+                return false;
+            };
             for _ in 0..SETTLE_MAX {
                 let m = match bus.next_signal(Duration::ZERO) {
                     Ok(Some(m)) => m,
@@ -2345,10 +3123,12 @@ mod systemd {
                 let needs_ended = match m.member.as_deref() {
                     Some("NameOwnerChanged") => true,
                     Some("JobRemoved") => self.job_end(&m).is_some(),
-                    _ => changed(&m).is_some_and(|(path, iface, props)| match t.apply(&path, &iface, &props, true) {
-                        Next::Nothing => false,
-                        Next::Snapshot(_) => !repeats(&said, &m),
-                        Next::Close(_) => true,
+                    _ => changed(&m).is_some_and(|(path, iface, props)| {
+                        match t.apply(&path, &iface, &props, true) {
+                            Next::Nothing => false,
+                            Next::Snapshot(_) => !repeats(&said, &m),
+                            Next::Close(_) => true,
+                        }
                     }),
                 };
                 if needs_ended {
@@ -2369,7 +3149,8 @@ mod systemd {
             while let Some(m) = bus.next_signal(Duration::ZERO).map_err(fault)? {
                 match m.member.as_deref() {
                     Some("NameOwnerChanged") => {
-                        bus.call(MANAGER, ROOT, MANAGER_IFACE, "Subscribe", &[]).map_err(fault)?;
+                        bus.call(MANAGER, ROOT, MANAGER_IFACE, "Subscribe", &[])
+                            .map_err(fault)?;
                         continue;
                     }
                     Some("JobRemoved") => {
@@ -2381,7 +3162,9 @@ mod systemd {
                     }
                     _ => {}
                 }
-                let Some((path, iface, props)) = changed(&m) else { continue };
+                let Some((path, iface, props)) = changed(&m) else {
+                    continue;
+                };
                 let close = match t.apply(&path, &iface, &props, true) {
                     Next::Nothing => continue,
                     // Its properties were read when it first said this.
@@ -2395,23 +3178,38 @@ mod systemd {
                 self.mark(&path, !close);
                 let unit = get_all(&mut *bus, &path, UNIT_IFACE);
                 if live_invocation(&unit) {
-                    let ty = unit_run::watch::unit_name(&path).map_or_else(|| SERVICE_IFACE.to_string(), |n| type_iface(&n));
+                    let ty = unit_run::watch::unit_name(&path)
+                        .map_or_else(|| SERVICE_IFACE.to_string(), |n| type_iface(&n));
                     t.apply(&path, UNIT_IFACE, &unit, false);
                     t.apply(&path, &ty, &get_all(&mut *bus, &path, &ty), false);
                 }
                 if !close {
                     continue;
                 }
-                let Some(r) = t.finish(&path, self.clock.now_ms().saturating_mul(1000)) else { continue };
-                let exit = match (r.exit_code.as_deref(), r.exit_status.and_then(|s| i32::try_from(s).ok())) {
+                let Some(r) = t.finish(&path, self.clock.now_ms().saturating_mul(1000)) else {
+                    continue;
+                };
+                let exit = match (
+                    r.exit_code.as_deref(),
+                    r.exit_status.and_then(|s| i32::try_from(s).ok()),
+                ) {
                     (Some("exited"), Some(st)) => Exit::Code(st),
                     (Some("killed" | "dumped"), Some(st)) => Exit::Signal(st),
                     _ if r.result == "success" => Exit::Code(0),
                     _ => Exit::Unknown,
                 };
-                let duration_ms = r.started_us.map_or(0, |s| r.ended_us.saturating_sub(s) / 1000);
+                let duration_ms = r
+                    .started_us
+                    .map_or(0, |s| r.ended_us.saturating_sub(s) / 1000);
                 let o = self.output_of(&r.unit);
-                out.push((UnitRan { handle: UnitHandle::named(&r.unit), exit, duration_ms }, o));
+                out.push((
+                    UnitRan {
+                        handle: UnitHandle::named(&r.unit),
+                        exit,
+                        duration_ms,
+                    },
+                    o,
+                ));
             }
             Ok(out)
         }
@@ -2489,14 +3287,20 @@ pub fn from_env(clock: Arc<dyn Clock>) -> Result<Backend> {
 /// The backend a host tool reads units through. A `SPIRA_SYSTEMCTL` override (a wrapper or a
 /// test stub) outranks the default `systemd`, which would otherwise bypass it onto the live
 /// user manager; `scripted` and `process` are chosen deliberately and stand.
-pub fn for_host(clock: Arc<dyn Clock>, units: Option<&str>, systemctl: Option<&str>) -> Result<Backend> {
+pub fn for_host(
+    clock: Arc<dyn Clock>,
+    units: Option<&str>,
+    systemctl: Option<&str>,
+) -> Result<Backend> {
     let overridden = systemctl.is_some_and(|p| !p.trim().is_empty());
     let value = match units.map(str::trim).filter(|v| !v.is_empty()) {
         None | Some("systemd") if overridden => Some("cli"),
         other => other,
     };
     match (value, systemctl.map(str::trim).filter(|p| !p.is_empty())) {
-        (Some("cli"), Some(program)) => Ok(Backend::Systemctl(Arc::new(crate::systemctl::SystemctlUnits::new(program)))),
+        (Some("cli"), Some(program)) => Ok(Backend::Systemctl(Arc::new(
+            crate::systemctl::SystemctlUnits::new(program),
+        ))),
         _ => from_value(clock, value),
     }
 }
@@ -2537,7 +3341,11 @@ pub fn unreachable(why: &str) -> Arc<dyn Units> {
 /// The unit manager a host tool reads: [`for_host`] over this process's `SPIRA_UNITS` and the
 /// caller's `SPIRA_SYSTEMCTL` override, or [`unreachable`] naming why it could not be opened.
 pub fn host(systemctl: Option<&str>) -> Arc<dyn Units> {
-    match for_host(Arc::new(crate::ports::WallClock), std::env::var(UNITS_KEY).ok().as_deref(), systemctl) {
+    match for_host(
+        Arc::new(crate::ports::WallClock),
+        std::env::var(UNITS_KEY).ok().as_deref(),
+        systemctl,
+    ) {
         Ok(backend) => backend.units(),
         Err(e) => unreachable(&format!("unit manager unreachable: {e}")),
     }
@@ -2548,14 +3356,20 @@ pub fn from_value(clock: Arc<dyn Clock>, value: Option<&str>) -> Result<Backend>
     match value.map(str::trim).filter(|v| !v.is_empty()) {
         Some("scripted") => Ok(Backend::Scripted(Arc::new(ScriptedUnits::new(clock)))),
         Some("process") => Ok(Backend::Process(Arc::new(ProcessUnits::new(clock)))),
-        Some("cli") => Ok(Backend::Systemctl(Arc::new(crate::systemctl::SystemctlUnits::system()))),
+        Some("cli") => Ok(Backend::Systemctl(Arc::new(
+            crate::systemctl::SystemctlUnits::system(),
+        ))),
         #[cfg(target_os = "linux")]
         Some("systemd") | None => Ok(Backend::Systemd(Arc::new(SystemdUnits::connect(clock)?))),
         #[cfg(not(target_os = "linux"))]
-        Some("systemd") => Err(RuntimeError::refused(format!("{UNITS_KEY}=systemd: systemd is Linux only"))),
+        Some("systemd") => Err(RuntimeError::refused(format!(
+            "{UNITS_KEY}=systemd: systemd is Linux only"
+        ))),
         #[cfg(not(target_os = "linux"))]
         None => Ok(Backend::Process(Arc::new(ProcessUnits::new(clock)))),
-        Some(other) => Err(RuntimeError::refused(format!("{UNITS_KEY}={other}: not one of scripted, process, cli, systemd"))),
+        Some(other) => Err(RuntimeError::refused(format!(
+            "{UNITS_KEY}={other}: not one of scripted, process, cli, systemd"
+        ))),
     }
 }
 
@@ -2596,19 +3410,34 @@ mod tests {
                 "--property=StandardError=append:o/log",
             ]
         );
-        let named: BTreeSet<&str> = flags.iter().map(|f| f["--property=".len()..].split('=').next().unwrap()).collect();
+        let named: BTreeSet<&str> = flags
+            .iter()
+            .map(|f| f["--property=".len()..].split('=').next().unwrap())
+            .collect();
         let mut want: BTreeSet<&str> = p.names().into_iter().collect();
         want.insert("StandardError");
         assert_eq!(named, want);
         assert!(UnitProps::default().run_flags().unwrap().is_empty());
-        assert!(UnitProps { io_class: Some("fast".into()), ..UnitProps::default() }.run_flags().is_err());
+        assert!(UnitProps {
+            io_class: Some("fast".into()),
+            ..UnitProps::default()
+        }
+        .run_flags()
+        .is_err());
     }
 
     #[test_id(tt9dl3f)]
     #[test]
     fn dwarf_props_carry_the_calls_properties_and_refuse_a_timeout_that_is_not_seconds() {
         let p = dwarf_props("3600", 20).unwrap();
-        assert_eq!(p, UnitProps { start_timeout_ms: Some(3_600_000), cpu_weight: Some(20), ..UnitProps::default() });
+        assert_eq!(
+            p,
+            UnitProps {
+                start_timeout_ms: Some(3_600_000),
+                cpu_weight: Some(20),
+                ..UnitProps::default()
+            }
+        );
         assert!(dwarf_props("soon", 20).is_err());
     }
 
@@ -2617,16 +3446,31 @@ mod tests {
     fn a_dwarf_unit_starts_under_the_build_cpu_weight() {
         let p = dwarf_props("3600", 37).unwrap();
         assert_eq!(p.cpu_weight, Some(37));
-        assert!(p.run_flags().unwrap().contains(&"--property=CPUWeight=37".to_string()));
+        assert!(p
+            .run_flags()
+            .unwrap()
+            .contains(&"--property=CPUWeight=37".to_string()));
         let u = ScriptedUnits::new(Arc::new(VirtualClock::new(0)));
-        let unit = UnitSpec { task: "t".into(), key: "k".into(), argv: vec!["x".into()], env: vec![], cwd: None };
+        let unit = UnitSpec {
+            task: "t".into(),
+            key: "k".into(),
+            argv: vec!["x".into()],
+            env: vec![],
+            cwd: None,
+        };
         u.script("t", 1000, Exit::Code(0));
         let h = u.start_with(&unit, &p).unwrap();
         assert_eq!(u.props(&h.name).cpu_weight, Some(37));
     }
 
     fn spec(task: &str, key: &str, argv: &[&str]) -> UnitSpec {
-        UnitSpec { task: task.into(), key: key.into(), argv: argv.iter().map(|s| s.to_string()).collect(), env: vec![], cwd: None }
+        UnitSpec {
+            task: task.into(),
+            key: key.into(),
+            argv: argv.iter().map(|s| s.to_string()).collect(),
+            env: vec![],
+            cwd: None,
+        }
     }
 
     #[test_id(ttkzk8s)]
@@ -2644,7 +3488,10 @@ mod tests {
         let kind = |units, sysctl| for_host(clock(), units, sysctl).map(|b| b.kind());
         assert_eq!(kind(Some("systemd"), Some("stub/units-cli")), Ok("cli"));
         assert_eq!(kind(None, Some("stub/units-cli")), Ok("cli"));
-        assert_eq!(kind(Some("scripted"), Some("stub/units-cli")), Ok("scripted"));
+        assert_eq!(
+            kind(Some("scripted"), Some("stub/units-cli")),
+            Ok("scripted")
+        );
         assert_eq!(kind(Some("process"), Some("")), Ok("process"));
         assert_eq!(kind(Some("cli"), None), Ok("cli"));
     }
@@ -2652,14 +3499,33 @@ mod tests {
     #[test_id(tsva8j4)]
     #[test]
     fn a_unit_name_carries_its_task_and_key_and_parses_back() {
-        let cases = [("czar-pass", "round/7"), ("a_b", "k"), ("x", "ünï code"), ("land.round", "2026-11-03T04:20:00Z")];
+        let cases = [
+            ("czar-pass", "round/7"),
+            ("a_b", "k"),
+            ("x", "ünï code"),
+            ("land.round", "2026-11-03T04:20:00Z"),
+        ];
         for (task, key) in cases {
             let name = unit_name(task, key).unwrap();
-            assert!(name.starts_with(PREFIX) && name.ends_with(".service"), "{name}");
-            assert!(name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b)), "{name} holds a byte systemd refuses");
-            assert_eq!(parse_unit_name(&name), Some((task.to_string(), key.to_string())), "{name}");
+            assert!(
+                name.starts_with(PREFIX) && name.ends_with(".service"),
+                "{name}"
+            );
+            assert!(
+                name.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b)),
+                "{name} holds a byte systemd refuses"
+            );
+            assert_eq!(
+                parse_unit_name(&name),
+                Some((task.to_string(), key.to_string())),
+                "{name}"
+            );
         }
-        assert_eq!(unit_name("czar-pass", "r7").unwrap(), "spira-run-czar_2dpass-r7.service");
+        assert_eq!(
+            unit_name("czar-pass", "r7").unwrap(),
+            "spira-run-czar_2dpass-r7.service"
+        );
     }
 
     #[test_id(twjio4l)]
@@ -2667,7 +3533,10 @@ mod tests {
     fn a_task_glob_lists_exactly_the_units_the_task_starts() {
         let g = task_glob("sentinel-call");
         assert_eq!(g, "spira-run-sentinel_2dcall-*");
-        assert!(glob_match(&g, &unit_name("sentinel-call", "builder-1-0").unwrap()));
+        assert!(glob_match(
+            &g,
+            &unit_name("sentinel-call", "builder-1-0").unwrap()
+        ));
         assert!(!glob_match(&g, &unit_name("sentinel-pass", "k").unwrap()));
     }
 
@@ -2677,15 +3546,38 @@ mod tests {
         let own = "spira-run-sentinel_2dcall-czar_2descape_2d1794009721297_2d1.service";
         assert_eq!(dwarf_rune(own).as_deref(), Some("czar-escape"));
         assert_eq!(dwarf_rune("spira-dwarf-builder-17.service"), None);
-        assert_eq!(dwarf_rune("spira-run-sentinel_2dpass-builder_2d1_2d2.service"), None, "not sentinel-call's");
-        assert!(is_dwarf_of(own, "czar-escape", "czar-escape") && !is_dwarf_of(own, "czar", "czar"));
-        assert!(is_dwarf_of("spira-dwarf-brokk-17.service", "builder", "brokk") && !is_dwarf_of("spira-dwarf-brokk-17.service", "builder", "builder"));
-        assert_eq!(live_dwarf_in_list_line(&format!("● {own} loaded active running dwarf")), Some(own));
-        assert_eq!(live_dwarf_in_list_line(&format!("{own} loaded failed failed dwarf")), None);
-        assert_eq!(live_dwarf_in_list_line("spira-run-sentinel_2dpass-landing.service loaded active running x"), None);
+        assert_eq!(
+            dwarf_rune("spira-run-sentinel_2dpass-builder_2d1_2d2.service"),
+            None,
+            "not sentinel-call's"
+        );
+        assert!(
+            is_dwarf_of(own, "czar-escape", "czar-escape") && !is_dwarf_of(own, "czar", "czar")
+        );
+        assert!(
+            is_dwarf_of("spira-dwarf-brokk-17.service", "builder", "brokk")
+                && !is_dwarf_of("spira-dwarf-brokk-17.service", "builder", "builder")
+        );
+        assert_eq!(
+            live_dwarf_in_list_line(&format!("● {own} loaded active running dwarf")),
+            Some(own)
+        );
+        assert_eq!(
+            live_dwarf_in_list_line(&format!("{own} loaded failed failed dwarf")),
+            None
+        );
+        assert_eq!(
+            live_dwarf_in_list_line(
+                "spira-run-sentinel_2dpass-landing.service loaded active running x"
+            ),
+            None
+        );
         let cg = format!("0::/user.slice/user-1000.slice/user@1000.service/app.slice/{own}\n");
         assert_eq!(dwarf_units_in_cgroup(&cg), vec![own]);
-        assert!(dwarf_units_in_cgroup("0::/app.slice/spira-run-sentinel_2dpass-landing.service\n").is_empty());
+        assert!(
+            dwarf_units_in_cgroup("0::/app.slice/spira-run-sentinel_2dpass-landing.service\n")
+                .is_empty()
+        );
     }
 
     #[test_id(tfwp8ed)]
@@ -2694,11 +3586,26 @@ mod tests {
         let n = format!("{}.service", directed_unit_stem("builder", 1794009721));
         assert_eq!(n, "spira-dwarf-builder-directed-1794009721.service");
         assert!(is_dwarf_unit(&n) && is_directed(&n));
-        assert_eq!(dwarf_rune(&n), None, "a prefix-named unit's rune is read by is_dwarf_of");
-        assert!(is_dwarf_of(&n, "builder", "builder") && !is_dwarf_of(&n, "ops", "ops"), "a directed dwarf counts in its rune");
-        assert!(is_live_dwarf(&n, UnitState::Active), "a live directed dwarf holds a slot, and drain, slay and the cockpit see it");
+        assert_eq!(
+            dwarf_rune(&n),
+            None,
+            "a prefix-named unit's rune is read by is_dwarf_of"
+        );
+        assert!(
+            is_dwarf_of(&n, "builder", "builder") && !is_dwarf_of(&n, "ops", "ops"),
+            "a directed dwarf counts in its rune"
+        );
+        assert!(
+            is_live_dwarf(&n, UnitState::Active),
+            "a live directed dwarf holds a slot, and drain, slay and the cockpit see it"
+        );
         assert!(dwarf_globs().iter().any(|g| glob_match(g, &n)));
-        for other in ["spira-dwarf-builder-17.service", "spira-dwarf-builder-directed-x.service", "spira-dwarf--directed-1.service", "spira-dwarf-builder-directed-1.scope"] {
+        for other in [
+            "spira-dwarf-builder-17.service",
+            "spira-dwarf-builder-directed-x.service",
+            "spira-dwarf--directed-1.service",
+            "spira-dwarf-builder-directed-1.scope",
+        ] {
             assert!(!is_directed(other), "{other}");
         }
     }
@@ -2707,27 +3614,64 @@ mod tests {
     #[test]
     fn a_dwarf_is_a_unit_of_either_name_and_live_while_it_holds_a_slot() {
         let own = unit_name(DWARF_TASK, "builder-1-0").unwrap();
-        for n in [own.as_str(), "spira-dwarf-builder-17.service", "spira-dwarf-czar-escape-1-prod.service"] {
-            assert!(is_dwarf_unit(n) && dwarf_globs().iter().any(|g| glob_match(g, n)), "{n}");
+        for n in [
+            own.as_str(),
+            "spira-dwarf-builder-17.service",
+            "spira-dwarf-czar-escape-1-prod.service",
+        ] {
+            assert!(
+                is_dwarf_unit(n) && dwarf_globs().iter().any(|g| glob_match(g, n)),
+                "{n}"
+            );
         }
-        for n in ["spira-dwarf-x.scope", "spira-run-czar_2dpass-r7.service", "spira-runtime.service"] {
+        for n in [
+            "spira-dwarf-x.scope",
+            "spira-run-czar_2dpass-r7.service",
+            "spira-runtime.service",
+        ] {
             assert!(!is_dwarf_unit(n), "{n}");
         }
-        let live: Vec<_> = ["active", "reloading", "activating", "deactivating", "failed", "inactive"].iter().map(|w| is_live_dwarf(&own, state_of_word(w))).collect();
+        let live: Vec<_> = [
+            "active",
+            "reloading",
+            "activating",
+            "deactivating",
+            "failed",
+            "inactive",
+        ]
+        .iter()
+        .map(|w| is_live_dwarf(&own, state_of_word(w)))
+        .collect();
         assert_eq!(live, [true, true, true, true, false, false]);
     }
 
     #[test_id(tuql7d9)]
     #[test]
     fn distinct_task_and_key_pairs_never_share_a_name() {
-        assert_ne!(unit_name("a-b", "c").unwrap(), unit_name("a", "b-c").unwrap());
-        assert_ne!(unit_name("a_2d", "c").unwrap(), unit_name("a-", "c").unwrap());
+        assert_ne!(
+            unit_name("a-b", "c").unwrap(),
+            unit_name("a", "b-c").unwrap()
+        );
+        assert_ne!(
+            unit_name("a_2d", "c").unwrap(),
+            unit_name("a-", "c").unwrap()
+        );
     }
 
     #[test_id(thv3ixo)]
     #[test]
     fn installed_and_malformed_names_belong_to_no_task() {
-        for n in ["spira-runtime.service", "spira-runtime-watch.service", "spira-run-x.service", "spira-run-a-b-c.service", "spira-run-a_zz-b.service", "spira-run-a_2Db-c.service", "spira-run-a_61-b.service", "spira-run-a-b.timer", "run-r1234.service"] {
+        for n in [
+            "spira-runtime.service",
+            "spira-runtime-watch.service",
+            "spira-run-x.service",
+            "spira-run-a-b-c.service",
+            "spira-run-a_zz-b.service",
+            "spira-run-a_2Db-c.service",
+            "spira-run-a_61-b.service",
+            "spira-run-a-b.timer",
+            "run-r1234.service",
+        ] {
             assert_eq!(parse_unit_name(n), None, "{n}");
         }
     }
@@ -2743,12 +3687,19 @@ mod tests {
     #[test_id(ts4ft2j)]
     #[test]
     fn a_task_recognises_its_own_unit_ran_and_no_other() {
-        let ran = UnitRan { handle: UnitHandle::of("czar-pass", "r7").unwrap(), exit: Exit::Code(0), duration_ms: 5 };
+        let ran = UnitRan {
+            handle: UnitHandle::of("czar-pass", "r7").unwrap(),
+            exit: Exit::Code(0),
+            duration_ms: 5,
+        };
         let back = UnitRan::from_event_kind(&ran.event_kind()).unwrap();
         assert_eq!(back, ran);
         assert_eq!(back.key_for("czar-pass").as_deref(), Some("r7"));
         assert_eq!(back.key_for("czar"), None);
-        assert_eq!(UnitRan::from_event_kind(&EventKind::new("unit.other", &ran.event_kind().body)), None);
+        assert_eq!(
+            UnitRan::from_event_kind(&EventKind::new("unit.other", &ran.event_kind().body)),
+            None
+        );
     }
 
     #[test_id(tiolfuv)]
@@ -2757,12 +3708,23 @@ mod tests {
         let clock = VirtualClock::new(0);
         let u = ScriptedUnits::new(Arc::new(clock));
         u.script("batcher.local", 3_600_000, Exit::Code(0));
-        let leg = |repo: &str, round: &str, what: &str| spec("batcher.local", &format!("{}.{what}2", round_stem(repo, round)), &["x"]);
+        let leg = |repo: &str, round: &str, what: &str| {
+            spec(
+                "batcher.local",
+                &format!("{}.{what}2", round_stem(repo, round)),
+                &["x"],
+            )
+        };
         let attribute = u.start(&leg("spira", "spira-A", "attribute")).unwrap();
         let corpus = u.start(&leg("spira", "spira-A", "corpus")).unwrap();
         let other = u.start(&leg("spira", "spira-B", "attribute")).unwrap();
         let elsewhere = u.start(&leg("other", "spira-A", "attribute")).unwrap();
-        let live = UnitFacts { state: UnitState::Active, main_pid: Some(7), exit: None, since_ms: Some(0) };
+        let live = UnitFacts {
+            state: UnitState::Active,
+            main_pid: Some(7),
+            exit: None,
+            since_ms: Some(0),
+        };
         let scope = format!("{}.scope", round_scope_unit("spira", "spira-A", "7-1"));
         let other_scope = format!("{}.scope", round_scope_unit("spira", "spira-B", "7-1"));
         u.install(&scope, live.clone());
@@ -2779,39 +3741,95 @@ mod tests {
             assert!(!is_live(u.facts(h).unwrap().state), "{} still live", h.name);
         }
         for h in [&other, &elsewhere, &UnitHandle::named(&other_scope)] {
-            assert!(is_live(u.facts(h).unwrap().state), "{} must keep running", h.name);
+            assert!(
+                is_live(u.facts(h).unwrap().state),
+                "{} must keep running",
+                h.name
+            );
         }
-        assert!(stop_round_legs(&u, "spira", "spira-A", &|_| false).unwrap().is_empty(), "nothing left to stop");
+        assert!(
+            stop_round_legs(&u, "spira", "spira-A", &|_| false)
+                .unwrap()
+                .is_empty(),
+            "nothing left to stop"
+        );
     }
 
     #[test_id(tlkadm6)]
     #[test]
     fn a_live_round_scope_or_leg_unit_is_listed_and_a_neighbours_is_not() {
         let u = ScriptedUnits::new(Arc::new(VirtualClock::new(0)));
-        let live = UnitFacts { state: UnitState::Active, main_pid: Some(7), exit: None, since_ms: Some(0) };
+        let live = UnitFacts {
+            state: UnitState::Active,
+            main_pid: Some(7),
+            exit: None,
+            since_ms: Some(0),
+        };
         let scope = format!("{}.scope", round_scope_unit("spira", "spira-A", "7-1"));
         u.install(&scope, live.clone());
-        u.install(&format!("{}.scope", round_scope_unit("spira", "spira-B", "7-1")), live);
-        assert_eq!(live_round_units(&u, "spira", "spira-A", &|_| false).unwrap(), vec![scope]);
-        assert!(live_round_units(&u, "spira", "spira-C", &|_| false).unwrap().is_empty());
+        u.install(
+            &format!("{}.scope", round_scope_unit("spira", "spira-B", "7-1")),
+            live,
+        );
+        assert_eq!(
+            live_round_units(&u, "spira", "spira-A", &|_| false).unwrap(),
+            vec![scope]
+        );
+        assert!(live_round_units(&u, "spira", "spira-C", &|_| false)
+            .unwrap()
+            .is_empty());
         u.script("batcher.local", 3_600_000, Exit::Code(0));
-        let leg = u.start(&spec("batcher.local", &format!("{}.attribute2", round_stem("spira", "spira-C")), &["x"])).unwrap();
-        assert_eq!(live_round_units(&u, "spira", "spira-C", &|_| false).unwrap(), vec![leg.name]);
+        let leg = u
+            .start(&spec(
+                "batcher.local",
+                &format!("{}.attribute2", round_stem("spira", "spira-C")),
+                &["x"],
+            ))
+            .unwrap();
+        assert_eq!(
+            live_round_units(&u, "spira", "spira-C", &|_| false).unwrap(),
+            vec![leg.name]
+        );
     }
 
     #[test_id(tlkadm7)]
     #[test]
     fn the_live_round_units_of_a_repo_are_listed_whatever_the_round() {
         let u = ScriptedUnits::new(Arc::new(VirtualClock::new(0)));
-        let live = UnitFacts { state: UnitState::Active, main_pid: Some(7), exit: None, since_ms: Some(0) };
+        let live = UnitFacts {
+            state: UnitState::Active,
+            main_pid: Some(7),
+            exit: None,
+            since_ms: Some(0),
+        };
         let scope = format!("{}.scope", round_scope_unit("r", "round-A", "7-1"));
         u.install(&scope, live.clone());
-        u.install(&format!("{}.scope", round_scope_unit("r2", "round-A", "7-1")), live.clone());
+        u.install(
+            &format!("{}.scope", round_scope_unit("r2", "round-A", "7-1")),
+            live.clone(),
+        );
         let ended = format!("{}.scope", round_scope_unit("r", "round-C", "7-1"));
-        u.install(&ended, UnitFacts { state: UnitState::Inactive, ..live });
+        u.install(
+            &ended,
+            UnitFacts {
+                state: UnitState::Inactive,
+                ..live
+            },
+        );
         u.script("batcher.local", 3_600_000, Exit::Code(0));
-        let leg = u.start(&spec("batcher.local", &format!("{}.attribute2", round_stem("r", "round-B")), &["x"])).unwrap();
-        u.start(&spec("batcher.local", &format!("{}.attribute2", round_stem("r2", "round-B")), &["x"])).unwrap();
+        let leg = u
+            .start(&spec(
+                "batcher.local",
+                &format!("{}.attribute2", round_stem("r", "round-B")),
+                &["x"],
+            ))
+            .unwrap();
+        u.start(&spec(
+            "batcher.local",
+            &format!("{}.attribute2", round_stem("r2", "round-B")),
+            &["x"],
+        ))
+        .unwrap();
         let mut got = live_repo_round_units(&u, "r").unwrap();
         got.sort();
         let mut want = vec![scope, leg.name];
@@ -2824,12 +3842,29 @@ mod tests {
     fn stopping_a_rounds_pass_scopes_leaves_the_legs_that_drive_it() {
         let u = ScriptedUnits::new(Arc::new(VirtualClock::new(0)));
         u.script("batcher.local", 3_600_000, Exit::Code(0));
-        let leg = u.start(&spec("batcher.local", &format!("{}.attribute2", round_stem("spira", "spira-A")), &["x"])).unwrap();
-        let live = UnitFacts { state: UnitState::Active, main_pid: Some(7), exit: None, since_ms: Some(0) };
+        let leg = u
+            .start(&spec(
+                "batcher.local",
+                &format!("{}.attribute2", round_stem("spira", "spira-A")),
+                &["x"],
+            ))
+            .unwrap();
+        let live = UnitFacts {
+            state: UnitState::Active,
+            main_pid: Some(7),
+            exit: None,
+            since_ms: Some(0),
+        };
         let scope = format!("{}.scope", round_scope_unit("spira", "spira-A", "7-1"));
         u.install(&scope, live);
-        assert_eq!(live_pass_scopes(&u, "spira", "spira-A").unwrap(), vec![scope.clone()]);
-        assert_eq!(stop_pass_scopes(&u, "spira", "spira-A").unwrap(), vec![scope]);
+        assert_eq!(
+            live_pass_scopes(&u, "spira", "spira-A").unwrap(),
+            vec![scope.clone()]
+        );
+        assert_eq!(
+            stop_pass_scopes(&u, "spira", "spira-A").unwrap(),
+            vec![scope]
+        );
         assert!(is_live(u.facts(&leg).unwrap().state));
         assert!(live_pass_scopes(&u, "spira", "spira-A").unwrap().is_empty());
     }
@@ -2838,7 +3873,12 @@ mod tests {
     #[test]
     fn a_round_scope_is_live_for_its_own_round_only() {
         let u = ScriptedUnits::new(Arc::new(VirtualClock::new(0)));
-        let live = UnitFacts { state: UnitState::Active, main_pid: Some(7), exit: None, since_ms: Some(0) };
+        let live = UnitFacts {
+            state: UnitState::Active,
+            main_pid: Some(7),
+            exit: None,
+            since_ms: Some(0),
+        };
         let scope = format!("{}.scope", round_scope_unit("spira", "spira-A", "7-1"));
         u.install(&scope, live);
         u.hold_processes(&scope, vec![proc(7, "timeout")]);
@@ -2847,29 +3887,68 @@ mod tests {
     }
 
     fn proc(pid: u32, comm: &str) -> UnitProcess {
-        UnitProcess { pid, comm: comm.into() }
+        UnitProcess {
+            pid,
+            comm: comm.into(),
+        }
     }
 
     #[test_id(tg5wir2)]
     #[test]
     fn a_scope_whose_pass_exited_is_ended_and_lists_what_it_still_holds() {
         let u = ScriptedUnits::new(Arc::new(VirtualClock::new(0)));
-        let live = UnitFacts { state: UnitState::Active, main_pid: None, exit: None, since_ms: Some(0) };
+        let live = UnitFacts {
+            state: UnitState::Active,
+            main_pid: None,
+            exit: None,
+            since_ms: Some(0),
+        };
         let running = format!("{}.scope", round_scope_unit("spira", "spira-A", "7-1"));
         let ended = format!("{}.scope", round_scope_unit("spira", "spira-B", "7-1"));
         u.install(&running, live.clone());
         u.install(&ended, live);
-        u.hold_processes(&running, vec![proc(10, "timeout"), proc(11, "round-vm"), proc(12, "sccache")]);
+        u.hold_processes(
+            &running,
+            vec![
+                proc(10, "timeout"),
+                proc(11, "round-vm"),
+                proc(12, "sccache"),
+            ],
+        );
         u.hold_processes(&ended, vec![proc(20, "sccache"), proc(21, "rustc")]);
         assert!(round_scope_live(&u, "spira", "spira-A").unwrap());
-        assert_eq!(round_pass_scopes(&u, "spira", "spira-A").unwrap(), vec![PassScope::Running(running)]);
-        assert!(!round_scope_live(&u, "spira", "spira-B").unwrap(), "an exited pass is not running because a daemon is left in its scope");
-        assert_eq!(round_pass_scopes(&u, "spira", "spira-B").unwrap(), vec![PassScope::Ended { unit: ended.clone(), left: vec![proc(20, "sccache"), proc(21, "rustc")] }]);
+        assert_eq!(
+            round_pass_scopes(&u, "spira", "spira-A").unwrap(),
+            vec![PassScope::Running(running)]
+        );
+        assert!(
+            !round_scope_live(&u, "spira", "spira-B").unwrap(),
+            "an exited pass is not running because a daemon is left in its scope"
+        );
+        assert_eq!(
+            round_pass_scopes(&u, "spira", "spira-B").unwrap(),
+            vec![PassScope::Ended {
+                unit: ended.clone(),
+                left: vec![proc(20, "sccache"), proc(21, "rustc")]
+            }]
+        );
         let lines = stop_ended_pass_scopes(&u, "spira", "spira-B").unwrap();
         assert_eq!(lines.len(), 1);
-        assert!(lines[0].contains("sccache[20]") && lines[0].contains("rustc[21]") && lines[0].contains(&ended), "{lines:?}");
-        assert!(round_pass_scopes(&u, "spira", "spira-B").unwrap().is_empty());
-        assert!(stop_ended_pass_scopes(&u, "spira", "spira-A").unwrap().is_empty(), "a running pass is left alone");
+        assert!(
+            lines[0].contains("sccache[20]")
+                && lines[0].contains("rustc[21]")
+                && lines[0].contains(&ended),
+            "{lines:?}"
+        );
+        assert!(round_pass_scopes(&u, "spira", "spira-B")
+            .unwrap()
+            .is_empty());
+        assert!(
+            stop_ended_pass_scopes(&u, "spira", "spira-A")
+                .unwrap()
+                .is_empty(),
+            "a running pass is left alone"
+        );
     }
 
     #[test_id(tg29c62)]
@@ -2877,7 +3956,13 @@ mod tests {
     fn a_round_stop_spares_the_caller_own_unit() {
         let u = ScriptedUnits::new(Arc::new(VirtualClock::new(0)));
         u.script("batcher.local", 3_600_000, Exit::Code(0));
-        let own = u.start(&spec("batcher.local", &format!("{}.abandon1", round_stem("spira", "r")), &["x"])).unwrap();
+        let own = u
+            .start(&spec(
+                "batcher.local",
+                &format!("{}.abandon1", round_stem("spira", "r")),
+                &["x"],
+            ))
+            .unwrap();
         let stopped = stop_round_legs(&u, "spira", "r", &|n| n == own.name).unwrap();
         assert!(stopped.is_empty() && is_live(u.facts(&own).unwrap().state));
     }
@@ -2889,15 +3974,38 @@ mod tests {
         let u = ScriptedUnits::new(Arc::new(clock.clone()));
         u.script("sweep", 30_000, Exit::Code(2));
         let h = u.start(&spec("sweep", "k1", &["x"])).unwrap();
-        assert!(u.start(&spec("sweep", "k1", &["x"])).unwrap_err().is_refused(), "the same key twice while live");
+        assert!(
+            u.start(&spec("sweep", "k1", &["x"]))
+                .unwrap_err()
+                .is_refused(),
+            "the same key twice while live"
+        );
         assert_eq!(u.facts(&h).unwrap().state, UnitState::Active);
         clock.advance(29_999);
         assert!(u.ran().unwrap().is_empty());
         clock.advance(1);
-        assert_eq!(u.ran().unwrap(), vec![UnitRan { handle: h.clone(), exit: Exit::Code(2), duration_ms: 30_000 }]);
+        assert_eq!(
+            u.ran().unwrap(),
+            vec![UnitRan {
+                handle: h.clone(),
+                exit: Exit::Code(2),
+                duration_ms: 30_000
+            }]
+        );
         assert!(u.ran().unwrap().is_empty(), "once each");
-        assert_eq!(u.facts(&h).unwrap(), UnitFacts { state: UnitState::Failed, main_pid: None, exit: Some(Exit::Code(2)), since_ms: Some(31_000) });
-        assert!(u.start(&spec("unscripted", "k", &["x"])).unwrap_err().is_refused());
+        assert_eq!(
+            u.facts(&h).unwrap(),
+            UnitFacts {
+                state: UnitState::Failed,
+                main_pid: None,
+                exit: Some(Exit::Code(2)),
+                since_ms: Some(31_000)
+            }
+        );
+        assert!(u
+            .start(&spec("unscripted", "k", &["x"]))
+            .unwrap_err()
+            .is_refused());
     }
 
     #[test_id(t5ayt65)]
@@ -2906,16 +4014,35 @@ mod tests {
         let clock = VirtualClock::new(0);
         let u = ScriptedUnits::new(Arc::new(clock.clone()));
         u.script("sweep", 10, Exit::Code(0));
-        let h: UnitHandle = serde_json::from_str(&effect(&u, UNIT_START, &serde_json::to_string(&spec("sweep", "k", &["x"])).unwrap()).unwrap()).unwrap();
+        let h: UnitHandle = serde_json::from_str(
+            &effect(
+                &u,
+                UNIT_START,
+                &serde_json::to_string(&spec("sweep", "k", &["x"])).unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
         assert_eq!(h, UnitHandle::of("sweep", "k").unwrap());
         let hj = serde_json::to_string(&h).unwrap();
         let f: UnitFacts = serde_json::from_str(&effect(&u, UNIT_FACTS, &hj).unwrap()).unwrap();
         assert_eq!(f.state, UnitState::Active);
         assert_eq!(effect(&u, UNIT_STOP, &hj), Ok(String::new()));
-        assert!(effect(&u, UNIT_RESTART, &hj).unwrap_err().contains("not installed"));
-        assert!(effect(&u, UNIT_FACTS, "nope").unwrap_err().contains("bad input"));
+        assert!(effect(&u, UNIT_RESTART, &hj)
+            .unwrap_err()
+            .contains("not installed"));
+        assert!(effect(&u, UNIT_FACTS, "nope")
+            .unwrap_err()
+            .contains("bad input"));
         assert!(effect(&u, "unit.other", &hj).is_err());
-        assert_eq!(u.calls(), vec!["start spira-run-sweep-k.service", "stop spira-run-sweep-k.service", "restart spira-run-sweep-k.service"]);
+        assert_eq!(
+            u.calls(),
+            vec![
+                "start spira-run-sweep-k.service",
+                "stop spira-run-sweep-k.service",
+                "restart spira-run-sweep-k.service"
+            ]
+        );
     }
 
     #[test_id(ttwe7en)]
@@ -2925,7 +4052,15 @@ mod tests {
         let u = ScriptedUnits::new(Arc::new(clock.clone()));
         let h = UnitHandle::named("spira-runtime.service");
         assert_eq!(u.facts(&h).unwrap().state, UnitState::Absent);
-        u.install(&h.name, UnitFacts { state: UnitState::Failed, main_pid: None, exit: Some(Exit::Code(1)), since_ms: Some(1) });
+        u.install(
+            &h.name,
+            UnitFacts {
+                state: UnitState::Failed,
+                main_pid: None,
+                exit: Some(Exit::Code(1)),
+                since_ms: Some(1),
+            },
+        );
         clock.advance(10);
         u.restart(&h).unwrap();
         assert_eq!(u.facts(&h).unwrap().state, UnitState::Active);
@@ -2948,11 +4083,20 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5)); // clock-safe: a 30 s hang cap on a real child's exit
         }
         assert_eq!(got.len(), 1);
-        assert_eq!((got[0].handle.clone(), got[0].exit), (h.clone(), Exit::Code(3)));
+        assert_eq!(
+            (got[0].handle.clone(), got[0].exit),
+            (h.clone(), Exit::Code(3))
+        );
         assert!(u.ran().unwrap().is_empty());
         let f = u.facts(&h).unwrap();
-        assert_eq!((f.state, f.exit, f.main_pid), (UnitState::Failed, Some(Exit::Code(3)), None));
-        assert_eq!(u.facts(&UnitHandle::named("other.service")).unwrap().state, UnitState::Absent);
+        assert_eq!(
+            (f.state, f.exit, f.main_pid),
+            (UnitState::Failed, Some(Exit::Code(3)), None)
+        );
+        assert_eq!(
+            u.facts(&UnitHandle::named("other.service")).unwrap().state,
+            UnitState::Absent
+        );
     }
 
     /// A plain child honours `RuntimeMaxSec` (killed once past it on the backend's clock),
@@ -2965,36 +4109,93 @@ mod tests {
         let (log, post) = (dir.path().join("out.log"), dir.path().join("post"));
         let clock = VirtualClock::new(0);
         let u = ProcessUnits::new(Arc::new(clock.clone()));
-        let props = UnitProps { runtime_max_ms: Some(1_000), start_timeout_ms: Some(5_000), exec_stop_post: vec![vec!["touch".into(), post.display().to_string()]], output_append: Some(log.clone()), ..UnitProps::default() };
-        let h = u.start_with(&spec("t", "k", &["sh", "-c", "echo hello; sleep 30"]), &props).unwrap();
+        let props = UnitProps {
+            runtime_max_ms: Some(1_000),
+            start_timeout_ms: Some(5_000),
+            exec_stop_post: vec![vec!["touch".into(), post.display().to_string()]],
+            output_append: Some(log.clone()),
+            ..UnitProps::default()
+        };
+        let h = u
+            .start_with(
+                &spec("t", "k", &["sh", "-c", "echo hello; sleep 30"]),
+                &props,
+            )
+            .unwrap();
         let mut said = false;
         for _ in 0..6000 {
-            said = std::fs::read_to_string(&log).unwrap_or_default().contains("hello");
+            said = std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .contains("hello");
             if said {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5)); // clock-safe: a 30 s hang cap on the real child's first line
         }
         assert!(said, "the child never wrote its first line");
-        assert!(u.ran().unwrap().is_empty(), "within RuntimeMaxSec the run goes on");
+        assert!(
+            u.ran().unwrap().is_empty(),
+            "within RuntimeMaxSec the run goes on"
+        );
         clock.advance(1_000);
         let mut got = vec![];
         for _ in 0..6000 {
             got.extend(u.ran().unwrap());
-            if !got.is_empty() && post.exists() && std::fs::read_to_string(&log).unwrap_or_default().contains("hello") {
+            if !got.is_empty()
+                && post.exists()
+                && std::fs::read_to_string(&log)
+                    .unwrap_or_default()
+                    .contains("hello")
+            {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5)); // clock-safe: a 30 s hang cap on a real child's end and its stop-post
         }
-        assert_eq!(got.iter().map(|r| (r.handle.clone(), r.exit)).collect::<Vec<_>>(), [(h, Exit::Signal(9))], "past RuntimeMaxSec the run is killed");
+        assert_eq!(
+            got.iter()
+                .map(|r| (r.handle.clone(), r.exit))
+                .collect::<Vec<_>>(),
+            [(h, Exit::Signal(9))],
+            "past RuntimeMaxSec the run is killed"
+        );
         assert!(post.exists(), "ExecStopPost ran after the end");
-        assert!(std::fs::read_to_string(&log).unwrap().contains("hello"), "stdout appended to the output file");
-        for refused in [UnitProps { nice: Some(5), ..UnitProps::default() }, UnitProps { io_class: Some("idle".into()), ..UnitProps::default() }, UnitProps { cpu_quota_pct: Some(100), ..UnitProps::default() }, UnitProps { cpu_weight: Some(20), ..UnitProps::default() }, UnitProps { memory_max_bytes: Some(1), ..UnitProps::default() }] {
+        assert!(
+            std::fs::read_to_string(&log).unwrap().contains("hello"),
+            "stdout appended to the output file"
+        );
+        for refused in [
+            UnitProps {
+                nice: Some(5),
+                ..UnitProps::default()
+            },
+            UnitProps {
+                io_class: Some("idle".into()),
+                ..UnitProps::default()
+            },
+            UnitProps {
+                cpu_quota_pct: Some(100),
+                ..UnitProps::default()
+            },
+            UnitProps {
+                cpu_weight: Some(20),
+                ..UnitProps::default()
+            },
+            UnitProps {
+                memory_max_bytes: Some(1),
+                ..UnitProps::default()
+            },
+        ] {
             let names = refused.names();
-            let err = u.start_with(&spec("t", "r", &["true"]), &refused).unwrap_err();
+            let err = u
+                .start_with(&spec("t", "r", &["true"]), &refused)
+                .unwrap_err();
             assert!(err.is_refused() && err.0.contains(names[0]), "{err:?}");
         }
-        assert_eq!(u.facts(&UnitHandle::of("t", "r").unwrap()).unwrap().state, UnitState::Absent, "a refused start starts nothing");
+        assert_eq!(
+            u.facts(&UnitHandle::of("t", "r").unwrap()).unwrap().state,
+            UnitState::Absent,
+            "a refused start starts nothing"
+        );
     }
 
     /// `unit.start` reads a plain `UnitSpec` or one with `props`; the scripted backend records
@@ -3007,11 +4208,27 @@ mod tests {
         let bare = serde_json::to_string(&spec("t", "a", &["x"])).unwrap();
         effect(&u, UNIT_START, &bare).unwrap();
         assert!(u.props(&unit_name("t", "a").unwrap()).is_empty());
-        let props = UnitProps { io_class: Some("idle".into()), io_weight: Some(10), ..UnitProps::default() };
-        let with = serde_json::to_string(&StartSpec { unit: spec("t", "b", &["x"]), props: props.clone() }).unwrap();
+        let props = UnitProps {
+            io_class: Some("idle".into()),
+            io_weight: Some(10),
+            ..UnitProps::default()
+        };
+        let with = serde_json::to_string(&StartSpec {
+            unit: spec("t", "b", &["x"]),
+            props: props.clone(),
+        })
+        .unwrap();
         effect(&u, UNIT_START, &with).unwrap();
         assert_eq!(u.props(&unit_name("t", "b").unwrap()), props);
-        assert_eq!(serde_json::to_string(&StartSpec { unit: spec("t", "a", &["x"]), props: UnitProps::default() }).unwrap(), bare, "a start with no props is the bare spec");
+        assert_eq!(
+            serde_json::to_string(&StartSpec {
+                unit: spec("t", "a", &["x"]),
+                props: UnitProps::default()
+            })
+            .unwrap(),
+            bare,
+            "a start with no props is the bare spec"
+        );
     }
 
     #[test_id(tmpykdb)]
@@ -3020,7 +4237,10 @@ mod tests {
         let u = ProcessUnits::new(Arc::new(VirtualClock::new(0)));
         let h = u.start(&spec("t", "k", &["sleep", "30"])).unwrap();
         assert_eq!(u.facts(&h).unwrap().state, UnitState::Active);
-        assert!(u.start(&spec("t", "k", &["sleep", "30"])).unwrap_err().is_refused());
+        assert!(u
+            .start(&spec("t", "k", &["sleep", "30"]))
+            .unwrap_err()
+            .is_refused());
         u.stop(&h).unwrap();
         let ran = u.ran().unwrap();
         assert_eq!(ran.len(), 1);
@@ -3028,16 +4248,35 @@ mod tests {
         u.restart(&h).unwrap();
         assert_eq!(u.facts(&h).unwrap().state, UnitState::Active);
         u.stop(&h).unwrap();
-        assert!(u.stop(&UnitHandle::named("never.service")).unwrap_err().is_refused());
+        assert!(u
+            .stop(&UnitHandle::named("never.service"))
+            .unwrap_err()
+            .is_refused());
     }
 
     #[test_id(tcrdv3v)]
     #[test]
     fn a_glob_matches_as_fnmatch_does() {
-        for (p, n) in [("spira-*", "spira-runtime.service"), ("*.timer", "a.timer"), ("x?.service", "x1.service"), ("[ab]*", "b.service"), ("[!a]*", "b.service"), ("[a-c]x", "bx"), ("*", ""), ("a[", "a[")] {
+        for (p, n) in [
+            ("spira-*", "spira-runtime.service"),
+            ("*.timer", "a.timer"),
+            ("x?.service", "x1.service"),
+            ("[ab]*", "b.service"),
+            ("[!a]*", "b.service"),
+            ("[a-c]x", "bx"),
+            ("*", ""),
+            ("a[", "a["),
+        ] {
             assert!(glob_match(p, n), "{p} ~ {n}");
         }
-        for (p, n) in [("spira-*", "other.service"), ("*.timer", "a.service"), ("x?.service", "x.service"), ("[!a]*", "a.service"), ("[a-c]x", "dx"), ("a", "ab")] {
+        for (p, n) in [
+            ("spira-*", "other.service"),
+            ("*.timer", "a.service"),
+            ("x?.service", "x.service"),
+            ("[!a]*", "a.service"),
+            ("[a-c]x", "dx"),
+            ("a", "ab"),
+        ] {
             assert!(!glob_match(p, n), "{p} !~ {n}");
         }
     }
@@ -3053,21 +4292,36 @@ mod tests {
         let mut multi = "é".repeat(3000).into_bytes();
         multi.insert(0, b'x');
         let t = tail(&multi);
-        assert!(t.len() <= TAIL_MAX && t.chars().all(|c| c == 'é'), "cut mid-character: {}", t.len());
+        assert!(
+            t.len() <= TAIL_MAX && t.chars().all(|c| c == 'é'),
+            "cut mid-character: {}",
+            t.len()
+        );
         let t = tail(&[0xff; 5000]);
-        assert!(t.len() <= TAIL_MAX, "replacement characters stay inside the bound: {}", t.len());
+        assert!(
+            t.len() <= TAIL_MAX,
+            "replacement characters stay inside the bound: {}",
+            t.len()
+        );
     }
 
     #[test_id(tp5ejx5)]
     #[test]
     fn a_unit_ran_with_tails_reads_back_both_ways_and_without_is_unchanged() {
-        let ran = UnitRan { handle: UnitHandle::of("t", "k").unwrap(), exit: Exit::Code(4), duration_ms: 9 };
+        let ran = UnitRan {
+            handle: UnitHandle::of("t", "k").unwrap(),
+            exit: Exit::Code(4),
+            duration_ms: 9,
+        };
         assert_eq!(ran.event_kind_with(&RanOutput::default()), ran.event_kind());
         let out = RanOutput::captured(b"out", b"err");
         let k = ran.event_kind_with(&out);
         assert_eq!(UnitRan::from_event_kind(&k), Some(ran.clone()));
         assert_eq!(RanOutput::from_event_kind(&k), Some(out));
-        assert_eq!(RanOutput::from_event_kind(&ran.event_kind()), Some(RanOutput::default()));
+        assert_eq!(
+            RanOutput::from_event_kind(&ran.event_kind()),
+            Some(RanOutput::default())
+        );
     }
 
     #[test_id(txzxuho)]
@@ -3076,26 +4330,95 @@ mod tests {
         let clock = VirtualClock::new(100);
         let u = ScriptedUnits::new(Arc::new(clock.clone()));
         let h = UnitHandle::named("spira-loom.service");
-        u.install_detail(UnitDetail { name: h.name.clone(), state: UnitState::Failed, exit: Some(Exit::Code(1)), load_state: Some("loaded".into()), unit_file_state: Some("disabled".into()), active_state: Some("failed".into()), sub_state: Some("failed".into()), result: Some("exit-code".into()), n_restarts: Some(3), invocation_id: Some("ab".repeat(16)), ..UnitDetail::default() });
+        u.install_detail(UnitDetail {
+            name: h.name.clone(),
+            state: UnitState::Failed,
+            exit: Some(Exit::Code(1)),
+            load_state: Some("loaded".into()),
+            unit_file_state: Some("disabled".into()),
+            active_state: Some("failed".into()),
+            sub_state: Some("failed".into()),
+            result: Some("exit-code".into()),
+            n_restarts: Some(3),
+            invocation_id: Some("ab".repeat(16)),
+            ..UnitDetail::default()
+        });
         let d = u.detail(&h).unwrap();
-        assert_eq!((d.load_state.as_deref(), d.unit_file_state.as_deref(), d.result.as_deref(), d.n_restarts), (Some("loaded"), Some("disabled"), Some("exit-code"), Some(3)));
-        assert_eq!(u.facts(&h).unwrap().state, UnitState::Failed, "facts is the detail's summary");
+        assert_eq!(
+            (
+                d.load_state.as_deref(),
+                d.unit_file_state.as_deref(),
+                d.result.as_deref(),
+                d.n_restarts
+            ),
+            (Some("loaded"), Some("disabled"), Some("exit-code"), Some(3))
+        );
+        assert_eq!(
+            u.facts(&h).unwrap().state,
+            UnitState::Failed,
+            "facts is the detail's summary"
+        );
         u.reset_failed(&h).unwrap();
         let d = u.detail(&h).unwrap();
-        assert_eq!((d.state, d.active_state.as_deref(), d.result.as_deref(), d.n_restarts), (UnitState::Inactive, Some("inactive"), Some("success"), Some(0)));
+        assert_eq!(
+            (
+                d.state,
+                d.active_state.as_deref(),
+                d.result.as_deref(),
+                d.n_restarts
+            ),
+            (
+                UnitState::Inactive,
+                Some("inactive"),
+                Some("success"),
+                Some(0)
+            )
+        );
         u.enable(&h).unwrap();
-        assert_eq!(u.detail(&h).unwrap().unit_file_state.as_deref(), Some("enabled"));
+        assert_eq!(
+            u.detail(&h).unwrap().unit_file_state.as_deref(),
+            Some("enabled")
+        );
         clock.advance(5);
         u.start_installed(&h).unwrap();
         let d = u.detail(&h).unwrap();
-        assert_eq!((d.state, d.active_state.as_deref(), d.sub_state.as_deref(), d.since_ms), (UnitState::Active, Some("active"), Some("running"), Some(105)));
+        assert_eq!(
+            (
+                d.state,
+                d.active_state.as_deref(),
+                d.sub_state.as_deref(),
+                d.since_ms
+            ),
+            (
+                UnitState::Active,
+                Some("active"),
+                Some("running"),
+                Some(105)
+            )
+        );
         u.disable(&h).unwrap();
-        assert_eq!(u.detail(&h).unwrap().unit_file_state.as_deref(), Some("disabled"));
+        assert_eq!(
+            u.detail(&h).unwrap().unit_file_state.as_deref(),
+            Some("disabled")
+        );
         let other = UnitHandle::named("nope.service");
-        for r in [u.start_installed(&other), u.enable(&other), u.disable(&other), u.reset_failed(&other)] {
+        for r in [
+            u.start_installed(&other),
+            u.enable(&other),
+            u.disable(&other),
+            u.reset_failed(&other),
+        ] {
             assert!(r.unwrap_err().is_refused());
         }
-        assert_eq!(u.calls(), ["reset-failed spira-loom.service", "enable spira-loom.service", "start spira-loom.service", "disable spira-loom.service"]);
+        assert_eq!(
+            u.calls(),
+            [
+                "reset-failed spira-loom.service",
+                "enable spira-loom.service",
+                "start spira-loom.service",
+                "disable spira-loom.service"
+            ]
+        );
     }
 
     #[test_id(tiyj0fn)]
@@ -3103,19 +4426,53 @@ mod tests {
     fn a_scripted_list_and_timers_match_their_glob() {
         let clock = VirtualClock::new(0);
         let u = ScriptedUnits::new(Arc::new(clock.clone()));
-        u.install("spira-a.service", UnitFacts { state: UnitState::Active, main_pid: Some(7), exit: None, since_ms: Some(1) });
-        u.install_detail(UnitDetail { name: "spira-b.timer".into(), state: UnitState::Active, ..UnitDetail::default() });
+        u.install(
+            "spira-a.service",
+            UnitFacts {
+                state: UnitState::Active,
+                main_pid: Some(7),
+                exit: None,
+                since_ms: Some(1),
+            },
+        );
+        u.install_detail(UnitDetail {
+            name: "spira-b.timer".into(),
+            state: UnitState::Active,
+            ..UnitDetail::default()
+        });
         u.install("other.service", UnitFacts::absent());
         u.script("t", 10, Exit::Code(0));
         u.start(&spec("t", "k", &["x"])).unwrap();
-        u.install_timer(TimerFacts { name: "spira-b.timer".into(), unit: Some("spira-b.service".into()), next_elapse_ms: Some(60_000), ..TimerFacts::default() });
-        u.install_timer(TimerFacts { name: "other.timer".into(), ..TimerFacts::default() });
-        let names: Vec<String> = u.list("spira-*").unwrap().into_iter().map(|d| d.name).collect();
-        assert_eq!(names, ["spira-a.service", "spira-b.timer", "spira-run-t-k.service"]);
+        u.install_timer(TimerFacts {
+            name: "spira-b.timer".into(),
+            unit: Some("spira-b.service".into()),
+            next_elapse_ms: Some(60_000),
+            ..TimerFacts::default()
+        });
+        u.install_timer(TimerFacts {
+            name: "other.timer".into(),
+            ..TimerFacts::default()
+        });
+        let names: Vec<String> = u
+            .list("spira-*")
+            .unwrap()
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+        assert_eq!(
+            names,
+            ["spira-a.service", "spira-b.timer", "spira-run-t-k.service"]
+        );
         assert_eq!(u.list("spira-a*").unwrap()[0].main_pid, Some(7));
-        assert!(u.list("other*").unwrap().is_empty(), "an absent unit is not listed");
+        assert!(
+            u.list("other*").unwrap().is_empty(),
+            "an absent unit is not listed"
+        );
         let t = u.timers("spira-*").unwrap();
-        assert_eq!((t.len(), t[0].unit.as_deref(), t[0].next_elapse_ms), (1, Some("spira-b.service"), Some(60_000)));
+        assert_eq!(
+            (t.len(), t[0].unit.as_deref(), t[0].next_elapse_ms),
+            (1, Some("spira-b.service"), Some(60_000))
+        );
     }
 
     #[test_id(teo4qmz)]
@@ -3135,33 +4492,69 @@ mod tests {
         clock.advance(50);
         let ended = u.ended().unwrap();
         assert_eq!(ended.len(), 1);
-        assert_eq!((ended[0].0.exit, ended[0].1.stdout_tail.as_deref(), ended[0].1.stderr_tail.as_deref()), (Exit::Code(4), Some("compiled"), Some("warning: x")));
+        assert_eq!(
+            (
+                ended[0].0.exit,
+                ended[0].1.stdout_tail.as_deref(),
+                ended[0].1.stderr_tail.as_deref()
+            ),
+            (Exit::Code(4), Some("compiled"), Some("warning: x"))
+        );
         assert!(u.ended().unwrap().is_empty(), "once each");
         let d = u.detail(&s.unit).unwrap();
-        assert_eq!((d.state, d.result.as_deref(), d.sub_state.as_deref()), (UnitState::Failed, Some("exit-code"), Some("failed")));
+        assert_eq!(
+            (d.state, d.result.as_deref(), d.sub_state.as_deref()),
+            (UnitState::Failed, Some("exit-code"), Some("failed"))
+        );
         u.reset_failed(&s.unit).unwrap();
-        assert_eq!(u.detail(&s.unit).unwrap().state, UnitState::Absent, "a reset transient unit is collected");
-        assert_eq!(u.calls(), ["run-scope spira-run-build-k.service", "reset-failed spira-run-build-k.service"]);
+        assert_eq!(
+            u.detail(&s.unit).unwrap().state,
+            UnitState::Absent,
+            "a reset transient unit is collected"
+        );
+        assert_eq!(
+            u.calls(),
+            [
+                "run-scope spira-run-build-k.service",
+                "reset-failed spira-run-build-k.service"
+            ]
+        );
     }
 
     #[test_id(t19yki3)]
     #[test]
     fn extended_effects_round_trip_as_json() {
         let u = ScriptedUnits::new(Arc::new(VirtualClock::new(0)));
-        u.install("spira-a.service", UnitFacts { state: UnitState::Failed, main_pid: None, exit: None, since_ms: None });
+        u.install(
+            "spira-a.service",
+            UnitFacts {
+                state: UnitState::Failed,
+                main_pid: None,
+                exit: None,
+                since_ms: None,
+            },
+        );
         let hj = serde_json::to_string(&UnitHandle::named("spira-a.service")).unwrap();
         let d: UnitDetail = serde_json::from_str(&effect(&u, UNIT_DETAIL, &hj).unwrap()).unwrap();
         assert_eq!(d.state, UnitState::Failed);
-        let l: Vec<UnitDetail> = serde_json::from_str(&effect(&u, UNIT_LIST, "\"spira-*\"").unwrap()).unwrap();
+        let l: Vec<UnitDetail> =
+            serde_json::from_str(&effect(&u, UNIT_LIST, "\"spira-*\"").unwrap()).unwrap();
         assert_eq!(l.len(), 1);
-        let t: Vec<TimerFacts> = serde_json::from_str(&effect(&u, UNIT_TIMERS, "\"*\"").unwrap()).unwrap();
+        let t: Vec<TimerFacts> =
+            serde_json::from_str(&effect(&u, UNIT_TIMERS, "\"*\"").unwrap()).unwrap();
         assert!(t.is_empty());
-        for e in [UNIT_RESET_FAILED, UNIT_ENABLE, UNIT_DISABLE, UNIT_START_INSTALLED] {
+        for e in [
+            UNIT_RESET_FAILED,
+            UNIT_ENABLE,
+            UNIT_DISABLE,
+            UNIT_START_INSTALLED,
+        ] {
             assert_eq!(effect(&u, e, &hj), Ok(String::new()), "{e}");
         }
         u.script("t", 1, Exit::Code(0));
         let sj = serde_json::to_string(&ScopeSpec::new(spec("t", "k", &["x"]))).unwrap();
-        let s: ScopeHandle = serde_json::from_str(&effect(&u, UNIT_RUN_SCOPE, &sj).unwrap()).unwrap();
+        let s: ScopeHandle =
+            serde_json::from_str(&effect(&u, UNIT_RUN_SCOPE, &sj).unwrap()).unwrap();
         assert_eq!(s.unit.name, "spira-run-t-k.service");
         assert!(EXTENDED_EFFECTS.iter().all(|e| !EFFECTS.contains(e)));
     }
@@ -3172,13 +4565,38 @@ mod tests {
         let u = ProcessUnits::new(Arc::new(VirtualClock::new(7)));
         let h = u.start(&spec("t", "k", &["sleep", "30"])).unwrap();
         let d = u.detail(&h).unwrap();
-        assert_eq!((d.state, d.load_state.as_deref(), d.active_state.as_deref(), d.sub_state.as_deref(), d.exec_main_start_ms, d.n_restarts), (UnitState::Active, Some("loaded"), Some("active"), Some("running"), Some(7), Some(0)));
+        assert_eq!(
+            (
+                d.state,
+                d.load_state.as_deref(),
+                d.active_state.as_deref(),
+                d.sub_state.as_deref(),
+                d.exec_main_start_ms,
+                d.n_restarts
+            ),
+            (
+                UnitState::Active,
+                Some("loaded"),
+                Some("active"),
+                Some("running"),
+                Some(7),
+                Some(0)
+            )
+        );
         assert!(d.main_pid.is_some());
-        assert_eq!((d.unit_file_state, d.invocation_id), (None, None), "a plain process has no unit file and no invocation id");
+        assert_eq!(
+            (d.unit_file_state, d.invocation_id),
+            (None, None),
+            "a plain process has no unit file and no invocation id"
+        );
         assert_eq!(u.list("spira-run-t-*").unwrap().len(), 1);
         assert!(u.list("other*").unwrap().is_empty());
         let installed = UnitHandle::named("spira-loom.service");
-        for r in [u.start_installed(&installed), u.enable(&installed), u.disable(&installed)] {
+        for r in [
+            u.start_installed(&installed),
+            u.enable(&installed),
+            u.disable(&installed),
+        ] {
             assert!(r.unwrap_err().is_refused());
         }
         assert!(u.timers("*").unwrap_err().is_refused());
@@ -3213,7 +4631,15 @@ mod tests {
     #[test]
     fn a_process_scope_returns_its_output_tails_when_it_ends() {
         let u = ProcessUnits::new(Arc::new(VirtualClock::new(0)));
-        let mut sp = spec("t", "k", &["sh", "-c", "printf out; printf err >&2; printf %s \"$V\"; exit 4"]);
+        let mut sp = spec(
+            "t",
+            "k",
+            &[
+                "sh",
+                "-c",
+                "printf out; printf err >&2; printf %s \"$V\"; exit 4",
+            ],
+        );
         sp.env = vec![("V".into(), "-v".into())];
         let s = u.run_scope(&ScopeSpec::new(sp)).unwrap();
         let got = ended_within(&u);
@@ -3221,7 +4647,11 @@ mod tests {
         assert_eq!((&got[0].0.handle, got[0].0.exit), (&s.unit, Exit::Code(4)));
         let plain = u.start(&spec("t", "plain", &["true"])).unwrap();
         let got = ended_within(&u);
-        assert_eq!((&got[0].0.handle, got[0].1.is_empty()), (&plain, true), "a plain start captures nothing");
+        assert_eq!(
+            (&got[0].0.handle, got[0].1.is_empty()),
+            (&plain, true),
+            "a plain start captures nothing"
+        );
     }
 
     #[test_id(thtbvio)]
@@ -3230,16 +4660,42 @@ mod tests {
         let c: Arc<dyn Clock> = Arc::new(VirtualClock::new(0));
         let b = from_value(c.clone(), Some("scripted")).unwrap();
         assert_eq!(b.kind(), "scripted");
-        let s = b.scripted().expect("a scripted backend hands itself to the test");
-        s.install("x.service", UnitFacts { state: UnitState::Active, main_pid: None, exit: None, since_ms: None });
-        assert_eq!(b.units().facts(&UnitHandle::named("x.service")).unwrap().state, UnitState::Active, "the units face is the scripted one");
+        let s = b
+            .scripted()
+            .expect("a scripted backend hands itself to the test");
+        s.install(
+            "x.service",
+            UnitFacts {
+                state: UnitState::Active,
+                main_pid: None,
+                exit: None,
+                since_ms: None,
+            },
+        );
+        assert_eq!(
+            b.units()
+                .facts(&UnitHandle::named("x.service"))
+                .unwrap()
+                .state,
+            UnitState::Active,
+            "the units face is the scripted one"
+        );
         assert!(b.completions().ran().unwrap().is_empty());
-        assert_eq!(from_value(c.clone(), Some("process")).unwrap().kind(), "process");
+        assert_eq!(
+            from_value(c.clone(), Some("process")).unwrap().kind(),
+            "process"
+        );
         let e = from_value(c.clone(), Some("bogus")).err().expect("refused");
-        assert!(e.is_refused() && e.0.contains("bogus") && e.0.contains(UNITS_KEY), "{e}");
+        assert!(
+            e.is_refused() && e.0.contains("bogus") && e.0.contains(UNITS_KEY),
+            "{e}"
+        );
         #[cfg(not(target_os = "linux"))]
         {
-            assert!(from_value(c.clone(), Some("systemd")).err().expect("refused").is_refused());
+            assert!(from_value(c.clone(), Some("systemd"))
+                .err()
+                .expect("refused")
+                .is_refused());
             assert_eq!(from_value(c, None).unwrap().kind(), "process");
         }
     }
@@ -3257,25 +4713,63 @@ mod tests {
         fn start_transient_unit_encodes_name_mode_and_exec_start() {
             let mut sp = spec("czar-pass", "r7", &["bin/czar-pass", "--pass"]);
             sp.env = vec![("A".into(), "1".into())];
-            let raw = encode_call_body(9, "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", "StartTransientUnit", &start_transient_args(&sp).unwrap());
+            let raw = encode_call_body(
+                9,
+                "org.freedesktop.systemd1",
+                "/org/freedesktop/systemd1",
+                "org.freedesktop.systemd1.Manager",
+                "StartTransientUnit",
+                &start_transient_args(&sp).unwrap(),
+            );
             let m = decode(&raw).unwrap();
-            assert_eq!((m.kind, m.serial, m.member.as_deref()), (METHOD_CALL, 9, Some("StartTransientUnit")));
+            assert_eq!(
+                (m.kind, m.serial, m.member.as_deref()),
+                (METHOD_CALL, 9, Some("StartTransientUnit"))
+            );
             assert_eq!(m.body.len(), 4);
             assert_eq!(m.body[0].as_str(), Some("spira-run-czar_2dpass-r7.service"));
             assert_eq!(m.body[1].as_str(), Some("fail"));
             let props = m.body[2].dict();
-            let get = |k: &str| props.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap();
-            assert_eq!(get("Description").as_str(), Some("spira task czar-pass key r7"));
+            let get = |k: &str| {
+                props
+                    .iter()
+                    .find(|(n, _)| n == k)
+                    .map(|(_, v)| v.clone())
+                    .unwrap()
+            };
+            assert_eq!(
+                get("Description").as_str(),
+                Some("spira task czar-pass key r7")
+            );
             assert_eq!(get("Type").as_str(), Some("exec"));
-            let Val::Var(exec) = get("ExecStart") else { panic!("ExecStart not a variant") };
-            let Val::Arr(cmds) = *exec else { panic!("ExecStart not an array") };
-            let Val::Struct(f) = &cmds[0] else { panic!("ExecStart entry not a struct") };
+            let Val::Var(exec) = get("ExecStart") else {
+                panic!("ExecStart not a variant")
+            };
+            let Val::Arr(cmds) = *exec else {
+                panic!("ExecStart not an array")
+            };
+            let Val::Struct(f) = &cmds[0] else {
+                panic!("ExecStart entry not a struct")
+            };
             assert_eq!(f[0].as_str(), Some("bin/czar-pass"));
-            assert_eq!(f[1], Val::Arr(vec![Val::S("bin/czar-pass".into()), Val::S("--pass".into())]));
+            assert_eq!(
+                f[1],
+                Val::Arr(vec![
+                    Val::S("bin/czar-pass".into()),
+                    Val::S("--pass".into())
+                ])
+            );
             assert_eq!(f[2], Val::B(false));
-            assert_eq!(get("Environment"), Val::Var(Box::new(Val::Arr(vec![Val::S("A=1".into())]))));
+            assert_eq!(
+                get("Environment"),
+                Val::Var(Box::new(Val::Arr(vec![Val::S("A=1".into())])))
+            );
             for p in ["CPUAccounting", "IOAccounting", "MemoryAccounting"] {
-                assert_eq!(get(p), Val::Var(Box::new(Val::B(true))), "{p}: a unit's usage is read from its cgroup");
+                assert_eq!(
+                    get(p),
+                    Val::Var(Box::new(Val::B(true))),
+                    "{p}: a unit's usage is read from its cgroup"
+                );
             }
             assert_eq!(m.body[3], Val::Arr(vec![]));
         }
@@ -3298,10 +4792,22 @@ mod tests {
                 exec_stop_post: vec![vec!["bin/true".into(), "x".into()]],
                 output_append: Some("run/landing.log".into()),
             };
-            let raw = encode_call_body(3, "d", "/p", "i", "StartTransientUnit", &start_transient_args_with(&sp, &props).unwrap()); // not a path: a D-Bus object path
+            let raw = encode_call_body(
+                3,
+                "d",
+                "/p",
+                "i",
+                "StartTransientUnit",
+                &start_transient_args_with(&sp, &props).unwrap(),
+            ); // not a path: a D-Bus object path
             let m = decode(&raw).unwrap();
             let got = m.body[2].dict();
-            let get = |k: &str| got.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_else(|| panic!("{k} not set"));
+            let get = |k: &str| {
+                got.iter()
+                    .find(|(n, _)| n == k)
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_else(|| panic!("{k} not set"))
+            };
             let var = |v: Val| Val::Var(Box::new(v));
             assert_eq!(get("TimeoutStartUSec"), var(Val::U(3_600_000_000)));
             assert_eq!(get("RuntimeMaxUSec"), var(Val::U(900_000_000)));
@@ -3311,30 +4817,87 @@ mod tests {
             assert_eq!(get("CPUQuotaPerSecUSec"), var(Val::U(2_000_000)));
             assert_eq!(get("CPUWeight"), var(Val::U(20)));
             assert_eq!(get("MemoryMax"), var(Val::U(1 << 30)));
-            assert_eq!(get("StandardOutputFileToAppend"), var(Val::S("run/landing.log".into())));
-            assert_eq!(get("StandardErrorFileToAppend"), var(Val::S("run/landing.log".into())));
-            let Val::Var(post) = get("ExecStopPost") else { panic!("ExecStopPost not a variant") };
-            let Val::Arr(cmds) = *post else { panic!("ExecStopPost not an array") };
+            assert_eq!(
+                get("StandardOutputFileToAppend"),
+                var(Val::S("run/landing.log".into()))
+            );
+            assert_eq!(
+                get("StandardErrorFileToAppend"),
+                var(Val::S("run/landing.log".into()))
+            );
+            let Val::Var(post) = get("ExecStopPost") else {
+                panic!("ExecStopPost not a variant")
+            };
+            let Val::Arr(cmds) = *post else {
+                panic!("ExecStopPost not an array")
+            };
             assert_eq!(cmds.len(), 1);
             let bare = start_transient_args_with(&sp, &UnitProps::default()).unwrap();
-            assert_eq!(bare, start_transient_args(&sp).unwrap(), "no properties is the plain start");
-            assert!(start_transient_args_with(&sp, &UnitProps { io_class: Some("lazy".into()), ..UnitProps::default() }).is_err(), "an unknown IO class refuses");
+            assert_eq!(
+                bare,
+                start_transient_args(&sp).unwrap(),
+                "no properties is the plain start"
+            );
+            assert!(
+                start_transient_args_with(
+                    &sp,
+                    &UnitProps {
+                        io_class: Some("lazy".into()),
+                        ..UnitProps::default()
+                    }
+                )
+                .is_err(),
+                "an unknown IO class refuses"
+            );
         }
 
         fn d(pairs: &[(&str, Val)]) -> Vec<(String, Val)> {
-            pairs.iter().map(|(k, v)| (k.to_string(), Val::Var(Box::new(v.clone())))).collect()
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), Val::Var(Box::new(v.clone()))))
+                .collect()
         }
 
         #[test_id(tcotmrg)]
         #[test]
         fn unit_and_service_properties_fold_into_facts() {
-            let unit = d(&[("LoadState", Val::S("loaded".into())), ("ActiveState", Val::S("failed".into())), ("StateChangeTimestamp", Val::U(7_000_000))]);
-            let svc = d(&[("ExecMainCode", Val::I(2)), ("ExecMainStatus", Val::I(9)), ("MainPID", Val::U(0))]);
-            assert_eq!(facts_from(&unit, &svc), UnitFacts { state: UnitState::Failed, main_pid: None, exit: Some(Exit::Signal(9)), since_ms: Some(7_000) });
-            let unit = d(&[("LoadState", Val::S("loaded".into())), ("ActiveState", Val::S("active".into()))]);
+            let unit = d(&[
+                ("LoadState", Val::S("loaded".into())),
+                ("ActiveState", Val::S("failed".into())),
+                ("StateChangeTimestamp", Val::U(7_000_000)),
+            ]);
+            let svc = d(&[
+                ("ExecMainCode", Val::I(2)),
+                ("ExecMainStatus", Val::I(9)),
+                ("MainPID", Val::U(0)),
+            ]);
+            assert_eq!(
+                facts_from(&unit, &svc),
+                UnitFacts {
+                    state: UnitState::Failed,
+                    main_pid: None,
+                    exit: Some(Exit::Signal(9)),
+                    since_ms: Some(7_000)
+                }
+            );
+            let unit = d(&[
+                ("LoadState", Val::S("loaded".into())),
+                ("ActiveState", Val::S("active".into())),
+            ]);
             let svc = d(&[("ExecMainCode", Val::I(0)), ("MainPID", Val::U(42))]);
-            assert_eq!(facts_from(&unit, &svc), UnitFacts { state: UnitState::Active, main_pid: Some(42), exit: None, since_ms: None });
-            assert_eq!(facts_from(&d(&[("LoadState", Val::S("not-found".into()))]), &[]).state, UnitState::Absent);
+            assert_eq!(
+                facts_from(&unit, &svc),
+                UnitFacts {
+                    state: UnitState::Active,
+                    main_pid: Some(42),
+                    exit: None,
+                    since_ms: None
+                }
+            );
+            assert_eq!(
+                facts_from(&d(&[("LoadState", Val::S("not-found".into()))]), &[]).state,
+                UnitState::Absent
+            );
         }
 
         type Callback = Arc<dyn Fn() + Send + Sync>;
@@ -3350,7 +4913,12 @@ mod tests {
             sent: Arc<Mutex<Vec<Sent>>>,
             answers: Arc<Mutex<BTreeMap<String, Vec<Val>>>>,
             signals: Arc<Mutex<VecDeque<Msg>>>,
-            wire: Arc<std::sync::OnceLock<(std::os::unix::net::UnixStream, std::os::unix::net::UnixStream)>>,
+            wire: Arc<
+                std::sync::OnceLock<(
+                    std::os::unix::net::UnixStream,
+                    std::os::unix::net::UnixStream,
+                )>,
+            >,
             on_pending: Arc<Mutex<Option<Callback>>>,
             /// Told each time the held signals have all been taken.
             emptied: Arc<tokio::sync::Notify>,
@@ -3367,22 +4935,47 @@ mod tests {
                 self.calls.lock().unwrap().clone()
             }
             fn units(&self) -> SystemdUnits<FakeBus> {
-                SystemdUnits::new(FakeBus(self.clone()), Arc::new(crate::ports::VirtualClock::new(0))).unwrap()
+                SystemdUnits::new(
+                    FakeBus(self.clone()),
+                    Arc::new(crate::ports::VirtualClock::new(0)),
+                )
+                .unwrap()
             }
         }
 
         struct FakeBus(Fake);
 
         impl Bus for FakeBus {
-            fn call(&mut self, _dest: &str, path: &str, _iface: &str, member: &str, args: &[Arg]) -> std::result::Result<Vec<Val>, String> {
+            fn call(
+                &mut self,
+                _dest: &str,
+                path: &str,
+                _iface: &str,
+                member: &str,
+                args: &[Arg],
+            ) -> std::result::Result<Vec<Val>, String> {
                 let first = match args.first() {
                     Some(Arg::S(s)) => s.clone(),
-                    Some(Arg::Arr(_, a)) => a.iter().filter_map(|x| if let Arg::S(s) = x { Some(s.clone()) } else { None }).collect::<Vec<_>>().join(","),
+                    Some(Arg::Arr(_, a)) => a
+                        .iter()
+                        .filter_map(|x| {
+                            if let Arg::S(s) = x {
+                                Some(s.clone())
+                            } else {
+                                None
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(","),
                     _ => String::new(),
                 };
                 let key = format!("{member} {path} {first}");
                 self.0.calls.lock().unwrap().push(key.clone());
-                self.0.sent.lock().unwrap().push((member.into(), args.to_vec()));
+                self.0
+                    .sent
+                    .lock()
+                    .unwrap()
+                    .push((member.into(), args.to_vec()));
                 if let Some(v) = self.0.answers.lock().unwrap().get(&key) {
                     return Ok(v.clone());
                 }
@@ -3402,8 +4995,14 @@ mod tests {
                 self.0.signals.lock().unwrap().push_front(m);
             }
             fn try_clone_fd(&self) -> std::result::Result<std::os::fd::OwnedFd, String> {
-                let (bus_end, _) = self.0.wire.get_or_init(|| std::os::unix::net::UnixStream::pair().unwrap());
-                bus_end.try_clone().map(Into::into).map_err(|e| e.to_string())
+                let (bus_end, _) = self
+                    .0
+                    .wire
+                    .get_or_init(|| std::os::unix::net::UnixStream::pair().unwrap());
+                bus_end
+                    .try_clone()
+                    .map(Into::into)
+                    .map_err(|e| e.to_string())
             }
             fn on_pending(&mut self, f: Arc<dyn Fn() + Send + Sync>) {
                 *self.0.on_pending.lock().unwrap() = Some(f);
@@ -3420,17 +5019,26 @@ mod tests {
             u.stop(&h).unwrap();
             u.start(&spec("t", "k", &["bin/true"])).unwrap();
             let c = f.calls();
-            assert_eq!(c.iter().filter(|l| l.starts_with("AddMatch")).count(), 3, "unit properties, the manager's owner, and JobRemoved");
-            assert!(c.iter().any(|l| l.starts_with("AddMatch") && l.contains("member='JobRemoved'")));
+            assert_eq!(
+                c.iter().filter(|l| l.starts_with("AddMatch")).count(),
+                3,
+                "unit properties, the manager's owner, and JobRemoved"
+            );
+            assert!(c
+                .iter()
+                .any(|l| l.starts_with("AddMatch") && l.contains("member='JobRemoved'")));
             assert!(c.contains(&"Subscribe /org/freedesktop/systemd1 ".to_string()));
             let tail: Vec<&str> = c.iter().skip(4).map(String::as_str).collect();
-            assert_eq!(tail, vec![
-                "LoadUnit /org/freedesktop/systemd1 spira-runtime.service",
-                "Restart /org/freedesktop/systemd1/unit/x replace",
-                "LoadUnit /org/freedesktop/systemd1 spira-runtime.service",
-                "Stop /org/freedesktop/systemd1/unit/x replace",
-                "StartTransientUnit /org/freedesktop/systemd1 spira-run-t-k.service",
-            ]);
+            assert_eq!(
+                tail,
+                vec![
+                    "LoadUnit /org/freedesktop/systemd1 spira-runtime.service",
+                    "Restart /org/freedesktop/systemd1/unit/x replace",
+                    "LoadUnit /org/freedesktop/systemd1 spira-runtime.service",
+                    "Stop /org/freedesktop/systemd1/unit/x replace",
+                    "StartTransientUnit /org/freedesktop/systemd1 spira-run-t-k.service",
+                ]
+            );
         }
 
         #[test_id(tuo6dtt)]
@@ -3445,26 +5053,65 @@ mod tests {
             u.reset_failed(&h).unwrap();
             let c = f.calls();
             let tail: Vec<&str> = c.iter().skip(4).map(String::as_str).collect();
-            assert_eq!(tail, vec![
-                "StartUnit /org/freedesktop/systemd1 spira-loom.service",
-                "EnableUnitFiles /org/freedesktop/systemd1 spira-loom.service",
-                "Reload /org/freedesktop/systemd1 ",
-                "DisableUnitFiles /org/freedesktop/systemd1 spira-loom.service",
-                "Reload /org/freedesktop/systemd1 ",
-                "ResetFailedUnit /org/freedesktop/systemd1 spira-loom.service",
-            ]);
+            assert_eq!(
+                tail,
+                vec![
+                    "StartUnit /org/freedesktop/systemd1 spira-loom.service",
+                    "EnableUnitFiles /org/freedesktop/systemd1 spira-loom.service",
+                    "Reload /org/freedesktop/systemd1 ",
+                    "DisableUnitFiles /org/freedesktop/systemd1 spira-loom.service",
+                    "Reload /org/freedesktop/systemd1 ",
+                    "ResetFailedUnit /org/freedesktop/systemd1 spira-loom.service",
+                ]
+            );
             let sent = f.sent.lock().unwrap().clone();
-            let sig = |m: &str| sent.iter().find(|(n, _)| n == m).map(|(_, a)| encode_args(a).0).unwrap();
-            assert_eq!((sig("StartUnit"), sig("EnableUnitFiles"), sig("DisableUnitFiles"), sig("ResetFailedUnit")), ("ss".into(), "asbb".into(), "asb".into(), "s".into()));
+            let sig = |m: &str| {
+                sent.iter()
+                    .find(|(n, _)| n == m)
+                    .map(|(_, a)| encode_args(a).0)
+                    .unwrap()
+            };
+            assert_eq!(
+                (
+                    sig("StartUnit"),
+                    sig("EnableUnitFiles"),
+                    sig("DisableUnitFiles"),
+                    sig("ResetFailedUnit")
+                ),
+                ("ss".into(), "asbb".into(), "asb".into(), "s".into())
+            );
         }
 
         fn changed(path: &str, props: Vec<(String, Val)>) -> Msg {
-            let body = vec![Val::S("org.freedesktop.systemd1.Unit".into()), Val::Arr(props.into_iter().map(|(k, v)| Val::Struct(vec![Val::S(k), v])).collect()), Val::Arr(vec![])];
-            Msg { kind: unit_run::dbus::SIGNAL, serial: 1, reply_serial: None, path: Some(path.into()), interface: Some("org.freedesktop.DBus.Properties".into()), member: Some("PropertiesChanged".into()), error: None, body }
+            let body = vec![
+                Val::S("org.freedesktop.systemd1.Unit".into()),
+                Val::Arr(
+                    props
+                        .into_iter()
+                        .map(|(k, v)| Val::Struct(vec![Val::S(k), v]))
+                        .collect(),
+                ),
+                Val::Arr(vec![]),
+            ];
+            Msg {
+                kind: unit_run::dbus::SIGNAL,
+                serial: 1,
+                reply_serial: None,
+                path: Some(path.into()),
+                interface: Some("org.freedesktop.DBus.Properties".into()),
+                member: Some("PropertiesChanged".into()),
+                error: None,
+                body,
+            }
         }
 
         fn dict(pairs: &[(&str, Val)]) -> Val {
-            Val::Arr(d(pairs).into_iter().map(|(k, v)| Val::Struct(vec![Val::S(k), v])).collect())
+            Val::Arr(
+                d(pairs)
+                    .into_iter()
+                    .map(|(k, v)| Val::Struct(vec![Val::S(k), v]))
+                    .collect(),
+            )
         }
 
         const UNIT: &str = "org.freedesktop.systemd1.Unit";
@@ -3474,69 +5121,209 @@ mod tests {
         fn detail_reads_the_unit_and_its_type_interface() {
             let f = Fake::default();
             let p = "/org/freedesktop/systemd1/unit/x";
-            f.answer(&format!("GetAll {p} {UNIT}"), vec![dict(&[("LoadState", Val::S("loaded".into())), ("UnitFileState", Val::S("enabled".into())), ("ActiveState", Val::S("active".into())), ("SubState", Val::S("running".into())), ("InvocationID", Val::Arr(vec![Val::U(0xab); 16]))])]);
-            f.answer(&format!("GetAll {p} org.freedesktop.systemd1.Service"), vec![dict(&[("Result", Val::S("success".into())), ("MainPID", Val::U(42)), ("NRestarts", Val::U(2)), ("ExecMainStartTimestamp", Val::U(9_000_000)), ("ControlGroup", Val::S("user.slice/spira-loom.service".into())), ("Environment", Val::Arr(vec![Val::S("SPIRA_RELEASE=/r/abc".into()), Val::S("A=1".into())]))])]);
-            let d = f.units().detail(&UnitHandle::named("spira-loom.service")).unwrap();
-            assert_eq!(d, UnitDetail {
-                name: "spira-loom.service".into(),
-                state: UnitState::Active,
-                exit: None,
-                since_ms: None,
-                load_state: Some("loaded".into()),
-                unit_file_state: Some("enabled".into()),
-                active_state: Some("active".into()),
-                sub_state: Some("running".into()),
-                result: Some("success".into()),
-                main_pid: Some(42),
-                n_restarts: Some(2),
-                invocation_id: Some("ab".repeat(16)),
-                exec_main_start_ms: Some(9_000),
-                control_group: Some("user.slice/spira-loom.service".into()),
-                environment: vec!["SPIRA_RELEASE=/r/abc".into(), "A=1".into()],
-            });
-            assert_eq!(f.units().facts(&UnitHandle::named("spira-loom.service")).unwrap(), d.facts());
+            f.answer(
+                &format!("GetAll {p} {UNIT}"),
+                vec![dict(&[
+                    ("LoadState", Val::S("loaded".into())),
+                    ("UnitFileState", Val::S("enabled".into())),
+                    ("ActiveState", Val::S("active".into())),
+                    ("SubState", Val::S("running".into())),
+                    ("InvocationID", Val::Arr(vec![Val::U(0xab); 16])),
+                ])],
+            );
+            f.answer(
+                &format!("GetAll {p} org.freedesktop.systemd1.Service"),
+                vec![dict(&[
+                    ("Result", Val::S("success".into())),
+                    ("MainPID", Val::U(42)),
+                    ("NRestarts", Val::U(2)),
+                    ("ExecMainStartTimestamp", Val::U(9_000_000)),
+                    (
+                        "ControlGroup",
+                        Val::S("user.slice/spira-loom.service".into()),
+                    ),
+                    (
+                        "Environment",
+                        Val::Arr(vec![
+                            Val::S("SPIRA_RELEASE=/r/abc".into()),
+                            Val::S("A=1".into()),
+                        ]),
+                    ),
+                ])],
+            );
+            let d = f
+                .units()
+                .detail(&UnitHandle::named("spira-loom.service"))
+                .unwrap();
+            assert_eq!(
+                d,
+                UnitDetail {
+                    name: "spira-loom.service".into(),
+                    state: UnitState::Active,
+                    exit: None,
+                    since_ms: None,
+                    load_state: Some("loaded".into()),
+                    unit_file_state: Some("enabled".into()),
+                    active_state: Some("active".into()),
+                    sub_state: Some("running".into()),
+                    result: Some("success".into()),
+                    main_pid: Some(42),
+                    n_restarts: Some(2),
+                    invocation_id: Some("ab".repeat(16)),
+                    exec_main_start_ms: Some(9_000),
+                    control_group: Some("user.slice/spira-loom.service".into()),
+                    environment: vec!["SPIRA_RELEASE=/r/abc".into(), "A=1".into()],
+                }
+            );
+            assert_eq!(
+                f.units()
+                    .facts(&UnitHandle::named("spira-loom.service"))
+                    .unwrap(),
+                d.facts()
+            );
         }
 
         fn listed(name: &str, active: &str, path: &str) -> Val {
             let s = |v: &str| Val::S(v.into());
-            Val::Struct(vec![s(name), s("d"), s("loaded"), s(active), s("running"), s(""), s(path), Val::U(0), s(""), s("/")])
+            Val::Struct(vec![
+                s(name),
+                s("d"),
+                s("loaded"),
+                s(active),
+                s("running"),
+                s(""),
+                s(path),
+                Val::U(0),
+                s(""),
+                s("/"),
+            ])
         }
 
         #[test_id(tb64h0w)]
         #[test]
         fn list_joins_loaded_units_with_unit_files_and_timers_carry_their_next_elapse() {
             let f = Fake::default();
-            let (a, t) = ("/org/freedesktop/systemd1/unit/a", "/org/freedesktop/systemd1/unit/t");
-            f.answer("ListUnitsByPatterns /org/freedesktop/systemd1 ", vec![Val::Arr(vec![listed("spira-a.service", "active", a), listed("spira-t.timer", "active", t)])]);
-            f.answer("ListUnitFilesByPatterns /org/freedesktop/systemd1 ", vec![Val::Arr(vec![
-                Val::Struct(vec![Val::S("etc/systemd/user/spira-a.service".into()), Val::S("enabled".into())]),
-                Val::Struct(vec![Val::S("etc/systemd/user/spira-off.service".into()), Val::S("disabled".into())]),
-            ])]);
-            f.answer(&format!("GetAll {a} {UNIT}"), vec![dict(&[("LoadState", Val::S("loaded".into())), ("ActiveState", Val::S("active".into())), ("UnitFileState", Val::S("enabled".into()))])]);
-            f.answer(&format!("GetAll {t} {UNIT}"), vec![dict(&[("LoadState", Val::S("loaded".into())), ("ActiveState", Val::S("active".into()))])]);
-            f.answer(&format!("GetAll {t} org.freedesktop.systemd1.Timer"), vec![dict(&[("Unit", Val::S("spira-t.service".into())), ("NextElapseUSecRealtime", Val::U(60_000_000)), ("NextElapseUSecMonotonic", Val::U(0)), ("LastTriggerUSec", Val::U(1_000_000))])]);
+            let (a, t) = (
+                "/org/freedesktop/systemd1/unit/a",
+                "/org/freedesktop/systemd1/unit/t",
+            );
+            f.answer(
+                "ListUnitsByPatterns /org/freedesktop/systemd1 ",
+                vec![Val::Arr(vec![
+                    listed("spira-a.service", "active", a),
+                    listed("spira-t.timer", "active", t),
+                ])],
+            );
+            f.answer(
+                "ListUnitFilesByPatterns /org/freedesktop/systemd1 ",
+                vec![Val::Arr(vec![
+                    Val::Struct(vec![
+                        Val::S("etc/systemd/user/spira-a.service".into()),
+                        Val::S("enabled".into()),
+                    ]),
+                    Val::Struct(vec![
+                        Val::S("etc/systemd/user/spira-off.service".into()),
+                        Val::S("disabled".into()),
+                    ]),
+                ])],
+            );
+            f.answer(
+                &format!("GetAll {a} {UNIT}"),
+                vec![dict(&[
+                    ("LoadState", Val::S("loaded".into())),
+                    ("ActiveState", Val::S("active".into())),
+                    ("UnitFileState", Val::S("enabled".into())),
+                ])],
+            );
+            f.answer(
+                &format!("GetAll {t} {UNIT}"),
+                vec![dict(&[
+                    ("LoadState", Val::S("loaded".into())),
+                    ("ActiveState", Val::S("active".into())),
+                ])],
+            );
+            f.answer(
+                &format!("GetAll {t} org.freedesktop.systemd1.Timer"),
+                vec![dict(&[
+                    ("Unit", Val::S("spira-t.service".into())),
+                    ("NextElapseUSecRealtime", Val::U(60_000_000)),
+                    ("NextElapseUSecMonotonic", Val::U(0)),
+                    ("LastTriggerUSec", Val::U(1_000_000)),
+                ])],
+            );
             let u = f.units();
             let l = u.list("spira-*").unwrap();
-            let rows: Vec<(&str, UnitState, Option<&str>)> = l.iter().map(|d| (d.name.as_str(), d.state, d.unit_file_state.as_deref())).collect();
-            assert_eq!(rows, [("spira-a.service", UnitState::Active, Some("enabled")), ("spira-off.service", UnitState::Inactive, Some("disabled")), ("spira-t.timer", UnitState::Active, None)]);
+            let rows: Vec<(&str, UnitState, Option<&str>)> = l
+                .iter()
+                .map(|d| (d.name.as_str(), d.state, d.unit_file_state.as_deref()))
+                .collect();
+            assert_eq!(
+                rows,
+                [
+                    ("spira-a.service", UnitState::Active, Some("enabled")),
+                    ("spira-off.service", UnitState::Inactive, Some("disabled")),
+                    ("spira-t.timer", UnitState::Active, None)
+                ]
+            );
             let sent = f.sent.lock().unwrap().clone();
-            let (_, args) = sent.iter().find(|(m, _)| m == "ListUnitsByPatterns").unwrap();
-            assert_eq!(args[1], Arg::Arr("s", vec![Arg::S("spira-*".into())]), "the glob goes to the manager as its pattern");
+            let (_, args) = sent
+                .iter()
+                .find(|(m, _)| m == "ListUnitsByPatterns")
+                .unwrap();
+            assert_eq!(
+                args[1],
+                Arg::Arr("s", vec![Arg::S("spira-*".into())]),
+                "the glob goes to the manager as its pattern"
+            );
             let timers = u.timers("spira-*").unwrap();
-            assert_eq!(timers, [TimerFacts { name: "spira-t.timer".into(), unit: Some("spira-t.service".into()), active_state: Some("active".into()), next_elapse_ms: Some(60_000), next_elapse_monotonic_ms: None, last_trigger_ms: Some(1_000) }]);
+            assert_eq!(
+                timers,
+                [TimerFacts {
+                    name: "spira-t.timer".into(),
+                    unit: Some("spira-t.service".into()),
+                    active_state: Some("active".into()),
+                    next_elapse_ms: Some(60_000),
+                    next_elapse_monotonic_ms: None,
+                    last_trigger_ms: Some(1_000)
+                }]
+            );
         }
 
         #[test_id(t4g0bsv)]
         #[test]
         fn live_states_asks_the_manager_once_and_reads_no_unit_back() {
             let f = Fake::default();
-            let (a, b) = ("/org/freedesktop/systemd1/unit/a", "/org/freedesktop/systemd1/unit/b");
-            f.answer("ListUnitsByPatterns /org/freedesktop/systemd1 ", vec![Val::Arr(vec![listed("spira-b.service", "failed", b), listed("spira-a.service", "reloading", a)])]);
+            let (a, b) = (
+                "/org/freedesktop/systemd1/unit/a",
+                "/org/freedesktop/systemd1/unit/b",
+            );
+            f.answer(
+                "ListUnitsByPatterns /org/freedesktop/systemd1 ",
+                vec![Val::Arr(vec![
+                    listed("spira-b.service", "failed", b),
+                    listed("spira-a.service", "reloading", a),
+                ])],
+            );
             let u = f.units();
             let before = f.sent.lock().unwrap().len();
             let states = u.live_states("spira-*").unwrap();
-            assert_eq!(states, [("spira-a.service".to_string(), UnitState::Active), ("spira-b.service".to_string(), UnitState::Failed)]);
-            assert_eq!(f.sent.lock().unwrap()[before..], [("ListUnitsByPatterns".to_string(), vec![Arg::Arr("s", vec![]), Arg::Arr("s", vec![Arg::S("spira-*".into())])])]);
+            assert_eq!(
+                states,
+                [
+                    ("spira-a.service".to_string(), UnitState::Active),
+                    ("spira-b.service".to_string(), UnitState::Failed)
+                ]
+            );
+            assert_eq!(
+                f.sent.lock().unwrap()[before..],
+                [(
+                    "ListUnitsByPatterns".to_string(),
+                    vec![
+                        Arg::Arr("s", vec![]),
+                        Arg::Arr("s", vec![Arg::S("spira-*".into())])
+                    ]
+                )]
+            );
         }
 
         #[test_id(tol24a0)]
@@ -3547,21 +5334,55 @@ mod tests {
             sp.unit.env = vec![("A".into(), "1".into())];
             sp.cpu_quota_pct = Some(250);
             sp.memory_max_bytes = Some(2 << 30);
-            let raw = encode_call_body(1, "d", "/p", "i", "StartTransientUnit", &scope_args(&sp, std::path::Path::new("run/o"), std::path::Path::new("run/e")).unwrap()); // not a path: a D-Bus object path
+            let raw = encode_call_body(
+                1,
+                "d",
+                "/p",
+                "i",
+                "StartTransientUnit",
+                &scope_args(
+                    &sp,
+                    std::path::Path::new("run/o"),
+                    std::path::Path::new("run/e"),
+                )
+                .unwrap(),
+            ); // not a path: a D-Bus object path
             let m = decode(&raw).unwrap();
             let props = m.body[2].dict();
-            let get = |k: &str| props.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_else(|| panic!("no {k}"));
+            let get = |k: &str| {
+                props
+                    .iter()
+                    .find(|(n, _)| n == k)
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_else(|| panic!("no {k}"))
+            };
             assert_eq!(get("CPUQuotaPerSecUSec").as_u64(), Some(2_500_000));
             assert_eq!(get("MemoryMax").as_u64(), Some(2 << 30));
             assert_eq!(get("StandardOutputFile").as_str(), Some("run/o"));
             assert_eq!(get("StandardErrorFile").as_str(), Some("run/e"));
             assert_eq!(get("WorkingDirectory").as_str(), Some("src"));
-            assert_eq!(get("Environment"), Val::Var(Box::new(Val::Arr(vec![Val::S("A=1".into())]))));
+            assert_eq!(
+                get("Environment"),
+                Val::Var(Box::new(Val::Arr(vec![Val::S("A=1".into())])))
+            );
         }
 
         fn run(f: &Fake, path: &str, inv: u8, start_us: u64, end_us: u64, end: &str) {
-            f.signal(changed(path, d(&[("ActiveState", Val::S("active".into())), ("InvocationID", Val::Arr(vec![Val::U(inv as u64); 16])), ("InactiveExitTimestamp", Val::U(start_us))])));
-            f.signal(changed(path, d(&[("ActiveState", Val::S(end.into())), ("InactiveEnterTimestamp", Val::U(end_us))])));
+            f.signal(changed(
+                path,
+                d(&[
+                    ("ActiveState", Val::S("active".into())),
+                    ("InvocationID", Val::Arr(vec![Val::U(inv as u64); 16])),
+                    ("InactiveExitTimestamp", Val::U(start_us)),
+                ]),
+            ));
+            f.signal(changed(
+                path,
+                d(&[
+                    ("ActiveState", Val::S(end.into())),
+                    ("InactiveEnterTimestamp", Val::U(end_us)),
+                ]),
+            ));
         }
 
         #[test_id(tt4dhak)]
@@ -3570,26 +5391,64 @@ mod tests {
             let dir = testkit::TempDir::new("units-scope");
             let f = Fake::default();
             let u = f.units().with_capture_dir(Some(dir.path().to_path_buf()));
-            let s = u.run_scope(&ScopeSpec::new(spec("build", "k", &["bin/cargo"]))).unwrap();
+            let s = u
+                .run_scope(&ScopeSpec::new(spec("build", "k", &["bin/cargo"])))
+                .unwrap();
             let sent = f.sent.lock().unwrap().clone();
-            let (_, args) = sent.iter().find(|(m, _)| m == "StartTransientUnit").unwrap();
-            let Arg::Arr(_, props) = &args[2] else { panic!("no properties") };
-            let file = |k: &str| props.iter().find_map(|p| match p { Arg::Struct(kv) if kv[0] == Arg::S(k.into()) => match &kv[1] { Arg::Var(v) => match &**v { Arg::S(s) => Some(std::path::PathBuf::from(s)), _ => None }, _ => None }, _ => None }).unwrap();
+            let (_, args) = sent
+                .iter()
+                .find(|(m, _)| m == "StartTransientUnit")
+                .unwrap();
+            let Arg::Arr(_, props) = &args[2] else {
+                panic!("no properties")
+            };
+            let file = |k: &str| {
+                props
+                    .iter()
+                    .find_map(|p| match p {
+                        Arg::Struct(kv) if kv[0] == Arg::S(k.into()) => match &kv[1] {
+                            Arg::Var(v) => match &**v {
+                                Arg::S(s) => Some(std::path::PathBuf::from(s)),
+                                _ => None,
+                            },
+                            _ => None,
+                        },
+                        _ => None,
+                    })
+                    .unwrap()
+            };
             let (out, err) = (file("StandardOutputFile"), file("StandardErrorFile"));
             assert!(out.starts_with(dir.path()) && err.starts_with(dir.path()));
-            assert_eq!(std::fs::read(&out).unwrap(), b"", "created empty, so a stale file is never read back");
+            assert_eq!(
+                std::fs::read(&out).unwrap(),
+                b"",
+                "created empty, so a stale file is never read back"
+            );
             std::fs::write(&out, "x".repeat(10_000) + "end").unwrap();
             std::fs::write(&err, "oops").unwrap();
-            run(&f, &unit_run::dbus::unit_object_path(&s.unit.name), 3, 1_000_000, 2_000_000, "failed");
+            run(
+                &f,
+                &unit_run::dbus::unit_object_path(&s.unit.name),
+                3,
+                1_000_000,
+                2_000_000,
+                "failed",
+            );
             let ended = u.ended().unwrap();
             assert_eq!(ended.len(), 1);
             assert_eq!(ended[0].0.handle, s.unit);
             let o = ended[0].1.stdout_tail.clone().unwrap();
             assert_eq!((o.len(), o.ends_with("end")), (TAIL_MAX, true));
             assert_eq!(ended[0].1.stderr_tail.as_deref(), Some("oops"));
-            assert!(!out.exists() && !err.exists(), "the capture files go once read");
+            assert!(
+                !out.exists() && !err.exists(),
+                "the capture files go once read"
+            );
             let no_dir = Fake::default().units().with_capture_dir(None);
-            assert!(no_dir.run_scope(&ScopeSpec::new(spec("b", "k", &["bin/x"]))).unwrap_err().is_refused());
+            assert!(no_dir
+                .run_scope(&ScopeSpec::new(spec("b", "k", &["bin/x"])))
+                .unwrap_err()
+                .is_refused());
         }
 
         #[test_id(t1bvyjg)]
@@ -3602,42 +5461,110 @@ mod tests {
             run(&f, installed, 8, 2_000_000, 3_000_000, "inactive");
             let u = f.units();
             let ran = u.ran().unwrap();
-            assert_eq!(ran, vec![
-                UnitRan { handle: UnitHandle::of("t", "k").unwrap(), exit: Exit::Code(0), duration_ms: 3_500 },
-                UnitRan { handle: UnitHandle::named("spira-loom.service"), exit: Exit::Code(0), duration_ms: 1_000 },
-            ]);
+            assert_eq!(
+                ran,
+                vec![
+                    UnitRan {
+                        handle: UnitHandle::of("t", "k").unwrap(),
+                        exit: Exit::Code(0),
+                        duration_ms: 3_500
+                    },
+                    UnitRan {
+                        handle: UnitHandle::named("spira-loom.service"),
+                        exit: Exit::Code(0),
+                        duration_ms: 1_000
+                    },
+                ]
+            );
             assert_eq!(ran[0].key_for("t").as_deref(), Some("k"));
-            assert_eq!(ran[1].handle.owner(), None, "an installed unit belongs to no task");
+            assert_eq!(
+                ran[1].handle.owner(),
+                None,
+                "an installed unit belongs to no task"
+            );
             assert!(u.ran().unwrap().is_empty());
         }
 
         #[test_id(tcwapq0)]
         #[test]
-        fn a_run_followed_again_after_a_restart_ends_once_and_a_run_never_followed_ends_not_at_all() {
+        fn a_run_followed_again_after_a_restart_ends_once_and_a_run_never_followed_ends_not_at_all()
+        {
             let f = Fake::default();
             let held = unit_run::dbus::unit_object_path("held.service");
             let stranger = unit_run::dbus::unit_object_path("stranger.service");
-            f.answer("LoadUnit /org/freedesktop/systemd1 held.service", vec![Val::S(held.clone())]);
-            f.answer(&format!("GetAll {held} {UNIT}"), vec![dict(&[("ActiveState", Val::S("active".into())), ("InvocationID", Val::Arr(vec![Val::U(9); 16])), ("InactiveExitTimestamp", Val::U(1_000_000))])]);
+            f.answer(
+                "LoadUnit /org/freedesktop/systemd1 held.service",
+                vec![Val::S(held.clone())],
+            );
+            f.answer(
+                &format!("GetAll {held} {UNIT}"),
+                vec![dict(&[
+                    ("ActiveState", Val::S("active".into())),
+                    ("InvocationID", Val::Arr(vec![Val::U(9); 16])),
+                    ("InactiveExitTimestamp", Val::U(1_000_000)),
+                ])],
+            );
             let u = f.units();
             u.follow(&["held.service".to_string()]).unwrap();
             assert_eq!(u.following().unwrap(), ["held.service"]);
             assert!(u.ended().unwrap().is_empty());
-            f.signal(changed(&stranger, d(&[("ActiveState", Val::S("inactive".into())), ("InactiveEnterTimestamp", Val::U(3_000_000))])));
-            f.signal(changed(&held, d(&[("ActiveState", Val::S("inactive".into())), ("InactiveEnterTimestamp", Val::U(2_000_000))])));
+            f.signal(changed(
+                &stranger,
+                d(&[
+                    ("ActiveState", Val::S("inactive".into())),
+                    ("InactiveEnterTimestamp", Val::U(3_000_000)),
+                ]),
+            ));
+            f.signal(changed(
+                &held,
+                d(&[
+                    ("ActiveState", Val::S("inactive".into())),
+                    ("InactiveEnterTimestamp", Val::U(2_000_000)),
+                ]),
+            ));
             let ended: Vec<UnitRan> = u.ended().unwrap().into_iter().map(|(r, _)| r).collect();
-            assert_eq!(ended, [UnitRan { handle: UnitHandle::named("held.service"), exit: Exit::Code(0), duration_ms: 1_000 }]);
+            assert_eq!(
+                ended,
+                [UnitRan {
+                    handle: UnitHandle::named("held.service"),
+                    exit: Exit::Code(0),
+                    duration_ms: 1_000
+                }]
+            );
             assert!(u.ended().unwrap().is_empty());
             assert!(u.following().unwrap().is_empty());
         }
 
         fn job_removed(unit: &str, result: &str) -> Msg {
-            let body = vec![Val::U(5), Val::S("/org/freedesktop/systemd1/job/5".into()), Val::S(unit.into()), Val::S(result.into())];
-            Msg { kind: unit_run::dbus::SIGNAL, serial: 2, reply_serial: None, path: Some("/org/freedesktop/systemd1".into()), interface: Some("org.freedesktop.systemd1.Manager".into()), member: Some("JobRemoved".into()), error: None, body }
+            let body = vec![
+                Val::U(5),
+                Val::S("/org/freedesktop/systemd1/job/5".into()),
+                Val::S(unit.into()),
+                Val::S(result.into()),
+            ];
+            Msg {
+                kind: unit_run::dbus::SIGNAL,
+                serial: 2,
+                reply_serial: None,
+                path: Some("/org/freedesktop/systemd1".into()),
+                interface: Some("org.freedesktop.systemd1.Manager".into()),
+                member: Some("JobRemoved".into()),
+                error: None,
+                body,
+            }
         }
 
         fn manager_signal(member: &str) -> Msg {
-            Msg { kind: unit_run::dbus::SIGNAL, serial: 3, reply_serial: None, path: Some("/org/freedesktop/systemd1".into()), interface: Some("org.freedesktop.systemd1.Manager".into()), member: Some(member.into()), error: None, body: vec![] }
+            Msg {
+                kind: unit_run::dbus::SIGNAL,
+                serial: 3,
+                reply_serial: None,
+                path: Some("/org/freedesktop/systemd1".into()),
+                interface: Some("org.freedesktop.systemd1.Manager".into()),
+                member: Some(member.into()),
+                error: None,
+                body: vec![],
+            }
         }
 
         #[test_id(tmdw3wm)]
@@ -3646,17 +5573,32 @@ mod tests {
             let f = Fake::default();
             let u = f.units();
             u.follow_changes().unwrap();
-            assert!(f.calls().iter().filter(|c| c.starts_with("AddMatch")).any(|c| c.contains("member='UnitFilesChanged'")));
-            assert!(f.calls().iter().any(|c| c.starts_with("AddMatch") && c.contains("member='Reloading'")));
+            assert!(f
+                .calls()
+                .iter()
+                .filter(|c| c.starts_with("AddMatch"))
+                .any(|c| c.contains("member='UnitFilesChanged'")));
+            assert!(f
+                .calls()
+                .iter()
+                .any(|c| c.starts_with("AddMatch") && c.contains("member='Reloading'")));
             let calls = f.calls().len();
-            let said = |name: &str, state: &str| changed(&unit_run::dbus::unit_object_path(name), d(&[("ActiveState", Val::S(state.into()))]));
+            let said = |name: &str, state: &str| {
+                changed(
+                    &unit_run::dbus::unit_object_path(name),
+                    d(&[("ActiveState", Val::S(state.into()))]),
+                )
+            };
             let drain = |m: Msg| {
                 f.signal(m);
                 u.drain_changes().unwrap()
             };
             assert!(!u.drain_changes().unwrap(), "no signal, no change");
             assert!(drain(said("a.service", "active")));
-            assert!(!drain(said("a.service", "active")), "the same state said again");
+            assert!(
+                !drain(said("a.service", "active")),
+                "the same state said again"
+            );
             assert!(drain(said("a.service", "inactive")));
             assert!(drain(said("a.timer", "active")));
             for other in ["basic.target", "app.slice", "-.mount"] {
@@ -3668,12 +5610,27 @@ mod tests {
             assert!(drain(manager_signal("Reloading")));
             assert_eq!(f.calls().len(), calls, "draining reads no unit");
 
-            let owner = |new: &str| Msg { body: vec![Val::S("org.freedesktop.systemd1".into()), Val::S(":1.1".into()), Val::S(new.into())], ..manager_signal("NameOwnerChanged") };
+            let owner = |new: &str| Msg {
+                body: vec![
+                    Val::S("org.freedesktop.systemd1".into()),
+                    Val::S(":1.1".into()),
+                    Val::S(new.into()),
+                ],
+                ..manager_signal("NameOwnerChanged")
+            };
             assert!(drain(owner("")), "a manager going away is a change");
             assert_eq!(f.calls().len(), calls, "nobody to subscribe to");
             assert!(drain(owner(":1.2")));
-            assert!(f.calls()[calls..].iter().any(|c| c.starts_with("Subscribe ")), "a new manager is subscribed to");
-            assert!(drain(said("a.timer", "active")), "what the old manager said is forgotten");
+            assert!(
+                f.calls()[calls..]
+                    .iter()
+                    .any(|c| c.starts_with("Subscribe ")),
+                "a new manager is subscribed to"
+            );
+            assert!(
+                drain(said("a.timer", "active")),
+                "what the old manager said is forgotten"
+            );
         }
 
         #[test_id(t1bykwr)]
@@ -3688,11 +5645,28 @@ mod tests {
             run(&f, &path, 9, 1_000_000, 2_000_000, "failed");
             f.signal(job_removed("spira-ran.service", "failed"));
             let ran = u.ran().unwrap();
-            let names: Vec<(&str, Exit, u64)> = ran.iter().map(|r| (r.handle.name.as_str(), r.exit, r.duration_ms)).collect();
-            assert_eq!(names, [("spira-dep.service", Exit::Unknown, 0), ("spira-limit.service", Exit::Unknown, 0), ("spira-ran.service", Exit::Unknown, 1_000)]);
+            let names: Vec<(&str, Exit, u64)> = ran
+                .iter()
+                .map(|r| (r.handle.name.as_str(), r.exit, r.duration_ms))
+                .collect();
+            assert_eq!(
+                names,
+                [
+                    ("spira-dep.service", Exit::Unknown, 0),
+                    ("spira-limit.service", Exit::Unknown, 0),
+                    ("spira-ran.service", Exit::Unknown, 1_000)
+                ]
+            );
             f.signal(job_removed("spira-pending.service", "timeout"));
             let path = unit_run::dbus::unit_object_path("spira-pending.service");
-            f.signal(changed(&path, d(&[("ActiveState", Val::S("activating".into())), ("InvocationID", Val::Arr(vec![Val::U(4); 16])), ("InactiveExitTimestamp", Val::U(5_000_000))])));
+            f.signal(changed(
+                &path,
+                d(&[
+                    ("ActiveState", Val::S("activating".into())),
+                    ("InvocationID", Val::Arr(vec![Val::U(4); 16])),
+                    ("InactiveExitTimestamp", Val::U(5_000_000)),
+                ]),
+            ));
             f.signal(job_removed("spira-pending.service", "timeout"));
             let ran = u.ran().unwrap();
             assert_eq!(ran.len(), 1, "a job ending while its unit is live is the run's own end, not a second one: {ran:?}");
@@ -3746,12 +5720,28 @@ mod tests {
         fn the_connection_carries_start_transient_units_four_arguments_to_the_bus() {
             let (_dir, path, peer) = fake_bus(2);
             let mut c = unit_run::dbus::Conn::connect(&path).unwrap();
-            let args = start_transient_args(&spec("czar-pass", "r7", &["bin/czar-pass", "--pass"])).unwrap();
-            Bus::call(&mut c, "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", "StartTransientUnit", &args).unwrap();
+            let args = start_transient_args(&spec("czar-pass", "r7", &["bin/czar-pass", "--pass"]))
+                .unwrap();
+            Bus::call(
+                &mut c,
+                "org.freedesktop.systemd1",
+                "/org/freedesktop/systemd1",
+                "org.freedesktop.systemd1.Manager",
+                "StartTransientUnit",
+                &args,
+            )
+            .unwrap();
             let seen = peer.join().unwrap();
             assert_eq!(seen[0].member.as_deref(), Some("Hello"));
             let m = &seen[1];
-            assert_eq!((m.kind, m.member.as_deref(), m.path.as_deref()), (METHOD_CALL, Some("StartTransientUnit"), Some("/org/freedesktop/systemd1")));
+            assert_eq!(
+                (m.kind, m.member.as_deref(), m.path.as_deref()),
+                (
+                    METHOD_CALL,
+                    Some("StartTransientUnit"),
+                    Some("/org/freedesktop/systemd1")
+                )
+            );
             assert_eq!(m.body.len(), 4, "name, mode, properties, aux");
             assert_eq!(m.body[0].as_str(), Some("spira-run-czar_2dpass-r7.service"));
             assert_eq!(m.body[1].as_str(), Some("fail"));
@@ -3760,23 +5750,44 @@ mod tests {
 
         #[test_id(tqhnkjj)]
         #[tokio::test]
-        async fn bus_signals_that_end_no_run_submit_no_pool_job_and_a_runs_end_submits_one_that_is_metered() {
+        async fn bus_signals_that_end_no_run_submit_no_pool_job_and_a_runs_end_submits_one_that_is_metered(
+        ) {
             use crate::sources::Source;
             let f = Fake::default();
             let dir = testkit::TempDir::new("unit-ran-quiet");
             let u = Arc::new(f.units().with_capture_dir(Some(dir.path().into())));
-            let unit = u.run_scope(&ScopeSpec::new(spec("t", "k", &["bin/true"]))).unwrap().unit.name;
+            let unit = u
+                .run_scope(&ScopeSpec::new(spec("t", "k", &["bin/true"])))
+                .unwrap()
+                .unit
+                .name;
             let path = unit_run::dbus::unit_object_path(&unit);
             let (tx, mut rx) = tokio::sync::mpsc::channel(4);
-            let source = crate::sources::UnitRanSource::polled("unit.ran", u, Arc::new(crate::ports::VirtualClock::new(0)), Duration::from_secs(3600));
+            let source = crate::sources::UnitRanSource::polled(
+                "unit.ran",
+                u,
+                Arc::new(crate::ports::VirtualClock::new(0)),
+                Duration::from_secs(3600),
+            );
             let running = tokio::spawn(Box::new(source).run(tx));
             f.emptied.notified().await;
-            let wake = f.on_pending.lock().unwrap().clone().expect("the source waits on the connection");
+            let wake = f
+                .on_pending
+                .lock()
+                .unwrap()
+                .clone()
+                .expect("the source waits on the connection");
             let deliver = |m: Msg| {
                 f.signal(m);
                 wake();
             };
-            let live = || vec![("ActiveState".to_string(), Val::S("active".into())), ("InvocationID".to_string(), Val::Arr(vec![Val::U(1); 16])), ("InactiveExitTimestamp".to_string(), Val::U(5))];
+            let live = || {
+                vec![
+                    ("ActiveState".to_string(), Val::S("active".into())),
+                    ("InvocationID".to_string(), Val::Arr(vec![Val::U(1); 16])),
+                    ("InactiveExitTimestamp".to_string(), Val::U(5)),
+                ]
+            };
             deliver(changed(&path, live()));
             f.emptied.notified().await;
             deliver(changed(&path, live()));
@@ -3785,27 +5796,52 @@ mod tests {
             for _ in 0..20 {
                 deliver(changed(&path, live()));
                 f.emptied.notified().await;
-                deliver(changed("/org/freedesktop/systemd1/unit/a_2emount", vec![("ActiveState".to_string(), Val::S("active".into()))]));
+                deliver(changed(
+                    "/org/freedesktop/systemd1/unit/a_2emount",
+                    vec![("ActiveState".to_string(), Val::S("active".into()))],
+                ));
                 f.emptied.notified().await;
                 deliver(manager_signal("UnitNew"));
                 f.emptied.notified().await;
                 deliver(job_removed("a.service", "done"));
                 f.emptied.notified().await;
             }
-            assert_eq!(crate::offload::pool_jobs("unit.ran"), busy, "jobs submitted for signals that end no run");
-            let subscribes = || f.calls().iter().filter(|c| c.starts_with("Subscribe ")).count();
+            assert_eq!(
+                crate::offload::pool_jobs("unit.ran"),
+                busy,
+                "jobs submitted for signals that end no run"
+            );
+            let subscribes = || {
+                f.calls()
+                    .iter()
+                    .filter(|c| c.starts_with("Subscribe "))
+                    .count()
+            };
             let subscribed = subscribes();
             deliver(manager_signal("NameOwnerChanged"));
             f.emptied.notified().await;
             deliver(manager_signal("UnitNew"));
             f.emptied.notified().await;
-            assert_eq!((crate::offload::pool_jobs("unit.ran"), subscribes()), (busy + 1, subscribed + 1), "a new manager is subscribed to");
+            assert_eq!(
+                (crate::offload::pool_jobs("unit.ran"), subscribes()),
+                (busy + 1, subscribed + 1),
+                "a new manager is subscribed to"
+            );
             let spent = crate::offload::pool_spent("unit.ran").0;
-            deliver(changed(&path, vec![("ActiveState".to_string(), Val::S("inactive".into()))]));
+            deliver(changed(
+                &path,
+                vec![("ActiveState".to_string(), Val::S("inactive".into()))],
+            ));
             let ran = rx.recv().await.expect("the run's end");
-            assert_eq!(UnitRan::from_event_kind(&ran.kind).unwrap().handle.name, unit);
+            assert_eq!(
+                UnitRan::from_event_kind(&ran.kind).unwrap().handle.name,
+                unit
+            );
             assert_eq!(crate::offload::pool_jobs("unit.ran"), busy + 2);
-            assert!(crate::offload::pool_spent("unit.ran").0 > spent, "the job's reads of the run's capture files are on its totals");
+            assert!(
+                crate::offload::pool_spent("unit.ran").0 > spent,
+                "the job's reads of the run's capture files are on its totals"
+            );
             drop(rx);
             running.await.unwrap();
         }
@@ -3817,8 +5853,22 @@ mod tests {
             let u = f.units();
             let unit = "spira-run-t-k.scope";
             let path = unit_run::dbus::unit_object_path(unit);
-            let live = || changed(&path, vec![("ActiveState".to_string(), Val::S("active".into())), ("InvocationID".to_string(), Val::Arr(vec![Val::U(1); 16])), ("InactiveExitTimestamp".to_string(), Val::U(5))]);
-            let reads = || f.calls().iter().filter(|c| c.starts_with("GetAll ")).count();
+            let live = || {
+                changed(
+                    &path,
+                    vec![
+                        ("ActiveState".to_string(), Val::S("active".into())),
+                        ("InvocationID".to_string(), Val::Arr(vec![Val::U(1); 16])),
+                        ("InactiveExitTimestamp".to_string(), Val::U(5)),
+                    ],
+                )
+            };
+            let reads = || {
+                f.calls()
+                    .iter()
+                    .filter(|c| c.starts_with("GetAll "))
+                    .count()
+            };
             f.signal(live());
             assert!(!u.settled(), "a start not yet read is left for the drain");
             f.signal(live());
@@ -3830,7 +5880,10 @@ mod tests {
             f.signal(live());
             assert!(u.settled(), "a repeat needs no drain");
             assert_eq!(reads(), once);
-            f.signal(changed(&path, vec![("ActiveState".to_string(), Val::S("inactive".into()))]));
+            f.signal(changed(
+                &path,
+                vec![("ActiveState".to_string(), Val::S("inactive".into()))],
+            ));
             assert!(!u.settled());
             assert_eq!(u.ended().unwrap()[0].0.handle.name, unit);
         }
@@ -3841,11 +5894,28 @@ mod tests {
             use std::io::Write;
             let f = Fake::default();
             let u = f.units();
-            let wake = u.wake().unwrap().expect("a bus backend has something to wait on");
-            let afd = tokio::io::unix::AsyncFd::with_interest(wake.fd, tokio::io::Interest::READABLE).unwrap();
-            f.wire.get().unwrap().1.try_clone().unwrap().write_all(b"x").unwrap();
+            let wake = u
+                .wake()
+                .unwrap()
+                .expect("a bus backend has something to wait on");
+            let afd =
+                tokio::io::unix::AsyncFd::with_interest(wake.fd, tokio::io::Interest::READABLE)
+                    .unwrap();
+            f.wire
+                .get()
+                .unwrap()
+                .1
+                .try_clone()
+                .unwrap()
+                .write_all(b"x")
+                .unwrap();
             afd.readable().await.unwrap().retain_ready();
-            let queued = f.on_pending.lock().unwrap().clone().expect("the backend asked to hear of queued signals");
+            let queued = f
+                .on_pending
+                .lock()
+                .unwrap()
+                .clone()
+                .expect("the backend asked to hear of queued signals");
             queued();
             wake.pending.notified().await;
         }

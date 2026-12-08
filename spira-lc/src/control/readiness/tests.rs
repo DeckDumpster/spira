@@ -56,7 +56,8 @@ impl Rig {
         let request = format!("t/{}", self.n.get());
         let call = Call {
             now: self.now(),
-            request: &request, inputs: &crate::control::claimable::FIXED,
+            request: &request,
+            inputs: &crate::control::claimable::FIXED,
         };
         let args: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
         if super::VERBS.contains(&argv[0]) {
@@ -137,7 +138,11 @@ impl Rig {
         assert_eq!(code, 0, "{out}");
         assert_eq!(self.state(id), "WORKING");
         let changes = self.store.history(id, None).unwrap();
-        let claim = changes.iter().rev().find(|c| c.audit.event == "Claim").unwrap();
+        let claim = changes
+            .iter()
+            .rev()
+            .find(|c| c.audit.event == "Claim")
+            .unwrap();
         let evidence = &claim.audit.evidence["Claim"];
         assert_eq!(evidence["directed"]["by"], "op");
         assert_eq!(evidence["directed"]["reason"], "r");
@@ -171,14 +176,18 @@ impl Rig {
         let txn = Txn::new().put(keys::PLANNING_WATERMARK, Object::new(json!({ "seq": seq })));
         self.store
             .contract()
-            .txn(&txn, &Request::new(&format!("stamp/{seq}"), "test", "plan-stamp"))
+            .txn(
+                &txn,
+                &Request::new(&format!("stamp/{seq}"), "test", "plan-stamp"),
+            )
             .unwrap();
     }
 
     fn judged_at(&self, id: &str, watermark: &str, entry: Value) {
         let mut entry = entry;
         entry["id"] = json!(id);
-        let body = json!({ "computed_at": STAMP, "planning_watermark": watermark, "entries": [entry] });
+        let body =
+            json!({ "computed_at": STAMP, "planning_watermark": watermark, "entries": [entry] });
         self.ok(&["publish-readiness", "--json", &body.to_string()]);
     }
 
@@ -262,7 +271,10 @@ impl Rig {
     }
 
     fn stack_on(&self, id: &str, stack: Value, depth: u32, max: u32) -> (i32, String) {
-        self.event(id, json!({ "StackOn": { "stack": stack, "stack_depth": depth, "stack_max_depth": max } }))
+        self.event(
+            id,
+            json!({ "StackOn": { "stack": stack, "stack_depth": depth, "stack_max_depth": max } }),
+        )
     }
 }
 
@@ -275,11 +287,22 @@ fn a_working_item_adopts_a_stack_on_a_submitted_siblings_tip() {
     let (code, out) = r.stack_on("sp-a", json!({ "sp-b": TIP }), 1, 4);
     assert_eq!(code, 0, "{out}");
     let row = r.row("sp-a");
-    assert_eq!((row["state"].as_str(), row["stack_depth"].as_str()), (Some("WORKING"), Some("1")), "{row}");
+    assert_eq!(
+        (row["state"].as_str(), row["stack_depth"].as_str()),
+        (Some("WORKING"), Some("1")),
+        "{row}"
+    );
     assert_eq!(r.stack_of("sp-a"), json!({ "sp-b": TIP }));
-    r.applied("sp-b", json!({ "GatePass": { "tip": TIP, "gate_key": "k" } }));
+    r.applied(
+        "sp-b",
+        json!({ "GatePass": { "tip": TIP, "gate_key": "k" } }),
+    );
     r.working("sp-c", "spira");
-    assert_eq!(r.stack_on("sp-c", json!({ "sp-b": TIP }), 1, 4).0, 0, "a certified sibling is as good as a submitted one");
+    assert_eq!(
+        r.stack_on("sp-c", json!({ "sp-b": TIP }), 1, 4).0,
+        0,
+        "a certified sibling is as good as a submitted one"
+    );
 }
 
 #[test_id(t35vc9m)]
@@ -303,10 +326,16 @@ fn adoption_refuses_a_working_sibling_and_a_sibling_in_another_repository() {
     r.working("sp-a", "spira");
     let (code, out) = r.stack_on("sp-a", json!({ "sp-w": TIP }), 1, 4);
     assert_eq!(code, crate::REFUSED, "{out}");
-    assert!(out.contains("StackTarget") && out.contains("sp-w") && out.contains("WORKING"), "{out}");
+    assert!(
+        out.contains("StackTarget") && out.contains("sp-w") && out.contains("WORKING"),
+        "{out}"
+    );
     let (code, out) = r.stack_on("sp-a", json!({ "sp-o": TIP }), 1, 4);
     assert_eq!(code, crate::REFUSED, "{out}");
-    assert!(out.contains("StackTarget") && out.contains("sp-o") && out.contains("repository"), "{out}");
+    assert!(
+        out.contains("StackTarget") && out.contains("sp-o") && out.contains("repository"),
+        "{out}"
+    );
     assert_eq!(r.stack_of("sp-a"), json!({}));
 }
 
@@ -345,8 +374,19 @@ fn a_siblings_gate_red_sends_the_submitted_adopter_to_rework_naming_it_and_leave
     r.applied("sp-b", red(TIP));
     assert_eq!(r.state("sp-b"), "REWORK");
     let row = r.row("sp-a");
-    assert_eq!((row["state"].as_str(), row["reason"].as_str()), (Some("REWORK"), Some(format!("base_withdrawn: sp-b {TIP}").as_str())), "{row}");
-    assert_eq!(r.state("sp-w"), "WORKING", "a working adopter is told at its submit, not moved");
+    assert_eq!(
+        (row["state"].as_str(), row["reason"].as_str()),
+        (
+            Some("REWORK"),
+            Some(format!("base_withdrawn: sp-b {TIP}").as_str())
+        ),
+        "{row}"
+    );
+    assert_eq!(
+        r.state("sp-w"),
+        "WORKING",
+        "a working adopter is told at its submit, not moved"
+    );
 }
 
 #[test_id(t9styct)]
@@ -359,10 +399,19 @@ fn a_withdrawn_tip_takes_the_rows_stacked_on_its_dependents_too() {
     r.applied("sp-a", json!({ "Submit": { "tip": TIP2 } }));
     r.working("sp-c", "spira");
     assert_eq!(r.stack_on("sp-c", json!({ "sp-a": TIP2 }), 2, 4).0, 0);
-    r.applied("sp-c", json!({ "Submit": { "tip": "3333333333333333333333333333333333333333" } }));
+    r.applied(
+        "sp-c",
+        json!({ "Submit": { "tip": "3333333333333333333333333333333333333333" } }),
+    );
     r.applied("sp-b", red(TIP));
-    assert_eq!((r.state("sp-a"), r.state("sp-c")), ("REWORK".to_string(), "REWORK".to_string()));
-    assert_eq!(r.row("sp-c")["reason"].as_str(), Some(format!("base_withdrawn: sp-a {TIP2}").as_str()));
+    assert_eq!(
+        (r.state("sp-a"), r.state("sp-c")),
+        ("REWORK".to_string(), "REWORK".to_string())
+    );
+    assert_eq!(
+        r.row("sp-c")["reason"].as_str(),
+        Some(format!("base_withdrawn: sp-a {TIP2}").as_str())
+    );
 }
 
 #[test_id(tmeeclc)]
@@ -378,7 +427,14 @@ fn a_sibling_returned_from_a_round_sends_the_adopter_outside_it_to_rework() {
     r.applied("sp-b", json!({ "Returned": { "reason": "batch-ejected" } }));
     assert_eq!(r.state("sp-b"), "REWORK");
     let row = r.row("sp-a");
-    assert_eq!((row["state"].as_str(), row["reason"].as_str()), (Some("REWORK"), Some(format!("base_withdrawn: sp-b {TIP}").as_str())), "{row}");
+    assert_eq!(
+        (row["state"].as_str(), row["reason"].as_str()),
+        (
+            Some("REWORK"),
+            Some(format!("base_withdrawn: sp-b {TIP}").as_str())
+        ),
+        "{row}"
+    );
 }
 
 #[test_id(tn88kf3)]
@@ -496,8 +552,15 @@ fn a_record_judged_not_claimable_is_refused_its_claim_and_nothing_is_written() {
 fn a_directed_claim_takes_a_record_its_own_takeover_got_judged_taken_over() {
     let r = Rig::new();
     r.ok(&["create-bead", "sp-a", "--ready"]);
-    r.applied("sp-a", json!({ "Takeover": { "by": "op", "owner": "direct@1.2" } }));
-    r.judged_at("sp-a", "7", json!({ "claimable": false, "verdict": "taken-over" }));
+    r.applied(
+        "sp-a",
+        json!({ "Takeover": { "by": "op", "owner": "direct@1.2" } }),
+    );
+    r.judged_at(
+        "sp-a",
+        "7",
+        json!({ "claimable": false, "verdict": "taken-over" }),
+    );
     let (code, out) = r.claim("sp-a");
     assert_eq!(code, crate::REFUSED, "{out}");
     assert!(out.contains("TakenOver"), "{out}");
@@ -518,9 +581,16 @@ fn a_directed_claim_takes_a_record_judged_blocked() {
 fn a_directed_claim_takes_a_held_rework_record_and_leaves_its_holds() {
     let r = Rig::new();
     r.ok(&["create-bead", "sp-a", "--submitted-tip", TIP]);
-    r.applied("sp-a", json!({ "GateRed": { "tip": TIP, "reason": "suites-failed" } }));
+    r.applied(
+        "sp-a",
+        json!({ "GateRed": { "tip": TIP, "reason": "suites-failed" } }),
+    );
     r.applied("sp-a", json!({ "Hold": { "kind": "Manual", "cause": "manual-hold", "detail": "op lifts it after review" } }));
-    r.judged_at("sp-a", "7", json!({ "claimable": false, "verdict": "held" }));
+    r.judged_at(
+        "sp-a",
+        "7",
+        json!({ "claimable": false, "verdict": "held" }),
+    );
     assert_eq!(r.state("sp-a"), "REWORK");
     let held = r.row("sp-a")["holds"].clone();
     let (code, out) = r.claim("sp-a");
@@ -546,9 +616,17 @@ fn a_directed_claim_compares_no_blocker_gate_even_for_a_stacked_prerequisite_tha
 fn show_prints_when_the_ask_was_raised_in_the_shape_the_row_reader_parses() {
     let r = Rig::new();
     r.ok(&["create-bead", "sp-a", "--ready"]);
-    let read = |r: &Rig| spira_store::lc_state::parse_show(&r.ok(&["show", "sp-a"])).unwrap().unwrap().ask_since;
+    let read = |r: &Rig| {
+        spira_store::lc_state::parse_show(&r.ok(&["show", "sp-a"]))
+            .unwrap()
+            .unwrap()
+            .ask_since
+    };
     assert_eq!(read(&r), None);
-    r.applied("sp-a", json!({ "Hold": { "kind": "Ask", "cause": "operator-question" } }));
+    r.applied(
+        "sp-a",
+        json!({ "Hold": { "kind": "Ask", "cause": "operator-question" } }),
+    );
     assert_eq!(read(&r), Some(r.now()));
 }
 
@@ -557,10 +635,17 @@ fn show_prints_when_the_ask_was_raised_in_the_shape_the_row_reader_parses() {
 fn a_refusal_with_no_blockers_names_the_verdict_the_record_was_judged_with() {
     let r = Rig::new();
     r.ok(&["create-bead", "sp-a", "--ready"]);
-    r.judged_at("sp-a", "7", json!({ "claimable": false, "verdict": "occupied" }));
+    r.judged_at(
+        "sp-a",
+        "7",
+        json!({ "claimable": false, "verdict": "occupied" }),
+    );
     let (code, out) = r.claim("sp-a");
     assert_eq!(code, crate::REFUSED, "{out}");
-    assert!(out.contains("occupied") && !out.contains("blocked by )"), "{out}");
+    assert!(
+        out.contains("occupied") && !out.contains("blocked by )"),
+        "{out}"
+    );
 }
 
 #[test_id(t17vew4)]
@@ -572,7 +657,10 @@ fn a_rejudge_mark_without_blockers_names_rejudge_in_the_refusal() {
     r.ok(&["mark-rejudge", "sp-a"]);
     let (code, out) = r.claim("sp-a");
     assert_eq!(code, crate::REFUSED, "{out}");
-    assert!(out.contains("rejudge") && !out.contains("blocked by )"), "{out}");
+    assert!(
+        out.contains("rejudge") && !out.contains("blocked by )"),
+        "{out}"
+    );
 }
 
 #[test_id(t2vwmz0)]
@@ -632,7 +720,10 @@ fn an_edge_added_through_the_door_refuses_the_claim_naming_the_blocker_before_an
     r.ok(&["mark-rejudge", "sp-a", "--blocked-by", "sp-b"]);
     let (code, out) = r.claim("sp-a");
     assert_eq!(code, crate::REFUSED, "{out}");
-    assert!(out.contains("judged not claimable") && out.contains("sp-b"), "{out}");
+    assert!(
+        out.contains("judged not claimable") && out.contains("sp-b"),
+        "{out}"
+    );
     assert_eq!(r.state("sp-a"), "READY");
     r.judged_at("sp-a", "8", json!({ "claimable": true }));
     assert_eq!(r.claim("sp-a").0, 0);
@@ -677,8 +768,10 @@ fn a_claim_judged_at_the_planning_watermark_it_finds_goes_through() {
 #[test]
 fn a_payload_sent_on_stdin_is_published_with_exit_zero() {
     let r = Rig::new();
-    let body = json!({ "computed_at": STAMP, "entries": [{ "id": "sp-a", "claimable": true }] }).to_string();
-    let argv = crate::cutover::inline_payload_from(vec!["publish-readiness".into()], &mut body.as_bytes());
+    let body = json!({ "computed_at": STAMP, "entries": [{ "id": "sp-a", "claimable": true }] })
+        .to_string();
+    let argv =
+        crate::cutover::inline_payload_from(vec!["publish-readiness".into()], &mut body.as_bytes());
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
     r.ok(&argv);
 }
@@ -696,9 +789,21 @@ fn the_judged_claimable_set_is_the_ready_records_a_pass_judged_claimable_and_not
         { "id": "sp-taken", "claimable": true },
     ]));
     assert_eq!(r.claim("sp-taken").0, 0);
-    let ids = |r: &Rig| -> Vec<String> { r.store.judged_claimable().unwrap().0.into_iter().map(|(rec, _)| rec.row.bead_id).collect() };
+    let ids = |r: &Rig| -> Vec<String> {
+        r.store
+            .judged_claimable()
+            .unwrap()
+            .0
+            .into_iter()
+            .map(|(rec, _)| rec.row.bead_id)
+            .collect()
+    };
     assert_eq!(ids(&r), ["sp-yes"]);
-    assert_eq!(r.store.judged_claimable().unwrap().1, 1, "sp-unjudged has no judgement; sp-taken is no longer READY");
+    assert_eq!(
+        r.store.judged_claimable().unwrap().1,
+        1,
+        "sp-unjudged has no judgement; sp-taken is no longer READY"
+    );
     let (_, judged) = r.store.judged_claimable().unwrap().0.remove(0);
     assert_eq!(judged.judged_at_planning_watermark.as_deref(), Some("w-7"));
 }
@@ -730,8 +835,16 @@ impl crate::control::claimable::Inputs for Fixed {
         })
     }
 
-    fn statuses(&self, ids: &[String]) -> Result<std::collections::BTreeMap<String, (String, String)>, String> {
-        Ok(self.rowless.iter().filter(|(id, ..)| ids.contains(id)).map(|(i, t, s)| (i.clone(), (t.clone(), s.clone()))).collect())
+    fn statuses(
+        &self,
+        ids: &[String],
+    ) -> Result<std::collections::BTreeMap<String, (String, String)>, String> {
+        Ok(self
+            .rowless
+            .iter()
+            .filter(|(id, ..)| ids.contains(id))
+            .map(|(i, t, s)| (i.clone(), (t.clone(), s.clone())))
+            .collect())
     }
 
     fn items(&self, ids: &[String]) -> Result<Vec<Value>, String> {
@@ -752,18 +865,33 @@ impl crate::control::claimable::Inputs for Fixed {
         Ok(Default::default())
     }
 
-    fn partitions(&self, _: &crate::control::claimable::Config) -> Result<Vec<spira_config::runes::Partition>, String> {
+    fn partitions(
+        &self,
+        _: &crate::control::claimable::Config,
+    ) -> Result<Vec<spira_config::runes::Partition>, String> {
         Ok(Vec::new())
     }
 }
 
 impl Rig {
     fn claimable(&self, run: &std::path::Path, extra: &[&str]) -> Value {
-        self.claimable_with(Fixed { run: run.into(), rowless: Vec::new(), fail: false, items_fail: false }, extra)
+        self.claimable_with(
+            Fixed {
+                run: run.into(),
+                rowless: Vec::new(),
+                fail: false,
+                items_fail: false,
+            },
+            extra,
+        )
     }
 
     fn claimable_with(&self, inputs: Fixed, extra: &[&str]) -> Value {
-        let call = Call { now: self.now(), request: "t/claimable", inputs: &crate::control::claimable::FIXED };
+        let call = Call {
+            now: self.now(),
+            request: "t/claimable",
+            inputs: &crate::control::claimable::FIXED,
+        };
         let mut args = vec!["claimable".to_string()];
         args.extend(extra.iter().map(|s| s.to_string()));
         let (code, out) = crate::control::claimable::run(&self.store, &args, &inputs, &call);
@@ -779,7 +907,9 @@ impl Rig {
         };
         self.n.set(self.n.get() + 1);
         let request = format!("t/inputs/{}", self.n.get());
-        self.store.set_claim_inputs(id, inputs, &Request::new(&request, "test", "inputs")).unwrap();
+        self.store
+            .set_claim_inputs(id, inputs, &Request::new(&request, "test", "inputs"))
+            .unwrap();
     }
 }
 
@@ -788,7 +918,12 @@ fn verdicts(answer: &Value) -> Vec<(String, String)> {
         .as_array()
         .unwrap()
         .iter()
-        .map(|b| (b["bead_id"].as_str().unwrap().into(), b["verdict"].as_str().unwrap().into()))
+        .map(|b| {
+            (
+                b["bead_id"].as_str().unwrap().into(),
+                b["verdict"].as_str().unwrap().into(),
+            )
+        })
         .collect()
 }
 
@@ -815,7 +950,14 @@ fn claimable_carries_each_candidates_content_fields_the_ranking_reads() {
         let c = &b["content"];
         assert_eq!(c["id"], id);
         assert_eq!(c["title"], format!("title of {id}"));
-        for field in ["priority", "issue_type", "status", "created_at", "defer_until", "dependencies"] {
+        for field in [
+            "priority",
+            "issue_type",
+            "status",
+            "created_at",
+            "defer_until",
+            "dependencies",
+        ] {
             assert!(!c[field].is_null(), "{id} lacks content field {field}: {c}");
         }
     }
@@ -827,10 +969,25 @@ fn an_unreadable_content_store_leaves_the_judgement_standing_and_says_why_in_the
     let r = Rig::new();
     let run = testkit::TempDir::new("claimable-content-fail");
     three_ready(&r);
-    let answer = r.claimable_with(Fixed { run: run.path().into(), rowless: Vec::new(), fail: false, items_fail: true }, &[]);
+    let answer = r.claimable_with(
+        Fixed {
+            run: run.path().into(),
+            rowless: Vec::new(),
+            fail: false,
+            items_fail: true,
+        },
+        &[],
+    );
     assert_eq!(answer["content_error"], "the content store is unreadable");
-    assert!(answer["beads"].as_array().unwrap().iter().all(|b| b["content"].is_null()));
-    assert_eq!(verdicts(&answer)[0], ("sp-a".to_string(), "claimable".to_string()));
+    assert!(answer["beads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|b| b["content"].is_null()));
+    assert_eq!(
+        verdicts(&answer)[0],
+        ("sp-a".to_string(), "claimable".to_string())
+    );
 }
 
 #[test_id(tcnqfzy)]
@@ -842,7 +999,12 @@ fn claimable_answers_every_ready_record_with_its_verdict_and_counts_the_ones_it_
     let answer = r.claimable(run.path(), &[]);
     assert_eq!(
         verdicts(&answer),
-        [("sp-a", "claimable"), ("sp-b", "blocked"), ("sp-c", "cannot-tell")].map(|(a, b)| (a.to_string(), b.to_string()))
+        [
+            ("sp-a", "claimable"),
+            ("sp-b", "blocked"),
+            ("sp-c", "cannot-tell")
+        ]
+        .map(|(a, b)| (a.to_string(), b.to_string()))
     );
     assert_eq!(answer["cannot_tell"], 1);
     assert_eq!(answer["rev"], r.store.contract().head().unwrap());
@@ -878,9 +1040,13 @@ fn a_record_moved_to_working_between_two_calls_leaves_the_second_answer_with_no_
     let r = Rig::new();
     let run = testkit::TempDir::new("claimable-fresh");
     three_ready(&r);
-    assert!(verdicts(&r.claimable(run.path(), &[])).iter().any(|(id, _)| id == "sp-a"));
+    assert!(verdicts(&r.claimable(run.path(), &[]))
+        .iter()
+        .any(|(id, _)| id == "sp-a"));
     assert_eq!(r.claim("sp-a").0, 0);
-    assert!(!verdicts(&r.claimable(run.path(), &[])).iter().any(|(id, _)| id == "sp-a"));
+    assert!(!verdicts(&r.claimable(run.path(), &[]))
+        .iter()
+        .any(|(id, _)| id == "sp-a"));
 }
 
 #[test_id(tmewqqz)]
@@ -890,7 +1056,10 @@ fn claimable_narrowed_to_a_repo_lists_only_that_repos_records() {
     let run = testkit::TempDir::new("claimable-repo");
     three_ready(&r);
     r.ok(&["create-bead", "sp-o", "--ready", "--repo", "other"]);
-    let ids: Vec<String> = verdicts(&r.claimable(run.path(), &["--repo", "other"])).into_iter().map(|(i, _)| i).collect();
+    let ids: Vec<String> = verdicts(&r.claimable(run.path(), &["--repo", "other"]))
+        .into_iter()
+        .map(|(i, _)| i)
+        .collect();
     assert_eq!(ids, ["sp-o"]);
 }
 
@@ -912,7 +1081,10 @@ fn claimable_reads_the_run_dir_reserved_ids_and_repo_stops() {
     };
     spira_config::scoped_stop::put_repo(run.path(), &stop).unwrap();
     let answer = r.claimable(run.path(), &[]);
-    assert!(verdicts(&answer).contains(&("sp-s".to_string(), "stopped".to_string())), "{answer}");
+    assert!(
+        verdicts(&answer).contains(&("sp-s".to_string(), "stopped".to_string())),
+        "{answer}"
+    );
 }
 
 #[test_id(tyepm59)]
@@ -930,7 +1102,10 @@ fn claimable_judges_a_rowless_gate_by_the_content_stores_status() {
     };
     let verdict_of = |a: &Value| a["beads"][0]["verdict"].clone();
     assert_eq!(verdict_of(&r.claimable_with(with("open"), &[])), "blocked");
-    assert_eq!(verdict_of(&r.claimable_with(with("closed"), &[])), "claimable");
+    assert_eq!(
+        verdict_of(&r.claimable_with(with("closed"), &[])),
+        "claimable"
+    );
 }
 
 #[test_id(tzzwwo0)]
@@ -941,7 +1116,12 @@ fn claimable_reads_a_carrier_by_key_and_a_landed_one_releases_its_member() {
     three_ready(&r);
     r.certified("sp-int", TIP);
     r.store
-        .set_carrier("sp-a", Some("sp-int"), false, &state_store::Request::new("t/carry", "test", "carry"))
+        .set_carrier(
+            "sp-a",
+            Some("sp-int"),
+            false,
+            &state_store::Request::new("t/carry", "test", "carry"),
+        )
         .unwrap();
     let answer = r.claimable(run.path(), &[]);
     assert_eq!(answer["beads"][0]["verdict"], "carried");
@@ -954,9 +1134,22 @@ fn claimable_that_cannot_read_its_config_answers_cannot_tell_with_no_list() {
     let r = Rig::new();
     let run = testkit::TempDir::new("claimable-fail");
     three_ready(&r);
-    let call = Call { now: r.now(), request: "t/claimable", inputs: &crate::control::claimable::FIXED };
-    let inputs = Fixed { run: run.path().into(), rowless: Vec::new(), fail: true, items_fail: false };
-    let (code, out) = crate::control::claimable::run(&r.store, &["claimable".to_string()], &inputs, &call);
+    let call = Call {
+        now: r.now(),
+        request: "t/claimable",
+        inputs: &crate::control::claimable::FIXED,
+    };
+    let inputs = Fixed {
+        run: run.path().into(),
+        rowless: Vec::new(),
+        fail: true,
+        items_fail: false,
+    };
+    let (code, out) =
+        crate::control::claimable::run(&r.store, &["claimable".to_string()], &inputs, &call);
     assert_eq!(code, crate::CANNOT_TELL);
-    assert!(out.starts_with("cannot tell: claimable: ") && !out.contains("beads"), "{out}");
+    assert!(
+        out.starts_with("cannot tell: claimable: ") && !out.contains("beads"),
+        "{out}"
+    );
 }

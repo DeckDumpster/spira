@@ -32,13 +32,26 @@ struct Out {
 
 impl Fx {
     fn new() -> Fx {
-        let fx = Fx { tmp: testkit::TempDir::new("concierge-launcher") };
+        let fx = Fx {
+            tmp: testkit::TempDir::new("concierge-launcher"),
+        };
         let d = fx.path();
-        for sub in ["home/spira", "home/runes", "bin", "run", "projects/proj", "brain"] {
+        for sub in [
+            "home/spira",
+            "home/runes",
+            "bin",
+            "run",
+            "projects/proj",
+            "brain",
+        ] {
             std::fs::create_dir_all(d.join(sub)).unwrap();
         }
         std::fs::copy(repo().join("concierge.sh"), d.join("home/concierge.sh")).unwrap();
-        std::fs::copy(repo().join("spira/runes/concierge.md"), d.join("home/runes/concierge.md")).unwrap();
+        std::fs::copy(
+            repo().join("spira/runes/concierge.md"),
+            d.join("home/runes/concierge.md"),
+        )
+        .unwrap();
         std::fs::write(d.join("home/spira/lib.sh"), LIB_STUB).unwrap();
         testkit::write_exe(d.join("bin/tmux"), "#!/bin/sh\nexit 1\n");
         testkit::write_exe(d.join("bin/release"), "#!/bin/sh\nexit 0\n");
@@ -74,7 +87,11 @@ impl Fx {
             cmd.env(k, v);
         }
         let o = cmd.stdin(Stdio::null()).output().unwrap();
-        Out { code: o.status.code(), out: String::from_utf8_lossy(&o.stdout).into(), err: String::from_utf8_lossy(&o.stderr).into() }
+        Out {
+            code: o.status.code(),
+            out: String::from_utf8_lossy(&o.stdout).into(),
+            err: String::from_utf8_lossy(&o.stderr).into(),
+        }
     }
 
     fn brain(&self) -> String {
@@ -91,15 +108,30 @@ fn brief_composes_the_shipped_persona_with_every_placeholder_filled() {
     assert_eq!(o.code, Some(0), "{}", o.err);
     let brief = std::fs::read_to_string(o.out.trim()).unwrap();
     assert!(!brief.contains("{{"), "a placeholder survived rendering");
-    for needle in ["mail send operator", "bead.sh file", "# Memories in force", "## law-rm-alpha", "Alpha fixture statute body"] {
+    for needle in [
+        "mail send operator",
+        "bead.sh file",
+        "# Memories in force",
+        "## law-rm-alpha",
+        "Alpha fixture statute body",
+    ] {
         assert!(brief.contains(needle), "brief lacks {needle:?}");
     }
-    assert!(!brief.contains(".claude/bead.sh"), "a no-wiki brief named a wiki-relative tool");
-    assert!(!brief.contains("brain wiki"), "a no-wiki brief carries the wiki clause");
+    assert!(
+        !brief.contains(".claude/bead.sh"),
+        "a no-wiki brief named a wiki-relative tool"
+    );
+    assert!(
+        !brief.contains("brain wiki"),
+        "a no-wiki brief carries the wiki clause"
+    );
 
     let wiki = fx.concierge(&["brief"], &[("SPIRA_WIKI", &fx.brain())]);
     let with_wiki = std::fs::read_to_string(wiki.out.trim()).unwrap();
-    assert!(with_wiki.contains("brain wiki"), "a wiki install lost its wiki clause");
+    assert!(
+        with_wiki.contains("brain wiki"),
+        "a wiki install lost its wiki clause"
+    );
 }
 
 // covers: UC-operator-channel-41
@@ -109,24 +141,43 @@ fn brief_refuses_a_missing_persona_a_typo_core_and_a_stray_placeholder() {
     let fx = Fx::new();
     let missing = fx.concierge(&["brief"], &[("CONCIERGE_RUNE", "no-such-persona")]);
     assert_eq!(missing.code, Some(1));
-    assert!(missing.err.contains("no-such-persona.md"), "{}", missing.err);
+    assert!(
+        missing.err.contains("no-such-persona.md"),
+        "{}",
+        missing.err
+    );
 
     let typo = fx.concierge(
         &["brief"],
-        &[("STUB_RUNE_STATUTE_CORE", "law-slug-that-does-not-exist"), ("STUB_STATUTES", "# Statute index\n- law-rm-alpha\n")],
+        &[
+            ("STUB_RUNE_STATUTE_CORE", "law-slug-that-does-not-exist"),
+            ("STUB_STATUTES", "# Statute index\n- law-rm-alpha\n"),
+        ],
     );
     assert_eq!(typo.code, Some(1));
-    assert!(typo.err.contains("no statute rendered in full"), "{}", typo.err);
+    assert!(
+        typo.err.contains("no statute rendered in full"),
+        "{}",
+        typo.err
+    );
 
     let md = fx.path().join("home/runes/stray.md");
     std::fs::write(&md, "Run {{NO_SUCH_PLACEHOLDER}} now.\n").unwrap();
     let stray = fx.concierge(&["brief"], &[("CONCIERGE_RUNE", "stray")]);
     assert_eq!(stray.code, Some(1));
-    assert!(stray.err.contains("{{NO_SUCH_PLACEHOLDER}}"), "{}", stray.err);
+    assert!(
+        stray.err.contains("{{NO_SUCH_PLACEHOLDER}}"),
+        "{}",
+        stray.err
+    );
 
     let args = fx.concierge(&["brief", "--resume"], &[]);
     assert_eq!(args.code, Some(2));
-    assert!(args.err.contains("append-system-prompt-file"), "{}", args.err);
+    assert!(
+        args.err.contains("append-system-prompt-file"),
+        "{}",
+        args.err
+    );
 }
 
 // covers: UC-operator-channel-41
@@ -138,14 +189,26 @@ fn brief_with_no_statutes_tells_an_unreachable_book_from_an_empty_one() {
     testkit::write_exe(&lc, "#!/bin/sh\n[ \"$*\" = 'content memories --json' ] || exit 9\necho 'store not running' >&2\nexit 2\n");
     let down = fx.concierge(&["brief"], &[("STUB_STATUTES", "")]);
     assert_eq!(down.code, Some(1));
-    assert!(down.err.contains("cannot reach the statute book: store not running"), "{}", down.err);
+    assert!(
+        down.err
+            .contains("cannot reach the statute book: store not running"),
+        "{}",
+        down.err
+    );
     assert!(!down.err.contains("rendered empty"), "{}", down.err);
 
     std::fs::remove_file(&lc).unwrap();
-    testkit::write_exe(&lc, "#!/bin/sh\n[ \"$*\" = 'content memories --json' ] || exit 9\necho '{}'\n");
+    testkit::write_exe(
+        &lc,
+        "#!/bin/sh\n[ \"$*\" = 'content memories --json' ] || exit 9\necho '{}'\n",
+    );
     let empty = fx.concierge(&["brief"], &[("STUB_STATUTES", "")]);
     assert_eq!(empty.code, Some(1));
-    assert!(empty.err.contains("the statute book rendered empty"), "{}", empty.err);
+    assert!(
+        empty.err.contains("the statute book rendered empty"),
+        "{}",
+        empty.err
+    );
     assert!(!empty.err.contains("cannot reach"), "{}", empty.err);
 }
 
@@ -167,7 +230,11 @@ impl Released {
         let home = release.join("spira");
         std::fs::create_dir_all(home.join("runes")).unwrap();
         std::fs::copy(repo().join("concierge.sh"), release.join("concierge.sh")).unwrap();
-        std::fs::copy(repo().join("spira/runes/concierge.md"), home.join("runes/concierge.md")).unwrap();
+        std::fs::copy(
+            repo().join("spira/runes/concierge.md"),
+            home.join("runes/concierge.md"),
+        )
+        .unwrap();
         let stub = format!(
             "{LIB_STUB}render_memories() {{ [ -z \"$STUB_STATUTES\" ] || printf '%s\\n    %s\\n' \"$STUB_STATUTES\" \"$SPIRA_REPO/rule.sh show\"; }}\n"
         );
@@ -179,7 +246,10 @@ impl Released {
 
     fn run(&self, args: &[&str], extra: &[(&str, &str)]) -> Out {
         let script = self.current.join("concierge.sh");
-        let mut env = vec![("SPIRA_RELEASE", self.current.to_str().unwrap()), ("SPIRA_HOME", self.home.to_str().unwrap())];
+        let mut env = vec![
+            ("SPIRA_RELEASE", self.current.to_str().unwrap()),
+            ("SPIRA_HOME", self.home.to_str().unwrap()),
+        ];
         env.extend_from_slice(extra);
         self.fx.run_script(&script, args, &env)
     }
@@ -194,7 +264,11 @@ fn brief_names_every_tool_through_the_release_link_never_the_release_behind_it()
     assert_eq!(o.code, Some(0), "{}", o.err);
     let brief = std::fs::read_to_string(o.out.trim()).unwrap();
     let current = r.current.display();
-    for needle in [format!("{current}/rule.sh enact"), format!("{current}/spira/../bin/reply"), format!("{current}/rule.sh show")] {
+    for needle in [
+        format!("{current}/rule.sh enact"),
+        format!("{current}/spira/../bin/reply"),
+        format!("{current}/rule.sh show"),
+    ] {
         assert!(brief.contains(&needle), "brief lacks {needle:?}");
     }
     let pinned: Vec<&str> = brief.lines().filter(|l| l.contains(SHA)).collect();
@@ -208,12 +282,23 @@ fn brief_refusals_point_at_the_rule_tool_through_the_release_link() {
     let r = Released::new();
     testkit::write_exe(r.fx.path().join("bin/spira-lc"), "#!/bin/sh\necho '{}'\n");
     let empty: &[(&str, &str)] = &[("STUB_STATUTES", "")];
-    let typo: &[(&str, &str)] = &[("STUB_RUNE_STATUTE_CORE", "law-no-such-slug"), ("STUB_STATUTES", "- law-rm-alpha")];
-    for (env, refusal) in [(empty, "rendered empty"), (typo, "no statute rendered in full")] {
+    let typo: &[(&str, &str)] = &[
+        ("STUB_RUNE_STATUTE_CORE", "law-no-such-slug"),
+        ("STUB_STATUTES", "- law-rm-alpha"),
+    ];
+    for (env, refusal) in [
+        (empty, "rendered empty"),
+        (typo, "no statute rendered in full"),
+    ] {
         let o = r.run(&["brief"], env);
         assert_eq!(o.code, Some(1), "{}", o.err);
         assert!(o.err.contains(refusal), "{}", o.err);
-        assert!(o.err.contains(&format!("{}/rule.sh list", r.current.display())), "{}", o.err);
+        assert!(
+            o.err
+                .contains(&format!("{}/rule.sh list", r.current.display())),
+            "{}",
+            o.err
+        );
         assert!(!o.err.contains(SHA), "{}", o.err);
     }
 }
@@ -227,10 +312,22 @@ fn session_hooks_are_registered_through_the_release_link() {
     assert_eq!(o.code, Some(0), "{}", o.err);
     let hooks = format!("{}/spira/hooks", r.current.display());
     for hook in ["concierge-raw-pr-fence.sh", "statute-check-hook.sh"] {
-        assert!(o.out.contains(&format!("\"command\": \"{hooks}/{hook}\"")), "{hook}: {}", o.out);
+        assert!(
+            o.out.contains(&format!("\"command\": \"{hooks}/{hook}\"")),
+            "{hook}: {}",
+            o.out
+        );
     }
     let settings: serde_json::Value = serde_json::from_str(&o.out).unwrap();
-    assert_eq!(settings["hooks"].to_string().matches("\"command\":").count(), 2, "{}", o.out);
+    assert_eq!(
+        settings["hooks"]
+            .to_string()
+            .matches("\"command\":")
+            .count(),
+        2,
+        "{}",
+        o.out
+    );
 }
 
 // covers: UC-operator-channel-41
@@ -250,7 +347,10 @@ fn resume_id_is_used_only_when_the_recorded_cwd_is_the_brain_dir() {
     let fx = Fx::new();
     let record = fx.path().join("run/concierge-session");
     let none = fx.concierge(&["_resume-id"], &[]);
-    assert_eq!((none.out.as_str(), none.err.contains("no session file")), ("", true));
+    assert_eq!(
+        (none.out.as_str(), none.err.contains("no session file")),
+        ("", true)
+    );
 
     std::fs::write(&record, format!("sess-1\n{}\n", fx.brain())).unwrap();
     assert_eq!(fx.concierge(&["_resume-id"], &[]).out, "sess-1");
@@ -281,17 +381,34 @@ impl Drop for Holder {
 // The transcript is open before the process reads as the fake name; sleep is never exec'd under it (a multicall coreutils dispatches on argv[0]).
 fn holder(argv0: &str, transcript: &Path, detached: bool) -> Holder {
     let mut cmd = Command::new("bash");
-    cmd.args(["-c", "exec 3< \"$2\"; exec -a \"$1\" sh -c 'sleep 60; :'", "bash", argv0]).arg(transcript).stdout(Stdio::null());
+    cmd.args([
+        "-c",
+        "exec 3< \"$2\"; exec -a \"$1\" sh -c 'sleep 60; :'",
+        "bash",
+        argv0,
+    ])
+    .arg(transcript)
+    .stdout(Stdio::null());
     if detached {
         unsafe {
-            cmd.pre_exec(|| if libc::setsid() >= 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) });
+            cmd.pre_exec(|| {
+                if libc::setsid() >= 0 {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::last_os_error())
+                }
+            });
         }
     }
     let child = Holder(cmd.spawn().unwrap());
     let cmdline = format!("{}/{}/cmdline", system_paths::PROC, child.id());
     let held = format!("{}/{}/fd/3", system_paths::PROC, child.id());
-    while !std::fs::read(&cmdline).map(|c| c.starts_with(argv0.as_bytes())).unwrap_or(false)
-        || std::fs::read_link(&held).map(|l| l != transcript).unwrap_or(true)
+    while !std::fs::read(&cmdline)
+        .map(|c| c.starts_with(argv0.as_bytes()))
+        .unwrap_or(false)
+        || std::fs::read_link(&held)
+            .map(|l| l != transcript)
+            .unwrap_or(true)
     {
         std::thread::yield_now();
     }
@@ -305,19 +422,34 @@ fn a_session_is_held_by_the_claude_process_that_has_its_transcript_open() {
     let fx = Fx::new();
     let transcript = fx.path().join("projects/proj/live-sid.jsonl");
     std::fs::write(&transcript, "").unwrap();
-    assert_eq!(fx.concierge(&["_live-pid", "live-sid"], &[]).out, "", "no holder yet");
+    assert_eq!(
+        fx.concierge(&["_live-pid", "live-sid"], &[]).out,
+        "",
+        "no holder yet"
+    );
 
     let claude = holder("claude", &transcript, false);
-    assert_eq!(fx.concierge(&["_live-pid", "live-sid"], &[]).out, claude.id().to_string());
+    assert_eq!(
+        fx.concierge(&["_live-pid", "live-sid"], &[]).out,
+        claude.id().to_string()
+    );
 
     let unrelated = fx.path().join("projects/proj/unrelated.jsonl");
     std::fs::write(&unrelated, "").unwrap();
     let _mention = holder("claude", &unrelated, false);
-    assert_eq!(fx.concierge(&["_live-pid", "mentioned-sid"], &[]).out, "", "a claude process that never opened the session counted");
+    assert_eq!(
+        fx.concierge(&["_live-pid", "mentioned-sid"], &[]).out,
+        "",
+        "a claude process that never opened the session counted"
+    );
     let other = fx.path().join("projects/proj/other-sid.jsonl");
     std::fs::write(&other, "").unwrap();
     let _tail = holder("tail", &other, false);
-    assert_eq!(fx.concierge(&["_live-pid", "other-sid"], &[]).out, "", "a non-claude holder counted");
+    assert_eq!(
+        fx.concierge(&["_live-pid", "other-sid"], &[]).out,
+        "",
+        "a non-claude holder counted"
+    );
 }
 
 // covers: UC-operator-channel-40
@@ -327,19 +459,34 @@ fn start_exits_3_headless_when_a_live_holder_has_no_tmux_session_or_tty() {
     let fx = Fx::new();
     let transcript = fx.path().join("projects/proj/headless-sid.jsonl");
     std::fs::write(&transcript, "").unwrap();
-    std::fs::write(fx.path().join("run/concierge-session"), format!("headless-sid\n{}\n", fx.brain())).unwrap();
+    std::fs::write(
+        fx.path().join("run/concierge-session"),
+        format!("headless-sid\n{}\n", fx.brain()),
+    )
+    .unwrap();
     let claude = holder("claude", &transcript, true);
 
     let o = fx.concierge(&["start"], &[]);
     assert_eq!(o.code, Some(3), "{}", o.err);
-    assert!(o.err.contains("HEADLESS") && o.err.contains("headless-sid"), "{}", o.err);
+    assert!(
+        o.err.contains("HEADLESS") && o.err.contains("headless-sid"),
+        "{}",
+        o.err
+    );
     assert!(!o.out.contains("STUB_CLAUDE_RAN"));
-    assert!(std::fs::metadata(format!("{}/{}", system_paths::PROC, claude.id())).is_ok(), "the holder was killed without recovery");
+    assert!(
+        std::fs::metadata(format!("{}/{}", system_paths::PROC, claude.id())).is_ok(),
+        "the holder was killed without recovery"
+    );
     drop(claude);
 
     let free = fx.concierge(&["start"], &[("CONCIERGE_RUNE", "no-such-persona")]);
     assert_eq!(free.code, Some(1), "{}", free.err);
-    assert!(free.err.contains("no brief at"), "without a holder start must proceed to the brief: {}", free.err);
+    assert!(
+        free.err.contains("no brief at"),
+        "without a holder start must proceed to the brief: {}",
+        free.err
+    );
 }
 
 // covers: UC-operator-channel-40
@@ -349,12 +496,22 @@ fn the_session_start_hook_records_the_concierge_session_and_only_for_the_prod_ha
     let fx = Fx::new();
     let d = fx.path();
     std::fs::create_dir_all(d.join("hooks")).unwrap();
-    std::fs::copy(repo().join("spira/hooks/session.sh"), d.join("hooks/session.sh")).unwrap();
+    std::fs::copy(
+        repo().join("spira/hooks/session.sh"),
+        d.join("hooks/session.sh"),
+    )
+    .unwrap();
     std::fs::write(d.join("conf.sh"), "").unwrap();
-    testkit::write_exe(d.join("bin/watchd"), "#!/bin/sh\necho 'manifest unreadable' >&2\nexit 1\n");
+    testkit::write_exe(
+        d.join("bin/watchd"),
+        "#!/bin/sh\necho 'manifest unreadable' >&2\nexit 1\n",
+    );
     let run = |concierge: Option<&str>, prod: &Path, payload: &str| {
         let mut cmd = Command::new("bash");
-        cmd.arg(d.join("hooks/session.sh")).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped());
+        cmd.arg(d.join("hooks/session.sh"))
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
         cmd.env("PATH", format!("{}:/usr/bin:/bin", d.join("bin").display()))
             .env("SPIRA_HOME", d)
             .env("SPIRA_PROD", prod)
@@ -387,7 +544,11 @@ fn the_session_start_hook_records_the_concierge_session_and_only_for_the_prod_ha
     let link = d.join("prod-link");
     std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
     run(Some("1"), &link, r#"{"session_id":"s3","cwd":"/brain"}"#);
-    assert_eq!(read(), "s2\n/brain\nprevious:s1\n", "a harness that is not in force recorded");
+    assert_eq!(
+        read(),
+        "s2\n/brain\nprevious:s1\n",
+        "a harness that is not in force recorded"
+    );
 }
 
 struct Launched {
@@ -406,13 +567,22 @@ impl Launched {
 impl Fx {
     /// `start` as far as the launcher it writes, then that launcher with a `claude` that keeps
     /// its argv. `resume` is the recorded session id and its transcript's contents.
-    fn launched(&self, resume: Option<(&str, &str)>, args: &[&str], env: &[(&str, &str)]) -> Launched {
+    fn launched(
+        &self,
+        resume: Option<(&str, &str)>,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> Launched {
         let d = self.path();
         // The pane never comes up: what is under test is written before it is asked for.
         testkit::write_exe(d.join("bin/systemd-run"), "#!/bin/sh\nexit 0\n");
         testkit::write_exe(d.join("bin/sleep"), "#!/bin/sh\nexit 0\n");
         if let Some((id, transcript)) = resume {
-            std::fs::write(d.join("run/concierge-session"), format!("{id}\n{}\n", self.brain())).unwrap();
+            std::fs::write(
+                d.join("run/concierge-session"),
+                format!("{id}\n{}\n", self.brain()),
+            )
+            .unwrap();
             std::fs::write(d.join(format!("projects/proj/{id}.jsonl")), transcript).unwrap();
         }
         let prompt = d.join("opening");
@@ -423,13 +593,24 @@ impl Fx {
         vars.extend_from_slice(env);
         let started = self.concierge(&start, &vars);
         let launcher = d.join("run/concierge-launch.sh");
-        let text = std::fs::read_to_string(&launcher).unwrap_or_else(|e| panic!("no launcher: {e}; {}", started.err));
-        testkit::write_exe(d.join("bin/claude"), "#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$SPIRA_RUN/claude-argv\"\n");
-        testkit::write_exe(d.join("bin/systemd-run"), "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n");
+        let text = std::fs::read_to_string(&launcher)
+            .unwrap_or_else(|e| panic!("no launcher: {e}; {}", started.err));
+        testkit::write_exe(
+            d.join("bin/claude"),
+            "#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$SPIRA_RUN/claude-argv\"\n",
+        );
+        testkit::write_exe(
+            d.join("bin/systemd-run"),
+            "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n",
+        );
         let ran = self.run_script(&launcher, &[], &[]);
         assert_eq!(ran.code, Some(0), "{}", ran.err);
         let argv = std::fs::read_to_string(d.join("run/claude-argv")).unwrap();
-        Launched { text, argv: argv.split_terminator('\0').map(String::from).collect(), started }
+        Launched {
+            text,
+            argv: argv.split_terminator('\0').map(String::from).collect(),
+            started,
+        }
     }
 }
 
@@ -439,15 +620,29 @@ fn the_launcher_registers_the_channel_without_swallowing_the_opening_prompt() {
     for resume in [None, Some("sess-1")] {
         let fx = Fx::new();
         let Launched { text, argv, .. } = fx.launched(resume.map(|id| (id, "")), &[], &[]);
-        let at = argv.iter().position(|a| a == "--channels").unwrap_or_else(|| panic!("{resume:?}: no --channels in {argv:?}"));
+        let at = argv
+            .iter()
+            .position(|a| a == "--channels")
+            .unwrap_or_else(|| panic!("{resume:?}: no --channels in {argv:?}"));
         assert_eq!(argv[at + 1], "plugin:spira-sub@spira", "{resume:?}");
-        assert!(argv[at + 2].starts_with("--"), "{resume:?}: --channels takes a list, so a flag must end it: {:?}", argv[at + 2]);
-        assert!(!text.contains("dangerously-load-development-channels"), "{resume:?}");
+        assert!(
+            argv[at + 2].starts_with("--"),
+            "{resume:?}: --channels takes a list, so a flag must end it: {:?}",
+            argv[at + 2]
+        );
+        assert!(
+            !text.contains("dangerously-load-development-channels"),
+            "{resume:?}"
+        );
         match resume {
             None => assert_eq!(argv.last().unwrap(), "the opening prompt"),
             Some(id) => {
                 assert!(argv.windows(2).any(|w| w == ["--resume", id]), "{argv:?}");
-                assert_eq!(argv[argv.len() - 2], "--append-system-prompt", "a resume carries no opening prompt");
+                assert_eq!(
+                    argv[argv.len() - 2],
+                    "--append-system-prompt",
+                    "a resume carries no opening prompt"
+                );
             }
         }
     }
@@ -458,9 +653,17 @@ fn the_launcher_registers_the_channel_without_swallowing_the_opening_prompt() {
 fn the_launcher_starts_claude_in_the_concierge_session_scope() {
     let fx = Fx::new();
     let launched = fx.launched(None, &[], &[]);
-    let line = launched.text.lines().find(|l| l.starts_with("exec ")).unwrap();
-    let scope = line.find("systemd-run --user --scope").unwrap_or_else(|| panic!("{line}"));
-    let unit = line.find("--unit=spira-concierge-session ").unwrap_or_else(|| panic!("{line}"));
+    let line = launched
+        .text
+        .lines()
+        .find(|l| l.starts_with("exec "))
+        .unwrap();
+    let scope = line
+        .find("systemd-run --user --scope")
+        .unwrap_or_else(|| panic!("{line}"));
+    let unit = line
+        .find("--unit=spira-concierge-session ")
+        .unwrap_or_else(|| panic!("{line}"));
     let claude = line.find(" claude ").unwrap();
     assert!(scope < unit && unit < claude, "{line}");
 }
@@ -492,7 +695,10 @@ shift
 exec \"$@\"
 "),
     );
-    testkit::write_exe(d.join("bin/claude"), "#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$SPIRA_RUN/claude-argv\"\n");
+    testkit::write_exe(
+        d.join("bin/claude"),
+        "#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$SPIRA_RUN/claude-argv\"\n",
+    );
 }
 
 #[test_id(tl3q8vd)]
@@ -504,21 +710,44 @@ fn a_scope_held_only_by_leftovers_is_moved_aside_and_claude_still_launches() {
     hold_scope_with_leftover(&fx, leftover.id());
     let prompt = d.join("opening");
     std::fs::write(&prompt, "the opening prompt").unwrap();
-    let started = fx.concierge(&["start", "--opening-prompt-file", prompt.to_str().unwrap()], &[("SPIRA_TOML", "fixture.toml")]);
-    assert!(d.join("run/concierge-launch.sh").exists(), "{}", started.err);
+    let started = fx.concierge(
+        &["start", "--opening-prompt-file", prompt.to_str().unwrap()],
+        &[("SPIRA_TOML", "fixture.toml")],
+    );
+    assert!(
+        d.join("run/concierge-launch.sh").exists(),
+        "{}",
+        started.err
+    );
     // No tmux server comes up here: the launcher is what its pane would run.
     let ran = fx.run_script(&d.join("run/concierge-launch.sh"), &[], &[]);
     let alive = leftover.try_wait().unwrap().is_none();
     let _ = leftover.kill();
     let _ = leftover.wait();
-    assert_eq!(ran.code, Some(0), "{} calls: {:?}", ran.err, std::fs::read_to_string(d.join("calls")));
+    assert_eq!(
+        ran.code,
+        Some(0),
+        "{} calls: {:?}",
+        ran.err,
+        std::fs::read_to_string(d.join("calls"))
+    );
     assert!(!ran.err.contains("already loaded"), "{}", ran.err);
     let argv = std::fs::read_to_string(d.join("run/claude-argv")).unwrap();
-    assert!(argv.contains("--remote-control\0fixture-session\0--dangerously-skip-permissions"), "{argv:?}");
+    assert!(
+        argv.contains("--remote-control\0fixture-session\0--dangerously-skip-permissions"),
+        "{argv:?}"
+    );
     assert!(alive, "the leftover process was killed");
     let calls = std::fs::read_to_string(d.join("calls")).unwrap();
-    assert!(calls.contains("StartTransientUnit") && calls.contains(&format!("PIDs au 1 {}", leftover.id())), "{calls}");
-    assert!(!calls.contains("systemctl --user stop") && !calls.contains("kill"), "{calls}");
+    assert!(
+        calls.contains("StartTransientUnit")
+            && calls.contains(&format!("PIDs au 1 {}", leftover.id())),
+        "{calls}"
+    );
+    assert!(
+        !calls.contains("systemctl --user stop") && !calls.contains("kill"),
+        "{calls}"
+    );
 }
 
 #[test_id(tz8w2mf)]
@@ -528,7 +757,13 @@ fn a_scope_that_never_frees_fails_at_the_deadline_without_signalling_the_leftove
     let d = fx.path().to_path_buf();
     let mut leftover = Command::new("sleep").arg("60").spawn().unwrap();
     hold_scope_with_leftover(&fx, leftover.id());
-    let busctl = std::fs::read_to_string(d.join("bin/busctl")).unwrap().replace("*StartTransientUnit*) echo inactive > $D/scope-state ;;", "*StartTransientUnit*) ;;").replace("*monitor*) echo signal ;;", "*monitor*) exec sleep 30 ;;");
+    let busctl = std::fs::read_to_string(d.join("bin/busctl"))
+        .unwrap()
+        .replace(
+            "*StartTransientUnit*) echo inactive > $D/scope-state ;;",
+            "*StartTransientUnit*) ;;",
+        )
+        .replace("*monitor*) echo signal ;;", "*monitor*) exec sleep 30 ;;");
     testkit::write_exe(d.join("bin/busctl"), &busctl);
     let o = fx.concierge(&["free-scope"], &[("CONCIERGE_SCOPE_FREE_DEADLINE", "1")]);
     let alive = leftover.try_wait().unwrap().is_none();
@@ -544,33 +779,64 @@ fn a_scope_that_never_frees_fails_at_the_deadline_without_signalling_the_leftove
 fn start_installs_the_pane_died_hook_that_touches_the_claude_exit_marker() {
     let fx = Fx::new();
     let d = fx.path().to_path_buf();
-    testkit::write_exe(d.join("bin/tmux"), &format!("#!/bin/sh\necho \"$*\" >> {}/tmux-calls\nexit 1\n", d.display()));
-    testkit::write_exe(d.join("bin/systemd-run"), "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n");
+    testkit::write_exe(
+        d.join("bin/tmux"),
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> {}/tmux-calls\nexit 1\n",
+            d.display()
+        ),
+    );
+    testkit::write_exe(
+        d.join("bin/systemd-run"),
+        "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n",
+    );
     testkit::write_exe(d.join("bin/sleep"), "#!/bin/sh\nexit 0\n");
     let prompt = d.join("opening");
     std::fs::write(&prompt, "the opening prompt").unwrap();
     let home = d.display().to_string();
-    let o = fx.concierge(&["start", "--opening-prompt-file", prompt.to_str().unwrap()], &[("SPIRA_TOML", "fixture.toml"), ("HOME", &home)]);
+    let o = fx.concierge(
+        &["start", "--opening-prompt-file", prompt.to_str().unwrap()],
+        &[("SPIRA_TOML", "fixture.toml"), ("HOME", &home)],
+    );
     let calls = std::fs::read_to_string(d.join("tmux-calls")).unwrap();
     let marker = d.join("run/concierge-claude-exited");
-    assert!(calls.contains(&format!("set-hook -g pane-died run-shell \"touch '{}'\"", marker.display())), "{calls}\n{}", o.err);
+    assert!(
+        calls.contains(&format!(
+            "set-hook -g pane-died run-shell \"touch '{}'\"",
+            marker.display()
+        )),
+        "{calls}\n{}",
+        o.err
+    );
 }
 
 const PERSONA: &[(&str, &str)] = &[("STUB_PERSONA_MODEL", "claude-opus-5-5")];
 
 fn assistant_row(model: &str) -> String {
-    format!("{{\"type\":\"assistant\",\"message\":{{\"role\":\"assistant\",\"model\":\"{model}\"}}}}\n")
+    format!(
+        "{{\"type\":\"assistant\",\"message\":{{\"role\":\"assistant\",\"model\":\"{model}\"}}}}\n"
+    )
 }
 
-const USER_ROW: &str = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hello\"}}\n";
+const USER_ROW: &str =
+    "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hello\"}}\n";
 
 #[test_id(tn49nii)]
 #[test]
 fn a_fresh_start_with_a_model_launches_and_reports_that_model_over_the_personas() {
     let l = Fx::new().launched(None, &["--model", "claude-fable-5-2"], PERSONA);
     assert_eq!(l.flag("--model"), Some("claude-fable-5-2"), "{:?}", l.argv);
-    assert!(!l.argv.iter().any(|a| a == "claude-opus-5-5"), "{:?}", l.argv);
-    let summary = l.started.out.lines().find(|x| x.contains("statutes in full")).unwrap();
+    assert!(
+        !l.argv.iter().any(|a| a == "claude-opus-5-5"),
+        "{:?}",
+        l.argv
+    );
+    let summary = l
+        .started
+        .out
+        .lines()
+        .find(|x| x.contains("statutes in full"))
+        .unwrap();
     assert!(summary.ends_with(", claude-fable-5-2"), "{summary}");
 }
 
@@ -595,14 +861,22 @@ fn a_resume_keeps_the_model_the_session_was_last_running() {
     let l = Fx::new().launched(Some(("sess-1", &transcript)), &[], PERSONA);
     assert_eq!(l.flag("--resume"), Some("sess-1"), "{:?}", l.argv);
     assert_eq!(l.flag("--model"), Some("claude-fable-5-2"), "{:?}", l.argv);
-    assert!(l.started.out.contains(", claude-fable-5-2\n"), "{}", l.started.out);
+    assert!(
+        l.started.out.contains(", claude-fable-5-2\n"),
+        "{}",
+        l.started.out
+    );
 }
 
 #[test_id(tmp58h4)]
 #[test]
 fn an_explicit_model_wins_over_the_resumed_transcripts() {
     let transcript = assistant_row("claude-fable-5-2");
-    let l = Fx::new().launched(Some(("sess-1", &transcript)), &["--model", "claude-haiku-x"], PERSONA);
+    let l = Fx::new().launched(
+        Some(("sess-1", &transcript)),
+        &["--model", "claude-haiku-x"],
+        PERSONA,
+    );
     assert_eq!(l.flag("--resume"), Some("sess-1"), "{:?}", l.argv);
     assert_eq!(l.flag("--model"), Some("claude-haiku-x"), "{:?}", l.argv);
 }
@@ -622,7 +896,11 @@ fn start_refuses_a_model_flag_without_a_model_id() {
     for args in [&["start", "--model"][..], &["start", "--model", ""][..]] {
         let o = fx.concierge(args, &[]);
         assert_eq!(o.code, Some(2), "{args:?}: {}", o.err);
-        assert!(o.err.contains("concierge: --model needs a model id"), "{args:?}: {}", o.err);
+        assert!(
+            o.err.contains("concierge: --model needs a model id"),
+            "{args:?}: {}",
+            o.err
+        );
     }
 }
 
@@ -631,7 +909,11 @@ fn start_refuses_a_model_flag_without_a_model_id() {
 #[test]
 fn every_failed_start_reports_the_first_line_the_dead_pane_printed() {
     let cause = "Unit spira-concierge-session.scope was already loaded";
-    let cases: [(Option<(&str, &str)>, i32); 3] = [(Some(("sess-1", "")), 5), (Some(("gone", "")), 1), (None, 1)];
+    let cases: [(Option<(&str, &str)>, i32); 3] = [
+        (Some(("sess-1", "")), 5),
+        (Some(("gone", "")), 1),
+        (None, 1),
+    ];
     for (resume, code) in cases {
         let fx = Fx::new();
         let d = fx.path();
@@ -644,14 +926,25 @@ fn every_failed_start_reports_the_first_line_the_dead_pane_printed() {
             "#!/bin/sh\nfor a; do case $a in has-session) exit 0;; list-panes) echo 1; exit 0;; capture-pane) cat \"$PANE\"; exit 0;; esac; done\nexit 0\n",
         );
         if let Some((id, _)) = resume {
-            std::fs::write(d.join("run/concierge-session"), format!("{id}\n{}\n", fx.brain())).unwrap();
+            std::fs::write(
+                d.join("run/concierge-session"),
+                format!("{id}\n{}\n", fx.brain()),
+            )
+            .unwrap();
             if id != "gone" {
                 std::fs::write(d.join(format!("projects/proj/{id}.jsonl")), "").unwrap();
             }
         }
         std::fs::create_dir_all(d.join("home/cockpit")).unwrap();
         std::fs::write(d.join("home/cockpit/tmux-env.sh"), "").unwrap();
-        let o = fx.concierge(&["start"], &[("HOME", d.to_str().unwrap()), ("PANE", pane.to_str().unwrap()), ("SPIRA_TOML", "fixture.toml")]);
+        let o = fx.concierge(
+            &["start"],
+            &[
+                ("HOME", d.to_str().unwrap()),
+                ("PANE", pane.to_str().unwrap()),
+                ("SPIRA_TOML", "fixture.toml"),
+            ],
+        );
         assert_eq!(o.code, Some(code), "{resume:?}: {}", o.err);
         assert!(o.err.contains(cause), "{resume:?}: {}", o.err);
     }

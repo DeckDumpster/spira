@@ -145,9 +145,20 @@ pub struct Resource {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ResourceError {
-    UnknownKind { kind: String, name: String },
-    UnsupportedApiVersion { kind: String, name: String, got: String },
-    InvalidSpec { kind: String, name: String, message: String },
+    UnknownKind {
+        kind: String,
+        name: String,
+    },
+    UnsupportedApiVersion {
+        kind: String,
+        name: String,
+        got: String,
+    },
+    InvalidSpec {
+        kind: String,
+        name: String,
+        message: String,
+    },
 }
 
 impl fmt::Display for ResourceError {
@@ -162,7 +173,11 @@ impl fmt::Display for ResourceError {
                     "{kind}/{name}: unsupported apiVersion {got:?} (want {API_VERSION:?})"
                 )
             }
-            ResourceError::InvalidSpec { kind, name, message } => {
+            ResourceError::InvalidSpec {
+                kind,
+                name,
+                message,
+            } => {
                 write!(f, "{kind}/{name}: {message}")
             }
         }
@@ -173,11 +188,14 @@ fn deserialize_spec<T>(kind: &str, name: &str, value: &toml::Value) -> Result<T,
 where
     T: serde::de::DeserializeOwned,
 {
-    value.clone().try_into().map_err(|e| ResourceError::InvalidSpec {
-        kind: kind.to_string(),
-        name: name.to_string(),
-        message: e.to_string(),
-    })
+    value
+        .clone()
+        .try_into()
+        .map_err(|e| ResourceError::InvalidSpec {
+            kind: kind.to_string(),
+            name: name.to_string(),
+            message: e.to_string(),
+        })
 }
 
 /// Validates one [`RawResource`] against its `kind`'s schema: an unrecognised `kind`, an
@@ -246,7 +264,9 @@ mod tests {
         RawResource {
             api_version: API_VERSION.to_string(),
             kind: kind.to_string(),
-            metadata: Metadata { name: name.to_string() },
+            metadata: Metadata {
+                name: name.to_string(),
+            },
             spec,
         }
     }

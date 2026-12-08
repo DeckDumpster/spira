@@ -27,14 +27,34 @@ fn a_content_write_builds_the_writer_again_once_its_password_file_exists() {
     let run_dir = dir.join("run");
     std::fs::create_dir_all(&run_dir).unwrap();
     let store = dir.join("control.db");
-    drop(SqliteBackend::open(&store, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap());
+    drop(
+        SqliteBackend::open(
+            &store,
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap(),
+    );
     let socket = dir.join("lc.sock");
     let beads = dir.join("beads");
     std::fs::create_dir_all(beads.join(".beads")).unwrap();
-    std::fs::write(beads.join(".beads/metadata.json"), r#"{"dolt_database":"sptest_writer"}"#).unwrap();
+    std::fs::write(
+        beads.join(".beads/metadata.json"),
+        r#"{"dolt_database":"sptest_writer"}"#,
+    )
+    .unwrap();
     let secret = dir.join("writer.pw");
     let port = closed_port();
-    let (bd, d, r, s, sock, pw) = (beads.display().to_string(), dir.display().to_string(), run_dir.display().to_string(), store.display().to_string(), socket.display().to_string(), secret.display().to_string());
+    let (bd, d, r, s, sock, pw) = (
+        beads.display().to_string(),
+        dir.display().to_string(),
+        run_dir.display().to_string(),
+        store.display().to_string(),
+        socket.display().to_string(),
+        secret.display().to_string(),
+    );
     let toml = spira_config::process::fixture_toml(
         &dir,
         &[
@@ -52,7 +72,8 @@ fn a_content_write_builds_the_writer_again_once_its_password_file_exists() {
         ],
     );
     std::fs::create_dir_all(dir.join("release/bin")).unwrap();
-    let home = spira_config::resolve::locate_home_for_process().expect("SPIRA_HOME names the harness tree");
+    let home = spira_config::resolve::locate_home_for_process()
+        .expect("SPIRA_HOME names the harness tree");
     let mut child = Command::new(testkit::bin_exe("spira-lc"))
         .arg("serve")
         .env_clear()
@@ -69,7 +90,10 @@ fn a_content_write_builds_the_writer_again_once_its_password_file_exists() {
     let mut said = String::new();
     while !line.contains(" ready after ") {
         line.clear();
-        assert!(stderr.read_line(&mut line).unwrap() > 0, "the server stopped before it said ready: {said}");
+        assert!(
+            stderr.read_line(&mut line).unwrap() > 0,
+            "the server stopped before it said ready: {said}"
+        );
         said.push_str(&line);
     }
     std::thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::sink()));
@@ -91,7 +115,8 @@ fn a_content_write_builds_the_writer_again_once_its_password_file_exists() {
         first.err
     );
     assert!(
-        !second.err.contains(&reading) && !second.out.contains(spira_store::lc_call::DEADLINE_ANSWER),
+        !second.err.contains(&reading)
+            && !second.out.contains(spira_store::lc_call::DEADLINE_ANSWER),
         "second write: code {} out {:?} err {:?}: the failed build was kept",
         second.code,
         second.out,

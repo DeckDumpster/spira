@@ -16,13 +16,22 @@ pub struct DwarfStateReaders {
 
 impl Default for DwarfStateReaders {
     fn default() -> Self {
-        DwarfStateReaders { checked: Cell::new(None) }
+        DwarfStateReaders {
+            checked: Cell::new(None),
+        }
     }
 }
 
 const NAME: &str = "dwarf-state-readers";
 
-const MARKER_SCOPE: &[&str] = &["cockpit/*", "cockpit-collect/*", "watchtower/*", "dwarf/*", "spira-world/*", "spira/*.sh"];
+const MARKER_SCOPE: &[&str] = &[
+    "cockpit/*",
+    "cockpit-collect/*",
+    "watchtower/*",
+    "dwarf/*",
+    "spira-world/*",
+    "spira/*.sh",
+];
 const READER_SCOPE: &[&str] = &["cockpit/ops/src/health*"];
 
 fn marker() -> &'static Regex {
@@ -32,7 +41,9 @@ fn marker() -> &'static Regex {
 
 fn process_or_file() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r#"/proc\b|procfs::|\.pid["']|dwarf-ledger|\.lease["']"#).expect("static regex")) // not a path: regex
+    RE.get_or_init(|| {
+        Regex::new(r#"/proc\b|procfs::|\.pid["']|dwarf-ledger|\.lease["']"#).expect("static regex")
+    }) // not a path: regex
 }
 
 fn is_test_file(path: &str) -> bool {
@@ -80,7 +91,12 @@ impl Rule for DwarfStateReaders {
             let Some(c) = tree.content(e) else { continue };
             let readers = in_scope(READER_SCOPE, &e.path);
             for (line, text) in scan(&e.path, &String::from_utf8_lossy(c), readers) {
-                out.push(Finding { rule: NAME, path: e.path.clone(), line: Some(line), message: text });
+                out.push(Finding {
+                    rule: NAME,
+                    path: e.path.clone(),
+                    line: Some(line),
+                    message: text,
+                });
             }
         }
         if out.is_empty() {
@@ -101,9 +117,7 @@ pid, lease or log file is a second record that disagrees with the row. Add the f
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(DwarfStateReaders::default()),
-    ]
+    vec![Box::new(DwarfStateReaders::default())]
 }
 
 #[cfg(test)]
@@ -113,18 +127,38 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        DwarfStateReaders::default().check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        DwarfStateReaders::default()
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     #[test_id(tk7rm97)]
     #[test]
     fn a_planted_read_of_a_marker_file_is_caught_in_every_tree_that_could_read_one() {
         let t = TempDir::new("asr-marker");
-        t.write("dwarf/src/a.rs", "let p = run.join(format!(\"{id}.slain\"));\n");
-        t.write("cockpit-collect/src/b.rs", "let r = dir.join(\"sp-a.thrash\");\n");
+        t.write(
+            "dwarf/src/a.rs",
+            "let p = run.join(format!(\"{id}.slain\"));\n",
+        );
+        t.write(
+            "cockpit-collect/src/b.rs",
+            "let r = dir.join(\"sp-a.thrash\");\n",
+        );
         t.write("spira/x.sh", "cat \"$SPIRA_RUN/$1.lapsed\"\n");
-        t.write("spira-world/src/c.rs", "std::fs::write(run.join(\"x.slain\"), \"\")\n");
-        let got = run(&t, &["dwarf/src/a.rs", "cockpit-collect/src/b.rs", "spira/x.sh", "spira-world/src/c.rs"]).unwrap();
+        t.write(
+            "spira-world/src/c.rs",
+            "std::fs::write(run.join(\"x.slain\"), \"\")\n",
+        );
+        let got = run(
+            &t,
+            &[
+                "dwarf/src/a.rs",
+                "cockpit-collect/src/b.rs",
+                "spira/x.sh",
+                "spira-world/src/c.rs",
+            ],
+        )
+        .unwrap();
         assert_eq!(got.len(), 4, "{got:?}");
     }
 
@@ -132,11 +166,32 @@ mod tests {
     #[test]
     fn a_planted_pid_lease_ledger_or_proc_read_is_caught_in_the_health_readers() {
         let t = TempDir::new("asr-reader");
-        t.write("cockpit/ops/src/health_main.rs", "let n = std::fs::read(format!(\"/proc/{pid}/cmdline\"));\n");
-        t.write("cockpit/ops/src/health/sections.rs", "if name.ends_with(\".pid\") {}\n");
-        t.write("cockpit/ops/src/health/store.rs", "let l = run.join(\"dwarf-ledger.log\");\n");
-        t.write("cockpit/ops/src/health/model.rs", "use cockpit_ops::procfs::cmdline;\n");
-        let got = run(&t, &["cockpit/ops/src/health_main.rs", "cockpit/ops/src/health/sections.rs", "cockpit/ops/src/health/store.rs", "cockpit/ops/src/health/model.rs"]).unwrap();
+        t.write(
+            "cockpit/ops/src/health_main.rs",
+            "let n = std::fs::read(format!(\"/proc/{pid}/cmdline\"));\n",
+        );
+        t.write(
+            "cockpit/ops/src/health/sections.rs",
+            "if name.ends_with(\".pid\") {}\n",
+        );
+        t.write(
+            "cockpit/ops/src/health/store.rs",
+            "let l = run.join(\"dwarf-ledger.log\");\n",
+        );
+        t.write(
+            "cockpit/ops/src/health/model.rs",
+            "use cockpit_ops::procfs::cmdline;\n",
+        );
+        let got = run(
+            &t,
+            &[
+                "cockpit/ops/src/health_main.rs",
+                "cockpit/ops/src/health/sections.rs",
+                "cockpit/ops/src/health/store.rs",
+                "cockpit/ops/src/health/model.rs",
+            ],
+        )
+        .unwrap();
         assert_eq!(got.len(), 4, "{got:?}");
     }
 
@@ -144,13 +199,36 @@ mod tests {
     #[test]
     fn what_is_not_a_read_is_silent() {
         let t = TempDir::new("asr-ok");
-        t.write("dwarf/src/decide.rs", "i.slain = true;\nif i.lapsed { x }\nlet thrash = i.thrash;\n");
+        t.write(
+            "dwarf/src/decide.rs",
+            "i.slain = true;\nif i.lapsed { x }\nlet thrash = i.thrash;\n",
+        );
         t.write("dwarf/src/b.rs", "// the .slain marker is retired\nfn f() {}\n#[cfg(test)]\nmod t { fn x() { run.join(\"sp.slain\"); } }\n");
-        t.write("dwarf/src/tests.rs", "std::fs::write(run.join(\"sp-nm.slain\"), \"\");\n");
+        t.write(
+            "dwarf/src/tests.rs",
+            "std::fs::write(run.join(\"sp-nm.slain\"), \"\");\n",
+        );
         t.write("spira/test-x.sh", "printf x > \"$SPIRA_RUN/$1.slain\"\n");
-        t.write("cockpit/ops/src/layout.rs", "let c = fs::read(format!(\"/proc/{pid}/cmdline\"));\n");
-        t.write("cockpit/ops/src/health/a.rs", "let c = Command::new(\"spira-lc\");\n");
-        let got = run(&t, &["dwarf/src/decide.rs", "dwarf/src/b.rs", "dwarf/src/tests.rs", "spira/test-x.sh", "cockpit/ops/src/layout.rs", "cockpit/ops/src/health/a.rs"]).unwrap();
+        t.write(
+            "cockpit/ops/src/layout.rs",
+            "let c = fs::read(format!(\"/proc/{pid}/cmdline\"));\n",
+        );
+        t.write(
+            "cockpit/ops/src/health/a.rs",
+            "let c = Command::new(\"spira-lc\");\n",
+        );
+        let got = run(
+            &t,
+            &[
+                "dwarf/src/decide.rs",
+                "dwarf/src/b.rs",
+                "dwarf/src/tests.rs",
+                "spira/test-x.sh",
+                "cockpit/ops/src/layout.rs",
+                "cockpit/ops/src/health/a.rs",
+            ],
+        )
+        .unwrap();
         assert_eq!(got, Vec::<String>::new());
     }
 

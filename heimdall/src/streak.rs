@@ -28,25 +28,44 @@ pub fn is_streak(key: &str) -> bool {
 /// all branch-red FAILs on `n` different beads at one unit and one line: a NO_VERDICT or a
 /// different red arriving after it does not end it, only a PASS does.
 pub fn find(rows: &[Value], n: usize) -> Option<Streak> {
-    let since_pass = rows.iter().position(|r| field(r, "status") == "PASS").unwrap_or(rows.len());
-    rows[..since_pass].windows(n.max(1)).filter(|_| n > 0).find_map(|w| window_streak(w, n))
+    let since_pass = rows
+        .iter()
+        .position(|r| field(r, "status") == "PASS")
+        .unwrap_or(rows.len());
+    rows[..since_pass]
+        .windows(n.max(1))
+        .filter(|_| n > 0)
+        .find_map(|w| window_streak(w, n))
 }
 
 fn window_streak(window: &[Value], n: usize) -> Option<Streak> {
-    if !window.iter().all(|r| field(r, "status") == "FAIL" && field(r, "reason") == "branch-red") {
+    if !window
+        .iter()
+        .all(|r| field(r, "status") == "FAIL" && field(r, "reason") == "branch-red")
+    {
         return None;
     }
     let (unit, line) = (field(&window[0], "red_unit"), field(&window[0], "red_line"));
-    if !window.iter().all(|r| field(r, "red_unit") == unit && field(r, "red_line") == line) {
+    if !window
+        .iter()
+        .all(|r| field(r, "red_unit") == unit && field(r, "red_line") == line)
+    {
         return None;
     }
-    let mut beads: Vec<String> = window.iter().map(|r| field(r, "bead").to_string()).collect();
+    let mut beads: Vec<String> = window
+        .iter()
+        .map(|r| field(r, "bead").to_string())
+        .collect();
     beads.sort();
     beads.dedup();
     if beads.len() != n || beads.iter().any(String::is_empty) {
         return None;
     }
-    Some(Streak { beads, unit: unit.to_string(), line: line.to_string() })
+    Some(Streak {
+        beads,
+        unit: unit.to_string(),
+        line: line.to_string(),
+    })
 }
 
 /// The firing the streak raises, keyed per repo.
@@ -74,8 +93,14 @@ pub fn find_noverdict(rows: &[Value], n: usize) -> Option<NoVerdictStreak> {
     if n == 0 {
         return None;
     }
-    let since_pass = rows.iter().position(|r| field(r, "status") == "PASS").unwrap_or(rows.len());
-    let mut verdictless = rows[..since_pass].iter().filter(|r| field(r, "status") == "NO_VERDICT").peekable();
+    let since_pass = rows
+        .iter()
+        .position(|r| field(r, "status") == "PASS")
+        .unwrap_or(rows.len());
+    let mut verdictless = rows[..since_pass]
+        .iter()
+        .filter(|r| field(r, "status") == "NO_VERDICT")
+        .peekable();
     let reason = field(verdictless.peek()?, "reason").to_string();
     let mut beads: Vec<String> = Vec::new();
     for r in verdictless.take_while(|r| field(r, "reason") == reason) {
@@ -108,8 +133,17 @@ pub fn firing_noverdict(repo: &str, s: &NoVerdictStreak) -> Firing {
 pub fn hold(raised: &[String], firing: &mut Vec<Firing>) {
     for key in raised.iter().filter(|k| is_streak(k)) {
         if !firing.iter().any(|f| &f.key == key) {
-            let what = if key.starts_with(NOVERDICT_PREFIX) { "the gate has passed nothing" } else { "landing is stopped by a red shared across branches" };
-            firing.push(Firing { key: key.clone(), title: format!("{key}: {what} (the gate rows are unreadable; holding)"), evidence: "The Gate section could not be read; this holds until a PASS is seen.".into() });
+            let what = if key.starts_with(NOVERDICT_PREFIX) {
+                "the gate has passed nothing"
+            } else {
+                "landing is stopped by a red shared across branches"
+            };
+            firing.push(Firing {
+                key: key.clone(),
+                title: format!("{key}: {what} (the gate rows are unreadable; holding)"),
+                evidence: "The Gate section could not be read; this holds until a PASS is seen."
+                    .into(),
+            });
         }
     }
 }
@@ -129,22 +163,43 @@ mod noverdict_tests {
     #[test_id(tl7ft60)]
     #[test]
     fn four_beads_with_one_reason_are_a_streak() {
-        let rows = [nv("d", "fence-silent"), nv("c", "fence-silent"), nv("b", "fence-silent"), nv("a", "fence-silent")];
+        let rows = [
+            nv("d", "fence-silent"),
+            nv("c", "fence-silent"),
+            nv("b", "fence-silent"),
+            nv("a", "fence-silent"),
+        ];
         let s = find_noverdict(&rows, 4).unwrap();
-        assert_eq!((s.beads.join(","), s.reason.as_str()), ("a,b,c,d".into(), "fence-silent"));
+        assert_eq!(
+            (s.beads.join(","), s.reason.as_str()),
+            ("a,b,c,d".into(), "fence-silent")
+        );
     }
 
     #[test_id(tzrj4qp)]
     #[test]
     fn a_fail_between_no_verdicts_does_not_break_it() {
-        let rows = [nv("d", "x"), st("e", "FAIL"), nv("c", "x"), nv("b", "x"), st("f", "FAIL"), nv("a", "x")];
+        let rows = [
+            nv("d", "x"),
+            st("e", "FAIL"),
+            nv("c", "x"),
+            nv("b", "x"),
+            st("f", "FAIL"),
+            nv("a", "x"),
+        ];
         assert!(find_noverdict(&rows, 4).is_some());
     }
 
     #[test_id(thfdovk)]
     #[test]
     fn a_pass_ends_it_and_older_rows_do_not_count() {
-        let rows = [nv("d", "x"), nv("c", "x"), st("p", "PASS"), nv("b", "x"), nv("a", "x")];
+        let rows = [
+            nv("d", "x"),
+            nv("c", "x"),
+            st("p", "PASS"),
+            nv("b", "x"),
+            nv("a", "x"),
+        ];
         assert_eq!(find_noverdict(&rows, 4), None);
     }
 
@@ -158,9 +213,18 @@ mod noverdict_tests {
     #[test_id(teqvzh3)]
     #[test]
     fn three_beads_or_one_bead_four_times_is_not_a_streak() {
-        assert_eq!(find_noverdict(&[nv("a", "x"), nv("b", "x"), nv("c", "x")], 4), None);
-        assert_eq!(find_noverdict(&[nv("a", "x"), nv("a", "x"), nv("a", "x"), nv("a", "x")], 4), None);
-        assert_eq!(find_noverdict(&[nv("", "x"), nv("", "x"), nv("", "x"), nv("", "x")], 4), None);
+        assert_eq!(
+            find_noverdict(&[nv("a", "x"), nv("b", "x"), nv("c", "x")], 4),
+            None
+        );
+        assert_eq!(
+            find_noverdict(&[nv("a", "x"), nv("a", "x"), nv("a", "x"), nv("a", "x")], 4),
+            None
+        );
+        assert_eq!(
+            find_noverdict(&[nv("", "x"), nv("", "x"), nv("", "x"), nv("", "x")], 4),
+            None
+        );
     }
 
     #[test_id(t0mqxow)]

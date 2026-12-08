@@ -107,18 +107,44 @@ _dwarf_thrash_meta() {
 /// function's own doc for the list and for why SPIRA_HOME/SPIRA_REPO/SPIRA_REPO_DERIVED are
 /// still inserted explicitly.
 pub const SNAPSHOT_VARS: &[&str] = &[
-    "SPIRA_HOME", "SPIRA_REPO", "SPIRA_REPO_DERIVED",
+    "SPIRA_HOME",
+    "SPIRA_REPO",
+    "SPIRA_REPO_DERIVED",
     "SPIRA_WORLD_STOP_SKIP",
     "SPIRA_MEMORIES_CMD",
     "SPIRA_TOML_FILE",
-    "SPIRA_ALLOW_PROD_DIRTY", "SPIRA_CLOSE_REASON_OVERRIDE", "SPIRA_WORKFLOW_RUN_CONSIDERED",
-    "BD_TIMEOUT", "SPIRA_BDQ_CONN_RETRIES", "SPIRA_BDJSON_FIXTURE",
-    "SPIRA_TRACE_MARK", "SPIRA_CALL", "PATH", "HOME", "DB",
-    "RUNE_NAME", "RUNE_LABELS", "RUNE_EXCLUDE_LABELS", "RUNE_SINGLE_FLIGHT",
-    "RUNE_ELASTIC", "RUNE_LEASE_MINUTES", "RUNE_HEARTBEAT_SECONDS", "RUNE_TIMEOUT_SECONDS",
-    "RUNE_MEMORY_PREFIXES", "RUNE_STATUTE_CORE", "RUNE_TOOLS", "RUNE_PROJECT_INSTRUCTIONS",
-    "RUNE_SYSTEM_PROMPT", "RUNE_GROOM_ESCALATION_CHECK",
-    "RUNE_GRAPH_ONLY", "RUNE_BUILDS", "RUNE_ENV", "RUNE_REQUIRES_BUILD_SPEC", "RUNE_REQUIRES_SKULD", "RUNE_HABITS", "RUNE_STATIC_PROMPT",
+    "SPIRA_ALLOW_PROD_DIRTY",
+    "SPIRA_CLOSE_REASON_OVERRIDE",
+    "SPIRA_WORKFLOW_RUN_CONSIDERED",
+    "BD_TIMEOUT",
+    "SPIRA_BDQ_CONN_RETRIES",
+    "SPIRA_BDJSON_FIXTURE",
+    "SPIRA_TRACE_MARK",
+    "SPIRA_CALL",
+    "PATH",
+    "HOME",
+    "DB",
+    "RUNE_NAME",
+    "RUNE_LABELS",
+    "RUNE_EXCLUDE_LABELS",
+    "RUNE_SINGLE_FLIGHT",
+    "RUNE_ELASTIC",
+    "RUNE_LEASE_MINUTES",
+    "RUNE_HEARTBEAT_SECONDS",
+    "RUNE_TIMEOUT_SECONDS",
+    "RUNE_MEMORY_PREFIXES",
+    "RUNE_STATUTE_CORE",
+    "RUNE_TOOLS",
+    "RUNE_PROJECT_INSTRUCTIONS",
+    "RUNE_SYSTEM_PROMPT",
+    "RUNE_GROOM_ESCALATION_CHECK",
+    "RUNE_GRAPH_ONLY",
+    "RUNE_BUILDS",
+    "RUNE_ENV",
+    "RUNE_REQUIRES_BUILD_SPEC",
+    "RUNE_REQUIRES_SKULD",
+    "RUNE_HABITS",
+    "RUNE_STATIC_PROMPT",
 ];
 
 /// conf.sh's resolution, captured once (DESIGN.md §3).
@@ -185,7 +211,10 @@ pub fn parse_snapshot(raw: &str) -> Result<Snapshot, String> {
 
 /// The argv of the dwarf's ready-set call to spira-claim.
 pub fn ready_set_argv(rune: &str, express: bool) -> Vec<String> {
-    let mut v: Vec<String> = ["rune-ready", rune, "--json", "--dropped"].iter().map(|x| x.to_string()).collect();
+    let mut v: Vec<String> = ["rune-ready", rune, "--json", "--dropped"]
+        .iter()
+        .map(|x| x.to_string())
+        .collect();
     if express {
         v.push("--express".into());
     }
@@ -202,7 +231,10 @@ pub struct BashSeam<'a> {
 
 pub fn frame(lib: &str, rune_file: &str, rune: &str, func: &str, args: &[String]) -> Vec<u8> {
     let mut b = Vec::new();
-    for r in [lib, rune_file, rune, func].into_iter().chain(args.iter().map(|s| s.as_str())) {
+    for r in [lib, rune_file, rune, func]
+        .into_iter()
+        .chain(args.iter().map(|s| s.as_str()))
+    {
         b.extend_from_slice(r.as_bytes());
         b.push(0);
     }
@@ -213,9 +245,21 @@ impl Seam for BashSeam<'_> {
     fn call(&self, func: &str, args: &[String]) -> Out {
         let env = match self.env.seam() {
             Ok(e) => e,
-            Err(e) => return Out { code: 2, stdout: String::new(), stderr: format!("dwarf: {e}") },
+            Err(e) => {
+                return Out {
+                    code: 2,
+                    stdout: String::new(),
+                    stderr: format!("dwarf: {e}"),
+                }
+            }
         };
-        let data = frame(&self.lib.display().to_string(), &self.rune_file.display().to_string(), &self.rune, func, args);
+        let data = frame(
+            &self.lib.display().to_string(),
+            &self.rune_file.display().to_string(),
+            &self.rune,
+            func,
+            args,
+        );
         util::run(Spec {
             prog: "bash",
             args: vec!["-c".into(), FIXED.into()],
@@ -230,8 +274,6 @@ impl Seam for BashSeam<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-
 
     #[test_id(tjwuf05)]
     #[test]
@@ -254,7 +296,11 @@ mod tests {
     #[test_id(tnigb75)]
     #[test]
     fn ready_set_forwards_its_argv_unchanged() {
-        let body = FIXED.split("_dwarf_ready_set() {\n").nth(1).and_then(|s| s.split("\n}").next()).expect("FIXED defines _dwarf_ready_set");
+        let body = FIXED
+            .split("_dwarf_ready_set() {\n")
+            .nth(1)
+            .and_then(|s| s.split("\n}").next())
+            .expect("FIXED defines _dwarf_ready_set");
         assert_eq!(body.trim(), r#"_spira_claim "$@""#);
     }
 

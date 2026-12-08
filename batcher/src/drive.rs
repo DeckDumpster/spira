@@ -99,7 +99,12 @@ pub trait RoundRunner {
     }
     /// Whether filter `name`, judging only `scope` (`unitattr::rerun_scope`), is green with exactly
     /// `members` merged onto the base: the rerun a mender asks for. `None` when it cannot be told.
-    fn filter_green_in(&mut self, _name: &str, _scope: &[String], _members: &[Member]) -> Option<bool> {
+    fn filter_green_in(
+        &mut self,
+        _name: &str,
+        _scope: &[String],
+        _members: &[Member],
+    ) -> Option<bool> {
         None
     }
     /// Where the last rerun's full output was kept, or empty when the runner keeps none.
@@ -148,7 +153,12 @@ impl Answer {
                 Said::Unsure => ("unsure", vec![]),
             },
         };
-        Answer { red: red.to_string(), said, owners, secs }
+        Answer {
+            red: red.to_string(),
+            said,
+            owners,
+            secs,
+        }
     }
 }
 
@@ -156,7 +166,12 @@ impl Answer {
 pub trait RoundOps {
     fn eject(&mut self, member: &Member, suites: &[String], owner: bool) -> Result<(), String>;
     /// Ejects a member its mender returned, with the diagnosis as the reason.
-    fn eject_returned(&mut self, member: &Member, suites: &[String], _why: &str) -> Result<(), String> {
+    fn eject_returned(
+        &mut self,
+        member: &Member,
+        suites: &[String],
+        _why: &str,
+    ) -> Result<(), String> {
         self.eject(member, suites, true)
     }
     fn eject_unmerged(&mut self, member: &Member, why: &str) -> Result<(), String> {
@@ -193,7 +208,12 @@ pub trait RoundOps {
     }
     /// Waits, to its deadline, for the mender of `red`, opening its row when none is open.
     /// An error is no answer.
-    fn await_red_mender(&mut self, _red: &str, _members: &[Member], _serve: &mut dyn FnMut()) -> Result<crate::mender::Failure, String> {
+    fn await_red_mender(
+        &mut self,
+        _red: &str,
+        _members: &[Member],
+        _serve: &mut dyn FnMut(),
+    ) -> Result<crate::mender::Failure, String> {
         Err("no mender was asked".into())
     }
     fn record_answer(&mut self, _answer: &Answer) {}
@@ -271,7 +291,12 @@ pub struct Settled {
 
 impl Settled {
     fn ended(end: MainEnd) -> Self {
-        Settled { end, reds: vec![], filters: vec![], returned: vec![] }
+        Settled {
+            end,
+            reds: vec![],
+            filters: vec![],
+            returned: vec![],
+        }
     }
 }
 
@@ -305,7 +330,11 @@ pub fn drive<R: RoundRunner, O: RoundOps + ?Sized>(
             .collect();
         if !returned.is_empty() {
             runner.stop_main()?;
-            return Ok(Settled { reds, returned, ..Settled::ended(MainEnd::Ran) });
+            return Ok(Settled {
+                reds,
+                returned,
+                ..Settled::ended(MainEnd::Ran)
+            });
         }
         let polled = runner.poll_main();
         let gone = runner.pass_ejected();
@@ -328,16 +357,26 @@ pub fn drive<R: RoundRunner, O: RoundOps + ?Sized>(
             if kind == MainKind::Corpus {
                 let filters = runner.filter_reds();
                 if !filters.is_empty() {
-                    return Ok(Settled { filters, ..Settled::ended(end) });
+                    return Ok(Settled {
+                        filters,
+                        ..Settled::ended(end)
+                    });
                 }
             }
             // Absence is never green: a selected suite with no result is red.
             reds.extend(suites.iter().filter(|s| !seen.contains(*s)).cloned());
-            return Ok(Settled { reds, ..Settled::ended(MainEnd::Ran) });
+            return Ok(Settled {
+                reds,
+                ..Settled::ended(MainEnd::Ran)
+            });
         }
         if let Some(idle_secs) = idle.stalled(runner) {
             runner.stop_main()?;
-            let waiting: Vec<String> = suites.iter().filter(|s| !seen.contains(*s)).cloned().collect();
+            let waiting: Vec<String> = suites
+                .iter()
+                .filter(|s| !seen.contains(*s))
+                .cloned()
+                .collect();
             return Ok(Settled::ended(MainEnd::Stalled { waiting, idle_secs }));
         }
         runner.wait();
@@ -404,28 +443,57 @@ pub const MAX_FLIP_JUDGEMENTS: usize = 2;
 
 /// Runs each rerun a mender left in `dir` that has no answer yet, on the base plus the members
 /// it does not remove, and writes the answer beside the request.
-pub fn serve_probe_requests<R: RoundRunner>(runner: &mut R, dir: &std::path::Path, members: &[Member], graph: Option<&PackageGraph>) {
+pub fn serve_probe_requests<R: RoundRunner>(
+    runner: &mut R,
+    dir: &std::path::Path,
+    members: &[Member],
+    graph: Option<&PackageGraph>,
+) {
     use lifecycle::mending::{ProbeAnswer, ProbeRequest};
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut asked: Vec<std::path::PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "req")).collect();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut asked: Vec<std::path::PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "req"))
+        .collect();
     asked.sort();
     for path in asked {
         let answer_path = path.with_extension("ans");
         if answer_path.exists() {
             continue;
         }
-        let Some(req) = std::fs::read_to_string(&path).ok().and_then(|t| ProbeRequest::from_json(&t)) else { continue };
-        let subset: Vec<Member> = members.iter().filter(|m| !req.without.contains(&m.id)).cloned().collect();
+        let Some(req) = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| ProbeRequest::from_json(&t))
+        else {
+            continue;
+        };
+        let subset: Vec<Member> = members
+            .iter()
+            .filter(|m| !req.without.contains(&m.id))
+            .cloned()
+            .collect();
         let scope = unitattr::rerun_scope(&req.tests, graph);
         let found = runner.filter_green_in(&req.suite, &scope, &subset);
         let kept = runner.probe_kept();
         let answer = match found {
             Some(true) => ProbeAnswer::Green { kept },
-            Some(false) => ProbeAnswer::Red { failed: runner.probe_failed(), kept },
-            None => ProbeAnswer::NoVerdict { why: runner.probe_faults().join("; "), kept },
+            Some(false) => ProbeAnswer::Red {
+                failed: runner.probe_failed(),
+                kept,
+            },
+            None => ProbeAnswer::NoVerdict {
+                why: runner.probe_faults().join("; "),
+                kept,
+            },
         };
         let tmp = path.with_extension("ans.tmp");
-        if std::fs::write(&tmp, answer.to_json()).and_then(|()| std::fs::rename(&tmp, &answer_path)).is_err() {
+        if std::fs::write(&tmp, answer.to_json())
+            .and_then(|()| std::fs::rename(&tmp, &answer_path))
+            .is_err()
+        {
             eprintln!("batcher: the answer to {} was not written", path.display());
         }
     }
@@ -522,15 +590,24 @@ struct Red {
 
 impl Red {
     fn of(name: &str) -> Red {
-        Red { name: name.to_string(), tests: None }
+        Red {
+            name: name.to_string(),
+            tests: None,
+        }
     }
 
     fn filter(f: &FilterRed) -> Red {
-        Red { name: f.name.clone(), tests: flip_ids(&f.failed) }
+        Red {
+            name: f.name.clone(),
+            tests: flip_ids(&f.failed),
+        }
     }
 
     fn suite(name: &str) -> Red {
-        Red { name: name.to_string(), tests: Some(vec![format!("suite:{name}")]) }
+        Red {
+            name: name.to_string(),
+            tests: Some(vec![format!("suite:{name}")]),
+        }
     }
 }
 
@@ -543,7 +620,10 @@ struct Judged {
 
 fn held<O: RoundOps>(ops: &mut O, members: &[Member], why: &str) -> RoundEnd {
     let ids: Vec<&str> = members.iter().map(|m| m.id.as_str()).collect();
-    let why = format!("{why}; the round is held and nobody is charged; members: {}", ids.join(","));
+    let why = format!(
+        "{why}; the round is held and nobody is charged; members: {}",
+        ids.join(",")
+    );
     ops.incident("unattributed", std::slice::from_ref(&why));
     RoundEnd::Faulted(why)
 }
@@ -569,7 +649,10 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
         };
         for red in reds {
             println!("batcher: {} red: waiting for its mender", red.name);
-            answers.push((red, ops.await_red_mender(mender_row(&red.name), members, &mut serve)));
+            answers.push((
+                red,
+                ops.await_red_mender(mender_row(&red.name), members, &mut serve),
+            ));
         }
     }
     let secs = runner.now().saturating_sub(asked);
@@ -589,20 +672,34 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
                 continue;
             }
         };
-        let what = format!("{name} red: its mender said {:?}: {}", said.outcome, said.diagnosis);
+        let what = format!(
+            "{name} red: its mender said {:?}: {}",
+            said.outcome, said.diagnosis
+        );
         match said.outcome {
             Said::Returned => {
-                let named: Vec<&Id> = said.members.iter().filter(|id| members.iter().any(|m| &m.id == *id)).collect();
+                let named: Vec<&Id> = said
+                    .members
+                    .iter()
+                    .filter(|id| members.iter().any(|m| &m.id == *id))
+                    .collect();
                 if named.is_empty() {
                     unjudged.push(format!("{what}, naming no member of this round"));
                 }
                 for id in named {
                     let (suites, why) = returned.entry(id.clone()).or_default();
                     suites.push(name.clone());
-                    why.push(format!("{} — returned by the mender of {name}", said.diagnosis));
+                    why.push(format!(
+                        "{} — returned by the mender of {name}",
+                        said.diagnosis
+                    ));
                 }
             }
-            Said::Flaky => match red.tests.as_deref().filter(|ids| ids.len() <= MAX_FLIP_TESTS) {
+            Said::Flaky => match red
+                .tests
+                .as_deref()
+                .filter(|ids| ids.len() <= MAX_FLIP_TESTS)
+            {
                 Some(ids) => flips.extend(flips_with(ids, &said.diagnosis)),
                 None => unjudged.push(format!("{what}, with no test the registry can disable")),
             },
@@ -612,25 +709,43 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
     }
     let names: Vec<&str> = reds.iter().map(|r| r.name.as_str()).collect();
     let names = names.join(",");
-    let mut out: BTreeMap<Id, Vec<String>> = returned.iter().map(|(id, (suites, _))| (id.clone(), suites.clone())).collect();
+    let mut out: BTreeMap<Id, Vec<String>> = returned
+        .iter()
+        .map(|(id, (suites, _))| (id.clone(), suites.clone()))
+        .collect();
     with_dependents(members, &mut out);
     for m in members.iter().filter(|m| out.contains_key(&m.id)) {
         match returned.get(&m.id) {
             Some((_, why)) => {
-                println!("batcher: the mender returned {} for {names}: {}", m.id, why.join("; "));
+                println!(
+                    "batcher: the mender returned {} for {names}: {}",
+                    m.id,
+                    why.join("; ")
+                );
                 ops.eject_returned(m, &out[&m.id], &why.join("\n---\n"))
             }
             None => ops.eject(m, &out[&m.id], false),
         }
         .map_err(refused)?;
-        let ids: Vec<String> = reds.iter().filter(|r| mender_row(&r.name) == UNIT_CHECK && out[&m.id].contains(&r.name)).flat_map(|r| r.tests.iter().flatten().cloned()).collect();
+        let ids: Vec<String> = reds
+            .iter()
+            .filter(|r| mender_row(&r.name) == UNIT_CHECK && out[&m.id].contains(&r.name))
+            .flat_map(|r| r.tests.iter().flatten().cloned())
+            .collect();
         if returned.contains_key(&m.id) && !ids.is_empty() {
             ops.record_failing(m, UNIT_CHECK, &ids);
         }
     }
-    let mut rest: Vec<Member> = members.iter().filter(|m| !out.contains_key(&m.id)).cloned().collect();
+    let mut rest: Vec<Member> = members
+        .iter()
+        .filter(|m| !out.contains_key(&m.id))
+        .cloned()
+        .collect();
     if rest.is_empty() {
-        return Ok(Err(RoundEnd::Emptied(format!("{names} red {}", who_left(members, &out)))));
+        return Ok(Err(RoundEnd::Emptied(format!(
+            "{names} red {}",
+            who_left(members, &out)
+        ))));
     }
     let disabled: Vec<String> = flips.iter().map(|(t, _)| t.clone()).collect();
     if !flips.is_empty() {
@@ -642,7 +757,10 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
             return Ok(Err(RoundEnd::FlipLimit { tests }));
         }
         if let Err(e) = ops.disable_flips(&flips) {
-            unjudged.push(format!("cannot disable the flip {}: {e}", disabled.join(", ")));
+            unjudged.push(format!(
+                "cannot disable the flip {}: {e}",
+                disabled.join(", ")
+            ));
         }
     }
     let mut moved = !out.is_empty();
@@ -659,13 +777,19 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
     if moved || (mended && unjudged.is_empty()) {
         rest = ops.rebuild(&rest)?;
         if rest.is_empty() {
-            return Ok(Err(RoundEnd::Emptied(format!("{names} red: round emptied rebuilding the tree"))));
+            return Ok(Err(RoundEnd::Emptied(format!(
+                "{names} red: round emptied rebuilding the tree"
+            ))));
         }
     }
     if !unjudged.is_empty() {
         return Ok(Err(held(ops, &rest, &unjudged.join("; "))));
     }
-    Ok(Ok(Judged { members: rest, disabled, secs }))
+    Ok(Ok(Judged {
+        members: rest,
+        disabled,
+        secs,
+    }))
 }
 
 /// The whole round: its reds are judged; then, while anyone left, the reds' suites (only those)
@@ -687,12 +811,25 @@ pub fn attribute_round<R: RoundRunner, O: RoundOps>(
 }
 
 /// Ejects the members those returns name, and their dependents; answers who is left.
-fn execute_returns<O: RoundOps>(ops: &mut O, returned: &[crate::mender::Failure], members: &[Member]) -> Result<Vec<Member>, String> {
+fn execute_returns<O: RoundOps>(
+    ops: &mut O,
+    returned: &[crate::mender::Failure],
+    members: &[Member],
+) -> Result<Vec<Member>, String> {
     let mut out: BTreeMap<Id, Vec<String>> = BTreeMap::new();
     let mut why: BTreeMap<Id, String> = BTreeMap::new();
     for f in returned {
-        ops.record_answer(&Answer { red: f.suite.clone(), said: "returned", owners: f.members.clone(), secs: 0 });
-        for id in f.members.iter().filter(|id| members.iter().any(|m| &m.id == *id)) {
+        ops.record_answer(&Answer {
+            red: f.suite.clone(),
+            said: "returned",
+            owners: f.members.clone(),
+            secs: 0,
+        });
+        for id in f
+            .members
+            .iter()
+            .filter(|id| members.iter().any(|m| &m.id == *id))
+        {
             let suites = out.entry(id.clone()).or_default();
             if !suites.contains(&f.suite) {
                 suites.push(f.suite.clone());
@@ -708,7 +845,11 @@ fn execute_returns<O: RoundOps>(ops: &mut O, returned: &[crate::mender::Failure]
         }
         .map_err(refused)?;
     }
-    Ok(members.iter().filter(|m| !out.contains_key(&m.id)).cloned().collect())
+    Ok(members
+        .iter()
+        .filter(|m| !out.contains_key(&m.id))
+        .cloned()
+        .collect())
 }
 
 fn attribute_members<R: RoundRunner, O: RoundOps>(
@@ -730,7 +871,10 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
     }
     if let Some(settled) = ops.settle_merges(&members) {
         let m = settled?;
-        let crate::mender::Next { members: next, left } = m.next;
+        let crate::mender::Next {
+            members: next,
+            left,
+        } = m.next;
         for l in &left {
             if let Some(member) = members.iter().find(|x| x.id == l.id) {
                 if l.is_stacked_dependent(&members) {
@@ -746,7 +890,9 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
         }
         members = ops.rebuild(&next)?;
         if members.is_empty() {
-            return Ok(RoundEnd::Emptied("round emptied rebuilding the tree after the merge menders".into()));
+            return Ok(RoundEnd::Emptied(
+                "round emptied rebuilding the tree after the merge menders".into(),
+            ));
         }
         runner.set_members(&members);
     }
@@ -756,7 +902,9 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
     } else {
         reds.extend(runner.prior_reds().iter().map(Red::filter));
         let suites = runner.prior_red_suites();
-        let named = suites.iter().filter(|s| (corpus.is_empty() || corpus.contains(s)) && !reds.iter().any(|r| r.name == **s));
+        let named = suites.iter().filter(|s| {
+            (corpus.is_empty() || corpus.contains(s)) && !reds.iter().any(|r| r.name == **s)
+        });
         let named: Vec<Red> = named.map(|s| Red::suite(s)).collect();
         reds.extend(named);
     }
@@ -769,15 +917,22 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
         if !already.is_empty() {
             let survivors = execute_returns(ops, &already, &members)?;
             if survivors.is_empty() {
-                return Ok(RoundEnd::Emptied("every member was returned by a mender".into()));
+                return Ok(RoundEnd::Emptied(
+                    "every member was returned by a mender".into(),
+                ));
             }
             members = ops.rebuild(&survivors)?;
             if members.is_empty() {
-                return Ok(RoundEnd::Emptied("round emptied rebuilding the tree after the menders".into()));
+                return Ok(RoundEnd::Emptied(
+                    "round emptied rebuilding the tree after the menders".into(),
+                ));
             }
             reds.retain(|r| !already.iter().any(|f| f.suite == mender_row(&r.name)));
             if reds.is_empty() {
-                return Ok(RoundEnd::Land { members, attribution_secs: None });
+                return Ok(RoundEnd::Land {
+                    members,
+                    attribution_secs: None,
+                });
             }
         }
         return Ok(match judge_reds(runner, ops, &reds, &members)? {
@@ -839,18 +994,26 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
             return Ok(RoundEnd::Abandoned);
         }
         if let MainEnd::Ejected(gone) = &s.end {
-            let survivors: Vec<Member> = members.iter().filter(|m| !gone.contains(&m.id)).cloned().collect();
+            let survivors: Vec<Member> = members
+                .iter()
+                .filter(|m| !gone.contains(&m.id))
+                .cloned()
+                .collect();
             println!(
                 "batcher: iteration {iteration}: {} left beside the running pass — the pass stopped, re-cutting {} member(s)",
                 gone.join(","),
                 survivors.len()
             );
             if survivors.is_empty() {
-                return Ok(RoundEnd::Emptied("every member left beside the running pass".into()));
+                return Ok(RoundEnd::Emptied(
+                    "every member left beside the running pass".into(),
+                ));
             }
             members = ops.rebuild(&survivors)?;
             if members.is_empty() {
-                return Ok(RoundEnd::Emptied("round emptied rebuilding the tree after an eject beside the pass".into()));
+                return Ok(RoundEnd::Emptied(
+                    "round emptied rebuilding the tree after an eject beside the pass".into(),
+                ));
             }
             continue;
         }
@@ -862,7 +1025,11 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
             )));
         }
         if !s.returned.is_empty() {
-            let named: Vec<&str> = s.returned.iter().flat_map(|f| f.members.iter().map(String::as_str)).collect();
+            let named: Vec<&str> = s
+                .returned
+                .iter()
+                .flat_map(|f| f.members.iter().map(String::as_str))
+                .collect();
             println!(
                 "batcher: iteration {iteration}: a mender returned {} mid-pass — the pass stops and they leave",
                 named.join(",")
@@ -903,7 +1070,11 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
                 members = judged.members;
                 attribution_secs = attribution_secs.max(Some(judged.secs));
                 if !s.reds.is_empty() {
-                    suites = s.reds.into_iter().filter(|r| !judged.disabled.contains(&format!("suite:{r}"))).collect();
+                    suites = s
+                        .reds
+                        .into_iter()
+                        .filter(|r| !judged.disabled.contains(&format!("suite:{r}")))
+                        .collect();
                     kind = MainKind::Verify;
                 }
             }
@@ -983,7 +1154,10 @@ mod tests {
     }
 
     fn red(suites: &[&'static str]) -> Pass {
-        Pass { red: suites.to_vec(), ..Pass::default() }
+        Pass {
+            red: suites.to_vec(),
+            ..Pass::default()
+        }
     }
 
     #[derive(Default)]
@@ -1009,7 +1183,10 @@ mod tests {
 
     impl Fake {
         fn of(script: Vec<Pass>) -> Fake {
-            Fake { script: script.into(), ..Fake::default() }
+            Fake {
+                script: script.into(),
+                ..Fake::default()
+            }
         }
     }
 
@@ -1030,7 +1207,10 @@ mod tests {
                 return Err(e.clone());
             }
             if self.now.end.is_some() || self.now.filter.is_some() {
-                return Ok(MainPoll { results: vec![], done: Some(self.now.end.clone().unwrap_or(MainEnd::Ran)) });
+                return Ok(MainPoll {
+                    results: vec![],
+                    done: Some(self.now.end.clone().unwrap_or(MainEnd::Ran)),
+                });
             }
             let elapsed = self.t - self.started;
             let takes = |s: &str| self.now.takes.get(s).copied().unwrap_or(10);
@@ -1041,7 +1221,10 @@ mod tests {
                 .map(|s| (s.clone(), !self.now.red.contains(&s.as_str())))
                 .collect();
             let over = self.running.iter().all(|s| takes(s) <= elapsed);
-            Ok(MainPoll { results, done: over.then_some(MainEnd::Ran) })
+            Ok(MainPoll {
+                results,
+                done: over.then_some(MainEnd::Ran),
+            })
         }
         fn stop_main(&mut self) -> Result<(), String> {
             self.stopped += 1;
@@ -1069,7 +1252,11 @@ mod tests {
             self.now.filter.clone().into_iter().collect()
         }
         fn prior_reds(&mut self) -> Vec<FilterRed> {
-            self.prior_filter.clone().into_iter().chain(self.second_filter.clone()).collect()
+            self.prior_filter
+                .clone()
+                .into_iter()
+                .chain(self.second_filter.clone())
+                .collect()
         }
         fn prior_red_suites(&mut self) -> Vec<String> {
             self.prior_suites.clone()
@@ -1113,7 +1300,10 @@ mod tests {
 
     impl Ops {
         fn saying(row: &'static str, f: Failure) -> Ops {
-            Ops { says: [(row, f)].into(), ..Ops::default() }
+            Ops {
+                says: [(row, f)].into(),
+                ..Ops::default()
+            }
         }
         fn gone(&self) -> Vec<&str> {
             self.ejected.iter().map(|(id, _)| id.as_str()).collect()
@@ -1128,7 +1318,12 @@ mod tests {
             self.ejected.push((member.id.clone(), owner));
             Ok(())
         }
-        fn eject_returned(&mut self, member: &Member, suites: &[String], why: &str) -> Result<(), String> {
+        fn eject_returned(
+            &mut self,
+            member: &Member,
+            suites: &[String],
+            why: &str,
+        ) -> Result<(), String> {
             self.eject(member, suites, true)?;
             self.returned.push((member.id.clone(), why.into()));
             Ok(())
@@ -1138,13 +1333,22 @@ mod tests {
             Ok(())
         }
         fn rebuild(&mut self, survivors: &[Member]) -> Result<Vec<Member>, String> {
-            self.rebuilt.push(survivors.iter().map(|m| (m.id.clone(), m.tip.clone())).collect());
+            self.rebuilt.push(
+                survivors
+                    .iter()
+                    .map(|m| (m.id.clone(), m.tip.clone()))
+                    .collect(),
+            );
             Ok(survivors.to_vec())
         }
         fn record_failing(&mut self, member: &Member, check: &str, ids: &[String]) {
-            self.failing.push((member.id.clone(), check.to_string(), ids.to_vec()));
+            self.failing
+                .push((member.id.clone(), check.to_string(), ids.to_vec()));
         }
-        fn base_moved(&mut self, members: &[Member]) -> Result<Option<(String, Vec<Member>)>, String> {
+        fn base_moved(
+            &mut self,
+            members: &[Member],
+        ) -> Result<Option<(String, Vec<Member>)>, String> {
             Ok(self.moves.clone().map(|sha| (sha, members.to_vec())))
         }
         fn package_graph(&self) -> Option<PackageGraph> {
@@ -1154,31 +1358,52 @@ mod tests {
             self.incidents.push((kind.into(), suites.to_vec()));
         }
         fn adding(&self, suite: &str, members: &[Id]) -> Vec<Id> {
-            self.adds.iter().filter(|(s, m)| *s == suite && members.iter().any(|x| x == m)).map(|(_, m)| m.to_string()).collect()
+            self.adds
+                .iter()
+                .filter(|(s, m)| *s == suite && members.iter().any(|x| x == m))
+                .map(|(_, m)| m.to_string())
+                .collect()
         }
         fn disable_flips(&mut self, flips: &[(String, String)]) -> Result<(), String> {
             if let Some(why) = &self.refuse_disable {
                 return Err(why.clone());
             }
-            self.disabled.push(flips.iter().map(|(t, _)| t.clone()).collect());
+            self.disabled
+                .push(flips.iter().map(|(t, _)| t.clone()).collect());
             Ok(())
         }
         fn flip_judgements(&self) -> Vec<Vec<String>> {
             self.judged_before.clone()
         }
         fn settle_merges(&mut self, _: &[Member]) -> Option<Result<Mended, String>> {
-            self.merges.take().map(|next| Ok(Mended { next, failures: vec![], unattributed: vec![], suites: vec![] }))
+            self.merges.take().map(|next| {
+                Ok(Mended {
+                    next,
+                    failures: vec![],
+                    unattributed: vec![],
+                    suites: vec![],
+                })
+            })
         }
         fn mender_returns(&self) -> Vec<Failure> {
             self.mid_pass.clone()
         }
-        fn await_red_mender(&mut self, red: &str, _: &[Member], serve: &mut dyn FnMut()) -> Result<Failure, String> {
+        fn await_red_mender(
+            &mut self,
+            red: &str,
+            _: &[Member],
+            serve: &mut dyn FnMut(),
+        ) -> Result<Failure, String> {
             serve();
             self.asked.push(red.into());
-            self.says.get(red).cloned().ok_or_else(|| "no verdict by the deadline".into())
+            self.says
+                .get(red)
+                .cloned()
+                .ok_or_else(|| "no verdict by the deadline".into())
         }
         fn record_answer(&mut self, a: &Answer) {
-            self.recorded.push((a.red.clone(), a.said, a.owners.clone()));
+            self.recorded
+                .push((a.red.clone(), a.said, a.owners.clone()));
         }
         fn mended_tips(&mut self, _: &[Member]) -> Result<BTreeMap<Id, String>, String> {
             Ok(self.tips.clone())
@@ -1194,15 +1419,24 @@ mod tests {
     }
 
     fn integration_red() -> FilterRed {
-        FilterRed { name: "integration-tests".into(), failed: vec!["FAIL pkg::it t::t0aaaaa".into()] }
+        FilterRed {
+            name: "integration-tests".into(),
+            failed: vec!["FAIL pkg::it t::t0aaaaa".into()],
+        }
     }
 
     /// A round whose followed pass was red in integration-tests, in a one-member and a
     /// three-member size, judged through the same code.
     fn each_size(answer: Option<Failure>, check: impl Fn(Vec<Member>, Fake, Ops, RoundEnd)) {
         for members in [vec![member("m1")], three()] {
-            let mut f = Fake { prior_filter: Some(integration_red()), ..Fake::default() };
-            let mut ops = Ops { tips: [("m1".to_string(), "m1-mended".to_string())].into(), ..Ops::default() };
+            let mut f = Fake {
+                prior_filter: Some(integration_red()),
+                ..Fake::default()
+            };
+            let mut ops = Ops {
+                tips: [("m1".to_string(), "m1-mended".to_string())].into(),
+                ..Ops::default()
+            };
             if let Some(a) = answer.clone() {
                 ops.says.insert("unit-tests", a);
             }
@@ -1213,63 +1447,102 @@ mod tests {
     }
 
     fn nobody_leaves(ops: &Ops) {
-        assert!(ops.ejected.is_empty() && ops.disabled.is_empty(), "{:?} {:?}", ops.ejected, ops.disabled);
+        assert!(
+            ops.ejected.is_empty() && ops.disabled.is_empty(),
+            "{:?} {:?}",
+            ops.ejected,
+            ops.disabled
+        );
     }
 
     // covers: UC-landing-merge-queue-48
     #[test_id(t5jh7fn)]
     #[test]
     fn a_returned_answer_ejects_the_named_member_with_the_diagnosis_in_a_round_of_any_size() {
-        each_size(Some(said(Outcome::Returned, &["m1"], "bad at x.rs:9")), |members, _, ops, end| {
-            assert_eq!(ops.gone(), ["m1"]);
-            assert!(ops.returned[0].1.contains("bad at x.rs:9"), "{:?}", ops.returned);
-            assert_eq!(ops.recorded, [("integration-tests".to_string(), "returned", vec!["m1".to_string()])]);
-            match members.len() {
-                1 => assert!(matches!(end, RoundEnd::Emptied(_)), "{end:?}"),
-                _ => assert_eq!(landed(&end), ["m2", "m3"]),
-            }
-        });
+        each_size(
+            Some(said(Outcome::Returned, &["m1"], "bad at x.rs:9")),
+            |members, _, ops, end| {
+                assert_eq!(ops.gone(), ["m1"]);
+                assert!(
+                    ops.returned[0].1.contains("bad at x.rs:9"),
+                    "{:?}",
+                    ops.returned
+                );
+                assert_eq!(
+                    ops.recorded,
+                    [(
+                        "integration-tests".to_string(),
+                        "returned",
+                        vec!["m1".to_string()]
+                    )]
+                );
+                match members.len() {
+                    1 => assert!(matches!(end, RoundEnd::Emptied(_)), "{end:?}"),
+                    _ => assert_eq!(landed(&end), ["m2", "m3"]),
+                }
+            },
+        );
     }
 
     // covers: UC-landing-merge-queue-48
     #[test_id(txohl66)]
     #[test]
     fn a_flaky_answer_disables_the_failing_test_and_lands_every_member_in_a_round_of_any_size() {
-        each_size(Some(said(Outcome::Flaky, &[], "timing")), |members, _, ops, end| {
-            assert_eq!(ops.disabled, [vec!["test:t0aaaaa".to_string()]]);
-            assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
-            assert_eq!(landed(&end), ids(&members));
-        });
+        each_size(
+            Some(said(Outcome::Flaky, &[], "timing")),
+            |members, _, ops, end| {
+                assert_eq!(ops.disabled, [vec!["test:t0aaaaa".to_string()]]);
+                assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
+                assert_eq!(landed(&end), ids(&members));
+            },
+        );
     }
 
     #[test_id(ts0i41p)]
     #[test]
     fn an_environment_answer_holds_the_round_and_charges_nobody_in_a_round_of_any_size() {
-        each_size(Some(said(Outcome::Environment, &[], "the box lost its network")), |_, _, ops, end| {
-            nobody_leaves(&ops);
-            let why = held_why(end);
-            assert!(why.contains("the box lost its network"), "{why}");
-        });
+        each_size(
+            Some(said(Outcome::Environment, &[], "the box lost its network")),
+            |_, _, ops, end| {
+                nobody_leaves(&ops);
+                let why = held_why(end);
+                assert!(why.contains("the box lost its network"), "{why}");
+            },
+        );
     }
 
     #[test_id(tsbmsxe)]
     #[test]
     fn a_mended_answer_rebuilds_on_the_mended_tip_and_lands_in_a_round_of_any_size() {
-        each_size(Some(said(Outcome::Mended, &["m1"], "fixed")), |members, _, ops, end| {
-            nobody_leaves(&ops);
-            assert_eq!(ops.rebuilt[0][0], ("m1".to_string(), "m1-mended".to_string()));
-            assert_eq!(landed(&end), ids(&members));
-        });
+        each_size(
+            Some(said(Outcome::Mended, &["m1"], "fixed")),
+            |members, _, ops, end| {
+                nobody_leaves(&ops);
+                assert_eq!(
+                    ops.rebuilt[0][0],
+                    ("m1".to_string(), "m1-mended".to_string())
+                );
+                assert_eq!(landed(&end), ids(&members));
+            },
+        );
     }
 
     #[test_id(t8onrkd)]
     #[test]
     fn an_unsure_answer_holds_the_round_and_nothing_is_run_to_decide_it_in_a_round_of_any_size() {
-        each_size(Some(said(Outcome::Unsure, &["m1"], "could be either")), |_, f, ops, end| {
-            nobody_leaves(&ops);
-            assert!(f.mains.is_empty() && f.reran == 0, "{:?} {}", f.mains, f.reran);
-            assert!(held_why(end).contains("could be either"));
-        });
+        each_size(
+            Some(said(Outcome::Unsure, &["m1"], "could be either")),
+            |_, f, ops, end| {
+                nobody_leaves(&ops);
+                assert!(
+                    f.mains.is_empty() && f.reran == 0,
+                    "{:?} {}",
+                    f.mains,
+                    f.reran
+                );
+                assert!(held_why(end).contains("could be either"));
+            },
+        );
     }
 
     // covers: UC-landing-merge-queue-48
@@ -1278,7 +1551,12 @@ mod tests {
     fn no_answer_holds_the_round_and_nothing_is_run_to_decide_it_in_a_round_of_any_size() {
         each_size(None, |_, f, ops, end| {
             nobody_leaves(&ops);
-            assert!(f.mains.is_empty() && f.reran == 0, "{:?} {}", f.mains, f.reran);
+            assert!(
+                f.mains.is_empty() && f.reran == 0,
+                "{:?} {}",
+                f.mains,
+                f.reran
+            );
             assert_eq!(ops.recorded[0].1, "none");
             assert!(held_why(end).contains("no verdict by the deadline"));
             assert_eq!(ops.incidents[0].0, "unattributed");
@@ -1288,16 +1566,32 @@ mod tests {
     #[test_id(t8mvzc2)]
     #[test]
     fn a_return_made_before_the_attribution_starts_is_executed_and_that_red_is_not_asked_again() {
-        let returned = Failure { suite: "unit-tests".into(), ..said(Outcome::Returned, &["m2"], "bad") };
-        let mut f = Fake { prior_filter: Some(integration_red()), ..Fake::default() };
-        let mut ops = Ops { mid_pass: vec![returned.clone()], ..Ops::default() };
+        let returned = Failure {
+            suite: "unit-tests".into(),
+            ..said(Outcome::Returned, &["m2"], "bad")
+        };
+        let mut f = Fake {
+            prior_filter: Some(integration_red()),
+            ..Fake::default()
+        };
+        let mut ops = Ops {
+            mid_pass: vec![returned.clone()],
+            ..Ops::default()
+        };
         let end = run(&mut f, &mut ops, three());
         assert_eq!(ops.gone(), ["m2"]);
         assert!(ops.asked.is_empty(), "{:?}", ops.asked);
         assert_eq!(landed(&end), ["m1", "m3"]);
 
-        let mut f = Fake { prior_filter: Some(integration_red()), prior_suites: vec!["test-b.sh".into()], ..Fake::default() };
-        let mut ops = Ops { mid_pass: vec![returned], ..Ops::default() };
+        let mut f = Fake {
+            prior_filter: Some(integration_red()),
+            prior_suites: vec!["test-b.sh".into()],
+            ..Fake::default()
+        };
+        let mut ops = Ops {
+            mid_pass: vec![returned],
+            ..Ops::default()
+        };
         held_why(run(&mut f, &mut ops, three()));
         assert_eq!(ops.gone(), ["m2"]);
         assert_eq!(ops.asked, ["test-b.sh"]);
@@ -1306,8 +1600,14 @@ mod tests {
     #[test_id(tonrpy3)]
     #[test]
     fn a_return_naming_no_member_of_the_round_holds_it() {
-        let mut f = Fake { prior_filter: Some(integration_red()), ..Fake::default() };
-        let mut ops = Ops::saying("unit-tests", said(Outcome::Returned, &["stranger"], "not ours"));
+        let mut f = Fake {
+            prior_filter: Some(integration_red()),
+            ..Fake::default()
+        };
+        let mut ops = Ops::saying(
+            "unit-tests",
+            said(Outcome::Returned, &["stranger"], "not ours"),
+        );
         let why = held_why(run(&mut f, &mut ops, three()));
         assert!(why.contains("naming no member"), "{why}");
         nobody_leaves(&ops);
@@ -1316,9 +1616,21 @@ mod tests {
     #[test_id(t6867h4)]
     #[test]
     fn every_kind_of_red_is_put_to_the_mender_and_held_without_an_answer() {
-        let filter = |name: &str| Pass { filter: Some(FilterRed { name: name.into(), failed: vec![] }), ..Pass::default() };
-        let ends = |end: MainEnd| Pass { end: Some(end), ..Pass::default() };
-        let dies = |why: &str| Pass { fails: Some(why.into()), ..Pass::default() };
+        let filter = |name: &str| Pass {
+            filter: Some(FilterRed {
+                name: name.into(),
+                failed: vec![],
+            }),
+            ..Pass::default()
+        };
+        let ends = |end: MainEnd| Pass {
+            end: Some(end),
+            ..Pass::default()
+        };
+        let dies = |why: &str| Pass {
+            fails: Some(why.into()),
+            ..Pass::default()
+        };
         let mid_pass = [
             (ends(MainEnd::WorkspaceBuild), WORKSPACE_BUILD),
             (ends(MainEnd::ConfigDelta), CONFIG_DELTA),
@@ -1326,15 +1638,39 @@ mod tests {
             (filter("fence-fixture-config"), "fence-fixture-config"),
             (filter("integration-tests"), "unit-tests"),
             (red(&["test-a.sh"]), "test-a.sh"),
-            (dies("round-vm: PHASE-FAILED phase=suites rc=137"), RUNNER_ABORT),
+            (
+                dies("round-vm: PHASE-FAILED phase=suites rc=137"),
+                RUNNER_ABORT,
+            ),
             (dies("testenv: spira.x is not declared"), CONFIG_FAULT),
-            (Pass { install_failed: true, ..dies("round-vm: the install failed") }, INSTALL),
+            (
+                Pass {
+                    install_failed: true,
+                    ..dies("round-vm: the install failed")
+                },
+                INSTALL,
+            ),
         ];
         let prior = [
-            (Fake { prior_build: Some("error[E0063]".into()), ..Fake::default() }, WORKSPACE_BUILD),
-            (Fake { prior_suites: vec!["test-b.sh".into()], ..Fake::default() }, "test-b.sh"),
+            (
+                Fake {
+                    prior_build: Some("error[E0063]".into()),
+                    ..Fake::default()
+                },
+                WORKSPACE_BUILD,
+            ),
+            (
+                Fake {
+                    prior_suites: vec!["test-b.sh".into()],
+                    ..Fake::default()
+                },
+                "test-b.sh",
+            ),
         ];
-        let rounds = mid_pass.into_iter().map(|(p, row)| (Fake::of(vec![p]), row)).chain(prior);
+        let rounds = mid_pass
+            .into_iter()
+            .map(|(p, row)| (Fake::of(vec![p]), row))
+            .chain(prior);
         for (mut f, row) in rounds {
             let mut ops = Ops::default();
             let end = run(&mut f, &mut ops, vec![member("m1")]);
@@ -1348,7 +1684,10 @@ mod tests {
     #[test_id(tpvdr00)]
     #[test]
     fn a_runner_error_that_is_no_red_is_returned_as_it_is() {
-        let mut f = Fake::of(vec![Pass { fails: Some("round-vm: no capacity".into()), ..Pass::default() }]);
+        let mut f = Fake::of(vec![Pass {
+            fails: Some("round-vm: no capacity".into()),
+            ..Pass::default()
+        }]);
         let mut ops = Ops::default();
         let err = attribute_round(&mut f, &mut ops, &corpus(), three()).unwrap_err();
         assert_eq!(err, "round-vm: no capacity");
@@ -1362,7 +1701,10 @@ mod tests {
         let mut ops = Ops::saying("test-a.sh", said(Outcome::Returned, &["m2"], "bad"));
         let end = run(&mut f, &mut ops, three());
         assert_eq!(ops.gone(), ["m2"]);
-        assert_eq!(f.mains[1], (MainKind::Verify, vec!["test-a.sh".to_string()]));
+        assert_eq!(
+            f.mains[1],
+            (MainKind::Verify, vec!["test-a.sh".to_string()])
+        );
         assert_eq!(landed(&end), ["m1", "m3"]);
     }
 
@@ -1373,8 +1715,18 @@ mod tests {
         let mut ops = Ops::saying("test-a.sh", said(Outcome::Returned, &["m2"], "bad"));
         let why = held_why(run(&mut f, &mut ops, three()));
         assert_eq!(ops.gone(), ["m2"]);
-        assert_eq!(ops.rebuilt.iter().map(|r| r.iter().map(|(id, _)| id.as_str()).collect()).collect::<Vec<Vec<_>>>(), [["m1", "m3"]], "the held tree no longer holds the returned member");
-        assert!(why.contains("test-b.sh") && why.ends_with("members: m1,m3"), "{why}");
+        assert_eq!(
+            ops.rebuilt
+                .iter()
+                .map(|r| r.iter().map(|(id, _)| id.as_str()).collect())
+                .collect::<Vec<Vec<_>>>(),
+            [["m1", "m3"]],
+            "the held tree no longer holds the returned member"
+        );
+        assert!(
+            why.contains("test-b.sh") && why.ends_with("members: m1,m3"),
+            "{why}"
+        );
     }
 
     #[test_id(tdeg4ju)]
@@ -1382,27 +1734,50 @@ mod tests {
     fn a_member_stacked_on_a_returned_one_leaves_with_it_uncharged() {
         let mut m1 = member("m1");
         m1.stack.insert("m2".into(), "m2-tip".into());
-        let mut f = Fake { prior_filter: Some(integration_red()), ..Fake::default() };
+        let mut f = Fake {
+            prior_filter: Some(integration_red()),
+            ..Fake::default()
+        };
         let mut ops = Ops::saying("unit-tests", said(Outcome::Returned, &["m2"], "bad"));
         let end = run(&mut f, &mut ops, vec![m1, member("m2"), member("m3")]);
-        assert_eq!(ops.ejected, [("m1".to_string(), false), ("m2".to_string(), true)]);
+        assert_eq!(
+            ops.ejected,
+            [("m1".to_string(), false), ("m2".to_string(), true)]
+        );
         assert_eq!(landed(&end), ["m3"]);
     }
 
     #[test_id(tg1i95t)]
     #[test]
     fn a_returned_member_is_held_to_the_failing_tests_of_the_red_it_was_returned_for() {
-        let mut f = Fake { prior_filter: Some(integration_red()), ..Fake::default() };
+        let mut f = Fake {
+            prior_filter: Some(integration_red()),
+            ..Fake::default()
+        };
         let mut ops = Ops::saying("unit-tests", said(Outcome::Returned, &["m2"], "bad"));
         run(&mut f, &mut ops, three());
-        assert_eq!(ops.failing, [("m2".to_string(), "unit-tests".to_string(), vec!["test:t0aaaaa".to_string()])]);
+        assert_eq!(
+            ops.failing,
+            [(
+                "m2".to_string(),
+                "unit-tests".to_string(),
+                vec!["test:t0aaaaa".to_string()]
+            )]
+        );
     }
 
     #[test_id(t0sohqf)]
     #[test]
     fn each_red_filter_of_a_pass_is_asked_about_and_a_flaky_answer_disables_only_its_own_tests() {
-        let fence = FilterRed { name: "fence-x".into(), failed: vec![] };
-        let mut f = Fake { prior_filter: Some(fence), second_filter: Some(integration_red()), ..Fake::default() };
+        let fence = FilterRed {
+            name: "fence-x".into(),
+            failed: vec![],
+        };
+        let mut f = Fake {
+            prior_filter: Some(fence),
+            second_filter: Some(integration_red()),
+            ..Fake::default()
+        };
         let mut ops = Ops::saying("fence-x", said(Outcome::Flaky, &[], "timing"));
         let why = held_why(run(&mut f, &mut ops, three()));
         assert_eq!(ops.asked, ["fence-x", "unit-tests"]);
@@ -1422,17 +1797,30 @@ mod tests {
     }
 
     fn flip_round(failed: &[String], ops: &mut Ops) -> RoundEnd {
-        let mut f = Fake { prior_filter: Some(FilterRed { name: "unit-tests".into(), failed: failed.to_vec() }), ..Fake::default() };
-        ops.says.insert("unit-tests", said(Outcome::Flaky, &[], "timing"));
+        let mut f = Fake {
+            prior_filter: Some(FilterRed {
+                name: "unit-tests".into(),
+                failed: failed.to_vec(),
+            }),
+            ..Fake::default()
+        };
+        ops.says
+            .insert("unit-tests", said(Outcome::Flaky, &[], "timing"));
         run(&mut f, ops, three())
     }
 
     #[test_id(t80c9cd)]
     #[test]
-    fn a_third_pass_that_would_flip_again_ends_the_round_on_the_tests_it_flipped_charging_no_member() {
-        let mut ops = Ops { judged_before: vec![vec!["test:t0facta".into()], vec!["test:t0factb".into()]], ..Ops::default() };
+    fn a_third_pass_that_would_flip_again_ends_the_round_on_the_tests_it_flipped_charging_no_member(
+    ) {
+        let mut ops = Ops {
+            judged_before: vec![vec!["test:t0facta".into()], vec!["test:t0factb".into()]],
+            ..Ops::default()
+        };
         let end = flip_round(&["FAIL tiny t::c::t0factc".to_string()], &mut ops);
-        let RoundEnd::FlipLimit { tests } = end else { panic!("{end:?}") };
+        let RoundEnd::FlipLimit { tests } = end else {
+            panic!("{end:?}")
+        };
         assert_eq!(tests, vec!["test:t0facta", "test:t0factb", "test:t0factc"]);
         nobody_leaves(&ops);
     }
@@ -1440,15 +1828,26 @@ mod tests {
     #[test_id(t2igg33)]
     #[test]
     fn a_failure_to_disable_a_flip_holds_the_round_naming_it() {
-        let mut ops = Ops { refuse_disable: Some("registry locked".into()), ..Ops::default() };
-        let why = held_why(flip_round(&["FAIL tiny t::a::t0facta".to_string()], &mut ops));
-        assert!(why.contains("registry locked") && why.contains("test:t0facta"), "{why}");
+        let mut ops = Ops {
+            refuse_disable: Some("registry locked".into()),
+            ..Ops::default()
+        };
+        let why = held_why(flip_round(
+            &["FAIL tiny t::a::t0facta".to_string()],
+            &mut ops,
+        ));
+        assert!(
+            why.contains("registry locked") && why.contains("test:t0facta"),
+            "{why}"
+        );
     }
 
     #[test_id(tgbmdkz)]
     #[test]
     fn a_red_naming_more_than_the_flip_limit_of_tests_is_not_a_flip() {
-        let lines: Vec<String> = (0..=MAX_FLIP_TESTS).map(|i| format!("FAIL loom t::t{i:06}")).collect();
+        let lines: Vec<String> = (0..=MAX_FLIP_TESTS)
+            .map(|i| format!("FAIL loom t::t{i:06}"))
+            .collect();
         let mut ops = Ops::default();
         let end = flip_round(&lines, &mut ops);
         assert!(ops.disabled.is_empty());
@@ -1458,7 +1857,13 @@ mod tests {
     #[test_id(tns2qtc)]
     #[test]
     fn an_integration_flip_in_a_directory_is_named_by_its_test_id() {
-        let mut f = Fake { prior_filter: Some(FilterRed { name: "integration-tests".into(), failed: vec!["FAIL dir:testenv lint_x::t0lintx".into()] }), ..Fake::default() };
+        let mut f = Fake {
+            prior_filter: Some(FilterRed {
+                name: "integration-tests".into(),
+                failed: vec!["FAIL dir:testenv lint_x::t0lintx".into()],
+            }),
+            ..Fake::default()
+        };
         let mut ops = Ops::saying("unit-tests", said(Outcome::Flaky, &[], "timing"));
         let end = run(&mut f, &mut ops, three());
         assert_eq!(ops.disabled, vec![vec!["test:t0lintx".to_string()]]);
@@ -1468,15 +1873,27 @@ mod tests {
     #[test_id(t69wdg9)]
     #[test]
     fn a_path_attribution_line_is_no_failing_test_id_and_a_failing_line_is() {
-        assert_eq!(flip_ids(&["unit-tests: names spira-lc/src/serve/tests/sweep.rs".into()]), None);
-        assert_eq!(flip_ids(&["FAIL spira-lc::bin/spira-lc serve::tests::sweep::t::t0aaaaa".into()]), Some(vec!["test:t0aaaaa".to_string()]));
+        assert_eq!(
+            flip_ids(&["unit-tests: names spira-lc/src/serve/tests/sweep.rs".into()]),
+            None
+        );
+        assert_eq!(
+            flip_ids(&["FAIL spira-lc::bin/spira-lc serve::tests::sweep::t::t0aaaaa".into()]),
+            Some(vec!["test:t0aaaaa".to_string()])
+        );
     }
 
     #[test_id(tl1d2e3)]
     #[test]
     fn line_id_is_the_last_segment_of_the_test_name_when_it_is_an_id() {
-        assert_eq!(line_id("FAIL tiny t::drop::t0aaaaa"), Some("test:t0aaaaa".to_string()));
-        assert_eq!(line_id("FAIL dir:x t::drop::t0aaaaa"), Some("test:t0aaaaa".to_string()));
+        assert_eq!(
+            line_id("FAIL tiny t::drop::t0aaaaa"),
+            Some("test:t0aaaaa".to_string())
+        );
+        assert_eq!(
+            line_id("FAIL dir:x t::drop::t0aaaaa"),
+            Some("test:t0aaaaa".to_string())
+        );
         assert_eq!(line_id("FAIL tiny t::drop"), None);
         assert_eq!(line_id("FAIL tiny t::drop::T0aaaaa"), None);
     }
@@ -1491,10 +1908,18 @@ mod tests {
     #[test_id(t818ner)]
     #[test]
     fn a_refused_eject_blocks_the_round_with_the_refusal_and_starts_no_pass() {
-        let mut f = Fake { prior_filter: Some(integration_red()), ..Fake::default() };
-        let mut ops = Ops { refuse_eject: Some("eject of m1 from b refused: --suites names gate".into()), ..Ops::saying("unit-tests", said(Outcome::Returned, &["m1"], "bad")) };
+        let mut f = Fake {
+            prior_filter: Some(integration_red()),
+            ..Fake::default()
+        };
+        let mut ops = Ops {
+            refuse_eject: Some("eject of m1 from b refused: --suites names gate".into()),
+            ..Ops::saying("unit-tests", said(Outcome::Returned, &["m1"], "bad"))
+        };
         match run(&mut f, &mut ops, three()) {
-            RoundEnd::Blocked(why) => assert!(why.contains("refused: --suites names gate"), "{why}"),
+            RoundEnd::Blocked(why) => {
+                assert!(why.contains("refused: --suites names gate"), "{why}")
+            }
             other => panic!("{other:?}"),
         }
         assert!(f.mains.is_empty(), "{:?}", f.mains);
@@ -1520,22 +1945,39 @@ mod tests {
         let (with_m3, without_m3) = (ask(&[]), ask(&["m3"]));
         let mut f = Fake::default();
         serve_probe_requests(&mut f, &dir, &three(), None);
-        let answer = |p: &std::path::Path| ProbeAnswer::from_json(&std::fs::read_to_string(p).unwrap()).unwrap();
-        assert!(matches!(answer(&without_m3), ProbeAnswer::Green { .. }), "{:?}", answer(&without_m3));
-        assert!(matches!(answer(&with_m3), ProbeAnswer::Red { .. }), "{:?}", answer(&with_m3));
+        let answer = |p: &std::path::Path| {
+            ProbeAnswer::from_json(&std::fs::read_to_string(p).unwrap()).unwrap()
+        };
+        assert!(
+            matches!(answer(&without_m3), ProbeAnswer::Green { .. }),
+            "{:?}",
+            answer(&without_m3)
+        );
+        assert!(
+            matches!(answer(&with_m3), ProbeAnswer::Red { .. }),
+            "{:?}",
+            answer(&with_m3)
+        );
         let asked = f.reran;
         serve_probe_requests(&mut f, &dir, &three(), None);
         assert_eq!(f.reran, asked, "an answered request is not run again");
     }
 
     fn slow_pass_and_a_return(named: &str, members: Vec<Member>) -> (Fake, Ops, RoundEnd) {
-        let mut f = Fake::of(vec![Pass { takes: [("test-b.sh", 600)].into(), ..red(&["test-a.sh"]) }]);
+        let mut f = Fake::of(vec![Pass {
+            takes: [("test-b.sh", 600)].into(),
+            ..red(&["test-a.sh"])
+        }]);
         let mut ops = Ops {
-            mid_pass: vec![Failure { suite: "test-a.sh".into(), ..said(Outcome::Returned, &[named], "bad at x.rs:9") }],
+            mid_pass: vec![Failure {
+                suite: "test-a.sh".into(),
+                ..said(Outcome::Returned, &[named], "bad at x.rs:9")
+            }],
             ..Ops::default()
         };
         // A mid-pass return is read before the poll, so the red suite is seen first.
-        ops.says.insert("test-a.sh", said(Outcome::Unsure, &[], "later"));
+        ops.says
+            .insert("test-a.sh", said(Outcome::Unsure, &[], "later"));
         let end = run(&mut f, &mut ops, members);
         (f, ops, end)
     }
@@ -1545,10 +1987,20 @@ mod tests {
     fn a_return_that_settles_while_the_pass_runs_ejects_its_member_and_verifies_the_survivors() {
         let (f, ops, end) = slow_pass_and_a_return("m2", vec![member("m1"), member("m2")]);
         assert!(f.t < 600, "the leg sat until t+{}", f.t.min(600));
-        assert!(ops.returned[0].0 == "m2" && ops.returned[0].1.contains("bad at x.rs:9"), "{:?}", ops.returned);
-        assert_eq!(ops.recorded[0], ("test-a.sh".to_string(), "returned", vec!["m2".to_string()]));
+        assert!(
+            ops.returned[0].0 == "m2" && ops.returned[0].1.contains("bad at x.rs:9"),
+            "{:?}",
+            ops.returned
+        );
+        assert_eq!(
+            ops.recorded[0],
+            ("test-a.sh".to_string(), "returned", vec!["m2".to_string()])
+        );
         assert_eq!(ops.rebuilt[0], [("m1".to_string(), "m1-tip".to_string())]);
-        assert_eq!(f.mains[1], (MainKind::Verify, vec!["test-a.sh".to_string()]));
+        assert_eq!(
+            f.mains[1],
+            (MainKind::Verify, vec!["test-a.sh".to_string()])
+        );
         assert_eq!(landed(&end), ["m1"]);
     }
 
@@ -1564,7 +2016,10 @@ mod tests {
     #[test]
     fn a_suite_the_returned_member_adds_is_not_verified_on_the_tree_without_it() {
         let mut f = Fake::of(vec![red(&["test-a.sh"])]);
-        let mut ops = Ops { adds: vec![("test-a.sh", "m2")], ..Ops::saying("test-a.sh", said(Outcome::Returned, &["m2"], "bad")) };
+        let mut ops = Ops {
+            adds: vec![("test-a.sh", "m2")],
+            ..Ops::saying("test-a.sh", said(Outcome::Returned, &["m2"], "bad"))
+        };
         let end = run(&mut f, &mut ops, three());
         assert_eq!(landed(&end), ["m1", "m3"]);
         assert_eq!(f.mains.len(), 1, "{:?}", f.mains);
@@ -1572,11 +2027,19 @@ mod tests {
 
     #[test_id(tm8ull9)]
     #[test]
-    fn a_member_ejected_beside_the_running_pass_stops_it_and_the_next_pass_runs_without_it_unjudged() {
-        let mut f = Fake { ejected_beside: vec![(10, vec!["m2".into()])], ..Fake::default() };
+    fn a_member_ejected_beside_the_running_pass_stops_it_and_the_next_pass_runs_without_it_unjudged(
+    ) {
+        let mut f = Fake {
+            ejected_beside: vec![(10, vec!["m2".into()])],
+            ..Fake::default()
+        };
         let mut ops = Ops::default();
         let end = run(&mut f, &mut ops, three());
-        assert!(ops.ejected.is_empty(), "the verb recorded the eject: {:?}", ops.ejected);
+        assert!(
+            ops.ejected.is_empty(),
+            "the verb recorded the eject: {:?}",
+            ops.ejected
+        );
         assert!(ops.asked.is_empty());
         assert_eq!(f.mains.len(), 2, "{:?}", f.mains);
         assert_eq!(f.mains[1], (MainKind::Corpus, corpus()));
@@ -1586,8 +2049,15 @@ mod tests {
     #[test_id(twv7n33)]
     #[test]
     fn every_member_ejected_beside_the_running_pass_empties_the_round() {
-        let mut f = Fake { ejected_beside: vec![(10, vec!["m1".into(), "m2".into()])], ..Fake::default() };
-        let end = run(&mut f, &mut Ops::default(), vec![member("m1"), member("m2")]);
+        let mut f = Fake {
+            ejected_beside: vec![(10, vec!["m1".into(), "m2".into()])],
+            ..Fake::default()
+        };
+        let end = run(
+            &mut f,
+            &mut Ops::default(),
+            vec![member("m1"), member("m2")],
+        );
         assert!(matches!(end, RoundEnd::Emptied(_)), "{end:?}");
     }
 
@@ -1595,37 +2065,73 @@ mod tests {
     #[test]
     fn a_member_whose_conflict_a_mender_resolved_is_in_the_first_pass_at_its_resolution_tip() {
         let mut f = Fake::default();
-        let resolved = Member { tip: "m1-resolved".into(), ..member("m1") };
-        let mut ops = Ops { merges: Some(Next { members: vec![resolved, member("m2")], left: vec![] }), ..Ops::default() };
+        let resolved = Member {
+            tip: "m1-resolved".into(),
+            ..member("m1")
+        };
+        let mut ops = Ops {
+            merges: Some(Next {
+                members: vec![resolved, member("m2")],
+                left: vec![],
+            }),
+            ..Ops::default()
+        };
         let end = run(&mut f, &mut ops, vec![member("m1"), member("m2")]);
-        assert_eq!(ops.rebuilt[0][0], ("m1".to_string(), "m1-resolved".to_string()));
-        assert!(ops.ejected.is_empty() && ops.unmerged.is_empty(), "nobody is sent back: {:?}", ops.ejected);
-        assert_eq!(f.mains[0].0, MainKind::Corpus, "the first pass is the corpus, run once the merge settled");
+        assert_eq!(
+            ops.rebuilt[0][0],
+            ("m1".to_string(), "m1-resolved".to_string())
+        );
+        assert!(
+            ops.ejected.is_empty() && ops.unmerged.is_empty(),
+            "nobody is sent back: {:?}",
+            ops.ejected
+        );
+        assert_eq!(
+            f.mains[0].0,
+            MainKind::Corpus,
+            "the first pass is the corpus, run once the merge settled"
+        );
         assert_eq!(landed(&end), ["m1", "m2"]);
     }
 
     #[test_id(tz9uw3p)]
     #[test]
-    fn a_member_whose_conflict_no_mender_resolved_leaves_before_the_first_pass_and_the_others_run() {
+    fn a_member_whose_conflict_no_mender_resolved_leaves_before_the_first_pass_and_the_others_run()
+    {
         let mut ops = Ops {
-            merges: Some(Next { members: vec![member("m2"), member("m3")], left: vec![Left { id: "m1".into(), why: "x.rs:4 turns on intent".into() }] }),
+            merges: Some(Next {
+                members: vec![member("m2"), member("m3")],
+                left: vec![Left {
+                    id: "m1".into(),
+                    why: "x.rs:4 turns on intent".into(),
+                }],
+            }),
             ..Ops::default()
         };
         let end = run(&mut Fake::default(), &mut ops, three());
-        assert_eq!(ops.unmerged, [("m1".to_string(), "x.rs:4 turns on intent".to_string())]);
+        assert_eq!(
+            ops.unmerged,
+            [("m1".to_string(), "x.rs:4 turns on intent".to_string())]
+        );
         assert!(ops.returned.is_empty(), "it is not a red pass's return");
         assert_eq!(landed(&end), ["m2", "m3"]);
     }
 
     fn moved() -> Pass {
-        Pass { fails: Some(format!("{BASE_MOVED}aaa to bbb by 1234abc")), ..Pass::default() }
+        Pass {
+            fails: Some(format!("{BASE_MOVED}aaa to bbb by 1234abc")),
+            ..Pass::default()
+        }
     }
 
     #[test_id(t8t6kz7)]
     #[test]
     fn a_pass_that_found_the_base_moved_rebuilds_once_on_the_new_base_and_lands() {
         let mut f = Fake::of(vec![moved()]);
-        let mut ops = Ops { moves: Some("bbb".into()), ..Ops::default() };
+        let mut ops = Ops {
+            moves: Some("bbb".into()),
+            ..Ops::default()
+        };
         let end = run(&mut f, &mut ops, three());
         assert_eq!(landed(&end), ["m1", "m2", "m3"]);
         assert_eq!(f.bases, ["bbb"], "the runner builds on the new base");
@@ -1636,7 +2142,10 @@ mod tests {
     #[test]
     fn a_base_that_moved_again_after_the_one_rebuild_is_an_error_not_a_loop() {
         let mut f = Fake::of(vec![moved(), moved()]);
-        let mut ops = Ops { moves: Some("bbb".into()), ..Ops::default() };
+        let mut ops = Ops {
+            moves: Some("bbb".into()),
+            ..Ops::default()
+        };
         let err = attribute_round(&mut f, &mut ops, &corpus(), three()).unwrap_err();
         assert!(err.starts_with(BASE_MOVED), "{err}");
     }
@@ -1644,31 +2153,61 @@ mod tests {
     #[test_id(t48atj1)]
     #[test]
     fn an_abandoned_round_ends_within_one_poll_and_asks_nobody() {
-        let mut f = Fake { abandoned_at: Some(10), ..Fake::of(vec![red(&["test-a.sh"])]) };
+        let mut f = Fake {
+            abandoned_at: Some(10),
+            ..Fake::of(vec![red(&["test-a.sh"])])
+        };
         let mut ops = Ops::default();
         assert_eq!(run(&mut f, &mut ops, three()), RoundEnd::Abandoned);
         assert!(f.t <= 10, "ended at t={}", f.t);
-        assert_eq!((f.mains.len(), f.stopped), (1, 1), "the running leg was stopped");
+        assert_eq!(
+            (f.mains.len(), f.stopped),
+            (1, 1),
+            "the running leg was stopped"
+        );
         assert!(ops.asked.is_empty() && ops.ejected.is_empty());
     }
 
     #[test_id(teh5ape)]
     #[test]
     fn a_pass_with_no_progress_for_the_stall_bound_stops_and_names_what_it_waited_on() {
-        let mut f = Fake { stall: Some(300), ..Fake::of(vec![Pass { takes: [("test-b.sh", 10_000)].into(), ..Pass::default() }]) };
+        let mut f = Fake {
+            stall: Some(300),
+            ..Fake::of(vec![Pass {
+                takes: [("test-b.sh", 10_000)].into(),
+                ..Pass::default()
+            }])
+        };
         let mut ops = Ops::default();
         let end = run(&mut f, &mut ops, three());
-        let RoundEnd::Stalled(why) = end else { panic!("{end:?}") };
-        assert!(why.contains("test-b.sh") && !why.contains("test-a.sh"), "{why}");
+        let RoundEnd::Stalled(why) = end else {
+            panic!("{end:?}")
+        };
+        assert!(
+            why.contains("test-b.sh") && !why.contains("test-a.sh"),
+            "{why}"
+        );
         assert!(f.t <= 10 + 300 + 10, "ended at t={}", f.t);
         assert_eq!(f.stopped, 1);
-        assert_eq!(ops.incidents, [(ATTRIBUTION_STALLED.to_string(), vec!["test-b.sh".to_string()])]);
+        assert_eq!(
+            ops.incidents,
+            [(
+                ATTRIBUTION_STALLED.to_string(),
+                vec!["test-b.sh".to_string()]
+            )]
+        );
     }
 
     #[test_id(t57a9le)]
     #[test]
     fn a_run_whose_results_keep_coming_inside_the_stall_bound_is_not_stalled() {
-        let mut f = Fake { stall: Some(150), ..Fake::of(vec![Pass { takes: [("test-a.sh", 100), ("test-b.sh", 200)].into(), ..Pass::default() }]) };
+        let mut f = Fake {
+            stall: Some(150),
+            ..Fake::of(vec![Pass {
+                takes: [("test-a.sh", 100), ("test-b.sh", 200)].into(),
+                ..Pass::default()
+            }])
+        };
         let mut ops = Ops::default();
         let end = run(&mut f, &mut ops, three());
         assert!(matches!(end, RoundEnd::Land { .. }), "{end:?}");
@@ -1679,7 +2218,10 @@ mod tests {
     #[test_id(t1vu8fh)]
     #[test]
     fn a_suite_with_no_result_at_the_end_is_red_not_green() {
-        let mut f = Fake::of(vec![Pass { silent: vec!["test-b.sh"], ..Pass::default() }]);
+        let mut f = Fake::of(vec![Pass {
+            silent: vec!["test-b.sh"],
+            ..Pass::default()
+        }]);
         let mut ops = Ops::default();
         let end = run(&mut f, &mut ops, three());
         assert_eq!(ops.asked, ["test-b.sh"]);

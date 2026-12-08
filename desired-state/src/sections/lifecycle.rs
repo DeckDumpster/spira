@@ -205,13 +205,21 @@ mod tests {
 
         st["goodput_rate_24h"] = json!("WarmingUp");
         let err = admitted(st).unwrap_err();
-        assert!(err.contains("distance.fn"), "a distance cannot read a warming field: {err}");
+        assert!(
+            err.contains("distance.fn"),
+            "a distance cannot read a warming field: {err}"
+        );
     }
 
     #[test_id(tyzhpbw)]
     #[test]
     fn a_malformed_windowed_field_or_an_unknown_field_is_refused() {
-        for bad in [json!("warming"), json!({ "unobservable": " ", "window": "24h" }), json!({ "unobservable": "x", "window": "soon" }), json!(3)] {
+        for bad in [
+            json!("warming"),
+            json!({ "unobservable": " ", "window": "24h" }),
+            json!({ "unobservable": "x", "window": "soon" }),
+            json!(3),
+        ] {
             let mut st = warm();
             st["landed_1h"] = bad.clone();
             let err = admitted(st).unwrap_err();
@@ -231,12 +239,19 @@ mod tests {
     #[test_id(t6ocu5c)]
     #[test]
     fn the_shipped_lifecycle_spec_seeds_the_floor_and_the_dwell_target() {
-        let fragment = crate::producer::parse_fragment(include_str!("../../examples/lifecycle.toml")).unwrap();
+        let fragment =
+            crate::producer::parse_fragment(include_str!("../../examples/lifecycle.toml")).unwrap();
         let composite = crate::compose::compose(&[fragment]).unwrap();
         let specs = crate::compose::section_specs(&composite);
-        let lc = specs.iter().find(|s| s["kind"] == NAME).expect("a Lifecycle spec is seeded");
+        let lc = specs
+            .iter()
+            .find(|s| s["kind"] == NAME)
+            .expect("a Lifecycle spec is seeded");
         assert_eq!(lc["metadata"]["name"], SECTION);
-        assert_eq!(lc["spec"]["goodput_rate_floor"], json!({ "value": 150, "statute": "law-throughput-floor" }));
+        assert_eq!(
+            lc["spec"]["goodput_rate_floor"],
+            json!({ "value": 150, "statute": "law-throughput-floor" })
+        );
         assert_eq!(lc["spec"]["certified_dwell_p95_secs"]["value"], 1800);
     }
 

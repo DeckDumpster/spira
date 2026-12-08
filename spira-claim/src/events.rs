@@ -132,9 +132,14 @@ pub fn classify(cause: &str) -> ReturnClass {
         "work-close-converted" | "recurrence" | "closed-while-live" | "alert-recur" => {
             return ReturnClass::NotAReturn
         }
-        "eject" | "queue-eject" | "queue-eject-collateral" | "ejected" | "eviction-race" | "slain" | "fast-tier-harness" | "closed-never-landed-batch-ready" => {
-            return ReturnClass::HarnessReturn
-        }
+        "eject"
+        | "queue-eject"
+        | "queue-eject-collateral"
+        | "ejected"
+        | "eviction-race"
+        | "slain"
+        | "fast-tier-harness"
+        | "closed-never-landed-batch-ready" => return ReturnClass::HarnessReturn,
         _ => {}
     }
     if is_legacy_exempt(c) {
@@ -146,10 +151,18 @@ pub fn classify(cause: &str) -> ReturnClass {
     let lc = c.to_ascii_lowercase();
     // gate-red, cert-gate-red, rebase-gate-red, stale-red, eject-red… — by TOKEN, so
     // "delivered" or "cleared" never reads as a red.
-    if lc.split(|ch: char| !ch.is_ascii_alphanumeric()).any(|t| t == "red") {
+    if lc
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .any(|t| t == "red")
+    {
         return ReturnClass::Judged;
     }
-    if lc.contains("conflict") || lc.starts_with("rebase") || lc.starts_with("no-rebase") || lc.contains("stale") || lc.starts_with("base_withdrawn") {
+    if lc.contains("conflict")
+        || lc.starts_with("rebase")
+        || lc.starts_with("no-rebase")
+        || lc.contains("stale")
+        || lc.starts_with("base_withdrawn")
+    {
         return ReturnClass::RebaseReturn;
     }
     ReturnClass::Unlisted
@@ -237,7 +250,9 @@ fn ordered(rows: &[EventRow]) -> Vec<(String, EventKind)> {
     let mut v: Vec<(String, u8, usize, EventKind)> = rows
         .iter()
         .enumerate()
-        .filter_map(|(i, r)| EventKind::of(r).map(|k| (norm_ts(&r.created_at), k.precedence(), i, k)))
+        .filter_map(|(i, r)| {
+            EventKind::of(r).map(|k| (norm_ts(&r.created_at), k.precedence(), i, k))
+        })
         .collect();
     v.sort_by(|a, b| (&a.0, a.1, a.2).cmp(&(&b.0, b.1, b.2)));
     v.into_iter().map(|(t, _, _, k)| (t, k)).collect()
@@ -245,7 +260,11 @@ fn ordered(rows: &[EventRow]) -> Vec<(String, EventKind)> {
 
 /// Fold one bead's rows (rows for other beads are ignored).
 pub fn fold(bead: &str, rows: &[EventRow]) -> Ledger {
-    let mine: Vec<EventRow> = rows.iter().filter(|r| r.issue_id == bead).cloned().collect();
+    let mine: Vec<EventRow> = rows
+        .iter()
+        .filter(|r| r.issue_id == bead)
+        .cloned()
+        .collect();
     let evs = ordered(&mine);
 
     let floor = evs
@@ -261,7 +280,10 @@ pub fn fold(bead: &str, rows: &[EventRow]) -> Ledger {
     // A no-verdict run exempts the open attempt; the close that later ends the same
     // session must not then forgive an earlier, real failure.
     let mut spent_by_no_verdict = false;
-    for (t, k) in evs.iter().filter(|(t, _)| floor.as_ref().is_none_or(|f| t > f)) {
+    for (t, k) in evs
+        .iter()
+        .filter(|(t, _)| floor.as_ref().is_none_or(|f| t > f))
+    {
         match k {
             EventKind::Claim => {
                 if let (Some(at), Some(now)) = (open.as_deref().and_then(epoch_s), epoch_s(t)) {
@@ -279,19 +301,31 @@ pub fn fold(bead: &str, rows: &[EventRow]) -> Ledger {
                 open = Some(t.clone());
             }
             EventKind::Close => match open.take() {
-                Some(at) => attempt_log.push(Attempt { claimed_at: at, outcome: AttemptOutcome::Succeeded }),
+                Some(at) => attempt_log.push(Attempt {
+                    claimed_at: at,
+                    outcome: AttemptOutcome::Succeeded,
+                }),
                 None if spent_by_no_verdict => spent_by_no_verdict = false,
                 None => credits += 1,
             },
             EventKind::Requeued(c) if is_legacy_exempt(c) => match open.take() {
-                Some(at) => attempt_log.push(Attempt { claimed_at: at, outcome: AttemptOutcome::Exempt(c.clone()) }),
+                Some(at) => attempt_log.push(Attempt {
+                    claimed_at: at,
+                    outcome: AttemptOutcome::Exempt(c.clone()),
+                }),
                 None => credits += 1,
             },
             EventKind::Requeued(c) | EventKind::Reopen(c)
-                if matches!(classify(c), ReturnClass::RebaseReturn | ReturnClass::HarnessReturn | ReturnClass::Unlisted) =>
+                if matches!(
+                    classify(c),
+                    ReturnClass::RebaseReturn | ReturnClass::HarnessReturn | ReturnClass::Unlisted
+                ) =>
             {
                 if let Some(at) = open.take() {
-                    attempt_log.push(Attempt { claimed_at: at, outcome: AttemptOutcome::Exempt(c.clone()) });
+                    attempt_log.push(Attempt {
+                        claimed_at: at,
+                        outcome: AttemptOutcome::Exempt(c.clone()),
+                    });
                     spent_by_no_verdict = is_no_verdict(c) || is_base_red(c);
                 }
             }
@@ -299,9 +333,15 @@ pub fn fold(bead: &str, rows: &[EventRow]) -> Ledger {
         }
     }
     if let Some(at) = open.take() {
-        attempt_log.push(Attempt { claimed_at: at, outcome: AttemptOutcome::Charged("still open".into()) });
+        attempt_log.push(Attempt {
+            claimed_at: at,
+            outcome: AttemptOutcome::Charged("still open".into()),
+        });
     }
-    let charged = attempt_log.iter().filter(|a| matches!(a.outcome, AttemptOutcome::Charged(_))).count() as u32;
+    let charged = attempt_log
+        .iter()
+        .filter(|a| matches!(a.outcome, AttemptOutcome::Charged(_)))
+        .count() as u32;
     let attempts = charged.saturating_sub(credits);
 
     // ---- requeues: every reopen cause row, plus bare bd reopens (no floor) --------------
@@ -334,15 +374,32 @@ pub fn fold(bead: &str, rows: &[EventRow]) -> Ledger {
     for (t, k) in &evs {
         if let EventKind::Reopen(c) = k {
             let class = classify(c);
-            returns.push(Return { at: t.clone(), cause: c.clone(), class, counts: class == ReturnClass::Judged });
+            returns.push(Return {
+                at: t.clone(),
+                cause: c.clone(),
+                class,
+                counts: class == ReturnClass::Judged,
+            });
         }
     }
     returns.sort_by(|a, b| a.at.cmp(&b.at));
     let requeues = returns.iter().filter(|r| r.counts).count() as u32;
 
-    let reclaims = evs.iter().filter(|(_, k)| *k == EventKind::Reclaimed).count() as u32;
+    let reclaims = evs
+        .iter()
+        .filter(|(_, k)| *k == EventKind::Reclaimed)
+        .count() as u32;
 
-    Ledger { bead: bead.to_string(), floor, attempts, requeues, reclaims, legacy_credits: credits, attempt_log, returns }
+    Ledger {
+        bead: bead.to_string(),
+        floor,
+        attempts,
+        requeues,
+        reclaims,
+        legacy_credits: credits,
+        attempt_log,
+        returns,
+    }
 }
 
 /// Parse `bd sql --json` output. Empty or non-JSON is an error (cannot tell), `[]`/`null`
@@ -366,10 +423,13 @@ pub fn parse_rows(text: &str) -> Result<Vec<EventRow>, String> {
                 Some(other) => Some(other.to_string()),
             };
             Ok(EventRow {
-                issue_id: s("issue_id").ok_or_else(|| format!("event row without issue_id: {r}"))?,
-                event_type: s("event_type").ok_or_else(|| format!("event row without event_type: {r}"))?,
+                issue_id: s("issue_id")
+                    .ok_or_else(|| format!("event row without issue_id: {r}"))?,
+                event_type: s("event_type")
+                    .ok_or_else(|| format!("event row without event_type: {r}"))?,
                 new_value: s("new_value"),
-                created_at: s("created_at").ok_or_else(|| format!("event row without created_at: {r}"))?,
+                created_at: s("created_at")
+                    .ok_or_else(|| format!("event row without created_at: {r}"))?,
             })
         })
         .collect()
@@ -385,22 +445,41 @@ mod tests {
     fn rows(spec: &[(&str, &str)]) -> Vec<EventRow> {
         spec.iter()
             .enumerate()
-            .map(|(i, (t, v))| EventRow::new(B, t, v, &format!("2026-09-28T{:02}:{:02}:00Z", 10 + i / 60, i % 60)))
+            .map(|(i, (t, v))| {
+                EventRow::new(
+                    B,
+                    t,
+                    v,
+                    &format!("2026-09-28T{:02}:{:02}:00Z", 10 + i / 60, i % 60),
+                )
+            })
             .collect()
     }
 
     /// The legacy SQL, as arithmetic: max(claims - closes - thrash/unjudged, 0) after floor.
     fn legacy_sql(rows: &[EventRow]) -> u32 {
-        let floor = rows.iter().filter(|r| r.event_type == "poison.cleared").map(|r| norm_ts(&r.created_at)).max();
-        let after: Vec<&EventRow> =
-            rows.iter().filter(|r| floor.as_ref().is_none_or(|f| &norm_ts(&r.created_at) > f)).collect();
+        let floor = rows
+            .iter()
+            .filter(|r| r.event_type == "poison.cleared")
+            .map(|r| norm_ts(&r.created_at))
+            .max();
+        let after: Vec<&EventRow> = rows
+            .iter()
+            .filter(|r| floor.as_ref().is_none_or(|f| &norm_ts(&r.created_at) > f))
+            .collect();
         let v = |r: &EventRow| r.new_value.clone().unwrap_or_default();
         let claims = after
             .iter()
-            .filter(|r| r.event_type == "claimed" || (r.event_type == "status_changed" && v(r).contains("in_progress")))
+            .filter(|r| {
+                r.event_type == "claimed"
+                    || (r.event_type == "status_changed" && v(r).contains("in_progress"))
+            })
             .count() as i64;
         let closes = after.iter().filter(|r| r.event_type == "closed").count() as i64;
-        let exempt = after.iter().filter(|r| r.event_type == "requeued" && is_legacy_exempt(&v(r))).count() as i64;
+        let exempt = after
+            .iter()
+            .filter(|r| r.event_type == "requeued" && is_legacy_exempt(&v(r)))
+            .count() as i64;
         (claims - closes - exempt).max(0) as u32
     }
 
@@ -453,7 +532,11 @@ mod tests {
         let l = fold(B, &r);
         assert_eq!((l.attempts, l.requeues), (0, 0), "{l:#?}");
         let red = rows(&[("claimed", ""), ("requeued", "cert-gate-red")]);
-        assert_eq!(fold(B, &red).attempts, 1, "planted control: a real red is still charged");
+        assert_eq!(
+            fold(B, &red).attempts,
+            1,
+            "planted control: a real red is still charged"
+        );
     }
 
     #[test_id(t3lik4r)]
@@ -466,7 +549,11 @@ mod tests {
     #[test_id(t5376je)]
     #[test]
     fn three_claims_released_without_submit_are_three_attempts() {
-        let r = vec![at("claimed", "00:00"), at("claimed", "10:00"), at("claimed", "20:00")];
+        let r = vec![
+            at("claimed", "00:00"),
+            at("claimed", "10:00"),
+            at("claimed", "20:00"),
+        ];
         assert_eq!(fold(B, &r).attempts, 3);
     }
 
@@ -474,11 +561,23 @@ mod tests {
     #[test]
     fn the_old_count_charged_a_double_claim_twice() {
         // Planted control: counting every claim row, as the fold used to, reaches 3 here.
-        let r = vec![at("claimed", "00:00"), at("claimed", "00:01"), at("claimed", "10:00"), at("claimed", "20:00")];
-        let old = r.iter().filter(|x| EventKind::of(x) == Some(EventKind::Claim)).count();
+        let r = vec![
+            at("claimed", "00:00"),
+            at("claimed", "00:01"),
+            at("claimed", "10:00"),
+            at("claimed", "20:00"),
+        ];
+        let old = r
+            .iter()
+            .filter(|x| EventKind::of(x) == Some(EventKind::Claim))
+            .count();
         assert_eq!(old, 4);
         assert_eq!(fold(B, &r).attempts, 3);
-        let two = vec![at("claimed", "00:00"), at("claimed", "00:01"), at("claimed", "10:00")];
+        let two = vec![
+            at("claimed", "00:00"),
+            at("claimed", "00:01"),
+            at("claimed", "10:00"),
+        ];
         assert_eq!(two.len(), 3, "old count: poisoned at 3");
         assert_eq!(fold(B, &two).attempts, 2, "new count: not poisoned");
     }
@@ -486,9 +585,15 @@ mod tests {
     #[test_id(tsoe5qu)]
     #[test]
     fn a_collateral_ejection_is_free_and_an_owners_is_charged() {
-        let free = fold(B, &rows(&[("claimed", ""), ("reopen", "queue-eject-collateral")]));
+        let free = fold(
+            B,
+            &rows(&[("claimed", ""), ("reopen", "queue-eject-collateral")]),
+        );
         assert_eq!((free.attempts, free.requeues), (0, 0));
-        let owned = fold(B, &rows(&[("claimed", ""), ("reopen", "queue-eject-local")]));
+        let owned = fold(
+            B,
+            &rows(&[("claimed", ""), ("reopen", "queue-eject-local")]),
+        );
         assert_eq!((owned.attempts, owned.requeues), (1, 1));
     }
 
@@ -507,14 +612,19 @@ mod tests {
         ]);
         let want = fold(B, &all);
         // The harness-written kinds moved to the lifecycle log; bd keeps what it writes itself.
-        let (facts, bd): (Vec<_>, Vec<_>) = all
-            .iter()
-            .cloned()
-            .partition(|r| matches!(r.event_type.as_str(), "requeued" | "reopen" | "poison.cleared"));
+        let (facts, bd): (Vec<_>, Vec<_>) = all.iter().cloned().partition(|r| {
+            matches!(
+                r.event_type.as_str(),
+                "requeued" | "reopen" | "poison.cleared"
+            )
+        });
         let mut union = bd;
         union.extend(facts);
         let got = fold(B, &union);
-        assert_eq!((got.attempts, got.requeues, got.reclaims, got.floor), (want.attempts, want.requeues, want.reclaims, want.floor));
+        assert_eq!(
+            (got.attempts, got.requeues, got.reclaims, got.floor),
+            (want.attempts, want.requeues, want.reclaims, want.floor)
+        );
         assert_eq!(got.attempt_log, want.attempt_log);
         assert_eq!(got.returns, want.returns);
     }
@@ -530,17 +640,43 @@ mod tests {
             ("reclaimed", ""),
             ("commented", "claimed"),
         ];
-        assert_eq!(fold(B, &rows(&noise)).attempts, 0, "labels, a reopen and a reclaim are no attempt");
-        assert_eq!(fold(B, &rows(&[("claimed", ""), ("claimed", ""), ("claimed", "")])).attempts, 3, "control: the same trail with claims counts");
-        let mixed: Vec<(&str, &str)> = noise.iter().copied().chain([("claimed", ""), ("claimed", "")]).collect();
-        assert_eq!(fold(B, &rows(&mixed)).attempts, 2, "only the claim rows count among the noise");
+        assert_eq!(
+            fold(B, &rows(&noise)).attempts,
+            0,
+            "labels, a reopen and a reclaim are no attempt"
+        );
+        assert_eq!(
+            fold(
+                B,
+                &rows(&[("claimed", ""), ("claimed", ""), ("claimed", "")])
+            )
+            .attempts,
+            3,
+            "control: the same trail with claims counts"
+        );
+        let mixed: Vec<(&str, &str)> = noise
+            .iter()
+            .copied()
+            .chain([("claimed", ""), ("claimed", "")])
+            .collect();
+        assert_eq!(
+            fold(B, &rows(&mixed)).attempts,
+            2,
+            "only the claim rows count among the noise"
+        );
     }
 
     // covers: UC-dwarf-execution-19
     #[test_id(tjxyqqs)]
     #[test]
     fn a_thrash_or_unjudged_death_is_no_attempt_but_a_real_failure_after_them_is() {
-        let r = rows(&[("claimed", ""), ("requeued", "thrash"), ("claimed", ""), ("requeued", "unjudged-killed"), ("claimed", "")]);
+        let r = rows(&[
+            ("claimed", ""),
+            ("requeued", "thrash"),
+            ("claimed", ""),
+            ("requeued", "unjudged-killed"),
+            ("claimed", ""),
+        ]);
         assert_eq!(fold(B, &r).attempts, 1);
     }
 
@@ -548,9 +684,20 @@ mod tests {
     #[test_id(t2hbqib)]
     #[test]
     fn nothing_since_a_poison_clear_is_zero_attempts_and_a_claim_after_it_is_one() {
-        let cleared = rows(&[("claimed", ""), ("claimed", ""), ("claimed", ""), ("poison.cleared", "op")]);
+        let cleared = rows(&[
+            ("claimed", ""),
+            ("claimed", ""),
+            ("claimed", ""),
+            ("poison.cleared", "op"),
+        ]);
         assert_eq!(fold(B, &cleared).attempts, 0);
-        let again = rows(&[("claimed", ""), ("claimed", ""), ("claimed", ""), ("poison.cleared", "op"), ("claimed", "")]);
+        let again = rows(&[
+            ("claimed", ""),
+            ("claimed", ""),
+            ("claimed", ""),
+            ("poison.cleared", "op"),
+            ("claimed", ""),
+        ]);
         assert_eq!(fold(B, &again).attempts, 1);
     }
 
@@ -566,7 +713,12 @@ mod tests {
     #[test]
     fn null_safe_nothing_after_floor() {
         // sp-r66qd: three failures, then a clear (unpoison.sh, now spira-claim unpoison), then nothing: 0, not <nil>.
-        let r = rows(&[("claimed", ""), ("claimed", ""), ("claimed", ""), ("poison.cleared", "operator")]);
+        let r = rows(&[
+            ("claimed", ""),
+            ("claimed", ""),
+            ("claimed", ""),
+            ("poison.cleared", "operator"),
+        ]);
         let l = fold(B, &r);
         assert_eq!(l.attempts, 0);
         assert!(l.floor.is_some());
@@ -575,7 +727,13 @@ mod tests {
     #[test_id(txuqxq0)]
     #[test]
     fn poison_cleared_floor() {
-        let r = rows(&[("claimed", ""), ("claimed", ""), ("claimed", ""), ("poison.cleared", "x"), ("claimed", "")]);
+        let r = rows(&[
+            ("claimed", ""),
+            ("claimed", ""),
+            ("claimed", ""),
+            ("poison.cleared", "x"),
+            ("claimed", ""),
+        ]);
         assert_eq!(fold(B, &r).attempts, 1);
     }
 
@@ -618,20 +776,37 @@ mod tests {
     #[test_id(ts1rufn)]
     #[test]
     fn claim_then_close_is_zero() {
-        assert_eq!(fold(B, &rows(&[("claimed", ""), ("closed", "OUTCOME: submitted")])).attempts, 0);
+        assert_eq!(
+            fold(
+                B,
+                &rows(&[("claimed", ""), ("closed", "OUTCOME: submitted")])
+            )
+            .attempts,
+            0
+        );
     }
 
     #[test_id(tk1kbrq)]
     #[test]
     fn thrash_is_net_zero() {
-        let r = rows(&[("claimed", ""), ("requeued", "thrash"), ("claimed", ""), ("requeued", "thrash")]);
+        let r = rows(&[
+            ("claimed", ""),
+            ("requeued", "thrash"),
+            ("claimed", ""),
+            ("requeued", "thrash"),
+        ]);
         assert_eq!(fold(B, &r).attempts, 0);
     }
 
     #[test_id(tp17dd5)]
     #[test]
     fn unjudged_is_net_zero() {
-        let r = rows(&[("claimed", ""), ("requeued", "unjudged-killed"), ("claimed", ""), ("closed", "")]);
+        let r = rows(&[
+            ("claimed", ""),
+            ("requeued", "unjudged-killed"),
+            ("claimed", ""),
+            ("closed", ""),
+        ]);
         assert_eq!(fold(B, &r).attempts, 0);
     }
 
@@ -639,17 +814,31 @@ mod tests {
     #[test]
     fn backfill_credit_with_no_open_attempt_still_forgives() {
         // An operator's hand-written unjudged-backfill offset row after the fact.
-        let r = rows(&[("claimed", ""), ("claimed", ""), ("claimed", ""), ("requeued", "unjudged-backfill")]);
+        let r = rows(&[
+            ("claimed", ""),
+            ("claimed", ""),
+            ("claimed", ""),
+            ("requeued", "unjudged-backfill"),
+        ]);
         // claims 3: two charged by re-claim, the third closed Exempt by the backfill row.
         assert_eq!(fold(B, &r).attempts, 2);
-        let r = rows(&[("claimed", ""), ("status_changed", r#"{"status":"open"}"#), ("requeued", "unjudged-backfill")]);
+        let r = rows(&[
+            ("claimed", ""),
+            ("status_changed", r#"{"status":"open"}"#),
+            ("requeued", "unjudged-backfill"),
+        ]);
         assert_eq!(fold(B, &r).attempts, 0);
     }
 
     #[test_id(th6gi68)]
     #[test]
     fn hand_close_is_a_credit() {
-        let r = rows(&[("claimed", ""), ("claimed", ""), ("closed", ""), ("closed", "")]);
+        let r = rows(&[
+            ("claimed", ""),
+            ("claimed", ""),
+            ("closed", ""),
+            ("closed", ""),
+        ]);
         assert_eq!(fold(B, &r).attempts, 0);
     }
 
@@ -706,7 +895,12 @@ mod tests {
         let l = fold(B, &r);
         assert_eq!(l.attempts, 0, "{l:#?}");
         assert_eq!(l.requeues, 0);
-        let one_session = rows(&[("claimed", ""), ("requeued", nv), ("requeued", nv), ("requeued", nv)]);
+        let one_session = rows(&[
+            ("claimed", ""),
+            ("requeued", nv),
+            ("requeued", nv),
+            ("requeued", nv),
+        ]);
         assert_eq!(fold(B, &one_session).attempts, 0);
     }
 
@@ -734,7 +928,12 @@ mod tests {
     #[test_id(t1jd36u)]
     #[test]
     fn a_base_red_run_then_its_close_forgives_nothing_earlier() {
-        let r = rows(&[("claimed", ""), ("claimed", ""), ("requeued", BASE_RED_CAUSE), ("closed", "")]);
+        let r = rows(&[
+            ("claimed", ""),
+            ("claimed", ""),
+            ("requeued", BASE_RED_CAUSE),
+            ("closed", ""),
+        ]);
         assert_eq!(fold(B, &r).attempts, 1);
     }
 
@@ -775,7 +974,11 @@ mod tests {
     #[test_id(tivv1yo)]
     #[test]
     fn a_gate_unfinished_release_nets_its_claim_to_zero() {
-        assert_eq!(fold(B, &rows(&[("claimed", "")])).attempts, 1, "planted control: a claim with no release event is charged");
+        assert_eq!(
+            fold(B, &rows(&[("claimed", "")])).attempts,
+            1,
+            "planted control: a claim with no release event is charged"
+        );
         let r = rows(&[("claimed", ""), ("requeued", "unjudged-gate-unfinished")]);
         assert_eq!(fold(B, &r).attempts, 0);
     }
@@ -783,7 +986,12 @@ mod tests {
     #[test_id(trg9mn6)]
     #[test]
     fn judged_reopen_does_not_forgive() {
-        let r = rows(&[("claimed", ""), ("reopen", "gate-red"), ("claimed", ""), ("reopen", "gate-red")]);
+        let r = rows(&[
+            ("claimed", ""),
+            ("reopen", "gate-red"),
+            ("claimed", ""),
+            ("reopen", "gate-red"),
+        ]);
         assert_eq!(fold(B, &r).attempts, 2);
     }
 
@@ -844,7 +1052,13 @@ mod tests {
     #[test]
     fn unpaired_reopened_counts() {
         // G13: five bare bd reopens with no cause row (a hand `bd reopen`) still count.
-        let r = rows(&[("reopened", ""), ("reopened", ""), ("reopened", ""), ("reopened", ""), ("reopened", "")]);
+        let r = rows(&[
+            ("reopened", ""),
+            ("reopened", ""),
+            ("reopened", ""),
+            ("reopened", ""),
+            ("reopened", ""),
+        ]);
         assert_eq!(fold(B, &r).requeues, 5);
     }
 
@@ -864,7 +1078,11 @@ mod tests {
     #[test_id(t8qv2v2)]
     #[test]
     fn requeues_ignore_the_poison_floor() {
-        let r = rows(&[("reopen", "gate-red"), ("poison.cleared", "x"), ("reopen", "gate-red")]);
+        let r = rows(&[
+            ("reopen", "gate-red"),
+            ("poison.cleared", "x"),
+            ("reopen", "gate-red"),
+        ]);
         assert_eq!(fold(B, &r).requeues, 2);
     }
 
@@ -874,28 +1092,71 @@ mod tests {
         // Verbatim shape of sp-vd9dn's events on 2026-09-27/28 (the false ask).
         let spec = [
             ("claimed", "2026-09-27 09:31:57 +0000 UTC", ""),
-            ("closed", "2026-09-27 10:48:56 +0000 UTC", "OUTCOME: submitted"),
+            (
+                "closed",
+                "2026-09-27 10:48:56 +0000 UTC",
+                "OUTCOME: submitted",
+            ),
             ("reopened", "2026-09-27 10:58:23 +0000 UTC", ""),
-            ("reopen", "2026-09-27 10:58:24 +0000 UTC", "work-close-converted"),
-            ("requeued", "2026-09-27 13:29:37 +0000 UTC", "merge-conflict"),
+            (
+                "reopen",
+                "2026-09-27 10:58:24 +0000 UTC",
+                "work-close-converted",
+            ),
+            (
+                "requeued",
+                "2026-09-27 13:29:37 +0000 UTC",
+                "merge-conflict",
+            ),
             ("reopen", "2026-09-27 13:29:40 +0000 UTC", "rebase-conflict"),
             ("claimed", "2026-09-27 13:56:28 +0000 UTC", ""),
-            ("closed", "2026-09-27 14:14:38 +0000 UTC", "OUTCOME: submitted"),
+            (
+                "closed",
+                "2026-09-27 14:14:38 +0000 UTC",
+                "OUTCOME: submitted",
+            ),
             ("reopened", "2026-09-27 14:29:05 +0000 UTC", ""),
-            ("reopen", "2026-09-27 14:29:08 +0000 UTC", "work-close-converted"),
+            (
+                "reopen",
+                "2026-09-27 14:29:08 +0000 UTC",
+                "work-close-converted",
+            ),
             ("claimed", "2026-09-28 05:23:15 +0000 UTC", ""),
-            ("status_changed", "2026-09-28 05:27:40 +0000 UTC", r#"{"assignee":"","status":"open"}"#),
+            (
+                "status_changed",
+                "2026-09-28 05:27:40 +0000 UTC",
+                r#"{"assignee":"","status":"open"}"#,
+            ),
             ("claimed", "2026-09-28 05:31:40 +0000 UTC", ""),
-            ("closed", "2026-09-28 05:44:49 +0000 UTC", "OUTCOME: submitted"),
+            (
+                "closed",
+                "2026-09-28 05:44:49 +0000 UTC",
+                "OUTCOME: submitted",
+            ),
             ("reopened", "2026-09-28 05:48:54 +0000 UTC", ""),
-            ("reopen", "2026-09-28 05:48:56 +0000 UTC", "work-close-converted"),
+            (
+                "reopen",
+                "2026-09-28 05:48:56 +0000 UTC",
+                "work-close-converted",
+            ),
             ("reopen", "2026-09-28 07:36:27 +0000 UTC", "eject"),
             ("claimed", "2026-09-28 07:36:44 +0000 UTC", ""),
-            ("closed", "2026-09-28 07:59:07 +0000 UTC", "OUTCOME: submitted"),
+            (
+                "closed",
+                "2026-09-28 07:59:07 +0000 UTC",
+                "OUTCOME: submitted",
+            ),
             ("reopened", "2026-09-28 07:59:17 +0000 UTC", ""),
-            ("reopen", "2026-09-28 07:59:18 +0000 UTC", "work-close-converted"),
+            (
+                "reopen",
+                "2026-09-28 07:59:18 +0000 UTC",
+                "work-close-converted",
+            ),
         ];
-        let r: Vec<EventRow> = spec.iter().map(|(t, at, v)| EventRow::new("sp-vd9dn", t, v, at)).collect();
+        let r: Vec<EventRow> = spec
+            .iter()
+            .map(|(t, at, v)| EventRow::new("sp-vd9dn", t, v, at))
+            .collect();
         let l = fold("sp-vd9dn", &r);
         assert_eq!(l.requeues, 0, "{l:#?}");
         // alviss's released-without-close session stays charged, exactly as the old SQL did.
@@ -914,7 +1175,12 @@ mod tests {
     #[test]
     fn other_beads_rows_are_ignored() {
         let mut r = rows(&[("claimed", "")]);
-        r.push(EventRow::new("sp-other", "claimed", "", "2026-09-28T10:00:00Z"));
+        r.push(EventRow::new(
+            "sp-other",
+            "claimed",
+            "",
+            "2026-09-28T10:00:00Z",
+        ));
         assert_eq!(fold(B, &r).attempts, 1);
         assert_eq!(fold("sp-other", &r).attempts, 1);
     }
@@ -922,12 +1188,42 @@ mod tests {
     #[test_id(t42rmua)]
     #[test]
     fn an_unlisted_cause_charges_nothing_and_each_code_fault_cause_charges() {
-        for cause in ["sccache-connection-reset", "sift-bounced-deadlocked-parent", "some-future-cause"] {
-            let l = fold(B, &rows(&[("claimed", ""), ("reopen", cause), ("claimed", ""), ("requeued", cause), ("claimed", ""), ("reopen", cause)]));
+        for cause in [
+            "sccache-connection-reset",
+            "sift-bounced-deadlocked-parent",
+            "some-future-cause",
+        ] {
+            let l = fold(
+                B,
+                &rows(&[
+                    ("claimed", ""),
+                    ("reopen", cause),
+                    ("claimed", ""),
+                    ("requeued", cause),
+                    ("claimed", ""),
+                    ("reopen", cause),
+                ]),
+            );
             assert_eq!((l.attempts, l.requeues), (0, 0), "{cause}");
         }
-        for cause in ["gate-red", "cert-gate-red", "fast-tier-red", "unit-fail", "resubmit-conflict", "queue-eject-local", "batch-eject"] {
-            let l = fold(B, &rows(&[("claimed", ""), ("reopen", cause), ("claimed", ""), ("reopen", cause)]));
+        for cause in [
+            "gate-red",
+            "cert-gate-red",
+            "fast-tier-red",
+            "unit-fail",
+            "resubmit-conflict",
+            "queue-eject-local",
+            "batch-eject",
+        ] {
+            let l = fold(
+                B,
+                &rows(&[
+                    ("claimed", ""),
+                    ("reopen", cause),
+                    ("claimed", ""),
+                    ("reopen", cause),
+                ]),
+            );
             assert_eq!((l.attempts, l.requeues), (2, 2), "{cause}");
         }
     }
@@ -997,10 +1293,16 @@ mod tests {
     #[test_id(tiqmhl2)]
     #[test]
     fn timestamps_normalize_and_parse() {
-        assert_eq!(norm_ts("2026-09-27 14:14:38 +0000 UTC"), "2026-09-27T14:14:38");
+        assert_eq!(
+            norm_ts("2026-09-27 14:14:38 +0000 UTC"),
+            "2026-09-27T14:14:38"
+        );
         assert_eq!(norm_ts("2026-09-27T14:14:38Z"), "2026-09-27T14:14:38");
         assert_eq!(epoch_s("1970-01-01T00:00:00"), Some(0));
-        assert_eq!(epoch_s("2026-09-28T00:00:00").unwrap() - epoch_s("2026-09-27T23:59:00").unwrap(), 60);
+        assert_eq!(
+            epoch_s("2026-09-28T00:00:00").unwrap() - epoch_s("2026-09-27T23:59:00").unwrap(),
+            60
+        );
         assert_eq!(epoch_s("bogus"), None);
     }
 }

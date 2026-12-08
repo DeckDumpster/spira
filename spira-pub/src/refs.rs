@@ -36,7 +36,10 @@ impl RefBus {
 
     /// On the publisher `make` builds.
     pub fn with(make: impl Fn() -> Result<Publisher, PubError> + Send + Sync + 'static) -> RefBus {
-        RefBus { make: Some(Arc::new(make)), publisher: OnceLock::new() }
+        RefBus {
+            make: Some(Arc::new(make)),
+            publisher: OnceLock::new(),
+        }
     }
 
     /// Publishes nothing.
@@ -46,7 +49,13 @@ impl RefBus {
 
     /// `act`, which may move `refname` (a fetch, a push, a rebase): `tip` reads it either side and a
     /// moved one is said, whatever `act` answered.
-    pub fn around<T>(&self, repo: &str, refname: &str, tip: impl Fn() -> Option<String>, act: impl FnOnce() -> T) -> T {
+    pub fn around<T>(
+        &self,
+        repo: &str,
+        refname: &str,
+        tip: impl Fn() -> Option<String>,
+        act: impl FnOnce() -> T,
+    ) -> T {
         if self.make.is_none() {
             return act();
         }
@@ -60,10 +69,24 @@ impl RefBus {
 
     /// Says `refname` of `repo` stands at `new`. A move to where it already stood says nothing.
     pub fn moved(&self, repo: &str, refname: &str, old: Option<&str>, new: &str) {
-        let Some(make) = self.make.as_ref().filter(|_| old != Some(new) && !new.is_empty()) else { return };
-        let publisher = self.publisher.get_or_init(|| make().map_err(|e| eprintln!("no ref move is published: {e}")).ok());
+        let Some(make) = self
+            .make
+            .as_ref()
+            .filter(|_| old != Some(new) && !new.is_empty())
+        else {
+            return;
+        };
+        let publisher = self.publisher.get_or_init(|| {
+            make()
+                .map_err(|e| eprintln!("no ref move is published: {e}"))
+                .ok()
+        });
         if let Some(p) = publisher {
-            let _ = p.publish(Class::State, &topic(repo, refname), &payload(repo, refname, old, new));
+            let _ = p.publish(
+                Class::State,
+                &topic(repo, refname),
+                &payload(repo, refname, old, new),
+            );
         }
     }
 }
@@ -75,7 +98,10 @@ mod tests {
     #[test_id(tcazsmf)]
     #[test]
     fn a_ref_topic_keeps_the_refnames_levels_and_never_reads_as_a_filter() {
-        assert_eq!(topic("a/b", "refs/heads/local/main"), "ref/a-b/refs/heads/local/main");
+        assert_eq!(
+            topic("a/b", "refs/heads/local/main"),
+            "ref/a-b/refs/heads/local/main"
+        );
         assert_eq!(topic("r", "refs/heads/x+y#z"), "ref/r/refs/heads/x-y-z");
     }
 }

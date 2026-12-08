@@ -115,7 +115,11 @@ impl Tmux {
     }
 
     pub fn installed(&self) -> bool {
-        match spira_config::bounded::bounded(&self.bin).env_remove("TMUX").arg("-V").output() {
+        match spira_config::bounded::bounded(&self.bin)
+            .env_remove("TMUX")
+            .arg("-V")
+            .output()
+        {
             Ok(o) => o.status.code() != Some(127),
             Err(_) => true,
         }
@@ -129,12 +133,18 @@ impl Tmux {
     }
 
     fn output(&self, args: &[&str]) -> io::Result<Output> {
-        self.cmd().args(args).stdin(Stdio::null()).counted().output()
+        self.cmd()
+            .args(args)
+            .stdin(Stdio::null())
+            .counted()
+            .output()
     }
 
     /// Runs `tmux <args>`, true iff it exited 0.
     pub fn ok(&self, args: &[&str]) -> bool {
-        self.output(args).map(|o| o.status.success()).unwrap_or(false)
+        self.output(args)
+            .map(|o| o.status.success())
+            .unwrap_or(false)
     }
 
     /// `ok`, under the name `layout.rs` calls it by (mutation calls: kill-pane, select-pane,
@@ -146,9 +156,11 @@ impl Tmux {
     /// Runs `tmux <args>`, returning trimmed stdout iff it exited 0.
     pub fn stdout(&self, args: &[&str]) -> Option<String> {
         match self.output(args) {
-            Ok(o) if o.status.success() => {
-                Some(String::from_utf8_lossy(&o.stdout).trim_end_matches('\n').to_string())
-            }
+            Ok(o) if o.status.success() => Some(
+                String::from_utf8_lossy(&o.stdout)
+                    .trim_end_matches('\n')
+                    .to_string(),
+            ),
             _ => None,
         }
     }
@@ -239,10 +251,28 @@ impl Tmux {
 
     /// Full-window-height split (`-f`), detached (`-d`), right of `target` (`-h`), sized to
     /// `pct`% of the window. Returns the new pane id.
-    pub fn split_full_height(&self, target: &str, pct: &str, cwd: &str, cmd: &str) -> Option<String> {
+    pub fn split_full_height(
+        &self,
+        target: &str,
+        pct: &str,
+        cwd: &str,
+        cmd: &str,
+    ) -> Option<String> {
         self.stdout(&[
-            "split-window", "-P", "-F", "#{pane_id}", "-d", "-h", "-f", "-l",
-            &format!("{pct}%"), "-t", target, "-c", cwd, cmd,
+            "split-window",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "-d",
+            "-h",
+            "-f",
+            "-l",
+            &format!("{pct}%"),
+            "-t",
+            target,
+            "-c",
+            cwd,
+            cmd,
         ])
     }
 
@@ -250,8 +280,19 @@ impl Tmux {
     /// pane id.
     pub fn split_below(&self, target: &str, pct: &str, cwd: &str, cmd: &str) -> Option<String> {
         self.stdout(&[
-            "split-window", "-P", "-F", "#{pane_id}", "-d", "-v", "-l",
-            &format!("{pct}%"), "-t", target, "-c", cwd, cmd,
+            "split-window",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "-d",
+            "-v",
+            "-l",
+            &format!("{pct}%"),
+            "-t",
+            target,
+            "-c",
+            cwd,
+            cmd,
         ])
     }
 
@@ -259,8 +300,19 @@ impl Tmux {
     /// gone session pane above the dashboards.
     pub fn split_before(&self, target: &str, pct: &str, cwd: &str, cmd: &str) -> Option<String> {
         self.stdout(&[
-            "split-window", "-P", "-F", "#{pane_id}", "-b", "-v", "-l",
-            &format!("{pct}%"), "-t", target, "-c", cwd, cmd,
+            "split-window",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "-b",
+            "-v",
+            "-l",
+            &format!("{pct}%"),
+            "-t",
+            target,
+            "-c",
+            cwd,
+            cmd,
         ])
     }
 
@@ -295,12 +347,18 @@ mod tests {
     #[test_id(tjxzray)]
     #[test]
     fn classify_server_stderr_absent_variants() {
-        assert_eq!(classify_server_stderr("no server running on ..."), ServerState::Absent);
+        assert_eq!(
+            classify_server_stderr("no server running on ..."),
+            ServerState::Absent
+        );
         assert_eq!(
             classify_server_stderr("error connecting: No such file or directory"),
             ServerState::Absent
         );
-        assert_eq!(classify_server_stderr("Connection refused"), ServerState::Absent);
+        assert_eq!(
+            classify_server_stderr("Connection refused"),
+            ServerState::Absent
+        );
     }
 
     #[test_id(tp4fwpl)]
@@ -315,7 +373,10 @@ mod tests {
     #[test_id(t8gkzp8)]
     #[test]
     fn classify_server_stderr_wedged_is_the_catchall() {
-        assert_eq!(classify_server_stderr("server exited unexpectedly"), ServerState::Wedged);
+        assert_eq!(
+            classify_server_stderr("server exited unexpectedly"),
+            ServerState::Wedged
+        );
         assert_eq!(classify_server_stderr(""), ServerState::Wedged);
     }
 
@@ -379,7 +440,12 @@ pub(crate) mod fake {
 
     impl FakeTmux {
         pub fn new(dir: &Path) -> FakeTmux {
-            let f = FakeTmux { dir: dir.to_path_buf(), bin: dir.join("tmux"), log: dir.join("calls.log"), rules: Vec::new() };
+            let f = FakeTmux {
+                dir: dir.to_path_buf(),
+                bin: dir.join("tmux"),
+                log: dir.join("calls.log"),
+                rules: Vec::new(),
+            };
             f.write();
             f
         }
@@ -438,7 +504,11 @@ pub(crate) mod fake {
         }
 
         pub fn calls(&self) -> Vec<String> {
-            fs::read_to_string(&self.log).unwrap_or_default().lines().map(str::to_string).collect()
+            fs::read_to_string(&self.log)
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect()
         }
 
         pub fn tmux(&self) -> super::Tmux {

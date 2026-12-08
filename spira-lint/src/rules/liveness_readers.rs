@@ -20,7 +20,9 @@ pub struct LivenessReaders {
 
 impl Default for LivenessReaders {
     fn default() -> Self {
-        LivenessReaders { checked: Cell::new(None) }
+        LivenessReaders {
+            checked: Cell::new(None),
+        }
     }
 }
 
@@ -58,7 +60,9 @@ impl Rule for LivenessReaders {
     /// A crate's integration tests (`<crate>/tests/`) read no liveness; a fork-edge test there
     /// names `pgrep` as the program it bans.
     fn applies_to(&self, e: &Entry) -> bool {
-        SCOPE.iter().any(|s| pathspec_match(s, &e.path)) && !e.path.contains("/tests/") && (e.path.ends_with(".rs") || e.path.ends_with(".sh"))
+        SCOPE.iter().any(|s| pathspec_match(s, &e.path))
+            && !e.path.contains("/tests/")
+            && (e.path.ends_with(".rs") || e.path.ends_with(".sh"))
     }
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
@@ -83,7 +87,12 @@ impl Rule for LivenessReaders {
                 if allow.iter().any(|(_, p)| p == &e.path) {
                     continue;
                 }
-                out.push(Finding { rule: NAME, path: e.path.clone(), line: Some(line), message: text });
+                out.push(Finding {
+                    rule: NAME,
+                    path: e.path.clone(),
+                    line: Some(line),
+                    message: text,
+                });
             }
         }
         for (line, p) in &allow {
@@ -113,9 +122,7 @@ Never scan processes or read a dwarf pidfile."
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(LivenessReaders::default()),
-    ]
+    vec![Box::new(LivenessReaders::default())]
 }
 
 #[cfg(test)]
@@ -125,17 +132,33 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        LivenessReaders::default().check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        LivenessReaders::default()
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     #[test_id(tvcaw8r)]
     #[test]
     fn a_planted_process_scan_or_pidfile_read_is_caught() {
         let t = TempDir::new("lr");
-        t.write("cockpit/a.rs", "let c = fs::read(format!(\"/proc/{pid}/cmdline\"));\n");
+        t.write(
+            "cockpit/a.rs",
+            "let c = fs::read(format!(\"/proc/{pid}/cmdline\"));\n",
+        );
         t.write("cockpit-collect/x.sh", "pgrep -f 'dwarf.sh builder'\n");
-        t.write("spira-world/src/b.rs", "let p = run.join(\"dwarf-builder-sp-1.pid\");\n");
-        let got = run(&t, &["cockpit/a.rs", "cockpit-collect/x.sh", "spira-world/src/b.rs"]).unwrap();
+        t.write(
+            "spira-world/src/b.rs",
+            "let p = run.join(\"dwarf-builder-sp-1.pid\");\n",
+        );
+        let got = run(
+            &t,
+            &[
+                "cockpit/a.rs",
+                "cockpit-collect/x.sh",
+                "spira-world/src/b.rs",
+            ],
+        )
+        .unwrap();
         assert_eq!(got.len(), 3, "{got:?}");
     }
 
@@ -143,11 +166,26 @@ mod tests {
     #[test]
     fn comments_other_trees_and_listed_files_are_silent() {
         let t = TempDir::new("lr-ok");
-        t.write("cockpit/a.rs", "// pgrep is retired\nlet s = Command::new(\"watchd\");\n");
+        t.write(
+            "cockpit/a.rs",
+            "// pgrep is retired\nlet s = Command::new(\"watchd\");\n",
+        );
         t.write("dwarf/y.rs", "let p = \"dwarf-x.pid\";\n");
         t.write("spira-world/old.rs", "pgrep x\n");
         t.write(ALLOW_FILE, "spira-world/old.rs\n");
-        assert_eq!(run(&t, &["cockpit/a.rs", "dwarf/y.rs", "spira-world/old.rs", ALLOW_FILE]).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            run(
+                &t,
+                &[
+                    "cockpit/a.rs",
+                    "dwarf/y.rs",
+                    "spira-world/old.rs",
+                    ALLOW_FILE
+                ]
+            )
+            .unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     #[test_id(t3p75u3)]
@@ -163,8 +201,14 @@ mod tests {
     #[test]
     fn an_integration_test_that_bans_pgrep_is_out_of_scope() {
         let t = TempDir::new("lr-tests");
-        t.write("spira-world/tests/no_fork_edges.rs", "const BANNED: &[&str] = &[\"pgrep\"];\n");
-        t.write("cockpit/a.rs", "let c = fs::read(format!(\"/proc/{pid}/cmdline\"));\n");
+        t.write(
+            "spira-world/tests/no_fork_edges.rs",
+            "const BANNED: &[&str] = &[\"pgrep\"];\n",
+        );
+        t.write(
+            "cockpit/a.rs",
+            "let c = fs::read(format!(\"/proc/{pid}/cmdline\"));\n",
+        );
         let got = run(&t, &["spira-world/tests/no_fork_edges.rs", "cockpit/a.rs"]).unwrap();
         assert_eq!(got.len(), 1, "{got:?}");
         assert!(got[0].contains("cockpit/a.rs"), "{got:?}");

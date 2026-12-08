@@ -62,8 +62,16 @@ pub struct Store {
 impl Store {
     /// `endpoint` is `http://host:port` or `host:port`; empty or `None` is [`QueryError::NotConfigured`].
     pub fn new(endpoint: Option<&str>) -> Result<Store, QueryError> {
-        let addr = endpoint.map(str::trim).filter(|e| !e.is_empty()).map(|e| e.trim_start_matches("http://").trim_end_matches('/').to_string());
-        addr.map(|addr| Store { addr, deadline: DEADLINE }).ok_or(QueryError::NotConfigured)
+        let addr = endpoint.map(str::trim).filter(|e| !e.is_empty()).map(|e| {
+            e.trim_start_matches("http://")
+                .trim_end_matches('/')
+                .to_string()
+        });
+        addr.map(|addr| Store {
+            addr,
+            deadline: DEADLINE,
+        })
+        .ok_or(QueryError::NotConfigured)
     }
 
     pub fn with_deadline(mut self, deadline: Duration) -> Store {
@@ -73,61 +81,113 @@ impl Store {
 
     /// Every sample of the series matching `selector` from `start_secs` (unix) on.
     pub fn export(&self, selector: &str, start_secs: u64) -> Result<Vec<Exported>, QueryError> {
-        let path = format!("/api/v1/export?match[]={}&start={start_secs}", encode(selector)); // not a path: VictoriaMetrics export URL path
+        let path = format!(
+            "/api/v1/export?match[]={}&start={start_secs}",
+            encode(selector)
+        ); // not a path: VictoriaMetrics export URL path
         let body = self.get(&path)?;
         parse_export(&body)
     }
 
     /// [`Store::export`] bounded above by `end_secs`, so a long window can be read in pieces that each fit a deadline.
-    pub fn export_between(&self, selector: &str, start_secs: u64, end_secs: u64) -> Result<Vec<Exported>, QueryError> {
-        let path = format!("/api/v1/export?match[]={}&start={start_secs}&end={end_secs}", encode(selector)); // not a path: VictoriaMetrics export URL path
+    pub fn export_between(
+        &self,
+        selector: &str,
+        start_secs: u64,
+        end_secs: u64,
+    ) -> Result<Vec<Exported>, QueryError> {
+        let path = format!(
+            "/api/v1/export?match[]={}&start={start_secs}&end={end_secs}",
+            encode(selector)
+        ); // not a path: VictoriaMetrics export URL path
         let body = self.get(&path)?;
         parse_export(&body)
     }
 
     fn get(&self, path: &str) -> Result<Vec<u8>, QueryError> {
-        let unreachable = |what: &str, e: std::io::Error| QueryError::Unreachable(format!("{} {what}: {e}", self.addr));
+        let unreachable = |what: &str, e: std::io::Error| {
+            QueryError::Unreachable(format!("{} {what}: {e}", self.addr))
+        };
         let end = Instant::now() + self.deadline;
         let left = |what: &str| {
             end.checked_duration_since(Instant::now())
                 .filter(|d| !d.is_zero())
-                .ok_or_else(|| QueryError::Unreachable(format!("{} {what}: deadline of {:?} passed", self.addr, self.deadline)))
+                .ok_or_else(|| {
+                    QueryError::Unreachable(format!(
+                        "{} {what}: deadline of {:?} passed",
+                        self.addr, self.deadline
+                    ))
+                })
         };
-        let target = self.addr.to_socket_addrs().map_err(|e| unreachable("resolve", e))?.next().ok_or_else(|| QueryError::Unreachable(format!("{}: no address", self.addr)))?;
-        let mut s = TcpStream::connect_timeout(&target, left("connect")?).map_err(|e| unreachable("connect", e))?;
-        s.set_write_timeout(Some(left("write")?)).map_err(|e| unreachable("write", e))?;
+        let target = self
+            .addr
+            .to_socket_addrs()
+            .map_err(|e| unreachable("resolve", e))?
+            .next()
+            .ok_or_else(|| QueryError::Unreachable(format!("{}: no address", self.addr)))?;
+        let mut s = TcpStream::connect_timeout(&target, left("connect")?)
+            .map_err(|e| unreachable("connect", e))?;
+        s.set_write_timeout(Some(left("write")?))
+            .map_err(|e| unreachable("write", e))?;
         // HTTP/1.0 so the store answers un-chunked and ends the body by closing.
         let head = format!("GET {path} HTTP/1.0\r\nHost: {}\r\n\r\n", self.addr);
-        s.write_all(head.as_bytes()).map_err(|e| unreachable("write", e))?;
+        s.write_all(head.as_bytes())
+            .map_err(|e| unreachable("write", e))?;
         let mut raw = Vec::new();
         let mut chunk = [0u8; 64 << 10];
         loop {
-            s.set_read_timeout(Some(left("read")?)).map_err(|e| unreachable("read", e))?;
+            s.set_read_timeout(Some(left("read")?))
+                .map_err(|e| unreachable("read", e))?;
             match s.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(n) => {
                     raw.extend_from_slice(&chunk[..n]);
                     if raw.len() > MAX_BODY {
-                        return Err(QueryError::Malformed(format!("response over {MAX_BODY} bytes")));
+                        return Err(QueryError::Malformed(format!(
+                            "response over {MAX_BODY} bytes"
+                        )));
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(unreachable("read", e)),
             }
         }
-        let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(|| QueryError::Malformed("response has no header end".into()))?;
+        let split = raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .ok_or_else(|| QueryError::Malformed("response has no header end".into()))?;
         let head = String::from_utf8_lossy(&raw[..split]).into_owned();
-        let code: u16 = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).ok_or_else(|| QueryError::Malformed(format!("bad status line {:?}", head.lines().next().unwrap_or(""))))?;
+        let code: u16 = head
+            .split_whitespace()
+            .nth(1)
+            .and_then(|c| c.parse().ok())
+            .ok_or_else(|| {
+                QueryError::Malformed(format!(
+                    "bad status line {:?}",
+                    head.lines().next().unwrap_or("")
+                ))
+            })?;
         let body = raw[split + 4..].to_vec();
         if code != 200 {
-            return Err(QueryError::Status(code, String::from_utf8_lossy(&body).chars().take(200).collect()));
+            return Err(QueryError::Status(
+                code,
+                String::from_utf8_lossy(&body).chars().take(200).collect(),
+            ));
         }
         Ok(body)
     }
 }
 
 fn encode(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.' { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+    s.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.' {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
 }
 
 #[derive(serde::Deserialize)]
@@ -138,15 +198,27 @@ struct Line {
 }
 
 fn parse_export(body: &[u8]) -> Result<Vec<Exported>, QueryError> {
-    let text = std::str::from_utf8(body).map_err(|e| QueryError::Malformed(format!("export is not utf-8: {e}")))?;
+    let text = std::str::from_utf8(body)
+        .map_err(|e| QueryError::Malformed(format!("export is not utf-8: {e}")))?;
     let mut out = Vec::new();
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
-        let l: Line = serde_json::from_str(line).map_err(|e| QueryError::Malformed(format!("export line: {e}")))?;
+        let l: Line = serde_json::from_str(line)
+            .map_err(|e| QueryError::Malformed(format!("export line: {e}")))?;
         if l.values.len() != l.timestamps.len() {
-            return Err(QueryError::Malformed("export values and timestamps differ in length".into()));
+            return Err(QueryError::Malformed(
+                "export values and timestamps differ in length".into(),
+            ));
         }
-        let samples = l.timestamps.into_iter().zip(l.values).filter_map(|(t, v)| Some((t, v?))).collect();
-        out.push(Exported { labels: l.metric, samples });
+        let samples = l
+            .timestamps
+            .into_iter()
+            .zip(l.values)
+            .filter_map(|(t, v)| Some((t, v?)))
+            .collect();
+        out.push(Exported {
+            labels: l.metric,
+            samples,
+        });
     }
     Ok(out)
 }
@@ -172,7 +244,10 @@ mod tests {
     #[test]
     fn an_unset_endpoint_is_refused_by_name() {
         for e in [None, Some(""), Some("  ")] {
-            assert_eq!(Store::new(e).err().map(|e| e.name()), Some("metrics-store-not-configured"));
+            assert_eq!(
+                Store::new(e).err().map(|e| e.name()),
+                Some("metrics-store-not-configured")
+            );
         }
     }
 
@@ -182,7 +257,10 @@ mod tests {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap().to_string();
         drop(l);
-        let err = Store::new(Some(&addr)).unwrap().export("{a=\"b\"}", 0).unwrap_err();
+        let err = Store::new(Some(&addr))
+            .unwrap()
+            .export("{a=\"b\"}", 0)
+            .unwrap_err();
         assert_eq!(err.name(), "metrics-store-unreachable", "{err}");
     }
 
@@ -190,9 +268,19 @@ mod tests {
     #[test]
     fn a_non_200_and_a_garbled_body_are_named() {
         let addr = serve(b"HTTP/1.0 503 Service Unavailable\r\n\r\nbusy".to_vec());
-        assert_eq!(Store::new(Some(&addr)).unwrap().export("x", 0).unwrap_err(), QueryError::Status(503, "busy".into()));
+        assert_eq!(
+            Store::new(Some(&addr)).unwrap().export("x", 0).unwrap_err(),
+            QueryError::Status(503, "busy".into())
+        );
         let addr = serve(b"HTTP/1.0 200 OK\r\n\r\nnot json\n".to_vec());
-        assert_eq!(Store::new(Some(&addr)).unwrap().export("x", 0).unwrap_err().name(), "metrics-store-malformed");
+        assert_eq!(
+            Store::new(Some(&addr))
+                .unwrap()
+                .export("x", 0)
+                .unwrap_err()
+                .name(),
+            "metrics-store-malformed"
+        );
     }
 
     #[test_id(t3n4bjj)]

@@ -1,8 +1,8 @@
 //! One build tool: `cargo build --profile <p> --workspace` in the worktree under test,
 //! cargo's default `target/` (DESIGN.md §1, §6). The result is `target/<profile-dir>/`.
 
-use spira_config::bounded::Counted as _;
 use crate::runtime::cancelled;
+use spira_config::bounded::Counted as _;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -105,8 +105,7 @@ pub fn cgroup_oom_kills() -> Option<u64> {
 }
 
 pub fn is_oom(signal: Option<i32>, oom_before: Option<u64>, oom_after: Option<u64>) -> bool {
-    signal == Some(libc::SIGKILL)
-        && matches!((oom_before, oom_after), (Some(b), Some(a)) if a > b)
+    signal == Some(libc::SIGKILL) && matches!((oom_before, oom_after), (Some(b), Some(a)) if a > b)
 }
 
 pub trait Builder: Sync {
@@ -164,12 +163,24 @@ fn build_in(
     deadline: Option<Instant>,
     warm: Option<PathBuf>,
 ) -> Result<Duration, BuildError> {
-    let (start, before) = (std::time::SystemTime::now(), spira_otel::cgroup::Mark::own());
+    let (start, before) = (
+        std::time::SystemTime::now(),
+        spira_otel::cgroup::Mark::own(),
+    );
     let t0 = Instant::now();
     let built = run_build(worktree, profile, deadline, warm);
-    let cost = before.zip(spira_otel::cgroup::Mark::own()).map(|(b, a)| a.cost_since(&b));
-    if let Some(run) = spira_config::process::cfg("SPIRA_RUN").ok().filter(|r| !r.is_empty()) {
-        spira_otel::ops::emit(Path::new(&run), "testenv", &build_op(worktree, start, t0.elapsed(), built.as_ref().err(), cost));
+    let cost = before
+        .zip(spira_otel::cgroup::Mark::own())
+        .map(|(b, a)| a.cost_since(&b));
+    if let Some(run) = spira_config::process::cfg("SPIRA_RUN")
+        .ok()
+        .filter(|r| !r.is_empty())
+    {
+        spira_otel::ops::emit(
+            Path::new(&run),
+            "testenv",
+            &build_op(worktree, start, t0.elapsed(), built.as_ref().err(), cost),
+        );
     }
     built
 }
@@ -187,11 +198,20 @@ fn error_name(e: &BuildError) -> &'static str {
     }
 }
 
-fn build_op(worktree: &Path, start: std::time::SystemTime, duration: Duration, err: Option<&BuildError>, cost: Option<spira_otel::ops::Cost>) -> spira_otel::ops::Op {
+fn build_op(
+    worktree: &Path,
+    start: std::time::SystemTime,
+    duration: Duration,
+    err: Option<&BuildError>,
+    cost: Option<spira_otel::ops::Cost>,
+) -> spira_otel::ops::Op {
     spira_otel::ops::Op {
         operation: "worktree-build".into(),
         phase: None,
-        subject: worktree.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        subject: worktree
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         repo: None,
         start,
         duration,
@@ -300,7 +320,8 @@ fn run_build(
             return Err(BuildError::NoSpace(at));
         }
         if is_oom(status.signal(), oom_before, cgroup_oom_kills())
-            || (tail.contains("signal: 9, SIGKILL") && is_oom(Some(libc::SIGKILL), oom_before, cgroup_oom_kills()))
+            || (tail.contains("signal: 9, SIGKILL")
+                && is_oom(Some(libc::SIGKILL), oom_before, cgroup_oom_kills()))
         {
             return Err(BuildError::Oom);
         }
@@ -332,12 +353,23 @@ mod tests {
     #[test]
     fn a_build_error_is_the_result_in_kebab_case_and_success_is_ok() {
         let at = std::time::UNIX_EPOCH;
-        let op = |e: Option<BuildError>| build_op(Path::new("w/sp-abc"), at, Duration::from_secs(1), e.as_ref(), None);
+        let op = |e: Option<BuildError>| {
+            build_op(
+                Path::new("w/sp-abc"),
+                at,
+                Duration::from_secs(1),
+                e.as_ref(),
+                None,
+            )
+        };
         assert_eq!(op(None).result, "ok");
         assert_eq!(op(None).subject, "sp-abc");
         assert_eq!(op(Some(BuildError::NoCargo)).result, "no-cargo");
         assert_eq!(op(Some(BuildError::Failed(101))).result, "failed");
-        assert_eq!(op(Some(BuildError::NoSpace(PathBuf::from("x")))).result, "no-space");
+        assert_eq!(
+            op(Some(BuildError::NoSpace(PathBuf::from("x")))).result,
+            "no-space"
+        );
         assert_eq!(op(Some(BuildError::NoCache("c".into()))).result, "no-cache");
         assert_eq!(op(Some(BuildError::Oom)).result, "oom");
     }
@@ -345,7 +377,9 @@ mod tests {
     #[test_id(tmi73wq)]
     #[test]
     fn enospc_is_read_from_cargos_stderr_and_a_plain_error_is_not() {
-        assert!(is_enospc("failed to write /x/.fingerprint/a: No space left on device (os error 28)"));
+        assert!(is_enospc(
+            "failed to write /x/.fingerprint/a: No space left on device (os error 28)"
+        ));
         assert!(is_enospc("io error (os error 28)"));
         assert!(!is_enospc("error[E0308]: mismatched types"));
     }
@@ -362,10 +396,24 @@ mod tests {
     #[test_id(t7wh6i5)]
     #[test]
     fn a_warm_slot_is_passed_as_target_dir_never_as_an_environment_variable() {
-        let args = |c: &Command| c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        let args = |c: &Command| {
+            c.get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
         let cmd = cargo_build_command(Path::new("w"), "dev", Some(Path::new("warm/slot.3")));
-        assert!(args(&cmd).windows(2).any(|w| w == ["--target-dir", "warm/slot.3"]), "{:?}", args(&cmd));
-        assert!(cmd.get_envs().all(|(k, v)| k != "CARGO_TARGET_DIR" || v.is_none()), "an env CARGO_TARGET_DIR splits the cache per slot");
+        assert!(
+            args(&cmd)
+                .windows(2)
+                .any(|w| w == ["--target-dir", "warm/slot.3"]),
+            "{:?}",
+            args(&cmd)
+        );
+        assert!(
+            cmd.get_envs()
+                .all(|(k, v)| k != "CARGO_TARGET_DIR" || v.is_none()),
+            "an env CARGO_TARGET_DIR splits the cache per slot"
+        );
         let cold = cargo_build_command(Path::new("w"), "dev", None);
         assert!(!args(&cold).iter().any(|a| a == "--target-dir"));
     }
@@ -379,9 +427,18 @@ mod tests {
         std::fs::create_dir_all(&slot).unwrap();
         let other = d.join("elsewhere");
         std::fs::create_dir_all(&other).unwrap();
-        assert_eq!(warm_target(Some(slot.clone().into()), std::slice::from_ref(&base)), Some(slot.clone()));
-        assert_eq!(warm_target(Some(other.into()), std::slice::from_ref(&base)), None);
-        assert_eq!(warm_target(Some("warm-base/slot.9".into()), std::slice::from_ref(&base)), None);
+        assert_eq!(
+            warm_target(Some(slot.clone().into()), std::slice::from_ref(&base)),
+            Some(slot.clone())
+        );
+        assert_eq!(
+            warm_target(Some(other.into()), std::slice::from_ref(&base)),
+            None
+        );
+        assert_eq!(
+            warm_target(Some("warm-base/slot.9".into()), std::slice::from_ref(&base)),
+            None
+        );
         assert_eq!(warm_target(Some(slot.clone().into()), &[]), None);
         assert_eq!(warm_target(None, std::slice::from_ref(&base)), None);
     }
@@ -414,7 +471,10 @@ mod tests {
         std::fs::write(wt.join("target").join("debug").join("tool"), "x").unwrap();
         let slot = base.join("slot.1");
         std::os::unix::fs::symlink(wt.join("target"), &slot).unwrap();
-        assert_eq!(warm_target(Some(slot.clone().into()), std::slice::from_ref(&base)), Some(slot.clone()));
+        assert_eq!(
+            warm_target(Some(slot.clone().into()), std::slice::from_ref(&base)),
+            Some(slot.clone())
+        );
         link_artifacts(&wt, "dev", &slot).unwrap();
         assert!(artifacts_dir(&wt, "dev").join("tool").is_file());
     }

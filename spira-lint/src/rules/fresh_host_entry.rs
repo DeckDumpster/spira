@@ -12,19 +12,27 @@ use crate::{Entry, Finding, LintError, Rule, Tree};
 pub struct FreshHostEntry;
 
 const NAME: &str = "fresh-host-entry";
-const ENTRY: &[&str] =
-    &["spira/install.sh", "spira/ready.sh", "spira/uninstall.sh", "spira/owned.sh"];
+const ENTRY: &[&str] = &[
+    "spira/install.sh",
+    "spira/ready.sh",
+    "spira/uninstall.sh",
+    "spira/owned.sh",
+];
 const PATH_SETUP_ONLY: &[&str] = &["spira/conf.sh"];
 
 fn is_shell(path: &str) -> bool {
     let base = path.rsplit('/').next().unwrap_or(path);
-    path.ends_with(".sh") && !path.starts_with("target/") && !base.starts_with("test-") && !path.contains("/tests/")
+    path.ends_with(".sh")
+        && !path.starts_with("target/")
+        && !base.starts_with("test-")
+        && !path.contains("/tests/")
 }
 
 fn func_defs(src: &str) -> BTreeSet<String> {
     static DEF: OnceLock<Regex> = OnceLock::new();
     let re = DEF.get_or_init(|| {
-        Regex::new(r"(?m)^[ \t]*(?:function[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*\(\)").expect("static regex")
+        Regex::new(r"(?m)^[ \t]*(?:function[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*\(\)")
+            .expect("static regex")
     });
     re.captures_iter(src).map(|c| c[1].to_string()).collect()
 }
@@ -38,7 +46,9 @@ fn function_lines(src: &str) -> BTreeSet<usize> {
         if l.trim_end().ends_with("() {") || (l.contains("() {") && !l.trim_end().ends_with('}')) {
             let indent = &l[..l.len() - l.trim_start().len()];
             let close = format!("{indent}}}");
-            let end = (i + 1..lines.len()).find(|&k| lines[k].trim_end() == close).unwrap_or(i);
+            let end = (i + 1..lines.len())
+                .find(|&k| lines[k].trim_end() == close)
+                .unwrap_or(i);
             out.extend(i + 1..=end + 1);
             i = end;
         } else if l.contains("() {") {
@@ -92,8 +102,13 @@ fn source_target(c: &Command) -> Option<String> {
 
 fn sets_up_path(c: &Command) -> bool {
     let (env, argv) = c.split_env();
-    let assigns = env.iter().chain(argv.iter().take_while(|w| w.assignment_name().is_some()));
-    if assigns.into_iter().any(|w| w.assignment_name() == Some("PATH") && w.raw.contains("bin")) {
+    let assigns = env
+        .iter()
+        .chain(argv.iter().take_while(|w| w.assignment_name().is_some()));
+    if assigns
+        .into_iter()
+        .any(|w| w.assignment_name() == Some("PATH") && w.raw.contains("bin"))
+    {
         return true;
     }
     source_target(c).as_deref() == Some("conf.sh")
@@ -107,17 +122,20 @@ fn closure(tree: &Tree, from: &Entry, shell_files: &[&Entry]) -> BTreeSet<String
         if !seen.insert(p.clone()) {
             continue;
         }
-        let Some(e) = shell_files.iter().find(|e| e.path == p) else { continue };
+        let Some(e) = shell_files.iter().find(|e| e.path == p) else {
+            continue;
+        };
         let Some(src) = tree.content(e) else { continue };
         defs.extend(func_defs(&String::from_utf8_lossy(src)));
         let dir = p.rsplit_once('/').map_or("", |(d, _)| d);
         for c in shell::parse(src) {
             if let Some(base) = source_target(&c) {
                 let same = format!("{dir}/{base}");
-                let found = shell_files
-                    .iter()
-                    .find(|e| e.path == same)
-                    .or_else(|| shell_files.iter().find(|e| e.path.ends_with(&format!("/{base}"))));
+                let found = shell_files.iter().find(|e| e.path == same).or_else(|| {
+                    shell_files
+                        .iter()
+                        .find(|e| e.path.ends_with(&format!("/{base}")))
+                });
                 if let Some(f) = found {
                     todo.push(f.path.clone());
                 }
@@ -142,8 +160,9 @@ impl Rule for FreshHostEntry {
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         static DEFAULTED: OnceLock<Regex> = OnceLock::new();
-        let defaulted = DEFAULTED
-            .get_or_init(|| Regex::new(r"\$\{SPIRA_(?:TOML|RELEASES):?-[^}]").expect("static regex"));
+        let defaulted = DEFAULTED.get_or_init(|| {
+            Regex::new(r"\$\{SPIRA_(?:TOML|RELEASES):?-[^}]").expect("static regex")
+        });
         let files = crate::scope(tree, self)?;
         let bins = release_binaries(tree);
         let shell_files: Vec<&Entry> = tree.entries.iter().filter(|e| is_shell(&e.path)).collect();
@@ -167,10 +186,19 @@ impl Rule for FreshHostEntry {
                 .unwrap_or(usize::MAX);
             let in_fn = function_lines(&String::from_utf8_lossy(src));
             let entry_point = ENTRY.contains(&e.path.as_str());
-            let defs = if entry_point { closure(tree, e, &shell_files) } else { BTreeSet::new() };
+            let defs = if entry_point {
+                closure(tree, e, &shell_files)
+            } else {
+                BTreeSet::new()
+            };
             for c in &cmds {
                 for w in &c.words {
-                    if entry_point && w.vars.iter().any(|v| v == "SPIRA_TOML" || v == "SPIRA_RELEASES") && !defaulted.is_match(&w.raw) {
+                    if entry_point
+                        && w.vars
+                            .iter()
+                            .any(|v| v == "SPIRA_TOML" || v == "SPIRA_RELEASES")
+                        && !defaulted.is_match(&w.raw)
+                    {
                         out.push(Finding {
                             rule: NAME,
                             path: e.path.clone(),
@@ -181,7 +209,8 @@ impl Rule for FreshHostEntry {
                 }
                 let Some(h) = head(c) else { continue };
                 let name = h.raw.as_str();
-                let ready = h.line >= setup_line || (in_fn.contains(&h.line) && setup_line != usize::MAX);
+                let ready =
+                    h.line >= setup_line || (in_fn.contains(&h.line) && setup_line != usize::MAX);
                 if bins.contains(name) && !ready {
                     out.push(Finding {
                         rule: NAME,
@@ -223,14 +252,22 @@ mod tests {
     fn run(files: &[(&str, &str)]) -> Vec<String> {
         let t = TempDir::new("fhe");
         t.write("spira-config/src/main.rs", "fn main() {}\n");
-        t.write("spira/conf.sh", "spira_unit() { :; }\nPATH=\"$d/../bin:$PATH\"\nspira-config resolve\n");
+        t.write(
+            "spira/conf.sh",
+            "spira_unit() { :; }\nPATH=\"$d/../bin:$PATH\"\nspira-config resolve\n",
+        );
         for (p, c) in files {
             t.write(p, c);
         }
         let mut paths: Vec<&str> = files.iter().map(|(p, _)| *p).collect();
         paths.extend(["spira-config/src/main.rs", "spira/conf.sh"]);
         let tree = Tree::from_paths(t.path(), paths, std::iter::empty::<&str>());
-        FreshHostEntry.check(&tree).unwrap().iter().map(|f| f.to_string()).collect()
+        FreshHostEntry
+            .check(&tree)
+            .unwrap()
+            .iter()
+            .map(|f| f.to_string())
+            .collect()
     }
 
     #[test_id(t212nqf)]
@@ -253,10 +290,16 @@ mod tests {
     #[test_id(t1yda7v)]
     #[test]
     fn a_function_from_a_file_that_is_not_sourced_is_refused_and_a_sourced_one_passes() {
-        let got = run(&[("spira/ready.sh", "#!/bin/bash\nx=\"$(spira_unit sentinel timer)\"\n")]);
+        let got = run(&[(
+            "spira/ready.sh",
+            "#!/bin/bash\nx=\"$(spira_unit sentinel timer)\"\n",
+        )]);
         assert_eq!(got.len(), 1, "{got:?}");
         assert!(got[0].contains("spira_unit") && got[0].contains("spira/conf.sh"));
-        let ok = run(&[("spira/ready.sh", ". \"$HERE/conf.sh\"\nx=\"$(spira_unit sentinel timer)\"\n")]);
+        let ok = run(&[(
+            "spira/ready.sh",
+            ". \"$HERE/conf.sh\"\nx=\"$(spira_unit sentinel timer)\"\n",
+        )]);
         assert!(ok.is_empty(), "{ok:?}");
         let local = run(&[("spira/ready.sh", "spira_unit() { :; }\nspira_unit a\n")]);
         assert!(local.is_empty(), "{local:?}");
@@ -267,7 +310,10 @@ mod tests {
     fn a_function_reached_through_a_nested_source_passes() {
         let got = run(&[
             ("spira/helper.sh", ". \"$D/conf.sh\"\n"),
-            ("spira/uninstall.sh", ". \"$HERE/helper.sh\"\nspira_unit a b\n"),
+            (
+                "spira/uninstall.sh",
+                ". \"$HERE/helper.sh\"\nspira_unit a b\n",
+            ),
         ]);
         assert!(got.is_empty(), "{got:?}");
     }

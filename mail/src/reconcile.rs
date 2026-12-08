@@ -26,10 +26,27 @@ struct Done {
 
 impl Done {
     fn load(dir: &Path, key: &str) -> Done {
-        let safe: String = key.chars().map(|c| if c.is_ascii_alphanumeric() || "@._-".contains(c) { c } else { '_' }).collect();
+        let safe: String = key
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || "@._-".contains(c) {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
         let path = dir.join(safe);
         let text = fs::read_to_string(&path).unwrap_or_default();
-        Done { path, lines: text.lines().map(str::to_string).collect(), failures: text.lines().filter(|l| l.starts_with("fail:")).map(str::to_string).collect() }
+        Done {
+            path,
+            lines: text.lines().map(str::to_string).collect(),
+            failures: text
+                .lines()
+                .filter(|l| l.starts_with("fail:"))
+                .map(str::to_string)
+                .collect(),
+        }
     }
     fn has(&self, s: &str) -> bool {
         self.lines.contains(s)
@@ -38,7 +55,11 @@ impl Done {
         if let Some(dir) = self.path.parent() {
             let _ = fs::create_dir_all(dir);
         }
-        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&self.path) {
+        if let Ok(mut f) = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+        {
             let _ = writeln!(f, "{s}");
         }
         if s.starts_with("fail:") {
@@ -54,8 +75,10 @@ pub fn inbox_row(mail_root: &Path, subject: &str, body: &str) -> Result<(), Stri
     maildir::mail_ensure(&dir).map_err(|e| format!("cannot ensure concierge mailbox: {e}"))?;
     let msgid = maildir::mint_msgid();
     let raw = format!("From: mail-reconcile <mail@spira>\nSubject: {subject}\nX-Spira-Kind: alert\nMessage-ID: <{msgid}@spira>\n\n{body}\n");
-    fs::write(dir.join("tmp").join(&msgid), raw).map_err(|e| format!("cannot write inbox row: {e}"))?;
-    maildir::mail_deliver(&dir, &msgid, false).map_err(|e| format!("cannot deliver inbox row: {e}"))?;
+    fs::write(dir.join("tmp").join(&msgid), raw)
+        .map_err(|e| format!("cannot write inbox row: {e}"))?;
+    maildir::mail_deliver(&dir, &msgid, false)
+        .map_err(|e| format!("cannot deliver inbox row: {e}"))?;
     Ok(())
 }
 
@@ -71,7 +94,12 @@ pub struct Orig {
 impl Orig {
     pub fn read(text: &str) -> Orig {
         let h = |name| message::header_ci_before_blank(text, name);
-        Orig { bead: h("x-spira-bead"), kind: h("x-spira-kind"), work_bead: h("x-spira-work-bead"), subject: h("subject") }
+        Orig {
+            bead: h("x-spira-bead"),
+            kind: h("x-spira-kind"),
+            work_bead: h("x-spira-work-bead"),
+            subject: h("subject"),
+        }
     }
 }
 
@@ -106,7 +134,9 @@ pub struct Pending {
 /// Every reply in `mail_root`'s mailboxes younger than [`WINDOW_S`] whose ledger under
 /// `state_dir` is not `complete`: `new/` before `cur/`, one per Message-ID.
 pub fn pending(mail_root: &Path, state_dir: &Path, now_s: u64) -> Vec<Pending> {
-    pending_with(mail_root, state_dir, now_s, &mut |p| fs::read_to_string(p).ok())
+    pending_with(mail_root, state_dir, now_s, &mut |p| {
+        fs::read_to_string(p).ok()
+    })
 }
 
 fn strip_angle_brackets(s: &str) -> String {
@@ -115,7 +145,12 @@ fn strip_angle_brackets(s: &str) -> String {
 
 type TextCache = std::collections::HashMap<PathBuf, Option<String>>;
 
-fn text_of(f: &Path, in_window: bool, cache: &mut TextCache, read: &mut dyn FnMut(&Path) -> Option<String>) -> Option<String> {
+fn text_of(
+    f: &Path,
+    in_window: bool,
+    cache: &mut TextCache,
+    read: &mut dyn FnMut(&Path) -> Option<String>,
+) -> Option<String> {
     if let Some(t) = cache.get(f) {
         return t.clone();
     }
@@ -127,7 +162,12 @@ fn text_of(f: &Path, in_window: bool, cache: &mut TextCache, read: &mut dyn FnMu
 }
 
 /// Message-ID → the original `find_message_by_id` would return, over `files` in its order.
-fn original_index(files: &[PathBuf], now_s: u64, cache: &mut TextCache, read: &mut dyn FnMut(&Path) -> Option<String>) -> std::collections::HashMap<String, Orig> {
+fn original_index(
+    files: &[PathBuf],
+    now_s: u64,
+    cache: &mut TextCache,
+    read: &mut dyn FnMut(&Path) -> Option<String>,
+) -> std::collections::HashMap<String, Orig> {
     let mut index = std::collections::HashMap::new();
     for f in files {
         let in_window = now_s.saturating_sub(maildir::mtime_secs(f)) <= WINDOW_S;
@@ -140,9 +180,20 @@ fn original_index(files: &[PathBuf], now_s: u64, cache: &mut TextCache, read: &m
     index
 }
 
-fn pending_with(mail_root: &Path, state_dir: &Path, now_s: u64, read: &mut dyn FnMut(&Path) -> Option<String>) -> Vec<Pending> {
+fn pending_with(
+    mail_root: &Path,
+    state_dir: &Path,
+    now_s: u64,
+    read: &mut dyn FnMut(&Path) -> Option<String>,
+) -> Vec<Pending> {
     let mut out = vec![];
-    let mut mailboxes: Vec<String> = fs::read_dir(mail_root).into_iter().flatten().filter_map(|e| e.ok()).filter(|e| e.path().is_dir()).filter_map(|e| e.file_name().into_string().ok()).collect();
+    let mut mailboxes: Vec<String> = fs::read_dir(mail_root)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
     mailboxes.sort();
     let mut files = vec![];
     for sub in ["new", "cur"] {
@@ -156,12 +207,24 @@ fn pending_with(mail_root: &Path, state_dir: &Path, now_s: u64, read: &mut dyn F
         if now_s.saturating_sub(maildir::mtime_secs(f)) > WINDOW_S {
             continue;
         }
-        let Some(text) = text_of(f, true, &mut cache, read) else { continue };
+        let Some(text) = text_of(f, true, &mut cache, read) else {
+            continue;
+        };
         if message::header_ci_before_blank(&text, "in-reply-to").is_empty() || is_revision(&text) {
             continue;
         }
         let own = strip_angle_brackets(&message::header_ci_before_blank(&text, "message-id"));
-        let key = if own.is_empty() { f.file_name().and_then(|n| n.to_str()).unwrap_or("").split(':').next().unwrap_or("").to_string() } else { own };
+        let key = if own.is_empty() {
+            f.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .split(':')
+                .next()
+                .unwrap_or("")
+                .to_string()
+        } else {
+            own
+        };
         if key.is_empty() || out.iter().any(|p: &Pending| p.key == key) {
             continue;
         }
@@ -169,20 +232,49 @@ fn pending_with(mail_root: &Path, state_dir: &Path, now_s: u64, read: &mut dyn F
         if done.has("complete") {
             continue;
         }
-        let in_reply_to = strip_angle_brackets(&message::header_ci_before_blank(&text, "in-reply-to"));
-        let orig = if in_reply_to.is_empty() { None } else { index.get_or_insert_with(|| original_index(&files, now_s, &mut cache, read)).get(&in_reply_to).cloned() };
+        let in_reply_to =
+            strip_angle_brackets(&message::header_ci_before_blank(&text, "in-reply-to"));
+        let orig = if in_reply_to.is_empty() {
+            None
+        } else {
+            index
+                .get_or_insert_with(|| original_index(&files, now_s, &mut cache, read))
+                .get(&in_reply_to)
+                .cloned()
+        };
         let mut para = first_paragraph(&text);
         let mut body = whole_body(&text);
         if para.is_empty() {
-            para = format!("answered by mail <{in_reply_to}> \"{}\" (reply body empty)", orig.as_ref().map(|o| o.subject.as_str()).unwrap_or_default());
+            para = format!(
+                "answered by mail <{in_reply_to}> \"{}\" (reply body empty)",
+                orig.as_ref()
+                    .map(|o| o.subject.as_str())
+                    .unwrap_or_default()
+            );
             body = para.clone();
         }
         let mut fails = std::collections::BTreeMap::new();
         for l in &done.failures {
-            *fails.entry(l.trim_start_matches("fail:").to_string()).or_insert(0u32) += 1;
+            *fails
+                .entry(l.trim_start_matches("fail:").to_string())
+                .or_insert(0u32) += 1;
         }
-        let lines = done.lines.iter().filter(|l| !l.starts_with("fail:")).cloned().collect();
-        out.push(Pending { key, in_reply_to, actor: lc::actor_of(&message::header_ci_before_blank(&text, "from"), "operator"), para, body, orig, done: lines, fails });
+        let lines = done
+            .lines
+            .iter()
+            .filter(|l| !l.starts_with("fail:"))
+            .cloned()
+            .collect();
+        out.push(Pending {
+            key,
+            in_reply_to,
+            actor: lc::actor_of(&message::header_ci_before_blank(&text, "from"), "operator"),
+            para,
+            body,
+            orig,
+            done: lines,
+            fails,
+        });
     }
     out
 }
@@ -232,7 +324,10 @@ mod tests {
             sendmail(&self.home(), &self.root(), false, &raw).unwrap();
         }
         fn pending(&self) -> Vec<Pending> {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
             pending(&self.root(), &self.state(), now)
         }
     }
@@ -240,16 +335,34 @@ mod tests {
     // covers: UC-operator-channel-15
     #[test_id(tqrzez6)]
     #[test]
-    fn a_reply_is_pending_once_with_the_beads_of_the_mail_it_answers_however_often_it_was_delivered() {
+    fn a_reply_is_pending_once_with_the_beads_of_the_mail_it_answers_however_often_it_was_delivered(
+    ) {
         let fx = Fx::new();
-        let q = fx.question("operator", "X-Spira-Bead: sp-ask1\nX-Spira-Work-Bead: sp-work1\n");
+        let q = fx.question(
+            "operator",
+            "X-Spira-Bead: sp-ask1\nX-Spira-Work-Bead: sp-work1\n",
+        );
         fx.reply(&q, "ans-1", "Yes.");
         fx.reply(&q, "ans-1", "Yes.");
         let got = fx.pending();
         assert_eq!(got.len(), 1, "{got:?}");
         let orig = got[0].orig.as_ref().expect("the answered mail is found");
-        assert_eq!((got[0].key.as_str(), got[0].actor.as_str(), got[0].para.as_str()), ("ans-1@spira", "operator", "Yes."));
-        assert_eq!((orig.bead.as_str(), orig.work_bead.as_str(), orig.kind.as_str()), ("sp-ask1", "sp-work1", "question"));
+        assert_eq!(
+            (
+                got[0].key.as_str(),
+                got[0].actor.as_str(),
+                got[0].para.as_str()
+            ),
+            ("ans-1@spira", "operator", "Yes.")
+        );
+        assert_eq!(
+            (
+                orig.bead.as_str(),
+                orig.work_bead.as_str(),
+                orig.kind.as_str()
+            ),
+            ("sp-ask1", "sp-work1", "question")
+        );
     }
 
     // covers: UC-operator-channel-19
@@ -270,15 +383,31 @@ mod tests {
 
     #[test_id(tu4pjxs)]
     #[test]
-    fn taking_the_messages_own_default_as_the_reply_closes_the_decision_with_that_default_as_the_verdict() {
+    fn taking_the_messages_own_default_as_the_reply_closes_the_decision_with_that_default_as_the_verdict(
+    ) {
         let fx = Fx::new();
-        let q = fx.question("operator", "X-Spira-Default: take the accept-test default\nX-Spira-Bead: sp-dec1\n");
-        let orig = fs::read_to_string(find_message_by_id(&fx.root(), &format!("{q}@spira")).unwrap()).unwrap();
-        fx.reply(&q, "accept-1", &message::header_ci_before_blank(&orig, "x-spira-default"));
+        let q = fx.question(
+            "operator",
+            "X-Spira-Default: take the accept-test default\nX-Spira-Bead: sp-dec1\n",
+        );
+        let orig =
+            fs::read_to_string(find_message_by_id(&fx.root(), &format!("{q}@spira")).unwrap())
+                .unwrap();
+        fx.reply(
+            &q,
+            "accept-1",
+            &message::header_ci_before_blank(&orig, "x-spira-default"),
+        );
         let got = fx.pending().remove(0);
         let bd = FakeBd::new(vec![BdOut::ok(""), BdOut::ok("[]")]);
-        crate::bead::sendmail_close_bead(&bd, true, "sp-dec1", "decision", &got.para, &got.body).unwrap();
-        let reason = bd.calls().into_iter().find(|c| c.0[0] == "close").and_then(|c| c.1).expect("a close with a reason");
+        crate::bead::sendmail_close_bead(&bd, true, "sp-dec1", "decision", &got.para, &got.body)
+            .unwrap();
+        let reason = bd
+            .calls()
+            .into_iter()
+            .find(|c| c.0[0] == "close")
+            .and_then(|c| c.1)
+            .expect("a close with a reason");
         assert_eq!(reason, "take the accept-test default");
     }
 
@@ -289,9 +418,21 @@ mod tests {
         let fx = Fx::new();
         let q = fx.question("operator", "X-Spira-Bead: sp-missing\n");
         fx.reply(&q, "ans-1", "the answer");
-        let names: Vec<String> = maildir::sorted_entries(&fx.root().join("operator").join("cur")).iter().filter_map(|f| f.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
-        assert!(names.iter().any(|n| n.starts_with(&q) && n.ends_with(":2,RS")), "{names:?}");
-        assert_eq!(maildir::sorted_entries(&fx.root().join("concierge").join("new")).len(), 1, "the reply reached the concierge");
+        let names: Vec<String> = maildir::sorted_entries(&fx.root().join("operator").join("cur"))
+            .iter()
+            .filter_map(|f| f.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        assert!(
+            names
+                .iter()
+                .any(|n| n.starts_with(&q) && n.ends_with(":2,RS")),
+            "{names:?}"
+        );
+        assert_eq!(
+            maildir::sorted_entries(&fx.root().join("concierge").join("new")).len(),
+            1,
+            "the reply reached the concierge"
+        );
     }
 
     #[test_id(t3pfxpa)]
@@ -299,10 +440,19 @@ mod tests {
     fn a_decisions_verdict_note_carries_the_whole_reply_and_its_close_reason_the_first_paragraph() {
         let fx = Fx::new();
         let q = fx.question("operator", "X-Spira-Bead: sp-dec1\n");
-        fx.reply(&q, "ans-1", "Approve it.\n\nSecond paragraph.\n\nThird paragraph.");
+        fx.reply(
+            &q,
+            "ans-1",
+            "Approve it.\n\nSecond paragraph.\n\nThird paragraph.",
+        );
         let got = fx.pending().remove(0);
-        let bd = FakeBd::new(vec![BdOut::ok(""), BdOut::ok(r#"[{"id":"sp-work1"}]"#), BdOut::ok("")]);
-        crate::bead::sendmail_close_bead(&bd, true, "sp-dec1", "decision", &got.para, &got.body).unwrap();
+        let bd = FakeBd::new(vec![
+            BdOut::ok(""),
+            BdOut::ok(r#"[{"id":"sp-work1"}]"#),
+            BdOut::ok(""),
+        ]);
+        crate::bead::sendmail_close_bead(&bd, true, "sp-dec1", "decision", &got.para, &got.body)
+            .unwrap();
         let calls = bd.calls();
         assert_eq!(calls[0].1.as_deref(), Some("Approve it."));
         assert_eq!(calls[2].0, vec!["note", "sp-work1", "Operator verdict on decision bead sp-dec1: Approve it.\n\nSecond paragraph.\n\nThird paragraph."]);
@@ -322,7 +472,10 @@ mod tests {
     #[test]
     fn a_pass_reads_each_mail_file_once_and_no_aged_file_once_every_reply_is_complete() {
         let fx = Fx::new();
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
         for _ in 0..300 {
             fx.question("archive", "");
         }
@@ -339,14 +492,18 @@ mod tests {
         for (i, q) in qs.iter().enumerate() {
             fx.reply(q, &format!("r{i}"), "yes");
         }
-        let counts = |reads: &std::collections::HashMap<PathBuf, u32>| reads.values().copied().max().unwrap_or(0);
+        let counts = |reads: &std::collections::HashMap<PathBuf, u32>| {
+            reads.values().copied().max().unwrap_or(0)
+        };
         let mut reads = std::collections::HashMap::new();
         let got = pending_with(&fx.root(), &fx.state(), now, &mut |p| {
             *reads.entry(p.to_path_buf()).or_insert(0u32) += 1;
             fs::read_to_string(p).ok()
         });
         assert_eq!(got.len(), 5);
-        assert!(got.iter().all(|p| p.orig.as_ref().is_some_and(|o| o.kind == "question")));
+        assert!(got
+            .iter()
+            .all(|p| p.orig.as_ref().is_some_and(|o| o.kind == "question")));
         assert_eq!(counts(&reads), 1, "a path was read more than once");
 
         for p in &got {
@@ -366,7 +523,9 @@ mod tests {
     fn the_original_of_a_reply_is_the_new_copy_before_the_cur_copy_of_its_message_id() {
         let fx = Fx::new();
         let root = fx.root();
-        let msg = |subject: &str| format!("From: B <b@spira>\nSubject: {subject}\nX-Spira-Kind: question\nMessage-ID: <dup@spira>\n\nq\n");
+        let msg = |subject: &str| {
+            format!("From: B <b@spira>\nSubject: {subject}\nX-Spira-Kind: question\nMessage-ID: <dup@spira>\n\nq\n")
+        };
         for (mbox, sub, subject) in [("a", "cur", "from-a-cur"), ("b", "new", "from-b-new")] {
             fs::create_dir_all(root.join(mbox).join(sub)).unwrap();
             fs::write(root.join(mbox).join(sub).join("m1"), msg(subject)).unwrap();
@@ -383,11 +542,18 @@ mod tests {
     #[test]
     fn an_original_older_than_the_window_is_found_by_the_index_walk_and_read_once() {
         let fx = Fx::new();
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
         let q = fx.question("archive", "");
         fx.reply(&q, "r1", "yes");
         let aged = std::time::SystemTime::now() - std::time::Duration::from_secs(WINDOW_S + 3600);
-        let old = ["new", "cur"].iter().flat_map(|sub| maildir::sorted_entries(&fx.root().join("archive").join(sub))).next().unwrap();
+        let old = ["new", "cur"]
+            .iter()
+            .flat_map(|sub| maildir::sorted_entries(&fx.root().join("archive").join(sub)))
+            .next()
+            .unwrap();
         fs::File::open(&old).unwrap().set_modified(aged).unwrap();
         let mut reads = std::collections::HashMap::new();
         let got = pending_with(&fx.root(), &fx.state(), now, &mut |p| {

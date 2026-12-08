@@ -18,8 +18,14 @@ fn main() {
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mode = args.first().map(String::as_str);
-    let sink = spira_otel::metrics::MetricsSink::for_component(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "spira-tsd-lifecycle-export");
-    let metered = spira_otel::metrics::Run::on(sink, "tsd-lifecycle-export", mode.unwrap_or("none"));
+    let sink = spira_otel::metrics::MetricsSink::for_component(
+        spira_config::process::cfg("SPIRA_METRICS_ENDPOINT")
+            .ok()
+            .as_deref(),
+        "spira-tsd-lifecycle-export",
+    );
+    let metered =
+        spira_otel::metrics::Run::on(sink, "tsd-lifecycle-export", mode.unwrap_or("none"));
     let result = match mode {
         Some("lifecycle") => run_lifecycle(),
         _ => Err("usage: tsd-lifecycle-export lifecycle".to_string()),
@@ -46,7 +52,10 @@ fn write_checkpoint<T: serde::Serialize>(path: &Path, cp: &T) -> Result<(), Stri
 // ── lifecycle: the control store's event log ─────────────────────────────────────────────
 
 fn read_checkpoint<T: Default + serde::de::DeserializeOwned>(path: &Path) -> T {
-    std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
 }
 
 fn run_lifecycle() -> Result<(), String> {
@@ -54,7 +63,13 @@ fn run_lifecycle() -> Result<(), String> {
     let cp_path = tsd::query::stage_checkpoint(&run);
     let cp: LifecycleCheckpoint = read_checkpoint(&cp_path);
     let lc = spira_store::lc_call::LcClient::configured()?;
-    drain(cp, |after| lifecycle_batch(&lc, after), write_rows, |cp| write_checkpoint(&cp_path, cp)).map(|_| ())
+    drain(
+        cp,
+        |after| lifecycle_batch(&lc, after),
+        write_rows,
+        |cp| write_checkpoint(&cp_path, cp),
+    )
+    .map(|_| ())
 }
 
 // ── the write path: rows go to the metrics store from this process ───────────────────────

@@ -11,8 +11,8 @@ pub mod batch;
 pub mod bead;
 pub mod delivery;
 pub mod duty;
-pub mod provenance;
 pub mod mending;
+pub mod provenance;
 pub mod reason;
 pub mod replay;
 
@@ -34,7 +34,11 @@ pub enum Refusal {
     IllegalTransition { state: String, event: String },
     /// A pass boundary (`SuitesStarted`, `Failed`) for pass `pass`, which already has its
     /// verdict: the row is untouched and the caller treats the event as done, not as a fault.
-    LateBoundary { state: String, event: String, pass: u32 },
+    LateBoundary {
+        state: String,
+        event: String,
+        pass: u32,
+    },
     /// The event's evidence names a tip other than the row's tip.
     TipMismatch { event_tip: String, row_tip: String },
     /// The row is in a terminal state; terminal states have no outgoing transitions.
@@ -57,7 +61,10 @@ pub enum Refusal {
     PassRunning { state: String, exit: String },
     /// A holder-only event (`renew`) sent by an actor that does not hold the row: a reaped
     /// dwarf's late renewal must never extend the lease its successor now holds.
-    NotHolder { actor: String, holder: Option<String> },
+    NotHolder {
+        actor: String,
+        holder: Option<String>,
+    },
     /// A `manual` hold with no reason, a bare bead id (that is a dependency edge), or a
     /// snooze (that is a `wait` hold). `exit` names the mechanism that does the job.
     ManualHoldReason { reason: String, exit: String },
@@ -88,7 +95,11 @@ pub enum Refusal {
     MendCap { bead: String, mends: usize },
     /// A mend built on a tip that is not the branch's current one: the second writer on a
     /// branch rebases onto the first's commit, or returns.
-    StaleTip { bead: String, current: String, given: String },
+    StaleTip {
+        bead: String,
+        current: String,
+        given: String,
+    },
 }
 
 /// The result of applying one event to one row. `row` is the new row when `applied` is
@@ -102,10 +113,18 @@ pub struct Outcome<Row> {
 
 impl<Row> Outcome<Row> {
     pub fn applied(row: Row) -> Self {
-        Outcome { applied: true, row, refusal: None }
+        Outcome {
+            applied: true,
+            row,
+            refusal: None,
+        }
     }
 
     pub fn refuse(row: Row, refusal: Refusal) -> Self {
-        Outcome { applied: false, row, refusal: Some(refusal) }
+        Outcome {
+            applied: false,
+            row,
+            refusal: Some(refusal),
+        }
     }
 }

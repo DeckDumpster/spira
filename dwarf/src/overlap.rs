@@ -63,34 +63,74 @@ impl GitSiblings<'_> {
         if let Some(t) = spira_config::git_refs::spira_tips(self.repo) {
             return Ok(t);
         }
-        let o = self.git.git(self.repo, &["for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads/spira/*"]);
+        let o = self.git.git(
+            self.repo,
+            &[
+                "for-each-ref",
+                "--format=%(refname:short) %(objectname)",
+                "refs/heads/spira/*",
+            ],
+        );
         if !o.success() {
-            return Err(format!("git for-each-ref exited {}: {}", o.code, o.first_err_line()));
+            return Err(format!(
+                "git for-each-ref exited {}: {}",
+                o.code,
+                o.first_err_line()
+            ));
         }
-        Ok(o.stdout.lines().filter_map(|l| l.split_once(' ')).filter_map(|(r, sha)| Some((r.strip_prefix("spira/")?.to_string(), sha.to_string()))).collect())
+        Ok(o.stdout
+            .lines()
+            .filter_map(|l| l.split_once(' '))
+            .filter_map(|(r, sha)| Some((r.strip_prefix("spira/")?.to_string(), sha.to_string())))
+            .collect())
     }
 
     fn base_sha(&self) -> Result<String, String> {
-        let o = self.git.git(self.repo, &["rev-parse", "--verify", &format!("{}^{{commit}}", self.base)]);
+        let o = self.git.git(
+            self.repo,
+            &[
+                "rev-parse",
+                "--verify",
+                &format!("{}^{{commit}}", self.base),
+            ],
+        );
         if o.success() {
             Ok(o.text())
         } else {
-            Err(format!("{}: cannot resolve the landing ref: {}", self.base, o.first_err_line()))
+            Err(format!(
+                "{}: cannot resolve the landing ref: {}",
+                self.base,
+                o.first_err_line()
+            ))
         }
     }
 
     fn rows(&self, states: &str) -> Result<Vec<spira_store::lc_state::Row>, String> {
-        let o = self.exec.exec("spira-lc", &args(&["list", "--state", states]), None, None); // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
+        let o = self
+            .exec
+            .exec("spira-lc", &args(&["list", "--state", states]), None, None); // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
         if !o.success() {
-            return Err(format!("spira-lc list exited {}: {}", o.code, o.first_err_line()));
+            return Err(format!(
+                "spira-lc list exited {}: {}",
+                o.code,
+                o.first_err_line()
+            ));
         }
         spira_store::lc_state::parse_rows(&o.stdout)
     }
 
     fn live(&self) -> Result<Live, String> {
         let tips = self.tips()?;
-        let mine = tips.get(self.bead).cloned().ok_or_else(|| format!("no branch spira/{} in {}", self.bead, self.repo.display()))?;
-        let mut sibs: Vec<_> = self.rows(UNLANDED)?.into_iter().filter(|r| r.bead_id != self.bead).filter_map(|r| Some((r.bead_id.clone(), r.state, tips.get(&r.bead_id)?.clone()))).collect();
+        let mine = tips
+            .get(self.bead)
+            .cloned()
+            .ok_or_else(|| format!("no branch spira/{} in {}", self.bead, self.repo.display()))?;
+        let mut sibs: Vec<_> = self
+            .rows(UNLANDED)?
+            .into_iter()
+            .filter(|r| r.bead_id != self.bead)
+            .filter_map(|r| Some((r.bead_id.clone(), r.state, tips.get(&r.bead_id)?.clone())))
+            .collect();
         sibs.sort();
         Ok((self.base_sha()?, mine, sibs))
     }
@@ -117,15 +157,27 @@ impl Siblings for GitSiblings<'_> {
                 Pair::Contains { .. } => Verdict::MineContainsSibling,
             };
             let theirs = rebase_check::changed_paths(&git, &base, &tip)?;
-            let shared = mine_paths.iter().filter(|p| theirs.contains(p)).cloned().collect();
-            found.push(Sibling { id, state, shared, verdict });
+            let shared = mine_paths
+                .iter()
+                .filter(|p| theirs.contains(p))
+                .cloned()
+                .collect();
+            found.push(Sibling {
+                id,
+                state,
+                shared,
+                verdict,
+            });
         }
         Ok(found)
     }
 
     fn state_of(&self, id: &str) -> Option<String> {
         let o = self.exec.exec("spira-lc", &args(&["show", id]), None, None); // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
-        spira_store::lc_state::parse_show(&o.stdout).ok().flatten().map(|r| r.state)
+        spira_store::lc_state::parse_show(&o.stdout)
+            .ok()
+            .flatten()
+            .map(|r| r.state)
     }
 }
 
@@ -161,18 +213,31 @@ pub struct Notifier {
 
 impl Notifier {
     pub fn new(mail: &str, bead: &str) -> Notifier {
-        Notifier { mail: mail.into(), bead: bead.into(), signature: None, sent: None }
+        Notifier {
+            mail: mail.into(),
+            bead: bead.into(),
+            signature: None,
+            sent: None,
+        }
     }
 
     /// Re-reads the facts when the reader's signature moved, and sends when they changed.
     pub fn step(&mut self, r: &dyn Siblings) {
         let sig = r.signature();
-        if sig.as_ref().is_ok_and(|s| self.signature.as_ref() == Some(s)) {
+        if sig
+            .as_ref()
+            .is_ok_and(|s| self.signature.as_ref() == Some(s))
+        {
             return;
         }
-        let facts = sig.as_ref().map_err(String::clone).and_then(|_| r.overlaps());
+        let facts = sig
+            .as_ref()
+            .map_err(String::clone)
+            .and_then(|_| r.overlaps());
         let read = facts.is_ok();
-        let now: Facts = facts.map(|v| v.into_iter().map(|s| (s.id.clone(), s)).collect()).map_err(|_| ());
+        let now: Facts = facts
+            .map(|v| v.into_iter().map(|s| (s.id.clone(), s)).collect())
+            .map_err(|_| ());
         if let Some(body) = self.compose(&now, r) {
             if !self.send(&body) {
                 return;
@@ -197,7 +262,10 @@ impl Notifier {
             head.push_str("The overlap check could not run, so whether other unlanded items change the same paths is unknown.");
             if let Some(Ok(p)) = &self.sent {
                 if !p.is_empty() {
-                    head.push_str(&format!(" The overlaps last reported ({}) are unverified.", p.keys().cloned().collect::<Vec<_>>().join(", ")));
+                    head.push_str(&format!(
+                        " The overlaps last reported ({}) are unverified.",
+                        p.keys().cloned().collect::<Vec<_>>().join(", ")
+                    ));
                 }
             }
             return Some(head);
@@ -212,7 +280,11 @@ impl Notifier {
                         changes.push(format!("- {id}: state {} -> {}", p.state, s.state));
                     }
                     if p.verdict.label() != s.verdict.label() || p.verdict != s.verdict {
-                        changes.push(format!("- {id}: verdict {} -> {}", p.verdict.label(), s.verdict.label()));
+                        changes.push(format!(
+                            "- {id}: verdict {} -> {}",
+                            p.verdict.label(),
+                            s.verdict.label()
+                        ));
                     }
                     if p.shared != s.shared {
                         changes.push(format!("- {id}: shared paths changed"));
@@ -222,13 +294,18 @@ impl Notifier {
         }
         for id in prev.keys().filter(|id| !now.contains_key(*id)) {
             let state = r.state_of(id).unwrap_or_else(|| "state unread".into());
-            changes.push(format!("- {id}: cleared, it no longer shares changed paths with this branch (now {state})"));
+            changes.push(format!(
+                "- {id}: cleared, it no longer shares changed paths with this branch (now {state})"
+            ));
         }
         if changes.is_empty() && !(matches!(self.sent, Some(Err(()))) && now.is_empty()) {
             return None;
         }
         if changes.is_empty() {
-            changes.push("- the overlap check ran again and found no unlanded item sharing changed paths".into());
+            changes.push(
+                "- the overlap check ran again and found no unlanded item sharing changed paths"
+                    .into(),
+            );
         }
         head.push_str("Changed since the last notice:\n");
         head.push_str(&changes.join("\n"));
@@ -241,7 +318,13 @@ impl Notifier {
                 Verdict::Conflict(paths) => format!("conflict on {}", paths.join(" ")),
                 v => v.label().to_string(),
             };
-            head.push_str(&format!("- {} ({}): shares {}; {detail}; {}\n", s.id, s.state, s.shared.join(" "), stack_advice(&s.id, &s.state)));
+            head.push_str(&format!(
+                "- {} ({}): shares {}; {detail}; {}\n",
+                s.id,
+                s.state,
+                s.shared.join(" "),
+                stack_advice(&s.id, &s.state)
+            ));
         }
         Some(head)
     }
@@ -252,8 +335,10 @@ impl Notifier {
         let box_dir = crate::mailbox::dir(&self.mail, &self.bead);
         let name = format!("{:06}.overlap.{}", seq, std::process::id());
         let tmp = box_dir.join("tmp").join(&name);
-        let text = format!("From: overlap notice\nSubject: overlap with other unlanded items\n\n{body}");
-        std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, box_dir.join("new").join(&name)).is_ok()
+        let text =
+            format!("From: overlap notice\nSubject: overlap with other unlanded items\n\n{body}");
+        std::fs::write(&tmp, text).is_ok()
+            && std::fs::rename(&tmp, box_dir.join("new").join(&name)).is_ok()
     }
 }
 
@@ -269,7 +354,10 @@ mod tests {
 
     impl Fake {
         fn new() -> Fake {
-            Fake { facts: Mutex::new((0, Ok(Vec::new()))), landed: Mutex::new(BTreeMap::new()) }
+            Fake {
+                facts: Mutex::new((0, Ok(Vec::new()))),
+                landed: Mutex::new(BTreeMap::new()),
+            }
         }
         fn set(&self, r: Result<Vec<Sibling>, String>) {
             let mut f = self.facts.lock().unwrap();
@@ -291,7 +379,12 @@ mod tests {
     }
 
     fn sib(id: &str, state: &str, verdict: Verdict) -> Sibling {
-        Sibling { id: id.into(), state: state.into(), shared: vec!["a.rs".into()], verdict }
+        Sibling {
+            id: id.into(),
+            state: state.into(),
+            shared: vec!["a.rs".into()],
+            verdict,
+        }
     }
 
     fn conflict(id: &str, state: &str) -> Sibling {
@@ -299,10 +392,11 @@ mod tests {
     }
 
     fn inbox(t: &testkit::TempDir) -> Vec<String> {
-        let mut m: Vec<String> = std::fs::read_dir(crate::mailbox::dir(t.path().to_str().unwrap(), "sp-me").join("new"))
-            .unwrap()
-            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
-            .collect();
+        let mut m: Vec<String> =
+            std::fs::read_dir(crate::mailbox::dir(t.path().to_str().unwrap(), "sp-me").join("new"))
+                .unwrap()
+                .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+                .collect();
         m.sort();
         m
     }
@@ -334,13 +428,29 @@ mod tests {
     #[test]
     fn each_overlapping_sibling_is_told_the_stack_verb_that_applies_to_its_state() {
         let (t, f, mut n) = rig("overlap-stack-verb");
-        f.set(Ok(vec![conflict("sp-sub", "SUBMITTED"), conflict("sp-wip", "WORKING")]));
+        f.set(Ok(vec![
+            conflict("sp-sub", "SUBMITTED"),
+            conflict("sp-wip", "WORKING"),
+        ]));
         n.step(&f);
         let m = inbox(&t);
-        let line = |id: &str| m[0].lines().find(|l| l.starts_with(&format!("- {id} ("))).unwrap_or_else(|| panic!("{}", m[0])).to_string();
-        assert!(line("sp-sub").contains("`work stack-on sp-sub` continues your work on its tip"), "{}", line("sp-sub"));
+        let line = |id: &str| {
+            m[0].lines()
+                .find(|l| l.starts_with(&format!("- {id} (")))
+                .unwrap_or_else(|| panic!("{}", m[0]))
+                .to_string()
+        };
+        assert!(
+            line("sp-sub").contains("`work stack-on sp-sub` continues your work on its tip"),
+            "{}",
+            line("sp-sub")
+        );
         let wip = line("sp-wip");
-        assert!(wip.contains("stack on it once it has submitted") && !wip.contains("continues your work"), "{wip}");
+        assert!(
+            wip.contains("stack on it once it has submitted")
+                && !wip.contains("continues your work"),
+            "{wip}"
+        );
     }
 
     #[test_id(tue9mkx)]
@@ -365,7 +475,10 @@ mod tests {
         n.step(&f);
         let m = inbox(&t);
         assert_eq!(m.len(), 2);
-        assert!(m.iter().any(|x| x.contains("conflict -> merges cleanly")), "{m:?}");
+        assert!(
+            m.iter().any(|x| x.contains("conflict -> merges cleanly")),
+            "{m:?}"
+        );
     }
 
     #[test_id(tb5tgvo)]
@@ -379,7 +492,11 @@ mod tests {
         n.step(&f);
         let m = inbox(&t);
         assert_eq!(m.len(), 2);
-        assert!(m.iter().any(|x| x.contains("sp-sib") && x.contains("cleared")), "{m:?}");
+        assert!(
+            m.iter()
+                .any(|x| x.contains("sp-sib") && x.contains("cleared")),
+            "{m:?}"
+        );
     }
 
     #[test_id(tcc6s0g)]
@@ -390,20 +507,34 @@ mod tests {
         n.step(&f);
         f.set(Ok(vec![conflict("sp-sib", "SUBMITTED")]));
         n.step(&f);
-        f.landed.lock().unwrap().insert("sp-sib".into(), "LANDED".into());
+        f.landed
+            .lock()
+            .unwrap()
+            .insert("sp-sib".into(), "LANDED".into());
         f.set(Ok(Vec::new()));
         n.step(&f);
         let m = inbox(&t);
         assert_eq!(m.len(), 3);
-        assert!(m.iter().any(|x| x.contains("WORKING -> SUBMITTED")), "{m:?}");
-        assert!(m.iter().any(|x| x.contains("cleared") && x.contains("LANDED")), "{m:?}");
+        assert!(
+            m.iter().any(|x| x.contains("WORKING -> SUBMITTED")),
+            "{m:?}"
+        );
+        assert!(
+            m.iter()
+                .any(|x| x.contains("cleared") && x.contains("LANDED")),
+            "{m:?}"
+        );
     }
 
     #[test_id(tpxfu1c)]
     #[test]
     fn a_sibling_whose_branch_contains_mine_is_reported_as_containing_it() {
         let (t, f, mut n) = rig("overlap-contains");
-        f.set(Ok(vec![sib("sp-sib", "SUBMITTED", Verdict::SiblingContainsMine)]));
+        f.set(Ok(vec![sib(
+            "sp-sib",
+            "SUBMITTED",
+            Verdict::SiblingContainsMine,
+        )]));
         n.step(&f);
         let m = inbox(&t);
         assert_eq!(m.len(), 1);
@@ -456,7 +587,11 @@ mod tests {
         let m = inbox(&t);
         assert_eq!(m.len(), 2, "{m:?}");
         assert!(m[0].contains("could not run") || m[1].contains("could not run"));
-        assert!(m.iter().any(|x| x.contains("sp-sib") && x.contains("conflict")), "{m:?}");
+        assert!(
+            m.iter()
+                .any(|x| x.contains("sp-sib") && x.contains("conflict")),
+            "{m:?}"
+        );
     }
 
     #[test_id(t0x5vq8)]
@@ -473,7 +608,13 @@ mod tests {
     struct Lc(Mutex<String>);
 
     impl Exec for Lc {
-        fn exec(&self, prog: &str, a: &[String], _: Option<Vec<u8>>, _: Option<&Path>) -> crate::util::Out {
+        fn exec(
+            &self,
+            prog: &str,
+            a: &[String],
+            _: Option<Vec<u8>>,
+            _: Option<&Path>,
+        ) -> crate::util::Out {
             assert_eq!(prog, "spira-lc");
             match a[0].as_str() {
                 "list" => crate::util::Out::ok(self.0.lock().unwrap().clone()),
@@ -508,12 +649,37 @@ mod tests {
         edit("spira/sp-sib", "a.rs", "theirs\n");
         edit("spira/sp-text", "b.rs", "other\n");
         let row = |id: &str, state: &str| serde_json::json!({"bead_id": id, "state": state, "body": "this item edits a.rs"});
-        let lc = Lc(Mutex::new(serde_json::json!([row("sp-me", "WORKING"), row("sp-sib", "WORKING"), row("sp-text", "SUBMITTED")]).to_string()));
-        let reader = GitSiblings { git: &git, exec: &lc, repo, bead: "sp-me", base: "main" };
+        let lc = Lc(Mutex::new(
+            serde_json::json!([
+                row("sp-me", "WORKING"),
+                row("sp-sib", "WORKING"),
+                row("sp-text", "SUBMITTED")
+            ])
+            .to_string(),
+        ));
+        let reader = GitSiblings {
+            git: &git,
+            exec: &lc,
+            repo,
+            bead: "sp-me",
+            base: "main",
+        };
         let found = reader.overlaps().unwrap();
-        assert_eq!(found, vec![Sibling { id: "sp-sib".into(), state: "WORKING".into(), shared: vec!["a.rs".into()], verdict: Verdict::Conflict(vec!["a.rs".into()]) }]);
+        assert_eq!(
+            found,
+            vec![Sibling {
+                id: "sp-sib".into(),
+                state: "WORKING".into(),
+                shared: vec!["a.rs".into()],
+                verdict: Verdict::Conflict(vec!["a.rs".into()])
+            }]
+        );
         let before = reader.signature().unwrap();
         commit(&git, repo, "c.rs", "x\n");
-        assert_ne!(before, reader.signature().unwrap(), "a moved sibling tip moves the signature");
+        assert_ne!(
+            before,
+            reader.signature().unwrap(),
+            "a moved sibling tip moves the signature"
+        );
     }
 }

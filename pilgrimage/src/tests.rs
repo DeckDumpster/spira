@@ -1,9 +1,7 @@
 use testkit::TempDir;
 
-
 use crate::machine::{Event, Pilgrimage, State, STATES};
 use crate::*;
-
 
 fn walk(p: &mut Pilgrimage, events: Vec<Event>) {
     for (i, e) in events.into_iter().enumerate() {
@@ -18,10 +16,16 @@ fn the_full_path_visits_every_state_in_order() {
     let mut seen = vec![];
     for e in [
         Event::Opened,
-        Event::WalkStarted { n: 1, landed_at: 50 },
+        Event::WalkStarted {
+            n: 1,
+            landed_at: 50,
+        },
         Event::DefectsFiled { count: 2 },
         Event::Waiting,
-        Event::WalkStarted { n: 2, landed_at: 50 },
+        Event::WalkStarted {
+            n: 2,
+            landed_at: 50,
+        },
         Event::Clean,
         Event::ConciergeWalkAsked { ask: "a".into() },
         Event::Done,
@@ -41,7 +45,13 @@ fn an_illegal_move_is_refused_naming_the_state_and_writes_nothing() {
     let mut p = Pilgrimage::new("sp-x");
     walk(&mut p, vec![Event::Opened]);
     let before = p.clone();
-    for bad in [Event::Clean, Event::Done, Event::DefectsFiled { count: 1 }, Event::Opened, Event::WalkStarted { n: 2, landed_at: 0 }] {
+    for bad in [
+        Event::Clean,
+        Event::Done,
+        Event::DefectsFiled { count: 1 },
+        Event::Opened,
+        Event::WalkStarted { n: 2, landed_at: 0 },
+    ] {
         let e = p.record(bad, 9).unwrap_err();
         assert!(e.contains("waiting"), "{e}");
     }

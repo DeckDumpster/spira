@@ -283,7 +283,11 @@ pub fn notify(mailbox: &str, name: &str, subject: &str, body: &str) -> bool {
         });
     let why = match spawned {
         Ok(out) if out.status.success() => return true,
-        Ok(out) => format!("{}: {}", out.status, String::from_utf8_lossy(&out.stderr).trim()),
+        Ok(out) => format!(
+            "{}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ),
         Err(e) => format!("cannot run mail: {e}"),
     };
     eprintln!("queue: WARNING — mail {full_subject:?} was not delivered: {why}");
@@ -562,7 +566,10 @@ mod tests {
         let rows = [row("sp-late", "t1", 9), row("sp-early", "t2", 3)];
         let prio = r#"[{"id":"sp-late","priority":1},{"id":"sp-early","priority":1}]"#;
         let (ranked, _) = sort_rows(&rows, prio, &HashSet::new());
-        assert_eq!(ranked.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["sp-early", "sp-late"]);
+        assert_eq!(
+            ranked.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["sp-early", "sp-late"]
+        );
     }
 
     #[test_id(t4qkk2s)]
@@ -571,16 +578,16 @@ mod tests {
         let rows = [row("sp-z", "tip-a", 1), row("sp-a", "tip-b", 2)];
         let prio = r#"[{"id":"sp-z","priority":2},{"id":"sp-a","priority":2}]"#;
         let (ranked, _) = sort_rows(&rows, prio, &HashSet::new());
-        assert_eq!(ranked.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["sp-z", "sp-a"]);
+        assert_eq!(
+            ranked.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["sp-z", "sp-a"]
+        );
     }
 
     #[test_id(t7y5rrw)]
     #[test]
     fn express_ranks_ahead_of_everything_else() {
-        let rows = [
-            row("sp-hi-prio", "t1", 1),
-            row("sp-express", "t2", 9),
-        ];
+        let rows = [row("sp-hi-prio", "t1", 1), row("sp-express", "t2", 9)];
         let (ranked, _) = sort_rows(
             &rows,
             r#"[{"id":"sp-hi-prio","priority":0},{"id":"sp-express","priority":9}]"#,

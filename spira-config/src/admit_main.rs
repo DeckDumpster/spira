@@ -28,7 +28,11 @@ fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     match args.first().and_then(|a| a.to_str()) {
         Some("status") => {
-            spira_otel::metrics::process::begin(spira_config::process::metrics_endpoint().as_deref(), "spira-admit", "status");
+            spira_otel::metrics::process::begin(
+                spira_config::process::metrics_endpoint().as_deref(),
+                "spira-admit",
+                "status",
+            );
             spira_otel::metrics::process::finish_exit(status(&args[1..]))
         }
         _ => usage(),
@@ -84,7 +88,12 @@ fn status(args: &[OsString]) -> ExitCode {
                 .iter()
                 .map(|l| {
                     if l.since > 0 {
-                        format!("{} (pid {}, {}s)", l.who, l.pid, now.saturating_sub(l.since))
+                        format!(
+                            "{} (pid {}, {}s)",
+                            l.who,
+                            l.pid,
+                            now.saturating_sub(l.since)
+                        )
                     } else {
                         l.who.clone()
                     }
@@ -100,8 +109,17 @@ fn status(args: &[OsString]) -> ExitCode {
                 names.join(", ")
             );
             for w in &o.waiters {
-                let wt = if w.weight > 1 { format!(" ×{}", w.weight) } else { String::new() };
-                println!("           waiting: {}{wt} (pid {}, {}s)", w.who, w.pid, now.saturating_sub(w.since));
+                let wt = if w.weight > 1 {
+                    format!(" ×{}", w.weight)
+                } else {
+                    String::new()
+                };
+                println!(
+                    "           waiting: {}{wt} (pid {}, {}s)",
+                    w.who,
+                    w.pid,
+                    now.saturating_sub(w.since)
+                );
             }
             if let Some(line) = o.head_blocked() {
                 println!("           {line}");

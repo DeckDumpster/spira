@@ -10,7 +10,9 @@
 //! the store hears the pool is still observed and commits nothing. The share and slot judgement
 //! is `round_vm::section::measure`'s.
 
-use runtime::event::{Command, Ctx, Event, EventKind, EventKindTag, Handler, Projection, Registration};
+use runtime::event::{
+    Command, Ctx, Event, EventKind, EventKindTag, Handler, Projection, Registration,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::tasks::b::kit::{self, Act, Cadence, Cfg, Decision, Input, Spec, Stub};
@@ -31,7 +33,20 @@ pub const CADENCE_MS: u64 = 300_000;
 /// A publish is republished this long before the section's `max_age` lapses for its readers.
 pub const REFRESH_MS: u64 = round_vm::section::MAX_AGE_SECS * 1000 - CADENCE_MS;
 
-pub const SPEC: Spec = Spec { name: NAME, stream: STREAM, tick: TICK, state: STATE, probe: OBSERVE, probe_deadline_ms: 10_000, cadence_key: "", calendar: false, effects: EFFECTS, keys: KEYS, probe_input_key: None, jitter_key: None };
+pub const SPEC: Spec = Spec {
+    name: NAME,
+    stream: STREAM,
+    tick: TICK,
+    state: STATE,
+    probe: OBSERVE,
+    probe_deadline_ms: 10_000,
+    cadence_key: "",
+    calendar: false,
+    effects: EFFECTS,
+    keys: KEYS,
+    probe_input_key: None,
+    jitter_key: None,
+};
 
 pub type Snapshot = Reading;
 
@@ -49,7 +64,10 @@ pub struct RoundvmSection {
 
 impl RoundvmSection {
     pub fn new() -> Self {
-        RoundvmSection { cadence: Cadence::Every(CADENCE_MS), cfg: Cfg::new() }
+        RoundvmSection {
+            cadence: Cadence::Every(CADENCE_MS),
+            cfg: Cfg::new(),
+        }
     }
 }
 
@@ -67,16 +85,33 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
         Input::Fire => Ok((carry.clone(), vec![])),
         Input::Observed(reading) => {
             let probe = carry.published.as_ref() == Some(reading);
-            Ok((carry.clone(), vec![Act { name: PUBLISH.into(), key: "VmPool/pool".into(), input: String::new(), deadline_ms: 30_000, probe }]))
+            Ok((
+                carry.clone(),
+                vec![Act {
+                    name: PUBLISH.into(),
+                    key: "VmPool/pool".into(),
+                    input: String::new(),
+                    deadline_ms: 30_000,
+                    probe,
+                }],
+            ))
         }
         Input::Outcome { effect, ok, body } if effect == PUBLISH => {
             if !*ok {
                 return Ok((carry.clone(), vec![]));
             }
-            let reading: Reading = serde_json::from_str(body).map_err(|e| format!("{NAME}: the publish answered {body:?}: {e}"))?;
-            Ok((Carry { published: Some(reading) }, vec![]))
+            let reading: Reading = serde_json::from_str(body)
+                .map_err(|e| format!("{NAME}: the publish answered {body:?}: {e}"))?;
+            Ok((
+                Carry {
+                    published: Some(reading),
+                },
+                vec![],
+            ))
         }
-        Input::Outcome { effect, .. } => Err(format!("{NAME}: an outcome of {effect} is not expected")),
+        Input::Outcome { effect, .. } => {
+            Err(format!("{NAME}: an outcome of {effect} is not expected"))
+        }
         Input::Lost(lost) => lost.as_failure(decide, cfg, carry, now_ms),
         Input::Ran(r) => Err(format!("{NAME}: no unit is expected, got {:?}", r.handle)),
     }
@@ -91,7 +126,11 @@ pub fn observe(now_secs: u64) -> Result<String, String> {
 /// The runner of [`PUBLISH`]: `round_vm::section::publish` over the scheduler's store client;
 /// answers with the reading it published.
 pub fn publish(lc: spira_store::lc_call::LcClient, now_secs: u64) -> Result<String, String> {
-    let reading = round_vm::section::publish(&round_vm::config::Config::load()?, &round_vm::section::SpiraLc(lc), now_secs)?;
+    let reading = round_vm::section::publish(
+        &round_vm::config::Config::load()?,
+        &round_vm::section::SpiraLc(lc),
+        now_secs,
+    )?;
     serde_json::to_string(&reading).map_err(|e| e.to_string())
 }
 
@@ -135,8 +174,13 @@ impl Stub for RoundvmSection {
 
 /// The tsd `cert-pass` family file and the pool's state file the observe reads.
 pub fn files(_: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
-    let Ok(cfg) = round_vm::config::Config::load() else { return vec![] };
-    vec![tsd::family_path(&cfg.run_dir, tsd::pass::FAMILY), round_vm::cli::pool_for(&cfg).state_file()]
+    let Ok(cfg) = round_vm::config::Config::load() else {
+        return vec![];
+    };
+    vec![
+        tsd::family_path(&cfg.run_dir, tsd::pass::FAMILY),
+        round_vm::cli::pool_for(&cfg).state_file(),
+    ]
 }
 
 impl RoundvmSection {
@@ -167,7 +211,13 @@ mod tests {
     const NOW: u64 = 1_793_664_000_000;
 
     fn reading(passes: u64) -> Reading {
-        Reading { passes, infra_incomplete_share: 0.0, over_cap_share: 0.0, slots_in_use: vec![("proxmox".into(), 0)], oldest_leaves_in: None }
+        Reading {
+            passes,
+            infra_incomplete_share: 0.0,
+            over_cap_share: 0.0,
+            slots_in_use: vec![("proxmox".into(), 0)],
+            oldest_leaves_in: None,
+        }
     }
 
     fn published(r: Reading) -> Carry {
@@ -178,7 +228,10 @@ mod tests {
     fn writes(carry: &Carry, r: Reading) -> bool {
         let (next, acts) = decide(&Cfg::new(), carry, &Input::Observed(r), NOW).unwrap();
         assert_eq!(&next, carry, "an observation never moves the carry");
-        assert!(matches!(acts.as_slice(), [a] if a.name == PUBLISH), "every reading is published: {acts:?}");
+        assert!(
+            matches!(acts.as_slice(), [a] if a.name == PUBLISH),
+            "every reading is published: {acts:?}"
+        );
         !acts[0].probe
     }
 
@@ -203,18 +256,27 @@ mod tests {
         let counted = seen.clone();
         let answer = serde_json::to_string(&reading(3)).unwrap();
         let published_answer = answer.clone();
-        let mut rig = TaskRig::new(1, RoundvmSection::new().registration()).unwrap().double(OBSERVE, move |_| Ok(answer.clone())).double(PUBLISH, move |_| {
-            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(published_answer.clone())
-        });
+        let mut rig = TaskRig::new(1, RoundvmSection::new().registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(answer.clone()))
+            .double(PUBLISH, move |_| {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(published_answer.clone())
+            });
         let (_, stream, kind) = RoundvmSection::boot();
         rig.tick(stream, kind).unwrap();
         let warm = rig.journal.commits().len();
-        assert!(warm > 0 && seen.load(std::sync::atomic::Ordering::SeqCst) > 0, "the first publish is journaled, so the quiet below proves something");
+        assert!(
+            warm > 0 && seen.load(std::sync::atomic::Ordering::SeqCst) > 0,
+            "the first publish is journaled, so the quiet below proves something"
+        );
         for _ in 0..12 {
             rig.tick(STREAM, EventKind::new(TICK, kit::FIRE)).unwrap();
         }
-        assert!(seen.load(std::sync::atomic::Ordering::SeqCst) >= 12, "the store still hears each pass");
+        assert!(
+            seen.load(std::sync::atomic::Ordering::SeqCst) >= 12,
+            "the store still hears each pass"
+        );
         assert_eq!(rig.journal.commits().split_off(warm), vec![]);
     }
 
@@ -222,11 +284,31 @@ mod tests {
     #[test]
     fn a_refused_expect_rev_write_is_retried_on_the_next_tick() {
         let before = published(reading(2));
-        let (after, acts) = decide(&Cfg::new(), &before, &Input::Outcome { effect: PUBLISH.into(), ok: false, body: "exit 1: stale revision".into() }, NOW).unwrap();
+        let (after, acts) = decide(
+            &Cfg::new(),
+            &before,
+            &Input::Outcome {
+                effect: PUBLISH.into(),
+                ok: false,
+                body: "exit 1: stale revision".into(),
+            },
+            NOW,
+        )
+        .unwrap();
         assert!(acts.is_empty());
         assert_eq!(after, before, "a refused write is not a publish");
         assert!(writes(&after, reading(3)));
-        let (done, _) = decide(&Cfg::new(), &after, &Input::Outcome { effect: PUBLISH.into(), ok: true, body: serde_json::to_string(&reading(3)).unwrap() }, NOW).unwrap();
+        let (done, _) = decide(
+            &Cfg::new(),
+            &after,
+            &Input::Outcome {
+                effect: PUBLISH.into(),
+                ok: true,
+                body: serde_json::to_string(&reading(3)).unwrap(),
+            },
+            NOW,
+        )
+        .unwrap();
         assert_eq!(done, published(reading(3)));
     }
 
@@ -237,24 +319,49 @@ mod tests {
         let mut rig = TaskRig::new(1, RoundvmSection::new().registration()).unwrap();
         let (_, stream, kind) = RoundvmSection::boot();
         rig.tick(stream, kind).unwrap();
-        assert!(rig.requested().iter().any(|q| q.name == OBSERVE), "the boot tick observes: {:?}", rig.requested());
+        assert!(
+            rig.requested().iter().any(|q| q.name == OBSERVE),
+            "the boot tick observes: {:?}",
+            rig.requested()
+        );
     }
 
     #[test_id(tvhjlb3)]
     #[test]
     fn the_oldest_row_leaving_the_hour_arms_the_run_that_republishes() {
         use runtime::taskrig::TaskRig;
-        let leaving = Reading { oldest_leaves_in: Some(1_200), ..reading(3) };
+        let leaving = Reading {
+            oldest_leaves_in: Some(1_200),
+            ..reading(3)
+        };
         let answer = serde_json::to_string(&leaving).unwrap();
-        let registration = RoundvmSection::new().registration().with_wake(runtime::Wake { period_ms: None, min_gap_ms: CADENCE_MS, ..Default::default() });
-        let mut rig = TaskRig::new(1, registration).unwrap().with_sweep().double(OBSERVE, move |_| Ok(answer.clone())).double(PUBLISH, |_| Ok(serde_json::to_string(&reading(2)).unwrap()));
+        let registration = RoundvmSection::new()
+            .registration()
+            .with_wake(runtime::Wake {
+                period_ms: None,
+                min_gap_ms: CADENCE_MS,
+                ..Default::default()
+            });
+        let mut rig = TaskRig::new(1, registration)
+            .unwrap()
+            .with_sweep()
+            .double(OBSERVE, move |_| Ok(answer.clone()))
+            .double(PUBLISH, |_| Ok(serde_json::to_string(&reading(2)).unwrap()));
         let (_, stream, kind) = RoundvmSection::boot();
         rig.tick(stream, kind).unwrap();
         let observes = |rig: &TaskRig| rig.requested().iter().filter(|q| q.name == OBSERVE).count();
         assert_eq!(observes(&rig), 1);
         rig.advance(1_199_999).unwrap();
-        assert_eq!(observes(&rig), 1, "nothing runs before the row leaves the window");
+        assert_eq!(
+            observes(&rig),
+            1,
+            "nothing runs before the row leaves the window"
+        );
         rig.advance(1).unwrap();
-        assert_eq!(observes(&rig), 2, "the observe runs when the oldest row leaves the window");
+        assert_eq!(
+            observes(&rig),
+            2,
+            "the observe runs when the oldest row leaves the window"
+        );
     }
 }

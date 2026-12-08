@@ -38,7 +38,11 @@ fn since_clause(since_formatted: Option<&str>) -> String {
 /// "s/'/''/g"` did — belt and suspenders, since every cause name today is a bare
 /// identifier, but the escaping is cheap and was part of the original contract.
 pub fn deliberate_causes_sql_list(causes: &[String]) -> String {
-    causes.iter().map(|c| format!("'{}'", c.replace('\'', "''"))).collect::<Vec<_>>().join(", ")
+    causes
+        .iter()
+        .map(|c| format!("'{}'", c.replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// `_census_events_sql [since_epoch_s]`.
@@ -49,20 +53,33 @@ pub fn events_sql(since_formatted: Option<&str>, causes: &[String]) -> String {
 /// [`events_sql`] for bd's table, whose `reopened` rows are paired with cause rows that now live
 /// in the lifecycle log: `recorded` names the beads whose cause is there, so a reopen whose
 /// cause row bd cannot see is not reported as unrecorded.
-pub fn events_sql_with(since_formatted: Option<&str>, causes: &[String], recorded: &[String]) -> String {
+pub fn events_sql_with(
+    since_formatted: Option<&str>,
+    causes: &[String],
+    recorded: &[String],
+) -> String {
     let recorded_clause = if recorded.is_empty() {
         String::new()
     } else {
-        format!(" AND issue_id NOT IN ({})", deliberate_causes_sql_list(recorded))
+        format!(
+            " AND issue_id NOT IN ({})",
+            deliberate_causes_sql_list(recorded)
+        )
     };
     let conflict_fold = "(event_type = 'requeued' AND new_value = 'merge-conflict')";
     let rebase_dwarf_fold = "(event_type = 'requeued' AND new_value = 'rebase-conflict')";
     let eviction_fold = "(event_type IN ('reopen', 'requeued') AND new_value = 'eviction-race')";
     let prod_dirty_fold = "(event_type IN ('reopen', 'requeued') AND new_value = 'prod-dirty')";
-    let unfinished_fold = "(event_type IN ('reopen', 'requeued') AND new_value = 'unfinished-reason')";
-    let desc_hash_fold = "(event_type IN ('reopen', 'requeued') AND new_value = 'desc-changed-since-claim')";
-    let reopen_timing_exclude = "(event_type = 'reopen' AND new_value IN ('closed-while-live', 'recurrence'))";
-    let deliberate_fold = format!("(event_type = 'reopen' AND new_value IN ({}))", deliberate_causes_sql_list(causes));
+    let unfinished_fold =
+        "(event_type IN ('reopen', 'requeued') AND new_value = 'unfinished-reason')";
+    let desc_hash_fold =
+        "(event_type IN ('reopen', 'requeued') AND new_value = 'desc-changed-since-claim')";
+    let reopen_timing_exclude =
+        "(event_type = 'reopen' AND new_value IN ('closed-while-live', 'recurrence'))";
+    let deliberate_fold = format!(
+        "(event_type = 'reopen' AND new_value IN ({}))",
+        deliberate_causes_sql_list(causes)
+    );
     let unjudged_fold = format!(
         "(event_type = 'requeued' AND new_value LIKE 'unjudged-%' AND new_value <> 'unjudged-{}')",
         dwarf::decide::CHARGING_OUTCOME
@@ -76,7 +93,13 @@ pub fn events_sql_with(since_formatted: Option<&str>, causes: &[String], recorde
     let unrecorded_cond = format!(
         "event_type = 'reopened' AND {actor_filter}{sc} AND issue_id NOT IN (SELECT issue_id FROM events WHERE (event_type = 'reopen' OR {conflict_fold}){sc}){recorded_clause}"
     );
-    let main = ranked_part("event_type, COALESCE(new_value, '')", "event_type, new_value", &main_cond, "event_type, new_value", "");
+    let main = ranked_part(
+        "event_type, COALESCE(new_value, '')",
+        "event_type, new_value",
+        &main_cond,
+        "event_type, new_value",
+        "",
+    );
     let folded = [
         ("'reopen', 'rebase-conflict'", format!("((event_type = 'reopen' AND new_value = 'rebase-conflict') OR {conflict_fold} OR {rebase_dwarf_fold}) AND {actor_filter}{sc}")),
         ("'reopen', 'eviction-race'", format!("{eviction_fold} AND {actor_filter}{sc}")),
@@ -88,7 +111,13 @@ pub fn events_sql_with(since_formatted: Option<&str>, causes: &[String], recorde
     let mut out = main;
     for (label, cond) in &folded {
         out.push_str(" UNION ALL ");
-        out.push_str(&ranked_part(label, "", cond, "", " HAVING COUNT(DISTINCT issue_id) > 0"));
+        out.push_str(&ranked_part(
+            label,
+            "",
+            cond,
+            "",
+            " HAVING COUNT(DISTINCT issue_id) > 0",
+        ));
     }
     out.push_str(" ORDER BY 3 DESC");
     out
@@ -98,9 +127,23 @@ pub fn events_sql_with(since_formatted: Option<&str>, causes: &[String], recorde
 /// touching many beads at once is one failure, not one per bead.
 const BURST_WINDOW_S: u32 = 60;
 
-fn ranked_part(select_head: &str, partition: &str, cond: &str, group_by: &str, having: &str) -> String {
-    let w = if partition.is_empty() { "ORDER BY created_at".to_string() } else { format!("PARTITION BY {partition} ORDER BY created_at") };
-    let group = if group_by.is_empty() { String::new() } else { format!(" GROUP BY {group_by}") };
+fn ranked_part(
+    select_head: &str,
+    partition: &str,
+    cond: &str,
+    group_by: &str,
+    having: &str,
+) -> String {
+    let w = if partition.is_empty() {
+        "ORDER BY created_at".to_string()
+    } else {
+        format!("PARTITION BY {partition} ORDER BY created_at")
+    };
+    let group = if group_by.is_empty() {
+        String::new()
+    } else {
+        format!(" GROUP BY {group_by}")
+    };
     format!(
         "SELECT {select_head}, COUNT(DISTINCT issue_id) AS beads, COUNT(*) AS events, SUM(burst_start) AS bursts FROM (SELECT event_type, new_value, issue_id, CASE WHEN LAG(created_at) OVER ({w}) IS NULL OR TIMESTAMPDIFF(SECOND, LAG(created_at) OVER ({w}), created_at) > {BURST_WINDOW_S} THEN 1 ELSE 0 END AS burst_start FROM events WHERE {cond}) b{group}{having}"
     )
@@ -109,20 +152,33 @@ fn ranked_part(select_head: &str, partition: &str, cond: &str, group_by: &str, h
 /// Same folds, exclusions, actor filter and since-bound as [`events_sql`], unaggregated: one
 /// `(event_type, new_value, issue_id, unix-timestamp)` row per event. Clustering needs the
 /// timestamps an aggregated `COUNT(*)` throws away.
-pub fn event_rows_sql(since_formatted: Option<&str>, causes: &[String], recorded: &[String]) -> String {
+pub fn event_rows_sql(
+    since_formatted: Option<&str>,
+    causes: &[String],
+    recorded: &[String],
+) -> String {
     let recorded_clause = if recorded.is_empty() {
         String::new()
     } else {
-        format!(" AND issue_id NOT IN ({})", deliberate_causes_sql_list(recorded))
+        format!(
+            " AND issue_id NOT IN ({})",
+            deliberate_causes_sql_list(recorded)
+        )
     };
     let conflict_fold = "(event_type = 'requeued' AND new_value = 'merge-conflict')";
     let rebase_dwarf_fold = "(event_type = 'requeued' AND new_value = 'rebase-conflict')";
     let eviction_fold = "(event_type IN ('reopen', 'requeued') AND new_value = 'eviction-race')";
     let prod_dirty_fold = "(event_type IN ('reopen', 'requeued') AND new_value = 'prod-dirty')";
-    let unfinished_fold = "(event_type IN ('reopen', 'requeued') AND new_value = 'unfinished-reason')";
-    let desc_hash_fold = "(event_type IN ('reopen', 'requeued') AND new_value = 'desc-changed-since-claim')";
-    let reopen_timing_exclude = "(event_type = 'reopen' AND new_value IN ('closed-while-live', 'recurrence'))";
-    let deliberate_fold = format!("(event_type = 'reopen' AND new_value IN ({}))", deliberate_causes_sql_list(causes));
+    let unfinished_fold =
+        "(event_type IN ('reopen', 'requeued') AND new_value = 'unfinished-reason')";
+    let desc_hash_fold =
+        "(event_type IN ('reopen', 'requeued') AND new_value = 'desc-changed-since-claim')";
+    let reopen_timing_exclude =
+        "(event_type = 'reopen' AND new_value IN ('closed-while-live', 'recurrence'))";
+    let deliberate_fold = format!(
+        "(event_type = 'reopen' AND new_value IN ({}))",
+        deliberate_causes_sql_list(causes)
+    );
     let unjudged_fold = format!(
         "(event_type = 'requeued' AND new_value LIKE 'unjudged-%' AND new_value <> 'unjudged-{}')",
         dwarf::decide::CHARGING_OUTCOME
@@ -156,14 +212,35 @@ pub fn class_fold_map() -> String {
         ("sp-requeue-rebase-conflict", "sp-reopen-rebase-conflict"),
         ("sp-requeue-eviction-race", "sp-reopen-eviction-race"),
         ("sp-requeue-prod-dirty", "sp-reopen-prod-dirty"),
-        ("sp-requeue-unfinished-reason", "sp-reopen-unfinished-reason"),
+        (
+            "sp-requeue-unfinished-reason",
+            "sp-reopen-unfinished-reason",
+        ),
         ("sp-requeue-unjudged-slain", "sp-requeue-unjudged-killed"),
-        ("sp-requeue-workflow-run-missing", "sp-reopen-workflow-run-missing"),
-        ("sp-requeue-workflow-run-wrong-branch", "sp-reopen-workflow-run-wrong-branch"),
-        ("sp-requeue-workflow-run-stale-sha", "sp-reopen-workflow-run-stale-sha"),
-        ("sp-requeue-workflow-run-wrong-file", "sp-reopen-workflow-run-wrong-file"),
-        ("sp-requeue-workflow-run-unverifiable", "sp-reopen-workflow-run-unverifiable"),
-        ("sp-requeue-desc-changed-since-claim", "sp-reopen-desc-changed-since-claim"),
+        (
+            "sp-requeue-workflow-run-missing",
+            "sp-reopen-workflow-run-missing",
+        ),
+        (
+            "sp-requeue-workflow-run-wrong-branch",
+            "sp-reopen-workflow-run-wrong-branch",
+        ),
+        (
+            "sp-requeue-workflow-run-stale-sha",
+            "sp-reopen-workflow-run-stale-sha",
+        ),
+        (
+            "sp-requeue-workflow-run-wrong-file",
+            "sp-reopen-workflow-run-wrong-file",
+        ),
+        (
+            "sp-requeue-workflow-run-unverifiable",
+            "sp-reopen-workflow-run-unverifiable",
+        ),
+        (
+            "sp-requeue-desc-changed-since-claim",
+            "sp-reopen-desc-changed-since-claim",
+        ),
     ];
     PAIRS.iter().map(|(a, b)| format!("{a} {b}\n")).collect()
 }
@@ -192,7 +269,10 @@ mod tests {
     #[test_id(t5ty1z7)]
     #[test]
     fn deliberate_causes_sql_list_matches_the_bash() {
-        assert_eq!(deliberate_causes_sql_list(&causes()), "'work-close-converted', 'eject'");
+        assert_eq!(
+            deliberate_causes_sql_list(&causes()),
+            "'work-close-converted', 'eject'"
+        );
     }
 
     #[test_id(tmgprcn)]
@@ -235,16 +315,27 @@ mod tests {
     #[test]
     fn events_sql_applies_the_watermark_to_every_part() {
         let sql = events_sql(Some("2023-11-14 22:13:20"), &causes());
-        assert_eq!(sql.matches("AND created_at > '2023-11-14 22:13:20'").count(), 8);
+        assert_eq!(
+            sql.matches("AND created_at > '2023-11-14 22:13:20'")
+                .count(),
+            8
+        );
     }
 
     #[test_id(tk9uoct)]
     #[test]
     fn a_reopen_recorded_in_the_lifecycle_log_is_not_unrecorded() {
         let plain = events_sql(None, &causes());
-        assert!(!plain.contains("issue_id NOT IN ('"), "no recorded list unless one is given");
+        assert!(
+            !plain.contains("issue_id NOT IN ('"),
+            "no recorded list unless one is given"
+        );
         let with = events_sql_with(None, &causes(), &["sp-a".to_string(), "o'x".to_string()]);
-        assert_eq!(with.matches("AND issue_id NOT IN ('sp-a', 'o''x')").count(), 1, "only the unrecorded branch carries it");
+        assert_eq!(
+            with.matches("AND issue_id NOT IN ('sp-a', 'o''x')").count(),
+            1,
+            "only the unrecorded branch carries it"
+        );
         assert!(with.contains("event_type = 'reopened'"));
     }
 
@@ -301,18 +392,30 @@ mod tests {
     #[test]
     fn a_merge_conflict_requeue_folds_into_the_rebase_conflict_reopen_class() {
         let q = events_sql(None, &causes());
-        assert!(q.contains("NOT (event_type = 'requeued' AND new_value = 'merge-conflict')"), "kept out of its own class: {q}");
-        assert!(q.contains("SELECT 'reopen', 'rebase-conflict', COUNT(DISTINCT issue_id)"), "{q}");
+        assert!(
+            q.contains("NOT (event_type = 'requeued' AND new_value = 'merge-conflict')"),
+            "kept out of its own class: {q}"
+        );
+        assert!(
+            q.contains("SELECT 'reopen', 'rebase-conflict', COUNT(DISTINCT issue_id)"),
+            "{q}"
+        );
         assert!(q.contains("((event_type = 'reopen' AND new_value = 'rebase-conflict') OR (event_type = 'requeued' AND new_value = 'merge-conflict')"), "{q}");
         let rows = event_rows_sql(None, &causes(), &[]);
-        assert!(rows.contains("SELECT 'reopen', 'rebase-conflict', issue_id"), "{rows}");
+        assert!(
+            rows.contains("SELECT 'reopen', 'rebase-conflict', issue_id"),
+            "{rows}"
+        );
     }
 
     // covers: UC-ops-detection-remediation-11
     #[test_id(tfwmbyt)]
     #[test]
     fn a_bare_reopened_counts_unrecorded_only_when_no_reopen_or_requeue_names_its_cause() {
-        for q in [events_sql(None, &causes()), event_rows_sql(None, &causes(), &[])] {
+        for q in [
+            events_sql(None, &causes()),
+            event_rows_sql(None, &causes(), &[]),
+        ] {
             assert!(q.contains("'reopened', 'unrecorded'"), "{q}");
             assert!(
                 q.contains("event_type = 'reopened' AND (actor = 'harness' OR actor LIKE 'dwarf-%') AND issue_id NOT IN (SELECT issue_id FROM events WHERE (event_type = 'reopen' OR (event_type = 'requeued' AND new_value = 'merge-conflict')))"),
@@ -330,6 +433,11 @@ mod tests {
             assert!(!event_rows_sql(since, &causes(), &[]).contains("created_at >"));
         }
         let q = event_rows_sql(Some("2025-06-16 09:06:40"), &causes(), &[]);
-        assert!(q.contains("created_at > '2025-06-16 09:06:40'") && !q.contains("FROM_UNIXTIME") && !q.contains("NOW()"), "{q}");
+        assert!(
+            q.contains("created_at > '2025-06-16 09:06:40'")
+                && !q.contains("FROM_UNIXTIME")
+                && !q.contains("NOW()"),
+            "{q}"
+        );
     }
 }

@@ -42,7 +42,10 @@ pub trait Lc {
 
 /// The store's client: `pinned` (a test's scripted one) when given, else the route the
 /// configuration declares for `bin` — the socket, in-process, in production.
-pub fn client(pinned: Option<&LcClient>, bin: Option<&std::path::Path>) -> Result<LcClient, String> {
+pub fn client(
+    pinned: Option<&LcClient>,
+    bin: Option<&std::path::Path>,
+) -> Result<LcClient, String> {
     if let Some(c) = pinned {
         return Ok(c.clone());
     }
@@ -57,7 +60,11 @@ pub fn run(c: &LcClient, argv: &[&str]) -> (i32, String, String) {
     match c.call(argv) {
         Ok(r) if r.code != 0 && r.err.trim().is_empty() => (r.code, r.out.clone(), r.out),
         Ok(r) => (r.code, r.out, r.err),
-        Err(e) => (spira_store::lc_call::CANNOT_TELL, String::new(), e.to_string()),
+        Err(e) => (
+            spira_store::lc_call::CANNOT_TELL,
+            String::new(),
+            e.to_string(),
+        ),
     }
 }
 
@@ -70,10 +77,26 @@ pub struct RealLc {
 impl RealLc {
     fn certify_at(&self, id: &str, tip: &str, outcome: &str, red: &Red) -> Result<String, String> {
         let c = client(self.client.as_ref(), self.bin.as_deref())?;
-        let (rc, so, se) = run(&c, &["certify", id, tip, outcome, red.reason, "landing-pass", red.step, red.message, red.deny]);
+        let (rc, so, se) = run(
+            &c,
+            &[
+                "certify",
+                id,
+                tip,
+                outcome,
+                red.reason,
+                "landing-pass",
+                red.step,
+                red.message,
+                red.deny,
+            ],
+        );
         let out = so.trim().to_string();
         if rc != 0 {
-            return Err(format!("spira-lc certify exited {rc}: {out} {}", se.lines().next().unwrap_or("")));
+            return Err(format!(
+                "spira-lc certify exited {rc}: {out} {}",
+                se.lines().next().unwrap_or("")
+            ));
         }
         Ok(out)
     }
@@ -81,7 +104,17 @@ impl RealLc {
 
 impl Lc for RealLc {
     fn certify(&self, id: &str, tip: &str, outcome: &str, detail: &str) -> Result<String, String> {
-        self.certify_at(id, tip, outcome, &Red { reason: detail, step: "", message: "", deny: "" })
+        self.certify_at(
+            id,
+            tip,
+            outcome,
+            &Red {
+                reason: detail,
+                step: "",
+                message: "",
+                deny: "",
+            },
+        )
     }
 
     fn certify_red(&self, id: &str, tip: &str, red: &Red) -> Result<String, String> {
@@ -96,14 +129,22 @@ impl Lc for RealLc {
         let c = client(self.client.as_ref(), self.bin.as_deref())?;
         let (rc, so, se) = run(&c, &["list", "--state", "SUBMITTED,CERTIFIED"]);
         if rc != 0 {
-            return Err(format!("spira-lc list exited {rc}: {}", se.lines().next().unwrap_or("")));
+            return Err(format!(
+                "spira-lc list exited {rc}: {}",
+                se.lines().next().unwrap_or("")
+            ));
         }
-        let rows: Vec<serde_json::Value> = serde_json::from_str(&so).map_err(|e| format!("spira-lc list: {e}"))?;
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_str(&so).map_err(|e| format!("spira-lc list: {e}"))?;
         Ok(rows
             .iter()
             .filter_map(|r| {
                 let tip = r["tip"].as_str().filter(|t| !t.is_empty())?;
-                Some(Waiting { repo: r["repo"].as_str().unwrap_or_default().to_string(), id: r["bead_id"].as_str()?.to_string(), tip: tip.to_string() })
+                Some(Waiting {
+                    repo: r["repo"].as_str().unwrap_or_default().to_string(),
+                    id: r["bead_id"].as_str()?.to_string(),
+                    tip: tip.to_string(),
+                })
             })
             .collect())
     }
@@ -113,7 +154,10 @@ impl Lc for RealLc {
         let (rc, so, se) = run(&c, &["unhold", id, kind, "landing-pass"]);
         let out = so.trim().to_string();
         if rc != 0 {
-            return Err(format!("spira-lc unhold exited {rc}: {out} {}", se.lines().next().unwrap_or("")));
+            return Err(format!(
+                "spira-lc unhold exited {rc}: {out} {}",
+                se.lines().next().unwrap_or("")
+            ));
         }
         Ok(out)
     }
@@ -123,7 +167,10 @@ impl Lc for RealLc {
         let (rc, so, se) = run(&c, &["resubmit-submitted", id, tip, "landing-pass"]);
         let out = so.trim().to_string();
         if rc != 0 {
-            return Err(format!("spira-lc resubmit-submitted exited {rc}: {out} {}", se.lines().next().unwrap_or("")));
+            return Err(format!(
+                "spira-lc resubmit-submitted exited {rc}: {out} {}",
+                se.lines().next().unwrap_or("")
+            ));
         }
         Ok(out)
     }

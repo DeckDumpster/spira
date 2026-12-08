@@ -18,9 +18,9 @@ pub mod opts;
 pub mod pace;
 pub mod pairs;
 pub mod redtip;
-pub mod resolution;
 pub mod replay;
 pub mod replay_run;
+pub mod resolution;
 pub mod screen;
 pub mod vm;
 pub mod watchdog;
@@ -112,7 +112,9 @@ pub fn env_from_cfg(home: PathBuf, run: PathBuf, round_vm: Option<PathBuf>) -> R
         rebase_stale_bin: PathBuf::from(spira_config::release_env::tool("rebase-stale")?),
         testenv_bin: PathBuf::from(spira_config::release_env::tool("testenv")?),
         gate_bin: PathBuf::from(spira_config::release_env::tool("gate")?),
-        test_registry_bin: spira_config::release_env::tool("test-registry").ok().map(PathBuf::from),
+        test_registry_bin: spira_config::release_env::tool("test-registry")
+            .ok()
+            .map(PathBuf::from),
         round_slots: var("SPIRA_BATCHER_ROUND_SLOTS")
             .and_then(|v| v.trim().parse().ok())
             .filter(|n: &u32| *n > 0),
@@ -170,7 +172,11 @@ pub use gate::own::declares_own_testenv;
 
 /// The base a forge round's PR opens on: re-confirmed, and refused when the head carries a
 /// non-member's commits.
-pub fn round_pr_base(repo: &Repo, merged: &[batcher::core::Member], batch_head: &str) -> Result<String, String> {
+pub fn round_pr_base(
+    repo: &Repo,
+    merged: &[batcher::core::Member],
+    batch_head: &str,
+) -> Result<String, String> {
     let base_sha = io::confirm_base(repo, batch_head)?;
     let ids: Vec<String> = merged.iter().map(|m| m.id.clone()).collect();
     let foreign = io::foreign_beads(repo, &base_sha, batch_head, &ids)?;
@@ -197,7 +203,18 @@ pub fn open_round_pr(
     deny: Option<&vm::DenySnapshot>,
 ) -> Result<(String, Result<(), String>), String> {
     let base_sha = round_pr_base(repo, merged, batch_head)?;
-    open_round_pr_on(env_, repo, merged, batch_head, &base_sha, shots, round_start, attribution_seconds, regreen_seconds, deny)
+    open_round_pr_on(
+        env_,
+        repo,
+        merged,
+        batch_head,
+        &base_sha,
+        shots,
+        round_start,
+        attribution_seconds,
+        regreen_seconds,
+        deny,
+    )
 }
 
 /// A forge round's PR on a base [`round_pr_base`] answered: `queue batch open` with the
@@ -283,7 +300,9 @@ mod open_round_pr_tests {
         let d = testkit::TempDir::new("batcher-cut-open-shots");
         let tree = d.path().join("tree");
         let port = gitport::Fake::install(|c| match c.line().as_str() {
-            line if c.program == "queue" && line.starts_with("batch open ") => Some(Ok("pr=378\n".into())),
+            line if c.program == "queue" && line.starts_with("batch open ") => {
+                Some(Ok("pr=378\n".into()))
+            }
             "rev-parse main" => Some(Ok("b0\n".into())),
             "merge-base --is-ancestor b0 head0" => Some(Ok(String::new())),
             "log --format=%s b0..head0" => Some(Ok("sp-aaa: work\n".into())),
@@ -291,14 +310,36 @@ mod open_round_pr_tests {
         });
         let head = "head0".to_string();
         let env = io::lifecycle_tests_env(d.path());
-        let repo = Repo { name: "alpha".into(), path: tree, base: "main".into(), forge: PathBuf::new(), land: Land::Local };
-        let members = [batcher::core::Member { id: "sp-aaa".into(), tip: head.clone(), title: "work".into(), priority: None, express: false, base_fix: false, certified_at: 0, stack: Default::default(), blocked_by: vec![], provisional: false, entangled: vec![] }];
+        let repo = Repo {
+            name: "alpha".into(),
+            path: tree,
+            base: "main".into(),
+            forge: PathBuf::new(),
+            land: Land::Local,
+        };
+        let members = [batcher::core::Member {
+            id: "sp-aaa".into(),
+            tip: head.clone(),
+            title: "work".into(),
+            priority: None,
+            express: false,
+            base_fix: false,
+            certified_at: 0,
+            stack: Default::default(),
+            blocked_by: vec![],
+            provisional: false,
+            entangled: vec![],
+        }];
         let shots = "\nScreenshots:\n- sp-aaa index.png: /shots/index.png\n";
 
-        let (pr, _) = open_round_pr(&env, &repo, &members, &head, shots, 0, None, None, None).unwrap();
+        let (pr, _) =
+            open_round_pr(&env, &repo, &members, &head, shots, 0, None, None, None).unwrap();
 
         assert_eq!(pr, "378");
-        let expected = format!("Merge-queue batch: 1 beads for alpha, onto main.\n\n{}\n{shots}", batcher::core::pr_record(&members).body);
+        let expected = format!(
+            "Merge-queue batch: 1 beads for alpha, onto main.\n\n{}\n{shots}",
+            batcher::core::pr_record(&members).body
+        );
         let opens = port.calls_to("queue");
         assert_eq!(opens.len(), 1, "{opens:?}");
         assert_eq!(String::from_utf8_lossy(&opens[0].stdin), expected);

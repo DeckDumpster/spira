@@ -30,7 +30,10 @@ const SPILL_RETRY: Duration = Duration::from_millis(50);
 
 /// `f` on the offload pool, offered again after each refusal; a source never blocks the loop and
 /// never drops work because the queue was full.
-pub async fn on_pool<T: Send + 'static>(what: &'static str, f: Arc<dyn Fn() -> T + Send + Sync>) -> std::result::Result<T, OffloadError> {
+pub async fn on_pool<T: Send + 'static>(
+    what: &'static str,
+    f: Arc<dyn Fn() -> T + Send + Sync>,
+) -> std::result::Result<T, OffloadError> {
     loop {
         let job = f.clone();
         match offload::offload(what, None, move || job()) {
@@ -68,7 +71,10 @@ pub struct Sources {
 impl Sources {
     pub fn register(&mut self, s: Box<dyn Source>) -> Result<()> {
         if self.list.iter().any(|x| x.name() == s.name()) {
-            return Err(RuntimeError::refused(format!("source {} is already registered", s.name())));
+            return Err(RuntimeError::refused(format!(
+                "source {} is already registered",
+                s.name()
+            )));
         }
         self.list.push(s);
         Ok(())
@@ -84,14 +90,30 @@ impl Sources {
 
     /// One task per source on the current runtime, each submitting on `tx`. Panics outside a runtime.
     pub fn start(self, tx: mpsc::Sender<Submit>) -> Vec<tokio::task::JoinHandle<()>> {
-        self.list.into_iter().map(|s| tokio::spawn(s.run(tx.clone()))).collect()
+        self.list
+            .into_iter()
+            .map(|s| tokio::spawn(s.run(tx.clone())))
+            .collect()
     }
 
     /// Every source, for a virtual-time driver; refuses the set if any reads the real world.
     pub fn into_scripted(mut self) -> Result<Vec<Box<dyn Source>>> {
-        let real: Vec<String> = self.list.iter_mut().filter_map(|s| if s.scripted().is_none() { Some(s.name().to_string()) } else { None }).collect();
+        let real: Vec<String> = self
+            .list
+            .iter_mut()
+            .filter_map(|s| {
+                if s.scripted().is_none() {
+                    Some(s.name().to_string())
+                } else {
+                    None
+                }
+            })
+            .collect();
         if !real.is_empty() {
-            return Err(RuntimeError::refused(format!("sources cannot run under virtual time: {}", real.join(", "))));
+            return Err(RuntimeError::refused(format!(
+                "sources cannot run under virtual time: {}",
+                real.join(", ")
+            )));
         }
         Ok(self.list)
     }
@@ -99,7 +121,10 @@ impl Sources {
 
 /// The earliest `next_at` over scripted sources.
 pub fn next_at(sources: &mut [Box<dyn Source>]) -> Option<u64> {
-    sources.iter_mut().filter_map(|s| s.scripted().and_then(|x| x.next_at())).min()
+    sources
+        .iter_mut()
+        .filter_map(|s| s.scripted().and_then(|x| x.next_at()))
+        .min()
 }
 
 /// Submissions at fixed times on its clock. Under a virtual driver they are taken when due;
@@ -116,7 +141,11 @@ impl ScriptedSource {
         script.sort_by_key(|(at, _)| *at);
         let mut seen = BTreeSet::new();
         script.retain(|(_, s)| seen.insert(s.id.clone()));
-        ScriptedSource { name: name.into(), clock, script }
+        ScriptedSource {
+            name: name.into(),
+            clock,
+            script,
+        }
     }
 }
 
@@ -135,7 +164,8 @@ impl Source for ScriptedSource {
                     if now >= at {
                         break;
                     }
-                    tokio::time::sleep(Duration::from_millis((at - now).min(WAIT_STEP_MS))).await; // clock-safe: waits on the source's own task, rechecking its Clock port
+                    tokio::time::sleep(Duration::from_millis((at - now).min(WAIT_STEP_MS))).await;
+                    // clock-safe: waits on the source's own task, rechecking its Clock port
                 }
                 if tx.send(s).await.is_err() {
                     return;
@@ -155,7 +185,11 @@ impl Scripted for ScriptedSource {
     }
 
     fn take_due(&mut self, now_ms: u64) -> Vec<Submit> {
-        let n = self.script.iter().take_while(|(at, _)| *at <= now_ms).count();
+        let n = self
+            .script
+            .iter()
+            .take_while(|(at, _)| *at <= now_ms)
+            .count();
         self.script.drain(..n).map(|(_, s)| s).collect()
     }
 }
@@ -190,19 +224,39 @@ pub struct UnitRanSource {
 
 impl UnitRanSource {
     /// A real backend (systemd, child processes), drained every `every`.
-    pub fn polled(name: &str, completions: Arc<dyn UnitCompletions>, clock: Arc<dyn Clock>, every: Duration) -> Self {
-        UnitRanSource { name: name.into(), completions, clock, face: Face::Polled { every }, stream_of: None }
+    pub fn polled(
+        name: &str,
+        completions: Arc<dyn UnitCompletions>,
+        clock: Arc<dyn Clock>,
+        every: Duration,
+    ) -> Self {
+        UnitRanSource {
+            name: name.into(),
+            completions,
+            clock,
+            face: Face::Polled { every },
+            stream_of: None,
+        }
     }
 
     /// The simulator's backend: runs under a virtual-time driver, delivering each end when due.
     pub fn scripted(name: &str, units: Arc<ScriptedUnits>, clock: Arc<dyn Clock>) -> Self {
-        UnitRanSource { name: name.into(), completions: units.clone(), clock, face: Face::Scripted(units), stream_of: None }
+        UnitRanSource {
+            name: name.into(),
+            completions: units.clone(),
+            clock,
+            face: Face::Scripted(units),
+            stream_of: None,
+        }
     }
 
     /// Submit each run on the stream `stream_of` gives the task its unit name parses to
     /// ([`crate::units::parse_unit_name`]); a name that parses to no task, or to one `stream_of`
     /// does not know, stays on [`UNITS_STREAM`]. Either face.
-    pub fn routed(mut self, stream_of: impl Fn(&str) -> Option<String> + Send + Sync + 'static) -> Self {
+    pub fn routed(
+        mut self,
+        stream_of: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
         self.stream_of = Some(Arc::new(stream_of));
         self
     }
@@ -210,7 +264,8 @@ impl UnitRanSource {
     /// The stream `r` is submitted on.
     pub fn stream_for(&self, r: &UnitRan) -> String {
         let task = r.handle.owner().map(|(task, _)| task);
-        task.and_then(|t| self.stream_of.as_ref().and_then(|f| f(&t))).unwrap_or_else(|| UNITS_STREAM.to_string())
+        task.and_then(|t| self.stream_of.as_ref().and_then(|f| f(&t)))
+            .unwrap_or_else(|| UNITS_STREAM.to_string())
     }
 
     /// The real face: a drain at start, then one per wake (or per `every` for a backend with
@@ -220,20 +275,25 @@ impl UnitRanSource {
         let wake = match self.completions.wake() {
             Ok(w) => w,
             Err(e) => {
-                let line = format!("runtime: source {}: no wake, draining every {every:?}: {e}", self.name);
+                let line = format!(
+                    "runtime: source {}: no wake, draining every {every:?}: {e}",
+                    self.name
+                );
                 let _ = on_pool("source", Arc::new(move || eprintln!("{line}"))).await;
                 None
             }
         };
         let (afd, pending) = match wake {
-            Some(Wake { fd, pending }) => match AsyncFd::with_interest(fd, Interest::READABLE) {
-                Ok(afd) => (Some(afd), Some(pending)),
-                Err(e) => {
-                    let line = format!("runtime: source {}: cannot wait on the bus, draining every {every:?}: {e}", self.name);
-                    let _ = on_pool("source", Arc::new(move || eprintln!("{line}"))).await;
-                    (None, None)
+            Some(Wake { fd, pending }) => {
+                match AsyncFd::with_interest(fd, Interest::READABLE) {
+                    Ok(afd) => (Some(afd), Some(pending)),
+                    Err(e) => {
+                        let line = format!("runtime: source {}: cannot wait on the bus, draining every {every:?}: {e}", self.name);
+                        let _ = on_pool("source", Arc::new(move || eprintln!("{line}"))).await;
+                        (None, None)
+                    }
                 }
-            },
+            }
             None => (None, None),
         };
         // The first drain, and each after a failed one, is made whatever the connection holds.
@@ -271,7 +331,11 @@ impl UnitRanSource {
     }
 
     fn submit_of(&self, r: &UnitRan, out: &RanOutput, now_ms: u64) -> Submit {
-        Submit::new(&format!("{UNIT_RAN}/{}/{now_ms}", r.handle.name), &self.stream_for(r), r.event_kind_with(out))
+        Submit::new(
+            &format!("{UNIT_RAN}/{}/{now_ms}", r.handle.name),
+            &self.stream_for(r),
+            r.event_kind_with(out),
+        )
     }
 
     /// Every run ended since the last drain, as submissions; a backend fault drains nothing and
@@ -279,7 +343,9 @@ impl UnitRanSource {
     fn drain(&self) -> Vec<Submit> {
         let now = self.clock.now_ms();
         let ends = self.completions.ended().unwrap_or_default();
-        ends.iter().map(|(r, out)| self.submit_of(r, out, now)).collect()
+        ends.iter()
+            .map(|(r, out)| self.submit_of(r, out, now))
+            .collect()
     }
 }
 
@@ -298,7 +364,8 @@ impl Source for UnitRanSource {
                             return;
                         }
                     }
-                    tokio::time::sleep(Duration::from_millis(WAIT_STEP_MS)).await; // clock-safe: paces the drain on the source's own task; the backend stamps each run
+                    tokio::time::sleep(Duration::from_millis(WAIT_STEP_MS)).await;
+                    // clock-safe: paces the drain on the source's own task; the backend stamps each run
                 }
             }),
         }
@@ -339,9 +406,17 @@ impl ScriptedStoreChanges {
     pub const NAME: &'static str = "store.changed";
 
     /// Equal times keep the order given.
-    pub fn new(clock: Arc<dyn Clock>, changes: Arc<ScriptedChanges>, mut script: Vec<(u64, StoreChanged)>) -> Self {
+    pub fn new(
+        clock: Arc<dyn Clock>,
+        changes: Arc<ScriptedChanges>,
+        mut script: Vec<(u64, StoreChanged)>,
+    ) -> Self {
         script.sort_by_key(|(at, _)| *at);
-        ScriptedStoreChanges { clock, changes, script: script.into_iter().map(|(at, c)| (at, c, false)).collect() }
+        ScriptedStoreChanges {
+            clock,
+            changes,
+            script: script.into_iter().map(|(at, c)| (at, c, false)).collect(),
+        }
     }
 
     /// The entry at `index` (in time order) advances the changes but is never submitted.
@@ -371,7 +446,8 @@ impl Source for ScriptedStoreChanges {
                     if now >= *at {
                         break;
                     }
-                    tokio::time::sleep(Duration::from_millis((*at - now).min(WAIT_STEP_MS))).await; // clock-safe: waits on the source's own task, rechecking its Clock port
+                    tokio::time::sleep(Duration::from_millis((*at - now).min(WAIT_STEP_MS))).await;
+                    // clock-safe: waits on the source's own task, rechecking its Clock port
                 }
                 if let Some(s) = self.deliver(c, *swallowed) {
                     if tx.send(s).await.is_err() {
@@ -393,16 +469,29 @@ impl Scripted for ScriptedStoreChanges {
     }
 
     fn take_due(&mut self, now_ms: u64) -> Vec<Submit> {
-        let n = self.script.iter().take_while(|(at, _, _)| *at <= now_ms).count();
+        let n = self
+            .script
+            .iter()
+            .take_while(|(at, _, _)| *at <= now_ms)
+            .count();
         let due: Vec<_> = self.script.drain(..n).collect();
-        due.iter().filter_map(|(_, c, swallowed)| self.deliver(c, *swallowed)).collect()
+        due.iter()
+            .filter_map(|(_, c, swallowed)| self.deliver(c, *swallowed))
+            .collect()
     }
 }
 
 /// The `file.changed` source's virtual-time stand-in: each entry is submitted at its time, so `sim`
 /// and the task rig deliver the files a real watch would name.
-pub fn scripted_file_changes(clock: Arc<dyn Clock>, script: Vec<(u64, FileChanged)>) -> ScriptedSource {
-    ScriptedSource::new(FILE_STREAM, clock, script.into_iter().map(|(at, c)| (at, c.submit())).collect())
+pub fn scripted_file_changes(
+    clock: Arc<dyn Clock>,
+    script: Vec<(u64, FileChanged)>,
+) -> ScriptedSource {
+    ScriptedSource::new(
+        FILE_STREAM,
+        clock,
+        script.into_iter().map(|(at, c)| (at, c.submit())).collect(),
+    )
 }
 
 #[cfg(test)]
@@ -412,7 +501,18 @@ mod tests {
     #[test_id(tmtca9q)]
     #[test]
     fn the_scripted_file_source_submits_each_change_at_its_time_under_the_reserved_stream() {
-        let mut s = scripted_file_changes(Arc::new(crate::ports::VirtualClock::new(0)), vec![(5, FileChanged { seq: 1, paths: vec!["d/x".into()], overflow: false, ..Default::default() })]);
+        let mut s = scripted_file_changes(
+            Arc::new(crate::ports::VirtualClock::new(0)),
+            vec![(
+                5,
+                FileChanged {
+                    seq: 1,
+                    paths: vec!["d/x".into()],
+                    overflow: false,
+                    ..Default::default()
+                },
+            )],
+        );
         assert_eq!(s.name(), "file.changed");
         let scripted = s.scripted().unwrap();
         assert!(scripted.take_due(4).is_empty());

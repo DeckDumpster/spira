@@ -25,8 +25,20 @@ pub const GROOM_SILENT: &str = "groom-silent";
 /// `land_refs` is `spira_landrefs`' own output (sp-o88bx, "wave 4.12": the caller now
 /// resolves it in-process through `spira_config::repos::landrefs`, not a seam call) —
 /// space-separated, empty when the land ref itself does not resolve.
-pub fn verdict_committed(git: &dyn Git, land_refs: &str, repo: &Path, branch: &str, id: &str, window: i64) -> bool {
-    let subjects = git.git(repo, &["log", "--format=%s%n%b", "-n", &window.to_string(), branch]).stdout;
+pub fn verdict_committed(
+    git: &dyn Git,
+    land_refs: &str,
+    repo: &Path,
+    branch: &str,
+    id: &str,
+    window: i64,
+) -> bool {
+    let subjects = git
+        .git(
+            repo,
+            &["log", "--format=%s%n%b", "-n", &window.to_string(), branch],
+        )
+        .stdout;
     if subjects.contains(id) {
         return true;
     }
@@ -34,9 +46,16 @@ pub fn verdict_committed(git: &dyn Git, land_refs: &str, repo: &Path, branch: &s
     if refs.is_empty() {
         return false;
     }
-    let mut args: Vec<String> = vec!["log".into(), "--format=%s%n%b".into(), "-n".into(), window.to_string()];
+    let mut args: Vec<String> = vec![
+        "log".into(),
+        "--format=%s%n%b".into(),
+        "-n".into(),
+        window.to_string(),
+    ];
     args.extend(refs.into_iter().map(String::from));
-    let land_subjects = git.git(repo, &args.iter().map(String::as_str).collect::<Vec<_>>()).stdout;
+    let land_subjects = git
+        .git(repo, &args.iter().map(String::as_str).collect::<Vec<_>>())
+        .stdout;
     land_subjects.contains(id)
 }
 
@@ -53,12 +72,27 @@ impl Run<'_> {
 
     /// `spira-lc hold` unless the row is already terminal: the machine refuses a Hold from a
     /// terminal state, and the refusal is noise this caller cannot act on. `None` = skipped.
-    pub(crate) fn hold_unless_terminal(&self, id: &str, kind: &str, reason: &str, actor: &str, flags: &[&str]) -> Option<crate::util::Out> {
+    pub(crate) fn hold_unless_terminal(
+        &self,
+        id: &str,
+        kind: &str,
+        reason: &str,
+        actor: &str,
+        flags: &[&str],
+    ) -> Option<crate::util::Out> {
         if self.lc_bead(id).is_some_and(|r| r.terminal()) {
-            self.log(&format!("{}: {id} is terminal — {kind} hold skipped", self.f()));
+            self.log(&format!(
+                "{}: {id} is terminal — {kind} hold skipped",
+                self.f()
+            ));
             return None;
         }
-        Some(self.d.exec.exec("spira-lc", &s(&[&["hold", id, kind, reason, actor], flags].concat()), None, None))
+        Some(self.d.exec.exec(
+            "spira-lc",
+            &s(&[&["hold", id, kind, reason, actor], flags].concat()),
+            None,
+            None,
+        ))
     }
 
     fn ts_print(&self, msg: &str) {
@@ -72,18 +106,47 @@ impl Run<'_> {
     /// verdict is the guard's, recorded as the certifier's PolicyViolation red on the submitted tip.
     fn lc_rework(&self, id: &str) {
         let o = self.d.exec.exec("spira-lc", &s(&["show", id]), None, None);
-        let v: serde_json::Value = if o.success() { serde_json::from_slice(o.stdout.as_bytes()).unwrap_or_default() } else { serde_json::Value::Null };
+        let v: serde_json::Value = if o.success() {
+            serde_json::from_slice(o.stdout.as_bytes()).unwrap_or_default()
+        } else {
+            serde_json::Value::Null
+        };
         let b = &v["bead"];
-        let txt = |k: &str| match &b[k] { serde_json::Value::String(x) => x.clone(), serde_json::Value::Number(n) => n.to_string(), _ => String::new() };
+        let txt = |k: &str| match &b[k] {
+            serde_json::Value::String(x) => x.clone(),
+            serde_json::Value::Number(n) => n.to_string(),
+            _ => String::new(),
+        };
         let (state, tip, version) = (txt("state"), txt("tip"), txt("version"));
         if state != "SUBMITTED" || tip.is_empty() || version.is_empty() {
             self.log(&format!("{}: {id} lifecycle row not returned to REWORK (state={state:?}, tip={tip:?}, version={version:?})", self.f()));
             return;
         }
-        let kind = serde_json::json!({"GateRed": {"tip": tip, "reason": "policy-violation"}}).to_string();
-        let r = self.d.exec.exec("spira-lc", &s(&["event", "bead", id, "--expect", &state, "--version", &version, "--actor", self.f(), "--kind", &kind]), None, None);
+        let kind =
+            serde_json::json!({"GateRed": {"tip": tip, "reason": "policy-violation"}}).to_string();
+        let r = self.d.exec.exec(
+            "spira-lc",
+            &s(&[
+                "event",
+                "bead",
+                id,
+                "--expect",
+                &state,
+                "--version",
+                &version,
+                "--actor",
+                self.f(),
+                "--kind",
+                &kind,
+            ]),
+            None,
+            None,
+        );
         if !r.success() {
-            self.log(&format!("{}: {id} lifecycle row not returned to REWORK: spira-lc refused the event", self.f()));
+            self.log(&format!(
+                "{}: {id} lifecycle row not returned to REWORK: spira-lc refused the event",
+                self.f()
+            ));
         }
     }
 
@@ -107,14 +170,32 @@ impl Run<'_> {
         if wiki.is_empty() || !Path::new(&wiki).is_dir() {
             return;
         }
-        let wl = self.d.git.git(Path::new(&wiki), &["worktree", "list", "--porcelain"]);
-        let main = wl.stdout.lines().find_map(|l| l.strip_prefix("worktree ")).unwrap_or("").to_string();
-        let real = Path::new(&wiki).canonicalize().map(|p| p.display().to_string()).unwrap_or_default();
+        let wl = self
+            .d
+            .git
+            .git(Path::new(&wiki), &["worktree", "list", "--porcelain"]);
+        let main = wl
+            .stdout
+            .lines()
+            .find_map(|l| l.strip_prefix("worktree "))
+            .unwrap_or("")
+            .to_string();
+        let real = Path::new(&wiki)
+            .canonicalize()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
         if main.is_empty() || real != main {
             return;
         }
-        let st = self.d.git.git(Path::new(&wiki), &["status", "--short", "--untracked-files=all"]);
-        let mut dirty: Vec<String> = st.stdout.lines().map(|l| l.chars().skip(3).collect::<String>()).collect();
+        let st = self.d.git.git(
+            Path::new(&wiki),
+            &["status", "--short", "--untracked-files=all"],
+        );
+        let mut dirty: Vec<String> = st
+            .stdout
+            .lines()
+            .map(|l| l.chars().skip(3).collect::<String>())
+            .collect();
         dirty.sort();
         dirty.dedup();
         let logf = self.s.logf.clone().unwrap_or_default();
@@ -125,13 +206,26 @@ impl Run<'_> {
             return;
         }
         let lines: Vec<&str> = new.lines().filter(|l| !l.is_empty()).collect();
-        let o = self.d.exec.exec("wiki-commit.sh", &s(&[&wiki, &format!("{}: wiki writes for {}", self.f(), self.s.bead)]), Some(format!("{new}\n").into_bytes()), None);
+        let o = self.d.exec.exec(
+            "wiki-commit.sh",
+            &s(&[
+                &wiki,
+                &format!("{}: wiki writes for {}", self.f(), self.s.bead),
+            ]),
+            Some(format!("{new}\n").into_bytes()),
+            None,
+        );
         if o.success() {
             let mut shown = lines.iter().take(5).cloned().collect::<Vec<_>>().join(" ");
             if lines.len() > 5 {
                 shown.push(' ');
             }
-            self.log(&format!("{}: {} committed wiki changes ({} file(s)): {shown}", self.f(), self.s.bead, lines.len()));
+            self.log(&format!(
+                "{}: {} committed wiki changes ({} file(s)): {shown}",
+                self.f(),
+                self.s.bead,
+                lines.len()
+            ));
         } else {
             self.log(&format!("{}: {} wiki commit failed", self.f(), self.s.bead));
         }
@@ -154,60 +248,104 @@ impl Run<'_> {
             Some((base, None)) => base,
             None => String::new(),
         };
-        let committed = verdict_committed(self.d.git, &land_refs, &self.s.repo, &branch, &id, window);
+        let committed =
+            verdict_committed(self.d.git, &land_refs, &self.s.repo, &branch, &id, window);
         self.s.committed = committed;
         let cy = if committed { "yes" } else { "no" };
         let sup = if superseded { "1" } else { "0" };
-        self.log(&format!("{f}: {id} status={st} committed={cy} superseded={sup}"));
+        self.log(&format!(
+            "{f}: {id} status={st} committed={cy} superseded={sup}"
+        ));
 
         // ---- own-worktree dirty guard ----
         let work = self.s.work.clone().unwrap_or_default();
         if submitted && committed {
-            let landref = spira_config::repos::landref(&self.conf.repos, &work.display().to_string());
-            if let Some((n, names)) = own_dirty_note(self.d.git, &work, landref, self.conf.set_nonempty("SPIRA_ALLOW_PROD_DIRTY")) {
+            let landref =
+                spira_config::repos::landref(&self.conf.repos, &work.display().to_string());
+            if let Some((n, names)) = own_dirty_note(
+                self.d.git,
+                &work,
+                landref,
+                self.conf.set_nonempty("SPIRA_ALLOW_PROD_DIRTY"),
+            ) {
                 self.refuse(submitted, PROD_DIRTY, &n);
                 let w = work.display().to_string();
-                let first5 = names.iter().take(5).map(|s| format!("{s} ")).collect::<String>();
-                self.log(&format!("{f}: {id} REOPENED — own worktree dirty: {first5}"));
+                let first5 = names
+                    .iter()
+                    .take(5)
+                    .map(|s| format!("{s} "))
+                    .collect::<String>();
+                self.log(&format!(
+                    "{f}: {id} REOPENED — own worktree dirty: {first5}"
+                ));
                 self.requeue(PROD_DIRTY, format!("Bead closed while the dwarf's own worktree ({w}) carried uncommitted tracked modifications. Commit or restore the staged/modified files, then resume this bead."));
             }
         }
 
         // ---- close-reason fence (law-no-close-reason-admits-unfinished) ----
         if submitted && committed {
-            let cr = bd::show(self.d.bd, &id).and_then(|r| r.close_reason).unwrap_or_default();
+            let cr = bd::show(self.d.bd, &id)
+                .and_then(|r| r.close_reason)
+                .unwrap_or_default();
             if !cr.is_empty() && !self.conf.set_nonempty("SPIRA_CLOSE_REASON_OVERRIDE") {
-                let o = self.d.exec.exec("strand", &s(&["close-reason", &cr]), None, None);
+                let o = self
+                    .d
+                    .exec
+                    .exec("strand", &s(&["close-reason", &cr]), None, None);
                 let hit = if o.success() { o.text() } else { String::new() };
                 if !hit.is_empty() {
                     self.refuse(submitted, UNFINISHED_REASON, &format!("Reopened by dwarf: close reason contains a statute phrase (\"{hit}\") that says the work is not done (law-no-close-reason-admits-unfinished). A remainder is a bead, not a sentence in the close reason. Two endings: (a) file the remainder with bead.sh, cite its id in the reason, then close; (b) groomer depends-on-fix {id} --fix <blocker-bead> if a fix is already in flight (law-a-bug-with-a-fix-in-flight-depends-on-it)."));
                     self.ts_print(&format!("{f}: {id} REOPENED — close reason contains statute phrase: {hit}. Override: SPIRA_CLOSE_REASON_OVERRIDE=<why>"));
-                        self.requeue(UNFINISHED_REASON, format!("Close reason contained a statute phrase (\"{hit}\"). File the remainder as a bead, cite its id in the reason, then re-close."));
+                    self.requeue(UNFINISHED_REASON, format!("Close reason contained a statute phrase (\"{hit}\"). File the remainder as a bead, cite its id in the reason, then re-close."));
                 }
             }
         }
 
         // ---- the groom escalation rule ----
         if self.rune.groom_escalation_check && submitted && !superseded {
-            let text = std::fs::read_to_string(self.run_dir().join("groom.log")).unwrap_or_default();
-            let new: String = text.lines().skip(self.s.groom_lines_before).map(|l| format!("{l}\n")).collect();
+            let text =
+                std::fs::read_to_string(self.run_dir().join("groom.log")).unwrap_or_default();
+            let new: String = text
+                .lines()
+                .skip(self.s.groom_lines_before)
+                .map(|l| format!("{l}\n"))
+                .collect();
             let new = new.trim_end_matches('\n').to_string();
             let re = regex::Regex::new(r"(?i)ESCALATED|inquiry|flagged").unwrap();
             if !new.is_empty() && re.is_match(&new) {
                 let ask = self.conf.ask_label();
-                let aj = self.d.bd.bd(&s(&["list", "--type", "decision", "--label", &ask, "--json"]));
-                let aj = if aj.success() { aj.text() } else { String::new() };
+                let aj = self.d.bd.bd(&s(&[
+                    "list", "--type", "decision", "--label", &ask, "--json",
+                ]));
+                let aj = if aj.success() {
+                    aj.text()
+                } else {
+                    String::new()
+                };
                 let aj = if aj.is_empty() { "[]".to_string() } else { aj };
                 let unproven = trace::groom_claims_verified(&new, &aj, self.s.session_epoch);
                 if !unproven.is_empty() {
                     self.refuse(submitted, "no-groom-ask", &format!("Reopened and poisoned: groom log claimed ESCALATED for {unproven} but no ask bead was filed in this session naming those beads. A log claim is not an escalation. File the ask via mail send operator --kind question, then re-run the pass."));
-                    let _ = self.d.exec.exec("spira-lc", &s(&["hold", &id, "poison", &format!("groom log claimed ESCALATED for {unproven} with no ask bead"), &f]), None, None);
+                    let _ = self.d.exec.exec(
+                        "spira-lc",
+                        &s(&[
+                            "hold",
+                            &id,
+                            "poison",
+                            &format!("groom log claimed ESCALATED for {unproven} with no ask bead"),
+                            &f,
+                        ]),
+                        None,
+                        None,
+                    );
                     self.ts_print(&format!("{f}: {id} REOPENED and POISONED — groom log claimed ESCALATED for {unproven} but no ask bead found in this session"));
                     if committed {
                         self.requeue(GROOM_SILENT, format!("Groom log claimed escalation for {unproven} without a matching ask bead; the close was undone and the trigger poisoned."));
                     }
                 } else {
-                    self.ts_print(&format!("{f}: {id} groom-escalation-check: all claimed escalations verified"));
+                    self.ts_print(&format!(
+                        "{f}: {id} groom-escalation-check: all claimed escalations verified"
+                    ));
                 }
             }
         }
@@ -217,7 +355,13 @@ impl Run<'_> {
 /// The refusal note for a restricted hand-on whose own worktree carries uncommitted tracked
 /// changes, or None. Pure: every input is an answer already read from `work`, never from the
 /// shared checkout (sp-nqtrg).
-pub(crate) fn own_dirty(work: &str, porcelain: &str, identical: &[String], base: &str, override_set: bool) -> Option<String> {
+pub(crate) fn own_dirty(
+    work: &str,
+    porcelain: &str,
+    identical: &[String],
+    base: &str,
+    override_set: bool,
+) -> Option<String> {
     let dirty = porcelain.trim_end();
     if override_set || dirty.is_empty() {
         return None;
@@ -235,21 +379,52 @@ pub(crate) fn own_dirty(work: &str, porcelain: &str, identical: &[String], base:
 }
 
 /// Reads the three git answers from `work` alone and judges them; the note and the changed names.
-fn own_dirty_note(git: &dyn Git, work: &Path, landref: Option<String>, override_set: bool) -> Option<(String, Vec<String>)> {
+fn own_dirty_note(
+    git: &dyn Git,
+    work: &Path,
+    landref: Option<String>,
+    override_set: bool,
+) -> Option<(String, Vec<String>)> {
     if override_set {
         return None;
     }
-    let porcelain = git.git(work, &["status", "--porcelain", "--untracked-files=no"]).stdout;
+    let porcelain = git
+        .git(work, &["status", "--porcelain", "--untracked-files=no"])
+        .stdout;
     if porcelain.trim().is_empty() {
         return None;
     }
     let base = landref.unwrap_or_else(|| {
         let h = git.git(work, &["rev-parse", "--abbrev-ref", "HEAD"]);
-        if h.success() { h.text() } else { "HEAD".into() }
+        if h.success() {
+            h.text()
+        } else {
+            "HEAD".into()
+        }
     });
-    let names: Vec<String> = git.git(work, &["diff", "--name-only", "HEAD"]).stdout.lines().filter(|l| !l.is_empty()).map(String::from).collect();
-    let identical: Vec<String> = names.iter().filter(|p| git.git(work, &["diff", "--quiet", &base, "--", p]).success()).cloned().collect();
-    own_dirty(&work.display().to_string(), &porcelain, &identical, &base, false).map(|n| (n, names))
+    let names: Vec<String> = git
+        .git(work, &["diff", "--name-only", "HEAD"])
+        .stdout
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect();
+    let identical: Vec<String> = names
+        .iter()
+        .filter(|p| {
+            git.git(work, &["diff", "--quiet", &base, "--", p])
+                .success()
+        })
+        .cloned()
+        .collect();
+    own_dirty(
+        &work.display().to_string(),
+        &porcelain,
+        &identical,
+        &base,
+        false,
+    )
+    .map(|n| (n, names))
 }
 
 #[cfg(test)]
@@ -265,7 +440,11 @@ mod tests {
     struct FakeGit(BTreeMap<&'static str, &'static str>);
     impl Git for FakeGit {
         fn git(&self, _dir: &Path, args: &[&str]) -> Out {
-            let text: String = args[4..].iter().filter_map(|r| self.0.get(*r)).map(|t| format!("{t}\n")).collect();
+            let text: String = args[4..]
+                .iter()
+                .filter_map(|r| self.0.get(*r))
+                .map(|t| format!("{t}\n"))
+                .collect();
             Out::ok(text)
         }
     }
@@ -275,17 +454,40 @@ mod tests {
         let mut log = BTreeMap::new();
         log.insert("mybranch", "sp-a — the work");
         let git = FakeGit(log);
-        assert!(verdict_committed(&git, "", Path::new("repo"), "mybranch", "sp-a", 400), "committed on the branch itself");
-        assert!(!verdict_committed(&git, "", Path::new("repo"), "mybranch", "sp-x", 400), "not committed anywhere");
+        assert!(
+            verdict_committed(&git, "", Path::new("repo"), "mybranch", "sp-a", 400),
+            "committed on the branch itself"
+        );
+        assert!(
+            !verdict_committed(&git, "", Path::new("repo"), "mybranch", "sp-x", 400),
+            "not committed anywhere"
+        );
 
         let mut log2 = BTreeMap::new();
         log2.insert("mybranch", "unrelated");
         log2.insert("local/main", "sp-a — landed earlier");
         let git2 = FakeGit(log2);
-        assert!(verdict_committed(&git2, "local/main", Path::new("repo"), "mybranch", "sp-a", 400), "not on the branch, but on the landing ref");
+        assert!(
+            verdict_committed(
+                &git2,
+                "local/main",
+                Path::new("repo"),
+                "mybranch",
+                "sp-a",
+                400
+            ),
+            "not on the branch, but on the landing ref"
+        );
 
         // Empty landrefs short-circuits without a second git call that would need a ref.
-        assert!(!verdict_committed(&git2, "", Path::new("repo"), "mybranch", "sp-a", 400));
+        assert!(!verdict_committed(
+            &git2,
+            "",
+            Path::new("repo"),
+            "mybranch",
+            "sp-a",
+            400
+        ));
     }
 
     // ---- own_dirty (UC-dwarf-execution-16) --------------------------------------------
@@ -294,7 +496,8 @@ mod tests {
     #[test_id(t0e74e5)]
     #[test]
     fn own_dirty_worktree_is_refused_naming_path_and_override() {
-        let n = own_dirty("w/own", " M f\n", &[], "local/main", false).expect("dirty worktree is refused");
+        let n = own_dirty("w/own", " M f\n", &[], "local/main", false)
+            .expect("dirty worktree is refused");
         assert!(n.contains("w/own"), "{n}");
         assert!(n.contains("Modified paths:\n   M f"), "{n}");
         assert!(n.contains("SPIRA_ALLOW_PROD_DIRTY=1"), "{n}");
@@ -320,8 +523,18 @@ mod tests {
     #[test_id(t0onf2g)]
     #[test]
     fn paths_identical_to_the_landing_ref_get_the_checkout_remedy() {
-        let n = own_dirty("w/own", " M f\n M g\n", &["f".into(), "g".into()], "local/main", false).unwrap();
-        assert!(n.contains("Paths byte-for-byte identical to local/main"), "{n}");
+        let n = own_dirty(
+            "w/own",
+            " M f\n M g\n",
+            &["f".into(), "g".into()],
+            "local/main",
+            false,
+        )
+        .unwrap();
+        assert!(
+            n.contains("Paths byte-for-byte identical to local/main"),
+            "{n}"
+        );
         assert!(n.contains("Remedy: git -C w/own checkout -- f g"), "{n}");
     }
 
@@ -333,7 +546,11 @@ mod tests {
             match args[0] {
                 "status" => Out::ok(" M f\n"),
                 "diff" if args.contains(&"--name-only") => Out::ok("f\n"),
-                _ => Out { code: 1, stdout: String::new(), stderr: String::new() },
+                _ => Out {
+                    code: 1,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                },
             }
         }
     }
@@ -343,11 +560,22 @@ mod tests {
     #[test]
     fn guard_reads_only_the_dwarfs_own_worktree_never_the_shared_checkout() {
         let git = DirGit(Default::default());
-        let (n, names) = own_dirty_note(&git, Path::new("w/own"), Some("local/main".into()), false).unwrap();
+        let (n, names) =
+            own_dirty_note(&git, Path::new("w/own"), Some("local/main".into()), false).unwrap();
         assert!(n.contains("w/own") && names == ["f"]);
-        assert!(git.0.lock().unwrap().iter().all(|d| d == Path::new("w/own")), "git was asked about another directory");
+        assert!(
+            git.0
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|d| d == Path::new("w/own")),
+            "git was asked about another directory"
+        );
         let git = DirGit(Default::default());
         assert!(own_dirty_note(&git, Path::new("w/own"), None, true).is_none());
-        assert!(git.0.lock().unwrap().is_empty(), "override must not read git at all");
+        assert!(
+            git.0.lock().unwrap().is_empty(),
+            "override must not read git at all"
+        );
     }
 }

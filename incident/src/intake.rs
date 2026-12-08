@@ -39,7 +39,8 @@ pub fn spira_home_dir() -> Result<std::path::PathBuf, String> {
 /// [`spira_config::resolve::Resolved`] — [`env`]'s own callers see exactly the behaviour
 /// this crate had before this bead, never a panic.
 pub fn resolved_config() -> &'static spira_config::resolve::Resolved {
-    static RESOLVED: std::sync::OnceLock<spira_config::resolve::Resolved> = std::sync::OnceLock::new();
+    static RESOLVED: std::sync::OnceLock<spira_config::resolve::Resolved> =
+        std::sync::OnceLock::new();
     RESOLVED.get_or_init(|| {
         let env_map: std::collections::BTreeMap<String, String> = std::env::vars().collect();
         let home = match spira_home_dir() {
@@ -59,8 +60,17 @@ pub fn resolved_config() -> &'static spira_config::resolve::Resolved {
 /// a fallback (per Ryan 2026-10-05: one source of config). Every other name `env()` is
 /// called with is NOT in `spira/conf.d` (an ad hoc override with no registry entry, same as
 /// it has always been for the bash function) and keeps the old env/registry/default chain.
-pub const REGISTERED: &[&str] =
-    &["SPIRA_RUN", "SPIRA_INCIDENT_LABEL", "SPIRA_DB", "SPIRA_WATCHER_INTERVAL_S", "SPIRA_INCIDENT_PRIORITY", "SPIRA_HOME_REPO", "SPIRA_ASK_LABEL", "SPIRA_REPO_MAP", "SPIRA_PLAN_LABEL"];
+pub const REGISTERED: &[&str] = &[
+    "SPIRA_RUN",
+    "SPIRA_INCIDENT_LABEL",
+    "SPIRA_DB",
+    "SPIRA_WATCHER_INTERVAL_S",
+    "SPIRA_INCIDENT_PRIORITY",
+    "SPIRA_HOME_REPO",
+    "SPIRA_ASK_LABEL",
+    "SPIRA_REPO_MAP",
+    "SPIRA_PLAN_LABEL",
+];
 
 /// The environment, then `spira_config::resolve()`'s in-process answer — never the
 /// reverse, so an explicit env override still wins exactly as it did before this bead.
@@ -96,11 +106,14 @@ pub fn hostname() -> String {
         return "?".to_string();
     }
     let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
-    Some(String::from_utf8_lossy(&buf[..end]).trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "?".to_string())
+    Some(String::from_utf8_lossy(&buf[..end]).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "?".to_string())
 }
 
 pub fn unit_from_cgroup() -> String {
-    let raw = std::fs::read_to_string(format!("{}/cgroup", system_paths::PROC_SELF)).unwrap_or_default();
+    let raw =
+        std::fs::read_to_string(format!("{}/cgroup", system_paths::PROC_SELF)).unwrap_or_default();
     let first_line = raw.lines().next().unwrap_or("");
     let last = first_line.rsplit('/').next().unwrap_or("");
     if last.ends_with(".service") || last.ends_with(".timer") || last.ends_with(".scope") {
@@ -150,19 +163,33 @@ impl Env {
         let incident_label = env_or("SPIRA_INCIDENT_LABEL", "incident");
         Env {
             db: env("SPIRA_DB"),
-            fenrir_at: env("SPIRA_FENRIR_AT").and_then(|v| v.parse().ok()).unwrap_or(5),
+            fenrir_at: env("SPIRA_FENRIR_AT")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(5),
             fenrir_exempt: env("SPIRA_FENRIR_EXEMPT").as_deref() == Some("1"),
-            dedup_lookback_days: env("SPIRA_INCIDENT_DEDUP_LOOKBACK").and_then(|v| v.parse().ok()).unwrap_or(7),
-            watcher_interval_s: env("SPIRA_WATCHER_INTERVAL_S").and_then(|v| v.parse().ok()).unwrap_or(1800),
+            dedup_lookback_days: env("SPIRA_INCIDENT_DEDUP_LOOKBACK")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(7),
+            watcher_interval_s: env("SPIRA_WATCHER_INTERVAL_S")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(1800),
             cause: decide::sanitize_cause(&env_or("SPIRA_INCIDENT_CAUSE", "unrecorded")),
-            labels: decide::incident_labels(env("SPIRA_INCIDENT_LABELS").as_deref(), env("SPIRA_SCOPE_LABEL").as_deref(), &incident_label),
-            plan_labels: env("SPIRA_PLAN_LABEL").map(|p| decide::incident_labels(None, env("SPIRA_SCOPE_LABEL").as_deref(), &p)),
+            labels: decide::incident_labels(
+                env("SPIRA_INCIDENT_LABELS").as_deref(),
+                env("SPIRA_SCOPE_LABEL").as_deref(),
+                &incident_label,
+            ),
+            plan_labels: env("SPIRA_PLAN_LABEL")
+                .map(|p| decide::incident_labels(None, env("SPIRA_SCOPE_LABEL").as_deref(), &p)),
             repo: env("SPIRA_INCIDENT_REPO"),
             kind: env_or("SPIRA_INCIDENT_TYPE", "bug"),
             priority: priority_of(env("SPIRA_INCIDENT_PRIORITY")),
             actor: env("SPIRA_INCIDENT_ACTOR").or_else(|| env("BEADS_ACTOR")),
             delivers_pref: env("SPIRA_INCIDENT_DELIVERS"),
-            sop_ledger: env_or("SPIRA_SOP_LEDGER", &format!("{spira_run}/sop/applied.jsonl")),
+            sop_ledger: env_or(
+                "SPIRA_SOP_LEDGER",
+                &format!("{spira_run}/sop/applied.jsonl"),
+            ),
             home_repo: env_or("SPIRA_HOME_REPO", "spira"),
             known_repos: repo_names(),
             ask_label: env_or("SPIRA_ASK_LABEL", "needs-ryan"), // literal-ok: Rust fallback mirroring lib.sh's own default when SPIRA_ASK_LABEL is unset
@@ -170,9 +197,18 @@ impl Env {
             reference: env("SPIRA_INCIDENT_REF"),
             unit: env_or("SPIRA_INCIDENT_UNIT", &unit_from_cgroup()),
             path: env_or("SPIRA_INCIDENT_PATH", "?"),
-            lock_path: std::path::PathBuf::from(env_or("SPIRA_INCIDENT_LOCK", &format!("{spira_run}/incident.lock"))),
-            lock_wait_s: env("SPIRA_INCIDENT_LOCK_WAIT").and_then(|v| v.parse().ok()).unwrap_or(30),
-            retired_keys: spira_home_dir().ok().and_then(|h| spira_config::delta::delta_text(&h).ok().flatten()).map(|t| decide::delta_removed_keys(&t)).unwrap_or_default(),
+            lock_path: std::path::PathBuf::from(env_or(
+                "SPIRA_INCIDENT_LOCK",
+                &format!("{spira_run}/incident.lock"),
+            )),
+            lock_wait_s: env("SPIRA_INCIDENT_LOCK_WAIT")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(30),
+            retired_keys: spira_home_dir()
+                .ok()
+                .and_then(|h| spira_config::delta::delta_text(&h).ok().flatten())
+                .map(|t| decide::delta_removed_keys(&t))
+                .unwrap_or_default(),
             repo_map: env("SPIRA_REPO_MAP").map(std::path::PathBuf::from),
             clear: None,
             spira_run,
@@ -225,12 +261,16 @@ impl Env {
 /// `conf.sh` guarantees `SPIRA_REPO_MAP` is exported by then — this crate only ever needs
 /// to read the variable, never derive the path itself.
 pub fn repo_names() -> Vec<String> {
-    env("SPIRA_REPO_MAP").map(|p| repo_names_in(std::path::Path::new(&p))).unwrap_or_default()
+    env("SPIRA_REPO_MAP")
+        .map(|p| repo_names_in(std::path::Path::new(&p)))
+        .unwrap_or_default()
 }
 
 /// [`repo_names`] of the map at `map_path`.
 pub fn repo_names_in(map_path: &std::path::Path) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(map_path) else { return Vec::new() };
+    let Ok(text) = std::fs::read_to_string(map_path) else {
+        return Vec::new();
+    };
     text.lines()
         .filter(|l| !l.trim_start().starts_with('#'))
         .filter_map(|l| {
@@ -272,8 +312,22 @@ pub fn now_iso() -> String {
 
 /// One alarm attempt in the run directory's alarm-attempt family; a row that cannot be written is
 /// said on stderr, never silently dropped.
-pub fn record_attempt(env: &Env, caller: &str, kind: &str, reference: &str, outcome: tsd::alarm::Outcome, message: Option<tsd::alarm::Message>) {
-    let a = tsd::alarm::Attempt { at: now_epoch().max(0) as u64, caller: caller.into(), kind: kind.into(), reference: reference.into(), outcome, message };
+pub fn record_attempt(
+    env: &Env,
+    caller: &str,
+    kind: &str,
+    reference: &str,
+    outcome: tsd::alarm::Outcome,
+    message: Option<tsd::alarm::Message>,
+) {
+    let a = tsd::alarm::Attempt {
+        at: now_epoch().max(0) as u64,
+        caller: caller.into(),
+        kind: kind.into(),
+        reference: reference.into(),
+        outcome,
+        message,
+    };
     if let Err(e) = a.write(std::path::Path::new(&env.spira_run), &hostname()) {
         ilog(&format!("alarm attempt for {reference} not recorded: {e}"));
     }
@@ -293,7 +347,15 @@ pub fn note_of(title: &str, body: &[u8]) -> tsd::alarm::Message {
 
 /// File the incident that owns an alarm, when its reference has a bead nobody is working. It
 /// is raised like any event, so a filing that does not land is held on its row.
-pub fn own_alarm(env: &Env, bd: &dyn Bd, mailer: &dyn Mailer, clock: &dyn Clock, title: &str, reference: &str, body: &[u8]) {
+pub fn own_alarm(
+    env: &Env,
+    bd: &dyn Bd,
+    mailer: &dyn Mailer,
+    clock: &dyn Clock,
+    title: &str,
+    reference: &str,
+    body: &[u8],
+) {
     let provenance = decide::provenance(&env.unit, &hostname(), &env.path);
     let cfg = env.file_config(&provenance);
     if !run::alarm_wants_filing(bd, clock, &cfg, reference) {
@@ -308,7 +370,11 @@ pub fn own_alarm(env: &Env, bd: &dyn Bd, mailer: &dyn Mailer, clock: &dyn Clock,
 
 /// One lock around the alarm note's read-then-write of its state file
 /// (`exec 8>>"$lock"; flock -w "$wait" 8`). `None` on a timed-out wait.
-pub fn with_incident_lock<R>(lock_path: &std::path::Path, wait_s: u64, f: impl FnOnce() -> R) -> Option<R> {
+pub fn with_incident_lock<R>(
+    lock_path: &std::path::Path,
+    wait_s: u64,
+    f: impl FnOnce() -> R,
+) -> Option<R> {
     use std::os::unix::io::AsRawFd;
     extern "C" {
         fn flock(fd: i32, operation: i32) -> i32;
@@ -318,7 +384,12 @@ pub fn with_incident_lock<R>(lock_path: &std::path::Path, wait_s: u64, f: impl F
     if let Some(parent) = lock_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(lock_path).ok()?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock_path)
+        .ok()?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait_s);
     loop {
         if unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } == 0 {
@@ -348,11 +419,21 @@ pub fn retry_delay(tries: u32) -> i64 {
 
 /// The repository `payload` files into, whose lanes decide whether a refusal still stands.
 pub fn route_repo(env: &Env, payload: &Payload) -> String {
-    let cfg = FileConfig { repo_declared: payload.repo.as_deref(), ..env.file_config("") };
+    let cfg = FileConfig {
+        repo_declared: payload.repo.as_deref(),
+        ..env.file_config("")
+    };
     run::destination(&cfg, &payload.reference, &payload.labels).repo
 }
 
-fn payload_of(env: &Env, reference: &str, title: &str, body: &[u8], unit: &str, path: &str) -> Payload {
+fn payload_of(
+    env: &Env,
+    reference: &str,
+    title: &str,
+    body: &[u8],
+    unit: &str,
+    path: &str,
+) -> Payload {
     Payload {
         reference: reference.to_string(),
         title: title.to_string(),
@@ -375,7 +456,8 @@ fn payload_of(env: &Env, reference: &str, title: &str, body: &[u8], unit: &str, 
 /// An `incident:` reference files carrying the alarm label too.
 fn with_alarm_label(mut payload: Payload) -> Payload {
     let alarm = env_or("SPIRA_ALARM_LABEL", "alarm");
-    if payload.reference.starts_with("incident:") && !payload.labels.split(',').any(|l| l == alarm) {
+    if payload.reference.starts_with("incident:") && !payload.labels.split(',').any(|l| l == alarm)
+    {
         payload.labels = format!("{},{alarm}", payload.labels);
     }
     payload
@@ -418,28 +500,74 @@ fn file_claimed(
     };
     if row.events > 1 {
         let at = |t: i64| crate::run::iso_now_public(t);
-        body = format!("{} events of this reference were raised from {} to {}; this is the newest.\n\n{body}", row.events, at(row.first_at), at(row.last_at));
+        body = format!(
+            "{} events of this reference were raised from {} to {}; this is the newest.\n\n{body}",
+            row.events,
+            at(row.first_at),
+            at(row.last_at)
+        );
     }
     let mut log = Vec::new();
-    let outcome = run::file_one(bd, mailer, clock, &cfg, &p.reference, &p.title, body.as_bytes(), &p.labels, &mut log);
+    let outcome = run::file_one(
+        bd,
+        mailer,
+        clock,
+        &cfg,
+        &p.reference,
+        &p.title,
+        body.as_bytes(),
+        &p.labels,
+        &mut log,
+    );
     for l in &log {
         ilog(l);
     }
     let lanes = || lanes_now(&route_repo(env, p));
     let (recorded, answer) = match outcome {
-        FileOutcome::Filed(id) => (Recorded::Filed { bead: Some(id.clone()) }, Ok(Some(id))),
+        FileOutcome::Filed(id) => (
+            Recorded::Filed {
+                bead: Some(id.clone()),
+            },
+            Ok(Some(id)),
+        ),
         FileOutcome::Skew => (Recorded::Filed { bead: None }, Ok(None)),
-        FileOutcome::LaneRefused(reason) => (Recorded::Refused { reason: reason.clone(), lanes: lanes() }, Err((State::Refused, reason))),
+        FileOutcome::LaneRefused(reason) => (
+            Recorded::Refused {
+                reason: reason.clone(),
+                lanes: lanes(),
+            },
+            Err((State::Refused, reason)),
+        ),
         FileOutcome::Refused => {
-            let reason = log.pop().unwrap_or_else(|| "the filing was refused by its guards".into());
-            (Recorded::Refused { reason: reason.clone(), lanes: lanes() }, Err((State::Refused, reason)))
+            let reason = log
+                .pop()
+                .unwrap_or_else(|| "the filing was refused by its guards".into());
+            (
+                Recorded::Refused {
+                    reason: reason.clone(),
+                    lanes: lanes(),
+                },
+                Err((State::Refused, reason)),
+            )
         }
-        FileOutcome::Unread(why) => (Recorded::Unread { reason: why.clone(), retry_at: now + retry_delay(row.tries) }, Err((State::Unread, why))),
+        FileOutcome::Unread(why) => (
+            Recorded::Unread {
+                reason: why.clone(),
+                retry_at: now + retry_delay(row.tries),
+            },
+            Err((State::Unread, why)),
+        ),
     };
     if let Err(e) = rows.record(key, &recorded) {
         ilog(&format!("{}: the filing's end was not recorded on its row ({e}); it is filed again once the claim lapses", p.reference));
     }
-    answer.map_err(|(state, why)| format!("{} was not filed; its row is {}: {why}", p.reference, state.as_str()))
+    answer.map_err(|(state, why)| {
+        format!(
+            "{} was not filed; its row is {}: {why}",
+            p.reference,
+            state.as_str()
+        )
+    })
 }
 
 fn claimant() -> String {
@@ -449,12 +577,32 @@ fn claimant() -> String {
 /// Raises the payload onto its reference's row, claims the row and files it. `Err` names the
 /// row's state and reason, or the store error when the event could not be raised at all: there
 /// is no other place it is kept.
-fn raise_and_file(env: &Env, bd: &dyn Bd, mailer: &dyn Mailer, clock: &dyn Clock, payload: Payload) -> Result<Option<String>, String> {
+fn raise_and_file(
+    env: &Env,
+    bd: &dyn Bd,
+    mailer: &dyn Mailer,
+    clock: &dyn Clock,
+    payload: Payload,
+) -> Result<Option<String>, String> {
     let rows = bd.incident_rows();
     let reference = payload.reference.clone();
-    let key = rows.raise(&payload).map_err(|e| format!("{reference} was not raised: the control store: {e}"))?;
-    let row = rows.claim(&key, &claimant(), CLAIM_SECS).map_err(|e| format!("{reference} was raised and not filed by this call: {e}"))?;
-    file_claimed(env, &*rows, bd, mailer, clock, &|repo| env.lanes_of(repo), &key, &row, clock.now())
+    let key = rows
+        .raise(&payload)
+        .map_err(|e| format!("{reference} was not raised: the control store: {e}"))?;
+    let row = rows
+        .claim(&key, &claimant(), CLAIM_SECS)
+        .map_err(|e| format!("{reference} was raised and not filed by this call: {e}"))?;
+    file_claimed(
+        env,
+        &*rows,
+        bd,
+        mailer,
+        clock,
+        &|repo| env.lanes_of(repo),
+        &key,
+        &row,
+        clock.now(),
+    )
 }
 
 /// Whether [`file_pending`] files `row` at `now`: a pending one; a filing one whose claim
@@ -472,7 +620,13 @@ pub fn eligible(row: &Row, lanes_now: Option<&str>, now: i64) -> bool {
 pub const BATCH_KEY: &str = "SPIRA_INCIDENT_DRAIN_BATCH";
 
 pub fn parse_batch(raw: &str) -> Result<usize, String> {
-    raw.trim().parse::<usize>().ok().filter(|n| *n > 0).ok_or_else(|| format!("{BATCH_KEY} must be a positive number of references, got {raw:?} — refusing"))
+    raw.trim()
+        .parse::<usize>()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or_else(|| {
+            format!("{BATCH_KEY} must be a positive number of references, got {raw:?} — refusing")
+        })
 }
 
 /// What one pass over the rows did.
@@ -492,7 +646,12 @@ pub struct FileReport {
 
 impl FileReport {
     pub fn line(&self) -> String {
-        format!("filed {}, still unfiled {}, held back {}", self.filed, self.failed.len(), self.held_back)
+        format!(
+            "filed {}, still unfiled {}, held back {}",
+            self.filed,
+            self.failed.len(),
+            self.held_back
+        )
     }
 }
 
@@ -517,7 +676,9 @@ pub fn file_pending(
             return report;
         }
     };
-    let due = listed.into_iter().filter(|(_, r)| eligible(r, lanes_now(&route_repo(env, &r.payload)).as_deref(), now));
+    let due = listed
+        .into_iter()
+        .filter(|(_, r)| eligible(r, lanes_now(&route_repo(env, &r.payload)).as_deref(), now));
     for (i, (key, listed)) in due.enumerate() {
         if i >= batch {
             report.held_back += 1;
@@ -543,7 +704,10 @@ pub fn file_pending(
         }
     }
     if report.held_back > 0 {
-        ilog(&format!("held back {} incident(s) for the next pass", report.held_back));
+        ilog(&format!(
+            "held back {} incident(s) for the next pass",
+            report.held_back
+        ));
     }
     report
 }
@@ -558,15 +722,38 @@ pub fn systemd_payload(unit: &str, host: &str, when: &str, systemctl: &str) -> S
     format!("unit: {unit}\nhost: {host}\nwhen: {when}\n\n## systemctl\n{systemctl}\nlog: systemctl --user status {unit}\n")
 }
 
-pub fn cmd_systemd(env: &Env, bd: &dyn Bd, mailer: &dyn Mailer, clock: &dyn Clock, unit: &str) -> ExitCode {
+pub fn cmd_systemd(
+    env: &Env,
+    bd: &dyn Bd,
+    mailer: &dyn Mailer,
+    clock: &dyn Clock,
+    unit: &str,
+) -> ExitCode {
     let reference = format!("incident:{unit}");
     let when = now_iso();
     // FORK-EDGE: needs Units facts carrying Result, ExecMainStatus/Code, NRestarts, SubState,
     // InvocationID and ExecMainStartTimestamp — the payload quotes systemctl's own properties.
     let systemctl = spira_config::bounded::bounded("systemctl")
         .args([
-            "--user", "show", unit, "-p", "Result", "-p", "ExecMainStatus", "-p", "ExecMainCode", "-p", "NRestarts", "-p", "ActiveState",
-            "-p", "SubState", "-p", "InvocationID", "-p", "ExecMainStartTimestamp",
+            "--user",
+            "show",
+            unit,
+            "-p",
+            "Result",
+            "-p",
+            "ExecMainStatus",
+            "-p",
+            "ExecMainCode",
+            "-p",
+            "NRestarts",
+            "-p",
+            "ActiveState",
+            "-p",
+            "SubState",
+            "-p",
+            "InvocationID",
+            "-p",
+            "ExecMainStartTimestamp",
         ])
         .output()
         .ok()
@@ -575,7 +762,14 @@ pub fn cmd_systemd(env: &Env, bd: &dyn Bd, mailer: &dyn Mailer, clock: &dyn Cloc
         .unwrap_or_else(|| "(systemctl unavailable)\n".to_string());
     let payload = systemd_payload(unit, &hostname(), &when, &systemctl);
 
-    let mut raised = with_alarm_label(payload_of(env, &reference, &format!("incident: {unit} failed"), payload.as_bytes(), unit, unit));
+    let mut raised = with_alarm_label(payload_of(
+        env,
+        &reference,
+        &format!("incident: {unit} failed"),
+        payload.as_bytes(),
+        unit,
+        unit,
+    ));
     raised.clear = Some(Clear::By(UNIT_DETECTOR.into()));
     match raise_and_file(env, bd, mailer, clock, raised) {
         Ok(_) => ExitCode::SUCCESS,
@@ -586,7 +780,14 @@ pub fn cmd_systemd(env: &Env, bd: &dyn Bd, mailer: &dyn Mailer, clock: &dyn Cloc
     }
 }
 
-pub fn cmd_file(env: &Env, bd: &dyn Bd, mailer: &dyn Mailer, clock: &dyn Clock, title: &str, src: &str) -> ExitCode {
+pub fn cmd_file(
+    env: &Env,
+    bd: &dyn Bd,
+    mailer: &dyn Mailer,
+    clock: &dyn Clock,
+    title: &str,
+    src: &str,
+) -> ExitCode {
     let mut body = Vec::new();
     if src == "-" {
         let _ = std::io::stdin().read_to_end(&mut body);
@@ -617,29 +818,64 @@ pub fn filed_answer(id: Option<&str>) -> String {
 
 /// `incident file <title>` with its payload in hand: raised, then filed. `false` when it was
 /// not filed.
-pub fn file_body(env: &Env, bd: &dyn Bd, mailer: &dyn Mailer, clock: &dyn Clock, title: &str, body: Vec<u8>) -> bool {
+pub fn file_body(
+    env: &Env,
+    bd: &dyn Bd,
+    mailer: &dyn Mailer,
+    clock: &dyn Clock,
+    title: &str,
+    body: Vec<u8>,
+) -> bool {
     file_body_id(env, bd, mailer, clock, title, body).is_ok()
 }
 
 /// `file_body`, naming the bead the event landed on: `Ok(None)` is a skew with nothing filed,
 /// `Err` is an event not filed, whose why is on stderr.
 #[allow(clippy::result_unit_err)]
-pub fn file_body_id(env: &Env, bd: &dyn Bd, mailer: &dyn Mailer, clock: &dyn Clock, title: &str, body: Vec<u8>) -> Result<Option<String>, ()> {
+pub fn file_body_id(
+    env: &Env,
+    bd: &dyn Bd,
+    mailer: &dyn Mailer,
+    clock: &dyn Clock,
+    title: &str,
+    body: Vec<u8>,
+) -> Result<Option<String>, ()> {
     file_event(env, bd, mailer, clock, title, &body).map_err(|why| ilog(&why))
 }
 
 /// [`file_body_id`] with why it was not filed: the row's state and reason, or the store error.
 /// The dedup reference is `env.reference`, else the title's slug.
-pub fn file_event(env: &Env, bd: &dyn Bd, mailer: &dyn Mailer, clock: &dyn Clock, title: &str, body: &[u8]) -> Result<Option<String>, String> {
-    let reference = env.repo_override_ref().unwrap_or_else(|| title_reference(title));
-    let mut payload = with_alarm_label(payload_of(env, &reference, title, body, &env.unit, &env.path));
+pub fn file_event(
+    env: &Env,
+    bd: &dyn Bd,
+    mailer: &dyn Mailer,
+    clock: &dyn Clock,
+    title: &str,
+    body: &[u8],
+) -> Result<Option<String>, String> {
+    let reference = env
+        .repo_override_ref()
+        .unwrap_or_else(|| title_reference(title));
+    let mut payload = with_alarm_label(payload_of(
+        env, &reference, title, body, &env.unit, &env.path,
+    ));
     payload.clear.get_or_insert(Clear::NoClear);
     raise_and_file(env, bd, mailer, clock, payload)
 }
 
 /// The dedup reference of an event filed with no reference of its own: the title's slug.
 pub fn title_reference(title: &str) -> String {
-    let slug: String = title.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c } else { '-' }).take(60).collect();
+    let slug: String = title
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .take(60)
+        .collect();
     format!("incident:{slug}")
 }
 
@@ -658,12 +894,20 @@ pub fn file_payload(title: &str, body: &[u8]) -> Result<(), String> {
 
 /// `file_payload` with the per-call fields (`priority`, `express`, `reference`, ...) set on the
 /// loaded environment by `tune`, so a caller never writes them into the process environment.
-pub fn file_payload_with(title: &str, body: &[u8], tune: impl FnOnce(&mut Env)) -> Result<(), String> {
+pub fn file_payload_with(
+    title: &str,
+    body: &[u8],
+    tune: impl FnOnce(&mut Env),
+) -> Result<(), String> {
     file_payload_with_id(title, body, tune).map(|_| ())
 }
 
 /// `file_payload_with`, naming the bead the event landed on (`None` is a skew with nothing filed).
-pub fn file_payload_with_id(title: &str, body: &[u8], tune: impl FnOnce(&mut Env)) -> Result<Option<String>, String> {
+pub fn file_payload_with_id(
+    title: &str,
+    body: &[u8],
+    tune: impl FnOnce(&mut Env),
+) -> Result<Option<String>, String> {
     let mut env = Env::load();
     tune(&mut env);
     if env.clear.is_none() {
@@ -674,7 +918,15 @@ pub fn file_payload_with_id(title: &str, body: &[u8], tune: impl FnOnce(&mut Env
         return Err("SPIRA_DB is not set".into());
     }
     let bd = crate::real::RealBd::from_env()?;
-    file_event(&env, &bd, &crate::real::RealMailer, &crate::real::RealClock, title, body).map_err(|why| format!("incident file {title:?}: {why}"))
+    file_event(
+        &env,
+        &bd,
+        &crate::real::RealMailer,
+        &crate::real::RealClock,
+        title,
+        body,
+    )
+    .map_err(|why| format!("incident file {title:?}: {why}"))
 }
 
 /// The reconciler engine's way out for a gap its steps do not close: each raise is one event on the
@@ -698,7 +950,11 @@ impl Env {
 
 #[cfg(test)]
 mod tests {
-    use super::{file_payload_with_id, cmd_systemd, eligible, file_body, file_body_id, file_event, file_pending, filed_answer, own_alarm, parse_batch, priority_of, retry_delay, with_incident_lock, Env, FileReport};
+    use super::{
+        cmd_systemd, eligible, file_body, file_body_id, file_event, file_payload_with_id,
+        file_pending, filed_answer, own_alarm, parse_batch, priority_of, retry_delay,
+        with_incident_lock, Env, FileReport,
+    };
     use crate::fake::{FakeBd, FakeMailer, FixedClock};
     use crate::ports::Rows as _;
     use spira_store::incident::{Claim, Clear, Payload, Row, State, BODY_CAP};
@@ -714,17 +970,28 @@ mod tests {
     fn an_incident_defaults_behind_a_reported_bug_and_a_configured_priority_wins() {
         let home = testkit::manifest_dir().join("../spira");
         let reg = spira_config::registry::Registry::load(&home).unwrap();
-        let default_of = |k: &str| -> String { reg.get(k).and_then(|k| k.default_expr()).unwrap().to_string() };
+        let default_of = |k: &str| -> String {
+            reg.get(k)
+                .and_then(|k| k.default_expr())
+                .unwrap()
+                .to_string()
+        };
         let incident: u32 = default_of("SPIRA_INCIDENT_PRIORITY").parse().unwrap();
         let reported: u32 = default_of("SPIRA_GH_INTAKE_PRIORITY").parse().unwrap();
-        assert!(incident > reported, "incident priority {incident} must sit behind a reported bug's {reported}");
+        assert!(
+            incident > reported,
+            "incident priority {incident} must sit behind a reported bug's {reported}"
+        );
         assert_eq!(priority_of(None), incident.to_string());
         assert_eq!(priority_of(Some("1".into())), "1");
     }
 
     /// The run directory every path of `env` is under, and what it holds.
     fn written(dir: &std::path::Path) -> Vec<String> {
-        let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
         names.sort();
         names
     }
@@ -762,11 +1029,26 @@ mod tests {
     }
 
     fn bd_refusing(error: &str) -> FakeBd {
-        FakeBd { create_error: Some(error.into()), ..FakeBd::new() }
+        FakeBd {
+            create_error: Some(error.into()),
+            ..FakeBd::new()
+        }
     }
 
     fn payload(reference: &str) -> Payload {
-        Payload { reference: reference.into(), title: "t".into(), body: "payload".into(), unit: "u".into(), path: "p".into(), cause: "c".into(), repo: Some("spira".into()), kind: "bug".into(), priority: "3".into(), labels: "spira,incident".into(), ..Payload::default() }
+        Payload {
+            reference: reference.into(),
+            title: "t".into(),
+            body: "payload".into(),
+            unit: "u".into(),
+            path: "p".into(),
+            cause: "c".into(),
+            repo: Some("spira".into()),
+            kind: "bug".into(),
+            priority: "3".into(),
+            labels: "spira,incident".into(),
+            ..Payload::default()
+        }
     }
 
     fn raised(bd: &FakeBd, reference: &str) -> String {
@@ -776,7 +1058,16 @@ mod tests {
     fn pass(env: &Env, bd: &FakeBd, lanes: &str, now: i64, batch: usize) -> FileReport {
         let lanes = lanes.to_string();
         bd.incidents.now.set(now);
-        file_pending(env, &&bd.incidents, bd, &FakeMailer::default(), &FixedClock(now), &move |_| Some(lanes.clone()), now, batch)
+        file_pending(
+            env,
+            &&bd.incidents,
+            bd,
+            &FakeMailer::default(),
+            &FixedClock(now),
+            &move |_| Some(lanes.clone()),
+            now,
+            batch,
+        )
     }
 
     fn filed_with(clear: Option<Clear>, repo: Option<&str>) -> Vec<String> {
@@ -785,7 +1076,16 @@ mod tests {
         env.clear = clear;
         env.repo = repo.map(str::to_string);
         let bd = FakeBd::new();
-        file_event(&env, &bd, &FakeMailer::default(), &FixedClock(NOW), "t", b"p").unwrap().expect("filed");
+        file_event(
+            &env,
+            &bd,
+            &FakeMailer::default(),
+            &FixedClock(NOW),
+            "t",
+            b"p",
+        )
+        .unwrap()
+        .expect("filed");
         let labels = bd.create_labels.borrow().values().next().cloned().unwrap();
         labels.split(',').map(str::to_string).collect()
     }
@@ -795,11 +1095,19 @@ mod tests {
     fn a_filing_carries_its_declaration_as_a_label_in_either_lane() {
         for repo in [None, Some("spira")] {
             let by = filed_with(Some(Clear::By("landing-stall".into())), repo);
-            assert_eq!(Clear::of_labels(&by), Some(Clear::By("landing-stall".into())), "{by:?}");
+            assert_eq!(
+                Clear::of_labels(&by),
+                Some(Clear::By("landing-stall".into())),
+                "{by:?}"
+            );
             let none = filed_with(Some(Clear::NoClear), repo);
             assert_eq!(Clear::of_labels(&none), Some(Clear::NoClear), "{none:?}");
         }
-        assert_eq!(Clear::of_labels(&filed_with(None, None)), Some(Clear::NoClear), "an event filed by `incident file` has no detector");
+        assert_eq!(
+            Clear::of_labels(&filed_with(None, None)),
+            Some(Clear::NoClear),
+            "an event filed by `incident file` has no detector"
+        );
     }
 
     #[test_id(tjf7mn7)]
@@ -816,17 +1124,47 @@ mod tests {
         let dir = testkit::TempDir::new("incident-ten-raises");
         let env = env_in(&dir);
         let mut bd = bd_refusing(WALLED);
-        let untouched = |step: &str| assert_eq!(written(&dir), Vec::<String>::new(), "{step}: no spool, log, lock or tsd under the run dir");
+        let untouched = |step: &str| {
+            assert_eq!(
+                written(&dir),
+                Vec::<String>::new(),
+                "{step}: no spool, log, lock or tsd under the run dir"
+            )
+        };
         for i in 0..10 {
-            assert!(!file_body(&env, &bd, &FakeMailer::default(), &FixedClock(NOW), "walled", format!("event {i}").into_bytes()));
+            assert!(!file_body(
+                &env,
+                &bd,
+                &FakeMailer::default(),
+                &FixedClock(NOW),
+                "walled",
+                format!("event {i}").into_bytes()
+            ));
             untouched("a raise");
         }
         let row = bd.incidents.only();
-        assert_eq!((row.events, row.state, row.payload.body.as_str()), (10, State::Refused, "event 9"));
-        assert!(row.reason.as_deref().unwrap().contains("repo:walled"), "{row:?}");
+        assert_eq!(
+            (row.events, row.state, row.payload.body.as_str()),
+            (10, State::Refused, "event 9")
+        );
+        assert!(
+            row.reason.as_deref().unwrap().contains("repo:walled"),
+            "{row:?}"
+        );
         assert_eq!(*bd.create_calls.borrow(), 1);
-        let why = file_event(&env, &bd, &FakeMailer::default(), &FixedClock(NOW), "walled", b"again").unwrap_err();
-        assert!(why.contains("state refused") && why.contains("repo:walled"), "{why}");
+        let why = file_event(
+            &env,
+            &bd,
+            &FakeMailer::default(),
+            &FixedClock(NOW),
+            "walled",
+            b"again",
+        )
+        .unwrap_err();
+        assert!(
+            why.contains("state refused") && why.contains("repo:walled"),
+            "{why}"
+        );
 
         bd.create_error = None;
         assert_eq!(pass(&env, &bd, "incident,plan", NOW, BATCH).filed, 1);
@@ -834,8 +1172,15 @@ mod tests {
         assert_eq!(bd.created.borrow().len(), 1);
         assert!(bd.incidents.held.borrow().is_empty());
         let body = bd.bodies.borrow().values().next().cloned().unwrap();
-        assert!(body.starts_with("11 events of this reference were raised from ") && body.contains("again"), "{body}");
-        assert_eq!(pass(&env, &bd, "incident,plan", NOW, BATCH), FileReport::default());
+        assert!(
+            body.starts_with("11 events of this reference were raised from ")
+                && body.contains("again"),
+            "{body}"
+        );
+        assert_eq!(
+            pass(&env, &bd, "incident,plan", NOW, BATCH),
+            FileReport::default()
+        );
         assert_eq!(*bd.create_calls.borrow(), 2);
         untouched("an idle pass");
     }
@@ -846,21 +1191,43 @@ mod tests {
         let dir = testkit::TempDir::new("incident-refused-waits");
         let mut env = env_in(&dir);
         let map = dir.join("repos.psv");
-        let admits = |lanes: &str| std::fs::write(&map, format!("spira|/src|queue.local|main|||{lanes}\n")).unwrap();
+        let admits = |lanes: &str| {
+            std::fs::write(&map, format!("spira|/src|queue.local|main|||{lanes}\n")).unwrap()
+        };
         admits("plan");
         env.repo_map = Some(map.clone());
         let mut bd = bd_refusing(WALLED);
-        assert!(!file_body(&env, &bd, &FakeMailer::default(), &FixedClock(NOW), "walled", b"p".to_vec()));
+        assert!(!file_body(
+            &env,
+            &bd,
+            &FakeMailer::default(),
+            &FixedClock(NOW),
+            "walled",
+            b"p".to_vec()
+        ));
         let before = bd.incidents.only();
-        assert_eq!(before.lanes, env.lanes_of("spira"), "the refusal records the lanes it was judged against");
+        assert_eq!(
+            before.lanes,
+            env.lanes_of("spira"),
+            "the refusal records the lanes it was judged against"
+        );
         assert_eq!(before.lanes.as_deref(), Some("plan"));
         bd.create_error = None;
         *bd.create_calls.borrow_mut() = 0;
         for _ in 0..2 {
-            assert_eq!(pass(&env, &bd, "plan", NOW + 100_000, BATCH), FileReport::default());
+            assert_eq!(
+                pass(&env, &bd, "plan", NOW + 100_000, BATCH),
+                FileReport::default()
+            );
         }
-        assert_eq!((*bd.create_calls.borrow(), bd.incidents.only()), (0, before));
-        assert_eq!(pass(&env, &bd, "incident,plan", NOW + 100_000, BATCH).filed, 1);
+        assert_eq!(
+            (*bd.create_calls.borrow(), bd.incidents.only()),
+            (0, before)
+        );
+        assert_eq!(
+            pass(&env, &bd, "incident,plan", NOW + 100_000, BATCH).filed,
+            1
+        );
         assert_eq!(*bd.create_calls.borrow(), 1);
     }
 
@@ -870,12 +1237,29 @@ mod tests {
     fn an_unreadable_content_store_is_retried_on_a_doubling_delay_and_files_once() {
         let dir = testkit::TempDir::new("incident-unread");
         let env = env_in(&dir);
-        let down = FakeBd { lc_down: true, ..FakeBd::new() };
+        let down = FakeBd {
+            lc_down: true,
+            ..FakeBd::new()
+        };
         down.incidents.now.set(NOW);
-        let why = file_event(&env, &down, &FakeMailer::default(), &FixedClock(NOW), "blind", b"p").unwrap_err();
-        assert!(why.contains("spira-lc: down") && why.contains("Unfinished label-keyed pass"), "{why}");
+        let why = file_event(
+            &env,
+            &down,
+            &FakeMailer::default(),
+            &FixedClock(NOW),
+            "blind",
+            b"p",
+        )
+        .unwrap_err();
+        assert!(
+            why.contains("spira-lc: down") && why.contains("Unfinished label-keyed pass"),
+            "{why}"
+        );
         assert_eq!(down.incidents.only().retry_at, Some(NOW + 60));
-        assert_eq!(pass(&env, &down, "", NOW + 59, BATCH), FileReport::default());
+        assert_eq!(
+            pass(&env, &down, "", NOW + 59, BATCH),
+            FileReport::default()
+        );
         assert_eq!(pass(&env, &down, "", NOW + 60, BATCH).failed.len(), 1);
         assert_eq!(down.incidents.only().retry_at, Some(NOW + 60 + 120));
 
@@ -889,7 +1273,10 @@ mod tests {
     #[test_id(tpm4qhm)]
     #[test]
     fn the_retry_delay_doubles_from_a_minute_to_an_hour() {
-        assert_eq!([0, 1, 2, 5, 6, 7, 40].map(retry_delay), [60, 120, 240, 1_920, 3_600, 3_600, 3_600]);
+        assert_eq!(
+            [0, 1, 2, 5, 6, 7, 40].map(retry_delay),
+            [60, 120, 240, 1_920, 3_600, 3_600, 3_600]
+        );
     }
 
     // covers: UC-ops-detection-remediation-02
@@ -900,12 +1287,19 @@ mod tests {
         let env = env_in(&dir);
         let bd = FakeBd::new();
         bd.incidents.now.set(NOW);
-        for (reference, until) in [("incident:dead-raiser", NOW - 1), ("incident:live-raiser", NOW + 100)] {
+        for (reference, until) in [
+            ("incident:dead-raiser", NOW - 1),
+            ("incident:live-raiser", NOW + 100),
+        ] {
             let key = raised(&bd, reference);
             let mut held = bd.incidents.held.borrow_mut();
             let row = held.get_mut(&key).unwrap();
             row.state = State::Filing;
-            row.claim = Some(Claim { by: "gone".into(), until, events: 1 });
+            row.claim = Some(Claim {
+                by: "gone".into(),
+                until,
+                events: 1,
+            });
         }
         assert_eq!(pass(&env, &bd, "", NOW, BATCH).filed, 1);
         let refs: Vec<String> = bd.created.borrow().iter().map(|c| c.1.clone()).collect();
@@ -916,12 +1310,27 @@ mod tests {
     #[test_id(t7bz3qj)]
     #[test]
     fn a_row_is_eligible_only_once_its_cause_has_moved() {
-        let row = |state| Row { state, lanes: Some("plan".into()), retry_at: Some(50), claim: Some(Claim { until: 50, ..Claim::default() }), ..Row::default() };
+        let row = |state| Row {
+            state,
+            lanes: Some("plan".into()),
+            retry_at: Some(50),
+            claim: Some(Claim {
+                until: 50,
+                ..Claim::default()
+            }),
+            ..Row::default()
+        };
         assert!(eligible(&row(State::Pending), None, 0));
         for state in [State::Filing, State::Unread] {
-            assert!(!eligible(&row(state), None, 49) && eligible(&row(state), None, 50), "{state:?}");
+            assert!(
+                !eligible(&row(state), None, 49) && eligible(&row(state), None, 50),
+                "{state:?}"
+            );
         }
-        assert!(!eligible(&row(State::Refused), Some("plan"), i64::MAX) && eligible(&row(State::Refused), Some("incident,plan"), 0));
+        assert!(
+            !eligible(&row(State::Refused), Some("plan"), i64::MAX)
+                && eligible(&row(State::Refused), Some("incident,plan"), 0)
+        );
     }
 
     // covers: UC-ops-detection-remediation-01
@@ -931,13 +1340,32 @@ mod tests {
         let dir = testkit::TempDir::new("incident-recur-after-filed");
         let env = env_in(&dir);
         let bd = FakeBd::new();
-        let first = file_body_id(&env, &bd, &FakeMailer::default(), &FixedClock(NOW), "again", b"one".to_vec()).unwrap();
+        let first = file_body_id(
+            &env,
+            &bd,
+            &FakeMailer::default(),
+            &FixedClock(NOW),
+            "again",
+            b"one".to_vec(),
+        )
+        .unwrap();
         assert!(bd.incidents.held.borrow().is_empty());
-        let second = file_body_id(&env, &bd, &FakeMailer::default(), &FixedClock(NOW), "again", b"two".to_vec()).unwrap();
+        let second = file_body_id(
+            &env,
+            &bd,
+            &FakeMailer::default(),
+            &FixedClock(NOW),
+            "again",
+            b"two".to_vec(),
+        )
+        .unwrap();
         assert_eq!(first, second);
         assert_eq!((bd.created.borrow().len(), bd.facts.borrow().len()), (1, 1));
         let body = bd.bodies.borrow().values().next().cloned().unwrap();
-        assert_eq!(body, "one", "a single event files its own payload with no preface");
+        assert_eq!(
+            body, "one",
+            "a single event files its own payload with no preface"
+        );
     }
 
     #[test_id(tepfcaw)]
@@ -947,8 +1375,19 @@ mod tests {
         let env = env_in(&dir);
         let bd = FakeBd::new();
         bd.incidents.down.set(true);
-        let why = file_event(&env, &bd, &FakeMailer::default(), &FixedClock(NOW), "t", b"p").unwrap_err();
-        assert!(why.contains("the control store: store not running"), "{why}");
+        let why = file_event(
+            &env,
+            &bd,
+            &FakeMailer::default(),
+            &FixedClock(NOW),
+            "t",
+            b"p",
+        )
+        .unwrap_err();
+        assert!(
+            why.contains("the control store: store not running"),
+            "{why}"
+        );
         assert_eq!(*bd.create_calls.borrow(), 0);
         assert_eq!(written(&dir), Vec::<String>::new());
     }
@@ -959,11 +1398,31 @@ mod tests {
         let dir = testkit::TempDir::new("incident-systemd");
         let env = env_in(&dir);
         let bd = bd_refusing(WALLED);
-        cmd_systemd(&env, &bd, &FakeMailer::default(), &FixedClock(NOW), "spira-incident-test.service");
+        cmd_systemd(
+            &env,
+            &bd,
+            &FakeMailer::default(),
+            &FixedClock(NOW),
+            "spira-incident-test.service",
+        );
         let row = bd.incidents.only();
-        assert_eq!((row.payload.reference.as_str(), row.payload.unit.as_str()), ("incident:spira-incident-test.service", "spira-incident-test.service"));
-        assert!(row.payload.labels.split(',').any(|l| l == "alarm"), "{}", row.payload.labels);
-        assert_eq!(row.payload.clear, Some(Clear::By(crate::clear::UNIT_DETECTOR.into())), "the settle pass reads this unit's own later run");
+        assert_eq!(
+            (row.payload.reference.as_str(), row.payload.unit.as_str()),
+            (
+                "incident:spira-incident-test.service",
+                "spira-incident-test.service"
+            )
+        );
+        assert!(
+            row.payload.labels.split(',').any(|l| l == "alarm"),
+            "{}",
+            row.payload.labels
+        );
+        assert_eq!(
+            row.payload.clear,
+            Some(Clear::By(crate::clear::UNIT_DETECTOR.into())),
+            "the settle pass reads this unit's own later run"
+        );
     }
 
     #[test_id(t0yrwqi)]
@@ -972,7 +1431,10 @@ mod tests {
         let dir = testkit::TempDir::new("incident-batch");
         let env = env_in(&dir);
         let bd = FakeBd::new();
-        for (i, reference) in ["incident:z-first", "incident:a-second", "incident:m-third"].iter().enumerate() {
+        for (i, reference) in ["incident:z-first", "incident:a-second", "incident:m-third"]
+            .iter()
+            .enumerate()
+        {
             bd.incidents.now.set(NOW + i as i64);
             raised(&bd, reference);
         }
@@ -989,9 +1451,20 @@ mod tests {
         let dir = testkit::TempDir::new("incident-capped");
         let env = env_in(&dir);
         let bd = FakeBd::new();
-        file_body(&env, &bd, &FakeMailer::default(), &FixedClock(NOW), "big", vec![b'x'; BODY_CAP * 2]);
+        file_body(
+            &env,
+            &bd,
+            &FakeMailer::default(),
+            &FixedClock(NOW),
+            "big",
+            vec![b'x'; BODY_CAP * 2],
+        );
         let body = bd.bodies.borrow().values().next().cloned().unwrap();
-        assert!(body.len() <= BODY_CAP && body.contains("body capped at"), "{}", body.len());
+        assert!(
+            body.len() <= BODY_CAP && body.contains("body capped at"),
+            "{}",
+            body.len()
+        );
     }
 
     fn closed_owner(bd: &FakeBd) {
@@ -999,7 +1472,10 @@ mod tests {
             id: "sp-old".into(),
             status: crate::decide::BeadStatus::Terminal,
             external_ref: Some("incident:unit-drift".into()),
-            labels: vec![format!("ref:{}", crate::decide::ref_hash("incident:unit-drift"))],
+            labels: vec![format!(
+                "ref:{}",
+                crate::decide::ref_hash("incident:unit-drift")
+            )],
             closed_at: Some("2026-10-08T00:00:00Z".into()),
         });
     }
@@ -1011,10 +1487,21 @@ mod tests {
         let env = env_in(&dir);
         let bd = bd_refusing("bead: repo:spira does not admit lane incident — refused by its admitted lanes (plan,groom,spike)");
         closed_owner(&bd);
-        own_alarm(&env, &bd, &FakeMailer::default(), &FixedClock(NOW), "UNIT DRIFT: x", "incident:unit-drift", b"UNSHIPPED /u/x.service (unit file this install does not ship)\n");
+        own_alarm(
+            &env,
+            &bd,
+            &FakeMailer::default(),
+            &FixedClock(NOW),
+            "UNIT DRIFT: x",
+            "incident:unit-drift",
+            b"UNSHIPPED /u/x.service (unit file this install does not ship)\n",
+        );
         let row = bd.incidents.only();
         assert_eq!(row.state, State::Refused);
-        assert!(row.reason.as_deref().unwrap().contains("repo:spira"), "{row:?}");
+        assert!(
+            row.reason.as_deref().unwrap().contains("repo:spira"),
+            "{row:?}"
+        );
         assert!(row.payload.body.contains("UNSHIPPED /u/x.service"));
         assert_eq!(written(&dir), Vec::<String>::new(), "no tsd row, no log");
     }
@@ -1025,7 +1512,15 @@ mod tests {
         let dir = testkit::TempDir::new("own-alarm-none");
         let env = env_in(&dir);
         let bd = FakeBd::new();
-        own_alarm(&env, &bd, &FakeMailer::default(), &FixedClock(NOW), "t", "incident:never-filed", b"p");
+        own_alarm(
+            &env,
+            &bd,
+            &FakeMailer::default(),
+            &FixedClock(NOW),
+            "t",
+            "incident:never-filed",
+            b"p",
+        );
         assert!(bd.incidents.held.borrow().is_empty());
         assert_eq!(written(&dir), Vec::<String>::new());
     }
@@ -1039,15 +1534,32 @@ mod tests {
         let mut bd = bd_refusing("boom: disk full");
         closed_owner(&bd);
         bd.incidents.now.set(NOW);
-        own_alarm(&env, &bd, &FakeMailer::default(), &FixedClock(NOW), "UNIT DRIFT: x", "incident:unit-drift", b"body");
+        own_alarm(
+            &env,
+            &bd,
+            &FakeMailer::default(),
+            &FixedClock(NOW),
+            "UNIT DRIFT: x",
+            "incident:unit-drift",
+            b"body",
+        );
         let row = bd.incidents.only();
         assert_eq!(row.state, State::Unread);
-        assert!(row.reason.as_deref().unwrap().contains("create failed (boom: disk full)"), "{row:?}");
+        assert!(
+            row.reason
+                .as_deref()
+                .unwrap()
+                .contains("create failed (boom: disk full)"),
+            "{row:?}"
+        );
 
         bd.create_error = None;
         assert_eq!(pass(&env, &bd, "", NOW + 60, BATCH).filed, 1);
         let new = bd.bodies.borrow().values().next().cloned().unwrap();
-        assert!(new.contains("sp-old"), "the owner outside the filing window is still cited: {new}");
+        assert!(
+            new.contains("sp-old"),
+            "the owner outside the filing window is still cited: {new}"
+        );
     }
 
     #[test_id(t34c4aj)]
@@ -1062,7 +1574,10 @@ mod tests {
     fn a_reference_set_on_the_loaded_env_is_the_filings_dedup_reference() {
         let mut env = Env::load();
         env.reference = Some("incident:throughput-stall:alpha:7".into());
-        assert_eq!(env.repo_override_ref().as_deref(), Some("incident:throughput-stall:alpha:7"));
+        assert_eq!(
+            env.repo_override_ref().as_deref(),
+            Some("incident:throughput-stall:alpha:7")
+        );
     }
 
     #[test_id(tqa3ntb)]
@@ -1081,7 +1596,10 @@ mod tests {
                     let seen_none = beads.lock().unwrap().is_empty();
                     inside_tx.send(()).unwrap();
                     go_rx.recv().unwrap();
-                    beads.lock().unwrap().push(if seen_none { "create" } else { "recur" });
+                    beads
+                        .lock()
+                        .unwrap()
+                        .push(if seen_none { "create" } else { "recur" });
                 })
             })
         };
@@ -1092,7 +1610,10 @@ mod tests {
                 second_tx.send(()).unwrap();
                 with_incident_lock(&lock, 30, || {
                     let seen_none = beads.lock().unwrap().is_empty();
-                    beads.lock().unwrap().push(if seen_none { "create" } else { "recur" });
+                    beads
+                        .lock()
+                        .unwrap()
+                        .push(if seen_none { "create" } else { "recur" });
                 })
             })
         };
@@ -1108,7 +1629,12 @@ mod tests {
     fn a_batch_that_would_file_nothing_is_refused() {
         assert_eq!(parse_batch("20"), Ok(20));
         for bad in ["0", "", "many"] {
-            assert!(parse_batch(bad).unwrap_err().contains("SPIRA_INCIDENT_DRAIN_BATCH"), "{bad:?}");
+            assert!(
+                parse_batch(bad)
+                    .unwrap_err()
+                    .contains("SPIRA_INCIDENT_DRAIN_BATCH"),
+                "{bad:?}"
+            );
         }
     }
     const LIVE_MAP: &str = "spira | /r/spira | push | origin/main | | true | plan,groom,spike,incident\ndumpstar | /r/dumpstar | push | origin/main | | true | plan\n";
@@ -1132,9 +1658,21 @@ mod tests {
         caller.repo = repo.map(str::to_string);
         caller.reference = Some(reference.into());
         caller.labels = labels.into();
-        let mut bd = FakeBd { admits: Some(LIVE_MAP.into()), create_error: Some("down".into()), ..FakeBd::new() };
+        let mut bd = FakeBd {
+            admits: Some(LIVE_MAP.into()),
+            create_error: Some("down".into()),
+            ..FakeBd::new()
+        };
         bd.incidents.now.set(NOW);
-        assert!(file_event(&caller, &bd, &FakeMailer::default(), &FixedClock(NOW), "t", b"payload").is_err());
+        assert!(file_event(
+            &caller,
+            &bd,
+            &FakeMailer::default(),
+            &FixedClock(NOW),
+            "t",
+            b"payload"
+        )
+        .is_err());
         bd.create_error = None;
         let report = pass(&routed(), &bd, "", NOW + retry_delay(0), BATCH);
         assert_eq!((report.filed, report.failed), (1, vec![]));
@@ -1143,7 +1681,15 @@ mod tests {
     }
 
     fn only_create(bd: &FakeBd) -> (Vec<String>, String) {
-        let labels = bd.create_labels.borrow().values().next().expect("one create").split(',').map(str::to_string).collect();
+        let labels = bd
+            .create_labels
+            .borrow()
+            .values()
+            .next()
+            .expect("one create")
+            .split(',')
+            .map(str::to_string)
+            .collect();
         (labels, bd.bodies.borrow().values().next().cloned().unwrap())
     }
 
@@ -1154,14 +1700,25 @@ mod tests {
         let dir = testkit::TempDir::new("route-product-refused");
         let mut env = env_in(&dir);
         let map = dir.join("repos.psv");
-        std::fs::write(&map, "spira|/s|queue.local|main|||incident\ndumpstar|/d|queue.local|main|||groom\n").unwrap();
+        std::fs::write(
+            &map,
+            "spira|/s|queue.local|main|||incident\ndumpstar|/d|queue.local|main|||groom\n",
+        )
+        .unwrap();
         env.repo_map = Some(map);
         env.repo = Some("dumpstar".into());
         env.reference = Some("basefail-local:dumpstar:t:FAIL:1".into());
         env.known_repos = vec!["spira".into(), "dumpstar".into()];
         env.plan_labels = Some("spira,plan".into());
         let bd = bd_refusing("bead: repo:dumpstar does not admit lane plan — does not admit lane");
-        assert!(!file_body(&env, &bd, &FakeMailer::default(), &FixedClock(NOW), "red", b"p".to_vec()));
+        assert!(!file_body(
+            &env,
+            &bd,
+            &FakeMailer::default(),
+            &FixedClock(NOW),
+            "red",
+            b"p".to_vec()
+        ));
         assert_eq!(bd.incidents.only().lanes.as_deref(), Some("groom"));
     }
 
@@ -1171,7 +1728,14 @@ mod tests {
         let dir = testkit::TempDir::new("incident-batch-starve");
         let env = env_in(&dir);
         let bd = bd_refusing(WALLED);
-        for (i, reference) in ["incident:walled-a", "incident:walled-b", "incident:admitted"].iter().enumerate() {
+        for (i, reference) in [
+            "incident:walled-a",
+            "incident:walled-b",
+            "incident:admitted",
+        ]
+        .iter()
+        .enumerate()
+        {
             bd.incidents.now.set(NOW + i as i64);
             raised(&bd, reference);
         }
@@ -1181,17 +1745,34 @@ mod tests {
         admitting.incidents.held.replace(bd.incidents.held.take());
         let second = pass(&env, &admitting, "plan", NOW + 20, 2);
         assert_eq!((second.filed, second.held_back), (1, 0), "{second:?}");
-        let created: Vec<String> = admitting.created.borrow().iter().map(|c| c.1.clone()).collect();
-        assert_eq!(created, ["incident:admitted"], "the refused rows take no slot while their lanes stand");
+        let created: Vec<String> = admitting
+            .created
+            .borrow()
+            .iter()
+            .map(|c| c.1.clone())
+            .collect();
+        assert_eq!(
+            created,
+            ["incident:admitted"],
+            "the refused rows take no slot while their lanes stand"
+        );
     }
 
     // covers: UC-ops-detection-remediation-05
     #[test_id(tk2fk5l)]
     #[test]
     fn a_retried_filing_that_asked_for_the_plan_lane_keeps_it() {
-        let bd = file_labelled("route-retry-plan", "incident:base-red:dumpstar:unit-tests", Some("dumpstar"), "spira,plan");
+        let bd = file_labelled(
+            "route-retry-plan",
+            "incident:base-red:dumpstar:unit-tests",
+            Some("dumpstar"),
+            "spira,plan",
+        );
         let (labels, body) = only_create(&bd);
-        assert!(labels.contains(&"repo:dumpstar".to_string()) && labels.contains(&"plan".to_string()), "{labels:?}");
+        assert!(
+            labels.contains(&"repo:dumpstar".to_string()) && labels.contains(&"plan".to_string()),
+            "{labels:?}"
+        );
         assert!(!labels.contains(&"incident".to_string()), "{labels:?}");
         assert!(bead::has_build_spec(&body), "{body}");
     }
@@ -1200,52 +1781,105 @@ mod tests {
     #[test_id(t26bog2)]
     #[test]
     fn a_product_repos_landing_ref_red_files_against_that_repo_in_the_plan_lane() {
-        let bd = file_one_event("route-product-red", "basefail-local:dumpstar:unit-tests:FAIL:1a2b3c4d", Some("dumpstar"));
+        let bd = file_one_event(
+            "route-product-red",
+            "basefail-local:dumpstar:unit-tests:FAIL:1a2b3c4d",
+            Some("dumpstar"),
+        );
         let (labels, body) = only_create(&bd);
-        assert!(labels.contains(&"repo:dumpstar".to_string()) && labels.contains(&"plan".to_string()), "{labels:?}");
-        assert!(!labels.iter().any(|l| l == "incident" || l == "alarm"), "{labels:?}");
+        assert!(
+            labels.contains(&"repo:dumpstar".to_string()) && labels.contains(&"plan".to_string()),
+            "{labels:?}"
+        );
+        assert!(
+            !labels.iter().any(|l| l == "incident" || l == "alarm"),
+            "{labels:?}"
+        );
         assert!(bead::has_build_spec(&body), "{body}");
         let filed = bd.rows.borrow()[0].labels.clone();
-        assert!(!filed.iter().any(|l| l.starts_with("delivers:")), "builder work delivers a commit: {filed:?}");
+        assert!(
+            !filed.iter().any(|l| l.starts_with("delivers:")),
+            "builder work delivers a commit: {filed:?}"
+        );
     }
 
     // covers: UC-ops-detection-remediation-05
     #[test_id(tit421s)]
     #[test]
     fn a_harness_ref_that_declares_no_repo_files_against_the_home_repo_in_the_incident_lane() {
-        let bd = file_one_event("route-undeclared", "incident:refused-ContentOnBase-from-LANDED--Terminal--by-landing-pass", None);
+        let bd = file_one_event(
+            "route-undeclared",
+            "incident:refused-ContentOnBase-from-LANDED--Terminal--by-landing-pass",
+            None,
+        );
         let (labels, _) = only_create(&bd);
-        assert!(labels.contains(&"repo:spira".to_string()) && labels.contains(&"incident".to_string()), "{labels:?}");
-        assert!(!bd.rows.borrow()[0].labels.iter().any(|l| l == "needs-repo-triage"), "{:?}", bd.rows.borrow()[0].labels);
+        assert!(
+            labels.contains(&"repo:spira".to_string()) && labels.contains(&"incident".to_string()),
+            "{labels:?}"
+        );
+        assert!(
+            !bd.rows.borrow()[0]
+                .labels
+                .iter()
+                .any(|l| l == "needs-repo-triage"),
+            "{:?}",
+            bd.rows.borrow()[0].labels
+        );
     }
 
     // covers: UC-ops-detection-remediation-05
     #[test_id(teiezgo)]
     #[test]
-    fn a_harness_fault_naming_a_product_repo_files_on_the_home_repo_and_keeps_the_repo_it_concerns() {
-        let bd = file_one_event("route-concerns", "land-deploy-fault:dumpstar:abc123", Some("dumpstar"));
+    fn a_harness_fault_naming_a_product_repo_files_on_the_home_repo_and_keeps_the_repo_it_concerns()
+    {
+        let bd = file_one_event(
+            "route-concerns",
+            "land-deploy-fault:dumpstar:abc123",
+            Some("dumpstar"),
+        );
         let (labels, body) = only_create(&bd);
-        assert!(labels.contains(&"repo:spira".to_string()) && labels.contains(&"incident".to_string()), "{labels:?}");
-        assert!(body.starts_with("Concerns repository: dumpstar\n\n"), "{body}");
+        assert!(
+            labels.contains(&"repo:spira".to_string()) && labels.contains(&"incident".to_string()),
+            "{labels:?}"
+        );
+        assert!(
+            body.starts_with("Concerns repository: dumpstar\n\n"),
+            "{body}"
+        );
     }
 
     // covers: UC-ops-detection-remediation-05
     #[test_id(t0vhkmq)]
     #[test]
     fn a_home_repo_stall_naming_a_product_in_its_ref_stays_in_the_incident_lane() {
-        let bd = file_one_event("route-stall", "incident:throughput-stall:dumpstar:1795797689", Some("spira"));
+        let bd = file_one_event(
+            "route-stall",
+            "incident:throughput-stall:dumpstar:1795797689",
+            Some("spira"),
+        );
         let (labels, _) = only_create(&bd);
-        assert!(labels.contains(&"repo:spira".to_string()) && labels.contains(&"incident".to_string()), "{labels:?}");
+        assert!(
+            labels.contains(&"repo:spira".to_string()) && labels.contains(&"incident".to_string()),
+            "{labels:?}"
+        );
     }
 
     // covers: UC-ops-detection-remediation-05
     #[test_id(t8d805j)]
     #[test]
     fn a_plan_request_that_is_not_a_product_red_files_on_the_home_repo_in_the_incident_lane() {
-        for (tag, repo) in [("route-plan-undeclared", None), ("route-plan-home", Some("spira")), ("route-plan-unmapped", Some("nope"))] {
+        for (tag, repo) in [
+            ("route-plan-undeclared", None),
+            ("route-plan-home", Some("spira")),
+            ("route-plan-unmapped", Some("nope")),
+        ] {
             let bd = file_labelled(tag, "incident:base-red:gh-budget", repo, "spira,plan");
             let (labels, _) = only_create(&bd);
-            assert!(labels.contains(&"repo:spira".to_string()) && labels.contains(&"incident".to_string()), "{labels:?}");
+            assert!(
+                labels.contains(&"repo:spira".to_string())
+                    && labels.contains(&"incident".to_string()),
+                "{labels:?}"
+            );
             assert!(!labels.contains(&"plan".to_string()), "{labels:?}");
         }
     }

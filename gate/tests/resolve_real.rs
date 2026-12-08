@@ -40,18 +40,52 @@ fn two_branches_appending_to_gitignore_resolve_into_one_commit_holding_both_and_
     git(&d, &["checkout", "-q", "main"]);
     git(&d, &["reset", "-q", "--hard", "landed"]);
     let base = git(&d, &["rev-parse", "main"]);
-    let refs_before = git(&d, &["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"]);
+    let refs_before = git(
+        &d,
+        &[
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            "refs/heads",
+        ],
+    );
 
     let scratch = root.path().join("worktree").join(".gate-resolve-repo-1");
     let target = root.path().join("gate-resolve.target");
-    let job = Conflict { id: "sp-a", branch_tip: &tip, base_rev: &base, base_label: "main", scratch: &scratch, target: &target };
-    let out = Real::new(root.path().into()).resolve_conflict(&d, &job).unwrap();
+    let job = Conflict {
+        id: "sp-a",
+        branch_tip: &tip,
+        base_rev: &base,
+        base_label: "main",
+        scratch: &scratch,
+        target: &target,
+    };
+    let out = Real::new(root.path().into())
+        .resolve_conflict(&d, &job)
+        .unwrap();
 
-    let Outcome::Resolved(r) = out else { panic!("not resolved: {out:?}") };
+    let Outcome::Resolved(r) = out else {
+        panic!("not resolved: {out:?}")
+    };
     let merged = git(&d, &["show", &format!("{}:.gitignore", r.tip)]);
-    assert!(merged.contains("from-a") && merged.contains("from-other") && merged.contains("target"), "{merged}");
-    assert_eq!(git(&d, &["rev-list", "--parents", "-n1", &r.tip]), format!("{} {tip} {base}", r.tip));
-    assert_eq!(git(&d, &["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"]), refs_before);
+    assert!(
+        merged.contains("from-a") && merged.contains("from-other") && merged.contains("target"),
+        "{merged}"
+    );
+    assert_eq!(
+        git(&d, &["rev-list", "--parents", "-n1", &r.tip]),
+        format!("{} {tip} {base}", r.tip)
+    );
+    assert_eq!(
+        git(
+            &d,
+            &[
+                "for-each-ref",
+                "--format=%(refname) %(objectname)",
+                "refs/heads"
+            ]
+        ),
+        refs_before
+    );
     assert!(!scratch.exists());
 }
 
@@ -76,16 +110,34 @@ fn two_edits_of_one_line(root: &Path) -> (std::path::PathBuf, String, String) {
 
 #[test_id(tbcq4dr)]
 #[test]
-fn a_conflict_the_rules_cannot_settle_stays_unresolved_with_its_path_and_a_missing_tip_is_an_error() {
+fn a_conflict_the_rules_cannot_settle_stays_unresolved_with_its_path_and_a_missing_tip_is_an_error()
+{
     let root = TempDir::new("gate-resolve-bad");
     let (d, tip, base) = two_edits_of_one_line(root.path());
     let scratch = root.path().join("worktree").join(".gate-resolve-repo-1");
     let target = root.path().join("gate-resolve.target");
     let real = Real::new(root.path().into());
-    let job = Conflict { id: "sp-a", branch_tip: &tip, base_rev: &base, base_label: "main", scratch: &scratch, target: &target };
-    let Ok(Outcome::Unresolved(files)) = real.resolve_conflict(&d, &job) else { panic!("expected Ok(Unresolved)") };
-    assert!(files.iter().any(|f| f.path == "a.txt" && !f.quoted.is_empty()), "{files:?}");
+    let job = Conflict {
+        id: "sp-a",
+        branch_tip: &tip,
+        base_rev: &base,
+        base_label: "main",
+        scratch: &scratch,
+        target: &target,
+    };
+    let Ok(Outcome::Unresolved(files)) = real.resolve_conflict(&d, &job) else {
+        panic!("expected Ok(Unresolved)")
+    };
+    assert!(
+        files
+            .iter()
+            .any(|f| f.path == "a.txt" && !f.quoted.is_empty()),
+        "{files:?}"
+    );
 
-    let gone = Conflict { branch_tip: "0000000000000000000000000000000000000001", ..job };
+    let gone = Conflict {
+        branch_tip: "0000000000000000000000000000000000000001",
+        ..job
+    };
     assert!(real.resolve_conflict(&d, &gone).is_err());
 }

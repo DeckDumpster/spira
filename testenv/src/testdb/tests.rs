@@ -15,9 +15,18 @@ fn tmpdir(tag: &str) -> testkit::TempDir {
 fn template_key_changes_with_either_binary() {
     let k = template_key("bd\u{0}/a\u{0}1\u{0}2", "dolt\u{0}/b\u{0}1\u{0}2");
     assert_eq!(k.len(), 16);
-    assert_eq!(k, template_key("bd\u{0}/a\u{0}1\u{0}2", "dolt\u{0}/b\u{0}1\u{0}2"));
-    assert_ne!(k, template_key("bd\u{0}/a\u{0}1\u{0}3", "dolt\u{0}/b\u{0}1\u{0}2"));
-    assert_ne!(k, template_key("bd\u{0}/a\u{0}1\u{0}2", "dolt\u{0}/c\u{0}1\u{0}2"));
+    assert_eq!(
+        k,
+        template_key("bd\u{0}/a\u{0}1\u{0}2", "dolt\u{0}/b\u{0}1\u{0}2")
+    );
+    assert_ne!(
+        k,
+        template_key("bd\u{0}/a\u{0}1\u{0}3", "dolt\u{0}/b\u{0}1\u{0}2")
+    );
+    assert_ne!(
+        k,
+        template_key("bd\u{0}/a\u{0}1\u{0}2", "dolt\u{0}/c\u{0}1\u{0}2")
+    );
 }
 
 #[test_id(tp6ex1x)]
@@ -78,13 +87,15 @@ fn cmdline_identity_is_sql_server_for_this_config() {
     let cfg_a = root.join("fx-a/data/config.yaml");
     let cfg_b = root.join("fx-b/data/config.yaml");
     let cfg = cfg_a.as_path();
-    let line = |exe: &str, c: &Path| format!("{exe}\0sql-server\0--config\0{}\0", c.display()).into_bytes();
-    assert!(cmdline_is_server(&line(&format!("{}/dolt", system_paths::USR_LOCAL_BIN), cfg), cfg));
+    let line = |exe: &str, c: &Path| {
+        format!("{exe}\0sql-server\0--config\0{}\0", c.display()).into_bytes()
+    };
+    assert!(cmdline_is_server(
+        &line(&format!("{}/dolt", system_paths::USR_LOCAL_BIN), cfg),
+        cfg
+    ));
     assert!(
-        !cmdline_is_server(
-            &line("dolt", &cfg_b),
-            cfg
-        ),
+        !cmdline_is_server(&line("dolt", &cfg_b), cfg),
         "another fixture's server"
     );
     assert!(
@@ -172,10 +183,22 @@ fn the_template_command_takes_its_cache_from_the_flag_or_else_the_batch_variable
     let parsed = |v: &[&str]| parse(&s(v)).unwrap();
     let bare = parsed(&["template", "--bd", "bd", "--dolt", "dolt"]);
     assert_eq!(cache_of(&bare, None), None);
-    assert_eq!(cache_of(&bare, Some(String::new())), None, "empty is no cache");
-    assert_eq!(cache_of(&bare, Some("c/env".into())), Some(PathBuf::from("c/env")));
-    let flagged = parsed(&["template", "--bd", "bd", "--dolt", "dolt", "--cache", "c/flag"]);
-    assert_eq!(cache_of(&flagged, Some("c/env".into())), Some(PathBuf::from("c/flag")));
+    assert_eq!(
+        cache_of(&bare, Some(String::new())),
+        None,
+        "empty is no cache"
+    );
+    assert_eq!(
+        cache_of(&bare, Some("c/env".into())),
+        Some(PathBuf::from("c/env"))
+    );
+    let flagged = parsed(&[
+        "template", "--bd", "bd", "--dolt", "dolt", "--cache", "c/flag",
+    ]);
+    assert_eq!(
+        cache_of(&flagged, Some("c/env".into())),
+        Some(PathBuf::from("c/flag"))
+    );
 }
 
 fn fake_template(dst: &Path) -> Result<(), String> {
@@ -203,7 +226,9 @@ fn the_template_cache_is_bounded_and_evicts_the_least_recently_used_key() {
     let d = tmpdir("cachebound");
     let cache = d.join("cache");
     for k in ["k0", "k1", "k2", "k3"] {
-        assert!(cache_template(&cache, k, 4, fake_template).unwrap().is_empty());
+        assert!(cache_template(&cache, k, 4, fake_template)
+            .unwrap()
+            .is_empty());
     }
     // Ages set outright (a second's mtime resolution would tie them), then k0 used again.
     let base = SystemTime::now() - Duration::from_secs(600);
@@ -226,7 +251,13 @@ fn the_template_cache_is_bounded_and_evicts_the_least_recently_used_key() {
     assert_eq!(gone, ["template-k1"]);
     assert_eq!(
         cached_names(&cache),
-        [".incoming-live-1-0", "template-k0", "template-k2", "template-k3", "template-k4"]
+        [
+            ".incoming-live-1-0",
+            "template-k0",
+            "template-k2",
+            "template-k3",
+            "template-k4"
+        ]
     );
     // A stored template is readable by the container's other user, owner bits kept.
     use std::os::unix::fs::PermissionsExt;
@@ -257,7 +288,11 @@ fn a_failed_fetch_stores_nothing() {
     })
     .unwrap_err();
     assert!(e.contains("READY"), "{e}");
-    assert!(cached_names(&cache).is_empty(), "{:?}", cached_names(&cache));
+    assert!(
+        cached_names(&cache).is_empty(),
+        "{:?}",
+        cached_names(&cache)
+    );
     let _ = fs::remove_dir_all(&d);
 }
 
@@ -265,7 +300,10 @@ fn a_failed_fetch_stores_nothing() {
 #[test]
 fn the_template_report_round_trips() {
     let out = report(&[
-        ("TESTDB_TEMPLATE", format!("{}/template-ab", system_paths::guest::TMP_SPIRA_TESTDB)),
+        (
+            "TESTDB_TEMPLATE",
+            format!("{}/template-ab", system_paths::guest::TMP_SPIRA_TESTDB),
+        ),
         ("TESTDB_TEMPLATE_KEY", "ab".into()),
         ("TESTDB_TEMPLATE_ORIGIN", Origin::Built.word().into()),
     ]);
@@ -334,7 +372,11 @@ fn real_bd_and_dolt_isolated_fixtures() {
     let (_, lb) = bd_in(&b.ws, tools.bd().unwrap(), &["list"]);
     assert!(la.contains("only in A"), "{la}");
     assert!(!lb.contains("only in A"), "{lb}");
-    let (ok, out) = bd_in(&a.ws, tools.bd().unwrap(), &["sql", "SELECT COUNT(*) FROM issues"]);
+    let (ok, out) = bd_in(
+        &a.ws,
+        tools.bd().unwrap(),
+        &["sql", "SELECT COUNT(*) FROM issues"],
+    );
     assert!(ok, "bd sql works in server mode: {out}");
     let (_, _, ms) = reset(&a.fixture).unwrap();
     eprintln!("reset: {ms} ms");
@@ -367,11 +409,19 @@ fn a_template_builds_below_a_foreign_beads_workspace() {
     let root = d.join("x/root");
     let tpl = ensure_template(&root, &tools).unwrap();
     let a = up(&root, &tpl, &tools, "fa", 0, None).unwrap();
-    let (ok, out) = bd_in(&a.ws, tools.bd().unwrap(), &["create", "below foreign", "-q"]);
+    let (ok, out) = bd_in(
+        &a.ws,
+        tools.bd().unwrap(),
+        &["create", "below foreign", "-q"],
+    );
     assert!(ok, "{out}");
     let (_, l) = bd_in(&a.ws, tools.bd().unwrap(), &["list"]);
     assert!(l.contains("below foreign"), "{l}");
-    assert_eq!(planted, fs::read(d.join(".beads/metadata.json")).unwrap(), "foreign workspace untouched");
+    assert_eq!(
+        planted,
+        fs::read(d.join(".beads/metadata.json")).unwrap(),
+        "foreign workspace untouched"
+    );
     down(&a.fixture).unwrap();
     let _ = fs::remove_dir_all(&d);
 }
@@ -382,7 +432,10 @@ fn a_template_builds_below_a_foreign_beads_workspace() {
 #[test]
 fn a_greeting_is_protocol_10_at_sequence_0() {
     assert!(is_greeting(&[0x4a, 0, 0, 0, 0x0a]));
-    assert!(!is_greeting(&[0x17, 0, 0, 0, 0xff]), "an error packet is not ready");
+    assert!(
+        !is_greeting(&[0x17, 0, 0, 0, 0xff]),
+        "an error packet is not ready"
+    );
     assert!(!is_greeting(&[0x4a, 0, 0, 1, 0x0a]), "not the first packet");
     assert!(!is_greeting(&[0, 0, 0, 0, 0x0a]), "an empty payload");
 }
@@ -394,7 +447,8 @@ fn a_greeting_socket_is_ready() {
     let addr = l.local_addr().unwrap();
     let srv = std::thread::spawn(move || {
         let (mut c, _) = l.accept().unwrap();
-        c.write_all(&[5, 0, 0, 0, 0x0a, b'8', b'.', b'0', 0]).unwrap();
+        c.write_all(&[5, 0, 0, 0, 0x0a, b'8', b'.', b'0', 0])
+            .unwrap();
     });
     assert!(greets(&addr));
     srv.join().unwrap();
@@ -408,13 +462,23 @@ fn a_greeting_from_a_socket_another_process_holds_is_not_ready() {
     let srv = std::thread::spawn(move || {
         for _ in 0..2 {
             let (mut c, _) = l.accept().unwrap();
-            c.write_all(&[5, 0, 0, 0, 0x0a, b'8', b'.', b'0', 0]).unwrap();
+            c.write_all(&[5, 0, 0, 0, 0x0a, b'8', b'.', b'0', 0])
+                .unwrap();
         }
     });
     let other = std::os::unix::process::parent_id();
-    assert!(pid_alive(other), "the other process must be alive for its refusal to mean anything");
-    assert!(server_ready(std::process::id(), &addr), "the process holding the socket is ready");
-    assert!(!server_ready(other, &addr), "a live process that does not hold the socket is not");
+    assert!(
+        pid_alive(other),
+        "the other process must be alive for its refusal to mean anything"
+    );
+    assert!(
+        server_ready(std::process::id(), &addr),
+        "the process holding the socket is ready"
+    );
+    assert!(
+        !server_ready(other, &addr),
+        "a live process that does not hold the socket is not"
+    );
     srv.join().unwrap();
 }
 
@@ -425,7 +489,11 @@ fn a_listening_socket_is_read_from_the_tcp_table_by_port() {
    0: 0100007F:A1C1 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 4242 1 0 100 0 0 10 0\n\
    1: 0100007F:A1C1 0100007F:9C40 01 00000000:00000000 00:00000000 00000000  1000        0 4343 1 0 20 4 30 10 -1\n\
    2: 0100007F:0CEA 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 4444 1 0 100 0 0 10 0\n";
-    assert_eq!(listening_inodes(table, 0xA1C1), vec![4242], "an established connection on the port is not a listener");
+    assert_eq!(
+        listening_inodes(table, 0xA1C1),
+        vec![4242],
+        "an established connection on the port is not a listener"
+    );
     assert_eq!(listening_inodes(table, 3306), vec![4444]);
     assert_eq!(listening_inodes(table, 3307), Vec::<u64>::new());
 }
@@ -440,7 +508,10 @@ fn nothing_listening_is_not_ready() {
 #[test_id(tqnl46y)]
 #[test]
 fn tmpfs_is_read_from_the_nearest_existing_ancestor() {
-    assert!(!on_tmpfs(Path::new(system_paths::PROC)), "procfs is not a tmpfs");
+    assert!(
+        !on_tmpfs(Path::new(system_paths::PROC)),
+        "procfs is not a tmpfs"
+    );
     let shm = &Path::new(system_paths::DEV).join("shm");
     if on_tmpfs(shm) {
         assert!(on_tmpfs(&shm.join("sp-t26yx-absent/deeper")));
@@ -473,7 +544,11 @@ fn embedded_reset_restores_the_baseline_and_drops_extra_state() {
     write_beads(&baseline, "baseline");
     let fx = d.join("fx");
     write_beads(&fx, "live-and-changed");
-    fs::write(fx.join(".beads/extra-table.json"), "state a fresh fixture never had").unwrap();
+    fs::write(
+        fx.join(".beads/extra-table.json"),
+        "state a fresh fixture never had",
+    )
+    .unwrap();
 
     embedded_reset(&fx, &baseline).unwrap();
 
@@ -487,7 +562,10 @@ fn embedded_reset_restores_the_baseline_and_drops_extra_state() {
         "reset drops state the baseline never had"
     );
     assert!(!fx.join(".beads.new").exists());
-    assert!(!fx.join(".beads.old").exists(), "the rename dance cleans up after itself");
+    assert!(
+        !fx.join(".beads.old").exists(),
+        "the rename dance cleans up after itself"
+    );
     let _ = fs::remove_dir_all(&d);
 }
 
@@ -562,7 +640,10 @@ fn embedded_borrow_refuses_a_baseline_with_no_beads() {
 fn embedded_down_tolerates_empty_and_missing_paths() {
     // Server mode zeroes these vars before calling drop's shared cleanup path; embedded-down
     // must be a no-op, not a failure, on an empty string or a path that is already gone.
-    embedded_down(&[PathBuf::new(), testkit::TempDir::new("testdb-gone").join("nonexistent")]);
+    embedded_down(&[
+        PathBuf::new(),
+        testkit::TempDir::new("testdb-gone").join("nonexistent"),
+    ]);
 }
 
 #[test_id(t0aq1do)]
@@ -575,15 +656,28 @@ fn real_bd_embedded_up_check_reset_and_down() {
         return;
     };
     let bd_s = bd.display().to_string();
-    assert!(embedded_check(&bd_s), "real bd-embedded should pass the probe");
+    assert!(
+        embedded_check(&bd_s),
+        "real bd-embedded should pass the probe"
+    );
 
     let u = embedded_up(&bd_s, "real").unwrap();
     let real_bd = u.bin.as_ref().unwrap().join("bd");
     let out = Command::new(&real_bd)
-        .args(["-C", &u.dir.display().to_string(), "create", "sp-k2oyn real check", "-q"])
+        .args([
+            "-C",
+            &u.dir.display().to_string(),
+            "create",
+            "sp-k2oyn real check",
+            "-q",
+        ])
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 
     embedded_reset(&u.dir, &u.baseline).unwrap();
     let out = Command::new(&real_bd)
@@ -616,24 +710,52 @@ fn real_bd_embedded_up_check_reset_and_down() {
 #[test_id(twdsksg)]
 #[test]
 fn a_schema_template_is_refused_alongside_bd_and_one_of_the_two_is_required() {
-    let both = parse(&s(&["up", "--tag", "t", "--bd", "bd", "--schema", "f.sql", "--dolt", "dolt"])).unwrap_err();
+    let both = parse(&s(&[
+        "up", "--tag", "t", "--bd", "bd", "--schema", "f.sql", "--dolt", "dolt",
+    ]))
+    .unwrap_err();
     assert!(both.contains("exclusive"), "{both}");
-    let both = parse(&s(&["template", "--schema", "f.sql", "--bd", "bd", "--dolt", "dolt"])).unwrap_err();
+    let both = parse(&s(&[
+        "template", "--schema", "f.sql", "--bd", "bd", "--dolt", "dolt",
+    ]))
+    .unwrap_err();
     assert!(both.contains("exclusive"), "{both}");
-    assert!(parse(&s(&["up", "--tag", "t", "--dolt", "dolt"])).is_err(), "neither source named");
-    let a = parse(&s(&["up", "--tag", "t", "--schema", "f.sql", "--dolt", "dolt"])).unwrap();
+    assert!(
+        parse(&s(&["up", "--tag", "t", "--dolt", "dolt"])).is_err(),
+        "neither source named"
+    );
+    let a = parse(&s(&[
+        "up", "--tag", "t", "--schema", "f.sql", "--dolt", "dolt",
+    ]))
+    .unwrap();
     assert_eq!((a.schema.as_deref(), a.bd), (Some("f.sql"), None));
-    assert!(parse(&s(&["template", "--schema", "f.sql"])).is_err(), "template needs --dolt");
+    assert!(
+        parse(&s(&["template", "--schema", "f.sql"])).is_err(),
+        "template needs --dolt"
+    );
 }
 
 #[test_id(tbvi30d)]
 #[test]
 fn a_schema_template_key_changes_with_the_file_and_the_dolt_and_not_with_a_bd() {
     let k = schema_template_key(b"CREATE TABLE a (x int);", "dolt\u{0}/b\u{0}1\u{0}2");
-    assert_eq!(k, schema_template_key(b"CREATE TABLE a (x int);", "dolt\u{0}/b\u{0}1\u{0}2"));
-    assert_ne!(k, schema_template_key(b"CREATE TABLE a (x bigint);", "dolt\u{0}/b\u{0}1\u{0}2"));
-    assert_ne!(k, schema_template_key(b"CREATE TABLE a (x int);", "dolt\u{0}/b\u{0}1\u{0}3"));
-    assert_ne!(k, template_key("CREATE TABLE a (x int);", "dolt\u{0}/b\u{0}1\u{0}2"), "a bd's key is never a schema's");
+    assert_eq!(
+        k,
+        schema_template_key(b"CREATE TABLE a (x int);", "dolt\u{0}/b\u{0}1\u{0}2")
+    );
+    assert_ne!(
+        k,
+        schema_template_key(b"CREATE TABLE a (x bigint);", "dolt\u{0}/b\u{0}1\u{0}2")
+    );
+    assert_ne!(
+        k,
+        schema_template_key(b"CREATE TABLE a (x int);", "dolt\u{0}/b\u{0}1\u{0}3")
+    );
+    assert_ne!(
+        k,
+        template_key("CREATE TABLE a (x int);", "dolt\u{0}/b\u{0}1\u{0}2"),
+        "a bd's key is never a schema's"
+    );
 }
 
 #[test_id(ttnqz4w)]

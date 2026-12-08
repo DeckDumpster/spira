@@ -44,11 +44,17 @@ pub struct Reads {
 
 impl Reads {
     pub fn backstop_only() -> Reads {
-        Reads { backstop: true, ..Reads::default() }
+        Reads {
+            backstop: true,
+            ..Reads::default()
+        }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.prefixes.is_empty() && self.files.is_empty() && self.units.is_empty() && self.forge.is_empty()
+        self.prefixes.is_empty()
+            && self.files.is_empty()
+            && self.units.is_empty()
+            && self.forge.is_empty()
     }
 }
 
@@ -106,8 +112,12 @@ impl fmt::Display for RegisterError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             RegisterError::MissingPart { row, part } => write!(f, "row {row} has no {part} part"),
-            RegisterError::DuplicateName { row } => write!(f, "a row named {row} is already registered"),
-            RegisterError::SameResource { resource, rows } => write!(f, "rows {} and {} both step {resource}", rows[0], rows[1]),
+            RegisterError::DuplicateName { row } => {
+                write!(f, "a row named {row} is already registered")
+            }
+            RegisterError::SameResource { resource, rows } => {
+                write!(f, "rows {} and {} both step {resource}", rows[0], rows[1])
+            }
         }
     }
 }
@@ -116,7 +126,10 @@ impl std::error::Error for RegisterError {}
 
 /// A trait row's parts that cannot be absent in the type but can be empty.
 pub(super) fn validate(row: &dyn Row) -> Result<(), RegisterError> {
-    let missing = |part| RegisterError::MissingPart { row: row.name().to_string(), part };
+    let missing = |part| RegisterError::MissingPart {
+        row: row.name().to_string(),
+        part,
+    };
     if row.resource().trim().is_empty() {
         return Err(missing(Part::Step));
     }
@@ -146,7 +159,15 @@ pub struct Parts {
 
 impl Parts {
     pub fn named(name: &str) -> Parts {
-        Parts { name: name.to_string(), desired: None, observe: None, gap: None, step: None, judge: None, reads: None }
+        Parts {
+            name: name.to_string(),
+            desired: None,
+            observe: None,
+            gap: None,
+            step: None,
+            judge: None,
+            reads: None,
+        }
     }
 
     pub fn desired(mut self, f: impl Fn() -> Option<Value> + Send + 'static) -> Parts {
@@ -197,12 +218,39 @@ impl Parts {
         .into_iter()
         .find_map(|(absent, part)| absent.then_some(part));
         if let Some(part) = absent {
-            return Err(RegisterError::MissingPart { row: self.name, part });
+            return Err(RegisterError::MissingPart {
+                row: self.name,
+                part,
+            });
         }
-        let (Some(desired), Some(observe), Some(gap), Some((resource, step)), Some(judge), Some(reads)) = (self.desired, self.observe, self.gap, self.step, self.judge, self.reads) else {
+        let (
+            Some(desired),
+            Some(observe),
+            Some(gap),
+            Some((resource, step)),
+            Some(judge),
+            Some(reads),
+        ) = (
+            self.desired,
+            self.observe,
+            self.gap,
+            self.step,
+            self.judge,
+            self.reads,
+        )
+        else {
             unreachable!("every part was present")
         };
-        Ok(Box::new(Built { name: self.name, desired, observe, gap, resource, step, judge, reads }))
+        Ok(Box::new(Built {
+            name: self.name,
+            desired,
+            observe,
+            gap,
+            resource,
+            step,
+            judge,
+            reads,
+        }))
     }
 }
 

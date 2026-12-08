@@ -16,20 +16,34 @@ pub struct EngineConfig {
 }
 
 impl EngineConfig {
-    pub const KEYS: &'static [&'static str] = &[BACKSTOP_KEY, STEP_BUDGET_KEY, HANDOFF_KEY, GRACE_KEY];
+    pub const KEYS: &'static [&'static str] =
+        &[BACKSTOP_KEY, STEP_BUDGET_KEY, HANDOFF_KEY, GRACE_KEY];
 
-    pub fn from_lookup(get: &dyn Fn(&str) -> Result<String, String>) -> Result<EngineConfig, String> {
-        fn positive<T: std::str::FromStr + PartialEq + Default>(get: &dyn Fn(&str) -> Result<String, String>, key: &str) -> Result<T, String> {
+    pub fn from_lookup(
+        get: &dyn Fn(&str) -> Result<String, String>,
+    ) -> Result<EngineConfig, String> {
+        fn positive<T: std::str::FromStr + PartialEq + Default>(
+            get: &dyn Fn(&str) -> Result<String, String>,
+            key: &str,
+        ) -> Result<T, String> {
             let raw = get(key)?;
-            raw.trim().parse::<T>().ok().filter(|n| *n != T::default()).ok_or_else(|| format!("{key} must be a positive integer: {raw:?}"))
+            raw.trim()
+                .parse::<T>()
+                .ok()
+                .filter(|n| *n != T::default())
+                .ok_or_else(|| format!("{key} must be a positive integer: {raw:?}"))
         }
         let backstop_secs: u64 = positive(get, BACKSTOP_KEY)?;
         let grace_secs: u64 = positive(get, GRACE_KEY)?;
         Ok(EngineConfig {
-            backstop_ms: backstop_secs.checked_mul(1000).ok_or_else(|| format!("{BACKSTOP_KEY} is too large: {backstop_secs}"))?,
+            backstop_ms: backstop_secs
+                .checked_mul(1000)
+                .ok_or_else(|| format!("{BACKSTOP_KEY} is too large: {backstop_secs}"))?,
             step_budget: positive(get, STEP_BUDGET_KEY)?,
             handoff: positive(get, HANDOFF_KEY)?,
-            grace_ms: grace_secs.checked_mul(1000).ok_or_else(|| format!("{GRACE_KEY} is too large: {grace_secs}"))?,
+            grace_ms: grace_secs
+                .checked_mul(1000)
+                .ok_or_else(|| format!("{GRACE_KEY} is too large: {grace_secs}"))?,
         })
     }
 }

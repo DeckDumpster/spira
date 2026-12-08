@@ -5,7 +5,9 @@
 //! or a click.
 
 use crate::lctui::{layout, parent_key, Frame, Mode, Ui};
-use crate::lcview::{aged, document_path, read_document_of, scheduler_writer_age, tails_path, view, View};
+use crate::lcview::{
+    aged, document_path, read_document_of, scheduler_writer_age, tails_path, view, View,
+};
 use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -28,7 +30,9 @@ pub trait Clock {
 }
 
 pub fn load_ui(path: Option<&Path>) -> Ui {
-    path.and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    path.and_then(|p| std::fs::read(p).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
 }
 
 fn save_ui(path: Option<&Path>, ui: &Ui) {
@@ -46,13 +50,18 @@ pub(crate) fn stamp(path: &Path) -> Option<(u64, u64)> {
 
 /// The view a repaint draws at `now`, or the line saying why there is none.
 pub fn read_view(view_dir: &Path, now: i64) -> Result<View, String> {
-    let (doc, untouched) = read_document_of(view_dir, now, scheduler_writer_age).map_err(|e| format!("lc-view: {e} — is the scheduler running?"))?;
+    let (doc, untouched) = read_document_of(view_dir, now, scheduler_writer_age)
+        .map_err(|e| format!("lc-view: {e} — is the scheduler running?"))?;
     Ok(view(&aged(doc, untouched, now)))
 }
 
 /// Applies one input; `Some(true)` leaves, `Some(false)` asks for a repaint, `None` changes nothing.
 fn handle(ev: Event, ui: &mut Ui, frame: &Frame, save: &mut dyn FnMut(&Ui)) -> Option<bool> {
-    let pos = frame.order.iter().position(|k| *k == ui.selected).unwrap_or(0);
+    let pos = frame
+        .order
+        .iter()
+        .position(|k| *k == ui.selected)
+        .unwrap_or(0);
     let sel = frame.order.get(pos).cloned().unwrap_or_default();
     let (has_kids, showing) = frame.nodes.get(&sel).copied().unwrap_or((false, false));
     let select = |ui: &mut Ui, k: Option<&String>| {
@@ -65,13 +74,20 @@ fn handle(ev: Event, ui: &mut Ui, frame: &Frame, save: &mut dyn FnMut(&Ui)) -> O
         Event::Key(k) if k.kind != KeyEventKind::Release => match k.code {
             KeyCode::Char('q') => return Some(true),
             KeyCode::Char('j') | KeyCode::Down => select(ui, frame.order.get(pos + 1)),
-            KeyCode::Char('k') | KeyCode::Up => select(ui, pos.checked_sub(1).and_then(|p| frame.order.get(p))),
+            KeyCode::Char('k') | KeyCode::Up => {
+                select(ui, pos.checked_sub(1).and_then(|p| frame.order.get(p)))
+            }
             KeyCode::Tab => {
                 let next = frame.order.iter().skip(pos + 1).find(|k| !k.contains('/'));
                 select(ui, next.or_else(|| frame.order.first()))
             }
             KeyCode::BackTab => {
-                let prev = frame.order.iter().take(pos).rev().find(|k| !k.contains('/'));
+                let prev = frame
+                    .order
+                    .iter()
+                    .take(pos)
+                    .rev()
+                    .find(|k| !k.contains('/'));
                 select(ui, prev)
             }
             KeyCode::Char('l') | KeyCode::Right if has_kids => {
@@ -109,16 +125,18 @@ fn handle(ev: Event, ui: &mut Ui, frame: &Frame, save: &mut dyn FnMut(&Ui)) -> O
             _ => return None,
         },
         Event::Mouse(m) => match m.kind {
-            MouseEventKind::Down(MouseButton::Left) => match frame.rows.iter().find(|(r, _)| *r == m.row as usize) {
-                Some((_, key)) => {
-                    ui.selected = key.clone();
-                    if frame.nodes.get(key).is_some_and(|n| n.0) {
-                        ui.cycle(key);
+            MouseEventKind::Down(MouseButton::Left) => {
+                match frame.rows.iter().find(|(r, _)| *r == m.row as usize) {
+                    Some((_, key)) => {
+                        ui.selected = key.clone();
+                        if frame.nodes.get(key).is_some_and(|n| n.0) {
+                            ui.cycle(key);
+                        }
+                        save(ui);
                     }
-                    save(ui);
+                    None => return None,
                 }
-                None => return None,
-            },
+            }
             MouseEventKind::ScrollDown => ui.scroll += 3,
             MouseEventKind::ScrollUp => ui.scroll = ui.scroll.saturating_sub(3),
             _ => return None,
@@ -131,7 +149,13 @@ fn handle(ev: Event, ui: &mut Ui, frame: &Frame, save: &mut dyn FnMut(&Ui)) -> O
 
 /// Draws the document in `view_dir` every `secs`, and at once on a key, a click, a resize or
 /// a replaced document or tails file, until `q`. `ui_path` holds the operator's folds and selection.
-pub fn run(term: &mut dyn Terminal, clock: &dyn Clock, view_dir: &Path, ui_path: Option<PathBuf>, secs: u64) -> io::Result<()> {
+pub fn run(
+    term: &mut dyn Terminal,
+    clock: &dyn Clock,
+    view_dir: &Path,
+    ui_path: Option<PathBuf>,
+    secs: u64,
+) -> io::Result<()> {
     let paths = [document_path(view_dir), tails_path(view_dir)];
     let mut ui = load_ui(ui_path.as_deref());
     let mut frame = Frame::default();
@@ -150,7 +174,8 @@ pub fn run(term: &mut dyn Terminal, clock: &dyn Clock, view_dir: &Path, ui_path:
                 Ok(v) => {
                     if seen != Some(at) && v.errors.is_empty() && !frame.all_keys.is_empty() {
                         let fresh = layout(&v, &ui, 200, 1000).all_keys;
-                        ui.modes.retain(|k, _| !k.contains("sp-") || fresh.contains(k));
+                        ui.modes
+                            .retain(|k, _| !k.contains("sp-") || fresh.contains(k));
                     }
                     frame = layout(&v, &ui, w, h);
                     term.draw(&frame.lines)?;
@@ -182,20 +207,44 @@ mod tests {
     fn ages_advance_between_renders_of_one_document() {
         let dir = testkit::TempDir::new("lcpane-ages");
         let path = document_path(dir.path());
-        std::fs::write(&path, serde_json::to_vec(&Snapshot { now: 1_000, good_at: 1_000, ..Default::default() }).unwrap()).unwrap();
-        std::fs::File::open(&path).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000)).unwrap();
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&Snapshot {
+                now: 1_000,
+                good_at: 1_000,
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000))
+            .unwrap();
         let at = |now| render(&read_view(dir.path(), now).unwrap(), 120).join("\n");
-        assert_ne!(at(1_000 + 400), at(1_000 + 460), "the age moves with the clock, not with a gather");
-        assert!(at(1_000 + 400).contains("last good read"), "a document untouched for over the warning age says so");
-        assert!(!at(1_000 + 10).contains("last good read"), "a recently touched one does not");
+        assert_ne!(
+            at(1_000 + 400),
+            at(1_000 + 460),
+            "the age moves with the clock, not with a gather"
+        );
+        assert!(
+            at(1_000 + 400).contains("last good read"),
+            "a document untouched for over the warning age says so"
+        );
+        assert!(
+            !at(1_000 + 10).contains("last good read"),
+            "a recently touched one does not"
+        );
     }
-
 
     #[test_id(tkscbjn)]
     #[test]
     fn a_missing_document_is_a_line_naming_its_path() {
         let dir = testkit::TempDir::new("lcpane-missing");
         let line = read_view(&dir.join("nowhere"), 1).err().unwrap();
-        assert!(line.contains("nowhere/snapshot.json") && line.contains("scheduler"), "{line}");
+        assert!(
+            line.contains("nowhere/snapshot.json") && line.contains("scheduler"),
+            "{line}"
+        );
     }
 }

@@ -29,7 +29,11 @@ struct Mail {
 
 impl Mail {
     fn answering(id: Option<&str>) -> Mail {
-        Mail { id: RefCell::new(id.map(String::from)), n: Cell::new(0), sent: RefCell::new(vec![]) }
+        Mail {
+            id: RefCell::new(id.map(String::from)),
+            n: Cell::new(0),
+            sent: RefCell::new(vec![]),
+        }
     }
 
     fn set(&self, id: Option<&str>) {
@@ -47,7 +51,6 @@ impl ap::Primary for Mail {
             Some(id) => Ok(format!("{id}-{}", self.n.get())),
         }
     }
-
 }
 
 struct World {
@@ -60,7 +63,11 @@ impl World {
     fn new(name: &str, id: Option<&str>) -> World {
         let tmp = testkit::TempDir::new(name);
         std::fs::create_dir_all(tmp.join("run")).unwrap();
-        World { tmp, mail: Mail::answering(id), fallback: Cell::new(true) }
+        World {
+            tmp,
+            mail: Mail::answering(id),
+            fallback: Cell::new(true),
+        }
     }
 
     fn run_dir(&self) -> PathBuf {
@@ -72,13 +79,25 @@ impl World {
     }
 
     fn cfg(&self) -> Config {
-        Config { run_dir: self.run_dir(), host: "h".into(), fallback: self.fallback.get() }
+        Config {
+            run_dir: self.run_dir(),
+            host: "h".into(),
+            fallback: self.fallback.get(),
+        }
     }
 
     fn pass<B: Backend>(&self, r: &Rig<B>) -> Report {
-        let fallback = MaildirFallback { mail_root: self.mail_root(), mute: false };
+        let fallback = MaildirFallback {
+            mail_root: self.mail_root(),
+            mute: false,
+        };
         let lc = Dispatch(r);
-        let p = Ports { lc: &lc, primary: &self.mail, fallback: &fallback, clock: &r.clock };
+        let p = Ports {
+            lc: &lc,
+            primary: &self.mail,
+            fallback: &fallback,
+            clock: &r.clock,
+        };
         ap::run(&p, &self.cfg()).unwrap()
     }
 
@@ -115,7 +134,11 @@ fn a_page_on_raise_condition_pages_on_raise() {
     assert!(w.pass(&r).sent.is_empty(), "one page per raise");
     r.clock.advance(MIN);
     probe(&r, "b", &[("Wedged", "2026-10-31T19:41:00Z")]);
-    assert_eq!(w.pass(&r).sent, ["page:Probe/b:Wedged"], "a new raise pages inside the window");
+    assert_eq!(
+        w.pass(&r).sent,
+        ["page:Probe/b:Wedged"],
+        "a new raise pages inside the window"
+    );
 }
 
 #[test_id(tiqnsnp)]
@@ -133,9 +156,22 @@ fn raised_conditions_of_one_type_page_once_each_by_key_and_link_their_runbook() 
     r.publish(&body);
     w.pass(&r);
     assert_eq!(w.sent(), 2, "one page per key");
-    let bodies: Vec<String> = w.mail.sent.borrow().iter().map(|m| m.body.clone()).collect();
-    assert!(bodies.iter().all(|b| b.contains("rc/runbook#wedged")), "{bodies:?}");
-    assert!(bodies.iter().any(|b| b.contains("reason of k1")) && bodies.iter().any(|b| b.contains("reason of k2")), "{bodies:?}");
+    let bodies: Vec<String> = w
+        .mail
+        .sent
+        .borrow()
+        .iter()
+        .map(|m| m.body.clone())
+        .collect();
+    assert!(
+        bodies.iter().all(|b| b.contains("rc/runbook#wedged")),
+        "{bodies:?}"
+    );
+    assert!(
+        bodies.iter().any(|b| b.contains("reason of k1"))
+            && bodies.iter().any(|b| b.contains("reason of k2")),
+        "{bodies:?}"
+    );
     r.clock.advance(MIN);
     w.pass(&r);
     assert_eq!(w.sent(), 2, "the same raise does not page again");
@@ -143,15 +179,32 @@ fn raised_conditions_of_one_type_page_once_each_by_key_and_link_their_runbook() 
 
 fn lifecycle<B: Backend>(r: &Rig<B>, rate: Value, below: bool) {
     let at = spira_desired_state::store::format_rfc3339(r.clock.now_ms() / 1000);
-    let rev = r.call(&["section", "get", "Lifecycle/all"], None).1["section"]["metadata"]["resourceVersion"].as_str().map_or("0".to_string(), String::from);
-    let conditions = if below { json!([{ "type": "BelowFloor", "status": "True", "reason": "rate under 150", "lastTransitionTime": NOW }]) } else { json!([]) };
+    let rev = r.call(&["section", "get", "Lifecycle/all"], None).1["section"]["metadata"]
+        ["resourceVersion"]
+        .as_str()
+        .map_or("0".to_string(), String::from);
+    let conditions = if below {
+        json!([{ "type": "BelowFloor", "status": "True", "reason": "rate under 150", "lastTransitionTime": NOW }])
+    } else {
+        json!([])
+    };
     let body = json!({
         "apiVersion": "spira/v1",
         "kind": "Lifecycle",
         "metadata": { "name": "all", "owner": "spira-lc", "observedAt": at, "target_latency": "5m", "max_age": "15m" },
         "status": { "observedGeneration": 1, "goodput_rate_24h": rate, "conditions": conditions },
     });
-    r.ok(&["section", "publish-status", "--actor", "spira-lc", "--expect-rev", &rev], Some(&body));
+    r.ok(
+        &[
+            "section",
+            "publish-status",
+            "--actor",
+            "spira-lc",
+            "--expect-rev",
+            &rev,
+        ],
+        Some(&body),
+    );
 }
 
 #[test_id(t37308x)]
@@ -164,23 +217,46 @@ fn below_the_floor_is_one_standing_ask_until_the_floor_is_cleared() {
     let rep = w.pass(&r);
     assert_eq!(rep.floor.as_deref(), Some("BelowFloor"));
     let ask = w.mail.sent.borrow()[0].clone();
-    assert_eq!((ask.mailbox.as_str(), ask.class.as_deref()), ("operator", Some("policy")));
-    for want in ["MOOT-WHEN: incident floor-cleared", "## Class basis", "floor 150"] {
+    assert_eq!(
+        (ask.mailbox.as_str(), ask.class.as_deref()),
+        ("operator", Some("policy"))
+    );
+    for want in [
+        "MOOT-WHEN: incident floor-cleared",
+        "## Class basis",
+        "floor 150",
+    ] {
         assert!(ask.body.contains(want), "{want} missing: {}", ask.body);
     }
 
     for _ in 0..8 {
         r.clock.advance(6 * HOUR);
         lifecycle(&r, json!({ "value": 40.0, "window": "24h" }), true);
-        assert_eq!(w.pass(&r).floor, None, "the standing ask sends nothing more");
+        assert_eq!(
+            w.pass(&r).floor,
+            None,
+            "the standing ask sends nothing more"
+        );
     }
     assert_eq!(w.sent(), 1, "48 virtual hours, one ask");
 
-    assert_eq!(ap::floor_cleared(&Dispatch(&r)), Ok(false), "40 is below the floor");
+    assert_eq!(
+        ap::floor_cleared(&Dispatch(&r)),
+        Ok(false),
+        "40 is below the floor"
+    );
     lifecycle(&r, json!({ "value": 150.0, "window": "24h" }), false);
-    assert_eq!(ap::floor_cleared(&Dispatch(&r)), Ok(true), "a rate at the floor clears it");
+    assert_eq!(
+        ap::floor_cleared(&Dispatch(&r)),
+        Ok(true),
+        "a rate at the floor clears it"
+    );
     lifecycle(&r, json!("WarmingUp"), false);
-    assert_eq!(ap::floor_cleared(&Dispatch(&r)), Ok(false), "a warming rate never clears it");
+    assert_eq!(
+        ap::floor_cleared(&Dispatch(&r)),
+        Ok(false),
+        "a warming rate never clears it"
+    );
 }
 
 #[test_id(tlpqjjx)]
@@ -200,20 +276,38 @@ fn the_probe_proves_the_primary_path_alone_and_its_health_reads_the_latest_probe
     let r = rig();
     let w = World::new("alarms-probe", Some("m"));
     let run_dir = w.run_dir();
-    let fallback = MaildirFallback { mail_root: w.mail_root(), mute: false };
+    let fallback = MaildirFallback {
+        mail_root: w.mail_root(),
+        mute: false,
+    };
     let lc = Dispatch(&r);
-    let p = Ports { lc: &lc, primary: &w.mail, fallback: &fallback, clock: &r.clock };
+    let p = Ports {
+        lc: &lc,
+        primary: &w.mail,
+        fallback: &fallback,
+        clock: &r.clock,
+    };
     let now = || r.clock.now_ms() / 1000;
-    assert!(ap::probe_health(&run_dir, now(), 7200).is_err(), "no probe yet");
-    assert_eq!(ap::probe(&p, &w.cfg(), "alarms-probe"), Ok("m-1".to_string()));
+    assert!(
+        ap::probe_health(&run_dir, now(), 7200).is_err(),
+        "no probe yet"
+    );
+    assert_eq!(
+        ap::probe(&p, &w.cfg(), "alarms-probe"),
+        Ok("m-1".to_string())
+    );
     assert_eq!(w.mail.sent.borrow()[0].mailbox, "alarms-probe");
     assert_eq!(ap::probe_health(&run_dir, now(), 7200), Ok(()));
     r.clock.advance(2 * HOUR + 1000);
-    assert!(ap::probe_health(&run_dir, now(), 7200).unwrap_err().contains("old"));
+    assert!(ap::probe_health(&run_dir, now(), 7200)
+        .unwrap_err()
+        .contains("old"));
     w.mail.set(None);
     assert!(ap::probe(&p, &w.cfg(), "alarms-probe").is_err());
     assert!(!w.mail_root().exists(), "a probe never falls back");
-    assert!(ap::probe_health(&run_dir, now(), 7200).unwrap_err().contains("failed"));
+    assert!(ap::probe_health(&run_dir, now(), 7200)
+        .unwrap_err()
+        .contains("failed"));
 }
 
 #[test_id(tu7l96u)]

@@ -31,8 +31,9 @@ impl FenceScriptAllow {
 
 /// `spira/<name>-fence.sh` or `spira/<name>-lint.sh`, directly in spira/.
 pub fn is_fence_script(path: &str) -> bool {
-    path.strip_prefix("spira/")
-        .is_some_and(|rest| !rest.contains('/') && (rest.ends_with("-fence.sh") || rest.ends_with("-lint.sh")))
+    path.strip_prefix("spira/").is_some_and(|rest| {
+        !rest.contains('/') && (rest.ends_with("-fence.sh") || rest.ends_with("-lint.sh"))
+    })
 }
 
 impl Rule for FenceScripts {
@@ -59,12 +60,16 @@ impl Rule for FenceScripts {
                     rule: NAME,
                     path: e.path.clone(),
                     line: None,
-                    message: "a new bash fence/lint script — write it as a spira-lint rule instead".to_string(),
+                    message: "a new bash fence/lint script — write it as a spira-lint rule instead"
+                        .to_string(),
                 });
             }
         }
         for (line, p) in &allow.0 {
-            let present = tree.entries.iter().any(|e| e.path == *p && tree.root.join(p).is_file());
+            let present = tree
+                .entries
+                .iter()
+                .any(|e| e.path == *p && tree.root.join(p).is_file());
             if !present {
                 out.push(Finding {
                     rule: NAME,
@@ -84,9 +89,7 @@ spira-lint/fence-scripts-allow only shrinks: remove a line when its fence is por
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(FenceScripts),
-    ]
+    vec![Box::new(FenceScripts)]
 }
 
 #[cfg(test)]
@@ -96,7 +99,12 @@ mod tests {
 
     fn run(t: &TempDir, tracked: &[&str], untracked: &[&str]) -> Vec<String> {
         let tree = Tree::from_paths(t.path(), tracked.iter().copied(), untracked.iter().copied());
-        FenceScripts.check(&tree).unwrap().iter().map(|f| f.to_string()).collect()
+        FenceScripts
+            .check(&tree)
+            .unwrap()
+            .iter()
+            .map(|f| f.to_string())
+            .collect()
     }
 
     #[test_id(tqtp058)]

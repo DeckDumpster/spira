@@ -24,8 +24,16 @@ pub struct LoopBlocking;
 const NAME: &str = "loop-blocking";
 const ALLOW_FILE: &str = "spira-lint/loop-blocking-allow";
 const OFFLOAD_FILE: &str = "runtime/src/offload.rs";
-const LOOP_MODULES: &[&str] = &["runtime/src/host.rs", "spira-runtime/src/notify.rs", "spira-runtime/src/main.rs"];
-const HANDLER_MODULES: &[&str] = &["spira-runtime/src/watchers/", "runtime/src/heartbeat.rs", "runtime/src/engine.rs"];
+const LOOP_MODULES: &[&str] = &[
+    "runtime/src/host.rs",
+    "spira-runtime/src/notify.rs",
+    "spira-runtime/src/main.rs",
+];
+const HANDLER_MODULES: &[&str] = &[
+    "spira-runtime/src/watchers/",
+    "runtime/src/heartbeat.rs",
+    "runtime/src/engine.rs",
+];
 
 fn re(cell: &'static OnceLock<Regex>, pat: &str) -> &'static Regex {
     cell.get_or_init(|| Regex::new(pat).expect("static regex"))
@@ -51,7 +59,13 @@ enum Kind {
 fn kind_of(path: &str) -> Kind {
     if LOOP_MODULES.contains(&path) {
         Kind::Loop
-    } else if HANDLER_MODULES.iter().any(|h| if h.ends_with('/') { path.starts_with(h) } else { path == *h }) {
+    } else if HANDLER_MODULES.iter().any(|h| {
+        if h.ends_with('/') {
+            path.starts_with(h)
+        } else {
+            path == *h
+        }
+    }) {
         Kind::Handler
     } else {
         Kind::Other
@@ -59,12 +73,17 @@ fn kind_of(path: &str) -> Kind {
 }
 
 fn in_scope(path: &str) -> bool {
-    (path.starts_with("runtime/src/") || path.starts_with("spira-runtime/src/")) && path.ends_with(".rs")
+    (path.starts_with("runtime/src/") || path.starts_with("spira-runtime/src/"))
+        && path.ends_with(".rs")
 }
 
 /// The index of the bracket closing the one at `open`, over code-only bytes.
 fn close_of(code: &[u8], open: usize) -> usize {
-    let (o, c) = if code[open] == b'(' { (b'(', b')') } else { (b'{', b'}') };
+    let (o, c) = if code[open] == b'(' {
+        (b'(', b')')
+    } else {
+        (b'{', b'}')
+    };
     let mut depth = 0i32;
     for (i, &b) in code.iter().enumerate().skip(open) {
         if b == o {
@@ -85,8 +104,14 @@ fn async_ranges(code: &[u8]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     for f in fn_spans(code) {
         let before = code[..f.start].trim_ascii_end();
-        let before = before.strip_suffix(b"unsafe").map_or(before, |b| b.trim_ascii_end());
-        if before.ends_with(b"async") && !before[..before.len() - 5].last().is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_') {
+        let before = before
+            .strip_suffix(b"unsafe")
+            .map_or(before, |b| b.trim_ascii_end());
+        if before.ends_with(b"async")
+            && !before[..before.len() - 5]
+                .last()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+        {
             out.push((f.start, f.end));
         }
     }
@@ -100,7 +125,10 @@ fn async_ranges(code: &[u8]) -> Vec<(usize, usize)> {
 /// Byte ranges of the argument list of every `offload(…)` or `on_pool(…)` call.
 fn offload_ranges(code: &[u8]) -> Vec<(usize, usize)> {
     static R: OnceLock<Regex> = OnceLock::new();
-    re(&R, r"\b(?:offload|on_pool)\s*\(").find_iter(code).map(|m| (m.end() - 1, close_of(code, m.end() - 1))).collect()
+    re(&R, r"\b(?:offload|on_pool)\s*\(")
+        .find_iter(code)
+        .map(|m| (m.end() - 1, close_of(code, m.end() - 1)))
+        .collect()
 }
 
 fn within(ranges: &[(usize, usize)], at: usize) -> bool {
@@ -109,7 +137,10 @@ fn within(ranges: &[(usize, usize)], at: usize) -> bool {
 
 /// The path segments written directly before `at`, e.g. `tokio::net::` for `tokio::net::TcpStream`.
 fn path_before(code: &[u8], at: usize) -> &[u8] {
-    let from = code[..at].iter().rposition(|b| !(b.is_ascii_alphanumeric() || *b == b'_' || *b == b':')).map_or(0, |p| p + 1);
+    let from = code[..at]
+        .iter()
+        .rposition(|b| !(b.is_ascii_alphanumeric() || *b == b'_' || *b == b':'))
+        .map_or(0, |p| p + 1);
     &code[from..at]
 }
 
@@ -144,7 +175,10 @@ fn spawn_re() -> &'static Regex {
 }
 
 fn word(code: &[u8], m: regex::bytes::Match<'_>) -> String {
-    String::from_utf8_lossy(&code[m.start()..m.end()]).trim().trim_end_matches('(').to_string()
+    String::from_utf8_lossy(&code[m.start()..m.end()])
+        .trim()
+        .trim_end_matches('(')
+        .to_string()
 }
 
 /// Every loop-blocking violation in one Rust source at `path`; `in_test` says whether a byte
@@ -162,15 +196,23 @@ pub fn scan(path: &str, src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit>
         t.starts_with(b"//") || t.starts_with(b"/*") || t.starts_with(b"*")
     };
     let is_use = |at: usize| {
-        let from = code[..at].iter().rposition(|b| matches!(b, b';' | b'{' | b'}')).map_or(0, |p| p + 1);
+        let from = code[..at]
+            .iter()
+            .rposition(|b| matches!(b, b';' | b'{' | b'}'))
+            .map_or(0, |p| p + 1);
         let stmt = code[from..at].trim_ascii_start();
-        stmt.starts_with(b"use ") || stmt.starts_with(b"pub use ") || stmt.starts_with(b"pub(crate) use ")
+        stmt.starts_with(b"use ")
+            || stmt.starts_with(b"pub use ")
+            || stmt.starts_with(b"pub(crate) use ")
     };
 
     let on_loop = |at: usize| kind != Kind::Other || within(&asyncs, at);
     let covered = Covered::new(&cl, |c| marker_re().is_match(c));
     let exempt = |at: usize| {
-        kind != Kind::Handler && (within(&offloads, at) || covered.has(at) || is_marked(&lines, &marked, cl.line_of(at), skip_above))
+        kind != Kind::Handler
+            && (within(&offloads, at)
+                || covered.has(at)
+                || is_marked(&lines, &marked, cl.line_of(at), skip_above))
     };
 
     let mut seen: BTreeSet<(usize, String)> = BTreeSet::new();
@@ -178,7 +220,10 @@ pub fn scan(path: &str, src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit>
     let mut add = |at: usize, what: String, why: &str| {
         if seen.insert((at, what.clone())) {
             let line = cl.line_of(at);
-            out.push(Hit { line, message: format!("{what} {why}") });
+            out.push(Hit {
+                line,
+                message: format!("{what} {why}"),
+            });
         }
     };
 
@@ -191,7 +236,11 @@ pub fn scan(path: &str, src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit>
     }
     for m in lock_re().find_iter(&code) {
         let at = m.start();
-        if in_test(at) || !on_loop(at) || exempt(at) || code[m.end()..].trim_ascii_start().starts_with(b".await") {
+        if in_test(at)
+            || !on_loop(at)
+            || exempt(at)
+            || code[m.end()..].trim_ascii_start().starts_with(b".await")
+        {
             continue;
         }
         add(at, "`.lock()`".to_string(), "blocks the event loop");
@@ -202,7 +251,11 @@ pub fn scan(path: &str, src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit>
             if in_test(at) || !on_loop(at) || exempt(at) {
                 continue;
             }
-            add(at, format!("`{}`", word(&code, m)), "is an engine or port call on the event loop");
+            add(
+                at,
+                format!("`{}`", word(&code, m)),
+                "is an engine or port call on the event loop",
+            );
         }
     }
     if path != OFFLOAD_FILE {
@@ -211,7 +264,11 @@ pub fn scan(path: &str, src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit>
             if in_test(at) || exempt(at) || is_use(at) {
                 continue;
             }
-            add(at, "`spawn_blocking`".to_string(), "outside `runtime::offload`");
+            add(
+                at,
+                "`spawn_blocking`".to_string(),
+                "outside `runtime::offload`",
+            );
         }
     }
     out.sort_by_key(|h| h.line);
@@ -226,16 +283,25 @@ fn parse_allow(text: &str) -> Result<BTreeMap<String, (usize, usize)>, LintError
             continue;
         }
         let f: Vec<&str> = t.split_whitespace().collect();
-        let n = f.first().and_then(|n| n.parse::<usize>().ok()).filter(|n| *n > 0);
+        let n = f
+            .first()
+            .and_then(|n| n.parse::<usize>().ok())
+            .filter(|n| *n > 0);
         let (Some(n), true) = (n, f.len() == 3 && f[2].starts_with("sp-")) else {
             return Err(LintError::BadAllow {
                 file: ALLOW_FILE.to_string(),
                 line: i + 1,
-                reason: format!("want `<count> <path> <converting-bead>` with a count above 0, got `{t}`"),
+                reason: format!(
+                    "want `<count> <path> <converting-bead>` with a count above 0, got `{t}`"
+                ),
             });
         };
         if m.insert(f[1].to_string(), (n, i + 1)).is_some() {
-            return Err(LintError::BadAllow { file: ALLOW_FILE.to_string(), line: i + 1, reason: "path listed twice".to_string() });
+            return Err(LintError::BadAllow {
+                file: ALLOW_FILE.to_string(),
+                line: i + 1,
+                reason: "path listed twice".to_string(),
+            });
         }
     }
     Ok(m)
@@ -244,7 +310,10 @@ fn parse_allow(text: &str) -> Result<BTreeMap<String, (usize, usize)>, LintError
 /// Every violation in the walk, before the allow list.
 pub fn violations(tree: &Tree) -> Vec<(String, Hit)> {
     let files: Vec<&Entry> = tree.entries.iter().filter(|e| in_scope(&e.path)).collect();
-    let shapes: Vec<(&Entry, Shape)> = files.iter().filter_map(|e| tree.content(e).map(|c| (*e, shape(c)))).collect();
+    let shapes: Vec<(&Entry, Shape)> = files
+        .iter()
+        .filter_map(|e| tree.content(e).map(|c| (*e, shape(c))))
+        .collect();
     let whole = whole_test_files(tree, &shapes);
     let mut out = Vec::new();
     for (e, s) in &shapes {
@@ -252,7 +321,9 @@ pub fn violations(tree: &Tree) -> Vec<(String, Hit)> {
             continue;
         }
         let Some(src) = tree.content(e) else { continue };
-        let hits = scan(&e.path, src, &|at| s.regions.iter().any(|(a, b)| *a <= at && at < *b));
+        let hits = scan(&e.path, src, &|at| {
+            s.regions.iter().any(|(a, b)| *a <= at && at < *b)
+        });
         out.extend(hits.into_iter().map(|h| (e.path.clone(), h)));
     }
     out.sort_by(|a, b| (&a.0, a.1.line).cmp(&(&b.0, b.1.line)));
@@ -303,21 +374,40 @@ impl Rule for LoopBlocking {
             if hits.len() <= allowed {
                 continue;
             }
-            let note = if allowed == 0 { String::new() } else { format!(" ({} allowed, {} found)", allowed, hits.len()) };
+            let note = if allowed == 0 {
+                String::new()
+            } else {
+                format!(" ({} allowed, {} found)", allowed, hits.len())
+            };
             for h in hits {
-                out.push(Finding { rule: NAME, path: path.clone(), line: Some(h.line), message: format!("{}{note}", h.message) });
+                out.push(Finding {
+                    rule: NAME,
+                    path: path.clone(),
+                    line: Some(h.line),
+                    message: format!("{}{note}", h.message),
+                });
             }
         }
         for (path, (n, line)) in &allow {
             let now = by_path.get(path).map_or(0, Vec::len);
             if now < *n {
-                let why = if tree.entry(path).is_none() { "which does not exist".to_string() } else { format!("which now has {now}") };
-                let fix = if now == 0 { "remove the line".to_string() } else { format!("lower it to {now}") };
+                let why = if tree.entry(path).is_none() {
+                    "which does not exist".to_string()
+                } else {
+                    format!("which now has {now}")
+                };
+                let fix = if now == 0 {
+                    "remove the line".to_string()
+                } else {
+                    format!("lower it to {now}")
+                };
                 out.push(Finding {
                     rule: NAME,
                     path: ALLOW_FILE.to_string(),
                     line: Some(*line),
-                    message: format!("allows {n} for {path}, {why} — {fix} (the list only shrinks)"),
+                    message: format!(
+                        "allows {n} for {path}, {why} — {fix} (the list only shrinks)"
+                    ),
                 });
             }
         }
@@ -350,7 +440,8 @@ mod tests {
     fn a_blocking_call_in_an_on_pool_argument_list_is_exempt_and_outside_it_is_not() {
         let planted = "async fn a() { let _ = std::fs::read(\"x\"); }";
         assert_eq!(hits(planted), 1, "the matcher can find an offender");
-        let pooled = "async fn a() { let _ = on_pool(\"w\", Arc::new(|| std::fs::read(\"x\"))).await; }";
+        let pooled =
+            "async fn a() { let _ = on_pool(\"w\", Arc::new(|| std::fs::read(\"x\"))).await; }";
         assert_eq!(hits(pooled), 0);
     }
 }

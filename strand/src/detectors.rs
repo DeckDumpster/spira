@@ -32,7 +32,13 @@ use crate::probe;
 fn sanitize_title(s: &str, max: usize) -> String {
     let cleaned: String = s
         .chars()
-        .map(|c| if c == ' ' || c.is_ascii_alphanumeric() || "._/:,()#+-".contains(c) { c } else { ' ' })
+        .map(|c| {
+            if c == ' ' || c.is_ascii_alphanumeric() || "._/:,()#+-".contains(c) {
+                c
+            } else {
+                ' '
+            }
+        })
         .collect();
     cleaned.chars().take(max).collect()
 }
@@ -68,7 +74,12 @@ fn list_beads(lc: &LcClient, args: &[&str]) -> Vec<Bead> {
 fn git_branch_exists(repo: &Path, branch: &str) -> bool {
     spira_config::bounded::bounded("git")
         .current_dir(repo)
-        .args(["show-ref", "--verify", "-q", &format!("refs/heads/{branch}")])
+        .args([
+            "show-ref",
+            "--verify",
+            "-q",
+            &format!("refs/heads/{branch}"),
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -78,7 +89,13 @@ fn git_branch_exists(repo: &Path, branch: &str) -> bool {
 }
 
 fn git_rev_list_count(repo: &Path, range: &str) -> Option<u64> {
-    let o = spira_config::bounded::bounded("git").current_dir(repo).args(["rev-list", "--count", range]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let o = spira_config::bounded::bounded("git")
+        .current_dir(repo)
+        .args(["rev-list", "--count", range])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
     if !o.status.success() {
         return None;
     }
@@ -103,14 +120,22 @@ pub fn all_partition_members(cfg: &Config, lc_door: &LcClient) -> String {
     let per_spec = specs
         .iter()
         .filter(|spec| !spec.labels.is_empty())
-        .map(|spec| list_beads(lc_door, &["--all", "--label", spec.labels.as_str()]).into_iter().map(|b| b.id).collect())
+        .map(|spec| {
+            list_beads(lc_door, &["--all", "--label", spec.labels.as_str()])
+                .into_iter()
+                .map(|b| b.id)
+                .collect()
+        })
         .collect();
     unfinished_members(per_spec, &lc).join("\n")
 }
 
 /// The ids, first-seen and deduplicated across `per_spec`, whose lifecycle row is still
 /// before its builder's hand-off. A bead with no row can never be worked: not a member.
-pub fn unfinished_members(per_spec: Vec<Vec<String>>, lc: &std::collections::HashMap<String, spira_store::lc_state::Row>) -> Vec<String> {
+pub fn unfinished_members(
+    per_spec: Vec<Vec<String>>,
+    lc: &std::collections::HashMap<String, spira_store::lc_state::Row>,
+) -> Vec<String> {
     let mut seen = HashSet::new();
     per_spec
         .into_iter()
@@ -143,26 +168,36 @@ pub fn detect_incident_needs_builder(cfg: &Config, door: &LcClient) -> Result<St
     if cfg.incident_label.is_empty() {
         return Err("SPIRA_INCIDENT_LABEL is unset — source conf.sh".into());
     }
-    let lc = spira_store::lc_state::list_live().map(spira_store::lc_state::index).map_err(|e| format!("cannot tell: {e}"))?;
+    let lc = spira_store::lc_state::list_live()
+        .map(spira_store::lc_state::index)
+        .map_err(|e| format!("cannot tell: {e}"))?;
     let reg = registry(cfg);
     let home = reg.home_repo().to_string();
     let mut out = Vec::new();
     let labelled = list_beads(door, &["--all", "--label", cfg.incident_label.as_str()]);
     for b in unfinished_incidents(labelled, &lc) {
-        let Some(br) = label_value(&b.labels, "branch:") else { continue };
+        let Some(br) = label_value(&b.labels, "branch:") else {
+            continue;
+        };
         let br = br.to_string();
         let repo = label_value(&b.labels, "repo:").unwrap_or("").to_string();
         let repo_disp = if repo.is_empty() { home.clone() } else { repo };
-        let Some(root) = reg.root(&repo_disp) else { continue };
+        let Some(root) = reg.root(&repo_disp) else {
+            continue;
+        };
         let repo_path = Path::new(&root);
         if !git_branch_exists(repo_path, &br) {
             continue;
         }
-        let Some((base, _local)) = spira_config::repos::landrefs(&reg, &root) else { continue };
+        let Some((base, _local)) = spira_config::repos::landrefs(&reg, &root) else {
+            continue;
+        };
         if base.is_empty() {
             continue;
         }
-        let Some(ahead) = git_rev_list_count(repo_path, &format!("{base}..{br}")) else { continue };
+        let Some(ahead) = git_rev_list_count(repo_path, &format!("{base}..{br}")) else {
+            continue;
+        };
         if ahead == 0 {
             continue;
         }
@@ -173,8 +208,14 @@ pub fn detect_incident_needs_builder(cfg: &Config, door: &LcClient) -> Result<St
 
 /// The incident beads whose lifecycle row still owes builder work; a bead with no row is not
 /// live work (it can never be claimed; CHECK-ROWLESS reports it).
-pub fn unfinished_incidents(beads: Vec<Bead>, lc: &std::collections::HashMap<String, spira_store::lc_state::Row>) -> Vec<Bead> {
-    beads.into_iter().filter(|b| lc.get(&b.id).is_some_and(|r| !r.past_builder())).collect()
+pub fn unfinished_incidents(
+    beads: Vec<Bead>,
+    lc: &std::collections::HashMap<String, spira_store::lc_state::Row>,
+) -> Vec<Bead> {
+    beads
+        .into_iter()
+        .filter(|b| lc.get(&b.id).is_some_and(|r| !r.past_builder()))
+        .collect()
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -187,7 +228,12 @@ pub fn unfinished_incidents(beads: Vec<Bead>, lc: &std::collections::HashMap<Str
 pub fn detect_livelocked(cfg: &Config, door: &LcClient) -> String {
     let reg = registry(cfg);
     let held: HashSet<String> = spira_store::lc_state::list_live_on(door)
-        .map(|rows| rows.into_iter().filter(|r| r.held("ask") || r.held("poison")).map(|r| r.bead_id).collect())
+        .map(|rows| {
+            rows.into_iter()
+                .filter(|r| r.held("ask") || r.held("poison"))
+                .map(|r| r.bead_id)
+                .collect()
+        })
         .unwrap_or_default();
     livelock_rows(
         cfg,
@@ -199,7 +245,14 @@ pub fn detect_livelocked(cfg: &Config, door: &LcClient) -> String {
     )
 }
 
-fn livelock_rows(cfg: &Config, reg: &Registry, held: &HashSet<String>, asks: &[Bead], ci_labelled: &[Bead], all: &[Bead]) -> String {
+fn livelock_rows(
+    cfg: &Config,
+    reg: &Registry,
+    held: &HashSet<String>,
+    asks: &[Bead],
+    ci_labelled: &[Bead],
+    all: &[Bead],
+) -> String {
     let mut out = Vec::new();
 
     for b in asks {
@@ -218,7 +271,9 @@ fn livelock_rows(cfg: &Config, reg: &Registry, held: &HashSet<String>, asks: &[B
         if b.is_closed() {
             continue;
         }
-        let repo = label_value(&b.labels, "repo:").unwrap_or(home.as_str()).to_string();
+        let repo = label_value(&b.labels, "repo:")
+            .unwrap_or(home.as_str())
+            .to_string();
         let title = sanitize_title(b.title.as_deref().unwrap_or(""), 60);
         if reg.land(&repo) != "pr" {
             out.push(format!(
@@ -234,11 +289,18 @@ fn livelock_rows(cfg: &Config, reg: &Registry, held: &HashSet<String>, asks: &[B
             if held.contains(&b.id) || b.has(&cfg.groom_ask_label) {
                 continue;
             }
-            let repo_labels: Vec<&str> = b.labels.iter().filter_map(|l| l.strip_prefix("repo:")).collect();
+            let repo_labels: Vec<&str> = b
+                .labels
+                .iter()
+                .filter_map(|l| l.strip_prefix("repo:"))
+                .collect();
             if repo_labels.is_empty() {
                 continue;
             }
-            let bad: Vec<&str> = repo_labels.into_iter().filter(|r| !valid.contains(*r)).collect();
+            let bad: Vec<&str> = repo_labels
+                .into_iter()
+                .filter(|r| !valid.contains(*r))
+                .collect();
             if bad.is_empty() {
                 continue;
             }
@@ -265,7 +327,11 @@ fn with_close_reason(raw: &str) -> String {
     match serde_json::from_str::<serde_json::Value>(raw.trim()) {
         Ok(serde_json::Value::Array(a)) => serde_json::Value::Array(
             a.into_iter()
-                .filter(|r| r.get("close_reason").and_then(|v| v.as_str()).is_some_and(|v| !v.trim().is_empty()))
+                .filter(|r| {
+                    r.get("close_reason")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|v| !v.trim().is_empty())
+                })
                 .collect(),
         )
         .to_string(),
@@ -274,13 +340,20 @@ fn with_close_reason(raw: &str) -> String {
 }
 
 fn watermark_path(cfg: &Config) -> Option<std::path::PathBuf> {
-    cfg.run.as_ref().filter(|r| !r.as_os_str().is_empty()).map(|r| r.join("strand").join("invalid-closed.watermark"))
+    cfg.run
+        .as_ref()
+        .filter(|r| !r.as_os_str().is_empty())
+        .map(|r| r.join("strand").join("invalid-closed.watermark"))
 }
 
 /// The newest `closed_at` among `rows`, as the store prints it.
 fn newest_close(raw: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(raw.trim()).ok()?;
-    v.as_array()?.iter().filter_map(|r| r.get("closed_at")?.as_str()).max().map(str::to_string)
+    v.as_array()?
+        .iter()
+        .filter_map(|r| r.get("closed_at")?.as_str())
+        .max()
+        .map(str::to_string)
 }
 
 /// lib.sh `detect_invalid_closed`: `INVALID-CLOSED`/`UNFILED-FOLLOW`/`ALLOWED-IC` lines for
@@ -289,9 +362,15 @@ fn newest_close(raw: &str) -> Option<String> {
 /// absent watermark reads the whole history. The watermark moves only over closes that were read.
 pub fn detect_invalid_closed(cfg: &Config, door: &LcClient) -> String {
     let mark_file = watermark_path(cfg);
-    let mark = mark_file.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    let mark = mark_file
+        .as_ref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
     // A part is kept: a mark that had to be read whole to move would fall further behind with every refusal.
-    let Some(ClosedRead { rows: raw, .. }) = read_closed(cfg, door, mark.as_deref()) else { return String::new() };
+    let Some(ClosedRead { rows: raw, .. }) = read_closed(cfg, door, mark.as_deref()) else {
+        return String::new();
+    };
     if let (Some(p), Some(newest)) = (&mark_file, newest_close(&raw)) {
         let _ = std::fs::create_dir_all(p.parent().unwrap_or(p));
         let _ = std::fs::write(p, format!("{newest}\n"));
@@ -308,7 +387,9 @@ pub fn detect_invalid_closed_since(cfg: &Config, door: &LcClient, after: &str) -
 /// [`detect_invalid_closed_since`] that keeps a refused read apart from an answered empty one:
 /// `None` is the store not answering, `Some("")` is it answering with no invalid close.
 pub fn invalid_closed_since(cfg: &Config, door: &LcClient, after: &str) -> Option<String> {
-    read_closed(cfg, door, Some(after)).filter(|read| read.complete).map(|read| classify_closed(&read.rows, cfg))
+    read_closed(cfg, door, Some(after))
+        .filter(|read| read.complete)
+        .map(|read| classify_closed(&read.rows, cfg))
 }
 
 /// The widest close window one request asks for: a week of closes does not answer within the store's request deadline.
@@ -322,8 +403,12 @@ struct ClosedRead {
 
 /// The scope's closes after `after`, a slice per request, oldest first; `None` when the first is refused.
 fn read_closed(cfg: &Config, door: &LcClient, after: Option<&str>) -> Option<ClosedRead> {
-    let Some((after, mut from)) = after.and_then(|a| Some((a, crate::timefmt::parse_rfc3339(a)?))) else {
-        return read_closed_slice(cfg, door, after, None).map(|rows| ClosedRead { rows, complete: true });
+    let Some((after, mut from)) = after.and_then(|a| Some((a, crate::timefmt::parse_rfc3339(a)?)))
+    else {
+        return read_closed_slice(cfg, door, after, None).map(|rows| ClosedRead {
+            rows,
+            complete: true,
+        });
     };
     let now = crate::timefmt::now();
     let mut lower = after.to_string();
@@ -334,18 +419,31 @@ fn read_closed(cfg: &Config, door: &LcClient, after: Option<&str>) -> Option<Clo
         let edge = Some(from + CLOSED_SLICE_SECS).filter(|edge| *edge < now);
         // Both bounds are strict and closes are whole seconds: one past the edge takes the edge itself.
         let before = edge.map(|e| crate::timefmt::utc_stamp(e + 1));
-        let slice = read_closed_slice(cfg, door, Some(&lower), before.as_deref()).and_then(|raw| serde_json::from_str::<Vec<serde_json::Value>>(raw.trim()).ok());
+        let slice = read_closed_slice(cfg, door, Some(&lower), before.as_deref())
+            .and_then(|raw| serde_json::from_str::<Vec<serde_json::Value>>(raw.trim()).ok());
         let Some(slice) = slice else { break false };
         answered = true;
-        rows.extend(slice.into_iter().filter(|r| seen.insert(r["id"].to_string())));
+        rows.extend(
+            slice
+                .into_iter()
+                .filter(|r| seen.insert(r["id"].to_string())),
+        );
         let Some(edge) = edge else { break true };
         from = edge;
         lower = crate::timefmt::utc_stamp(edge);
     };
-    answered.then(|| ClosedRead { rows: serde_json::Value::Array(rows).to_string(), complete })
+    answered.then(|| ClosedRead {
+        rows: serde_json::Value::Array(rows).to_string(),
+        complete,
+    })
 }
 
-fn read_closed_slice(cfg: &Config, door: &LcClient, after: Option<&str>, before: Option<&str>) -> Option<String> {
+fn read_closed_slice(
+    cfg: &Config,
+    door: &LcClient,
+    after: Option<&str>,
+    before: Option<&str>,
+) -> Option<String> {
     let mut args: Vec<&str> = vec!["content", "list", "--all"];
     if !cfg.scope_label.is_empty() {
         args.extend(["--label", &cfg.scope_label]);
@@ -367,7 +465,11 @@ fn classify_closed(raw: &str, cfg: &Config) -> String {
 }
 
 fn py_repr(s: &str) -> String {
-    let q = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
+    let q = if s.contains('\'') && !s.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
     let mut out = String::from(q);
     for c in s.chars() {
         match c {
@@ -393,8 +495,12 @@ fn bead_id_shape() -> &'static regex::Regex {
 
 fn read_allowlist(cfg: &Config) -> std::collections::HashMap<String, String> {
     let mut allow = std::collections::HashMap::new();
-    let Some(run) = cfg.run.as_ref().filter(|r| !r.as_os_str().is_empty()) else { return allow };
-    let Ok(text) = std::fs::read_to_string(run.join("invalid-closed.allow")) else { return allow };
+    let Some(run) = cfg.run.as_ref().filter(|r| !r.as_os_str().is_empty()) else {
+        return allow;
+    };
+    let Ok(text) = std::fs::read_to_string(run.join("invalid-closed.allow")) else {
+        return allow;
+    };
     let id_re = bead_id_shape();
     for line in text.lines() {
         let line = line.trim();
@@ -411,7 +517,9 @@ fn read_allowlist(cfg: &Config) -> std::collections::HashMap<String, String> {
 /// Mimir; the quote-masked fence belongs to dwarf.
 fn classify_invalid_closed(raw: &str, cfg: &Config) -> String {
     use crate::closereason::{check_unfiled_follow, detect_close_reason};
-    let Ok(d) = serde_json::from_str::<serde_json::Value>(raw) else { return String::new() };
+    let Ok(d) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return String::new();
+    };
     let rows: Vec<&serde_json::Value> = match &d {
         serde_json::Value::Array(a) => a.iter().collect(),
         other => vec![other],
@@ -419,14 +527,25 @@ fn classify_invalid_closed(raw: &str, cfg: &Config) -> String {
     let allow = read_allowlist(cfg);
     let mut out: Vec<String> = Vec::new();
     for i in rows {
-        let Some(bid) = i.get("id").and_then(|v| v.as_str()) else { return String::new() };
+        let Some(bid) = i.get("id").and_then(|v| v.as_str()) else {
+            return String::new();
+        };
         let reason = i.get("close_reason").and_then(|v| v.as_str()).unwrap_or("");
         let title = sanitize_title(i.get("title").and_then(|v| v.as_str()).unwrap_or(""), 60);
-        let reason_short: String = reason.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect();
+        let reason_short: String = reason
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(120)
+            .collect();
         if let Some(why) = allow.get(bid) {
             out.push(format!("ALLOWED-IC {bid} — {why}"));
         } else if let Some(hit) = detect_close_reason(reason) {
-            out.push(format!("INVALID-CLOSED {bid} — close reason contains {}: {reason_short}. title: {title}", py_repr(&hit)));
+            out.push(format!(
+                "INVALID-CLOSED {bid} — close reason contains {}: {reason_short}. title: {title}",
+                py_repr(&hit)
+            ));
         } else if let Some(hit) = check_unfiled_follow(reason, &cfg.id_prefix) {
             out.push(format!("UNFILED-FOLLOW {bid} — follow-on phrase {} without a tracking reference: {reason_short}. title: {title}", py_repr(&hit)));
         }
@@ -453,18 +572,35 @@ mod tests {
         assert_eq!(label_value(&labels, "team:"), None);
     }
 
-
     /// sp-mve9i: a partition's members are the beads whose lifecycle row is unfinished —
     /// READY, WORKING, REWORK — deduplicated in first-seen order; no row, no member.
     #[test_id(t3b7snc)]
     #[test]
     fn partition_members_are_the_unfinished_lifecycle_rows() {
         use spira_store::lc_state::Row;
-        let lc = [("a", "READY"), ("b", "WORKING"), ("c", "SUBMITTED"), ("d", "REWORK"), ("e", "LANDED")]
-            .iter()
-            .map(|(i, st)| (i.to_string(), Row { bead_id: i.to_string(), state: st.to_string(), ..Default::default() }))
-            .collect();
-        let per = vec![vec!["b".into(), "c".into(), "a".into()], vec!["a".into(), "d".into(), "e".into(), "z".into()]];
+        let lc = [
+            ("a", "READY"),
+            ("b", "WORKING"),
+            ("c", "SUBMITTED"),
+            ("d", "REWORK"),
+            ("e", "LANDED"),
+        ]
+        .iter()
+        .map(|(i, st)| {
+            (
+                i.to_string(),
+                Row {
+                    bead_id: i.to_string(),
+                    state: st.to_string(),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+        let per = vec![
+            vec!["b".into(), "c".into(), "a".into()],
+            vec!["a".into(), "d".into(), "e".into(), "z".into()],
+        ];
         assert_eq!(unfinished_members(per, &lc), vec!["b", "a", "d"]);
     }
 
@@ -480,18 +616,40 @@ mod tests {
         .unwrap();
         let lc = [("a", "WORKING"), ("b", "SUBMITTED"), ("c", "REWORK")]
             .iter()
-            .map(|(i, st)| (i.to_string(), Row { bead_id: i.to_string(), state: st.to_string(), ..Default::default() }))
+            .map(|(i, st)| {
+                (
+                    i.to_string(),
+                    Row {
+                        bead_id: i.to_string(),
+                        state: st.to_string(),
+                        ..Default::default()
+                    },
+                )
+            })
             .collect();
-        let ids: Vec<String> = unfinished_incidents(beads, &lc).into_iter().map(|b| b.id).collect();
+        let ids: Vec<String> = unfinished_incidents(beads, &lc)
+            .into_iter()
+            .map(|b| b.id)
+            .collect();
         assert_eq!(ids, vec!["a", "c"]);
     }
 
     struct Closes(std::sync::Mutex<Vec<Vec<String>>>, &'static str, i32);
 
     impl spira_store::lc_call::Transport for Closes {
-        fn exchange(&self, argv: &[String], _: Option<&str>, _: std::time::Duration) -> Result<spira_store::lc_call::Reply, String> {
+        fn exchange(
+            &self,
+            argv: &[String],
+            _: Option<&str>,
+            _: std::time::Duration,
+        ) -> Result<spira_store::lc_call::Reply, String> {
             self.0.lock().unwrap().push(argv.to_vec());
-            Ok(spira_store::lc_call::Reply { code: self.2, out: self.1.into(), err: String::new(), read_ended: false })
+            Ok(spira_store::lc_call::Reply {
+                code: self.2,
+                out: self.1.into(),
+                err: String::new(),
+                read_ended: false,
+            })
         }
     }
 
@@ -499,44 +657,103 @@ mod tests {
     #[test]
     fn detect_invalid_closed_reads_only_closes_after_its_watermark() {
         let run = testkit::TempDir::new("strand-ic-watermark");
-        let cfg = Config { run: Some(run.to_path_buf()), ..Config::test_fixture() };
+        let cfg = Config {
+            run: Some(run.to_path_buf()),
+            ..Config::test_fixture()
+        };
         let rows = r#"[{"id":"sp-a","closed_at":"2026-11-01T00:00:00Z","close_reason":"done"},{"id":"sp-b","closed_at":"2026-11-03T00:00:00Z","close_reason":"done"}]"#;
         let first = std::sync::Arc::new(Closes(Default::default(), rows, 0));
         detect_invalid_closed(&cfg, &LcClient::over(first.clone(), true));
         let seen = first.0.lock().unwrap().clone();
-        assert!(!seen[0].iter().any(|a| a == "--closed-after"), "an absent watermark reads from the start: {seen:?}");
+        assert!(
+            !seen[0].iter().any(|a| a == "--closed-after"),
+            "an absent watermark reads from the start: {seen:?}"
+        );
         let file = run.join("strand").join("invalid-closed.watermark");
-        assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), "2026-11-03T00:00:00Z");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap().trim(),
+            "2026-11-03T00:00:00Z"
+        );
 
         let second = std::sync::Arc::new(Closes(Default::default(), "[]", 0));
         detect_invalid_closed(&cfg, &LcClient::over(second.clone(), true));
         let seen = second.0.lock().unwrap().clone();
-        assert_eq!(seen[0][..5], ["content", "list", "--all", "--closed-after", "2026-11-03T00:00:00Z"]);
-        assert!(seen.iter().all(|a| a.ends_with(&["--limit".to_string(), "0".into(), "--brief".into(), "--json".into()])), "{seen:?}");
-        assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), "2026-11-03T00:00:00Z", "an empty read leaves the watermark");
+        assert_eq!(
+            seen[0][..5],
+            [
+                "content",
+                "list",
+                "--all",
+                "--closed-after",
+                "2026-11-03T00:00:00Z"
+            ]
+        );
+        assert!(
+            seen.iter().all(|a| a.ends_with(&[
+                "--limit".to_string(),
+                "0".into(),
+                "--brief".into(),
+                "--json".into()
+            ])),
+            "{seen:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap().trim(),
+            "2026-11-03T00:00:00Z",
+            "an empty read leaves the watermark"
+        );
     }
 
     fn flag<'a>(argv: &'a [String], name: &str) -> Option<&'a str> {
-        argv.iter().position(|a| a == name).map(|i| argv[i + 1].as_str())
+        argv.iter()
+            .position(|a| a == name)
+            .map(|i| argv[i + 1].as_str())
     }
 
     #[test_id(tvx3mqh)]
     #[test]
     fn a_long_invalid_closed_window_is_read_a_day_at_a_time_with_no_gap() {
         let after = crate::timefmt::utc_stamp(crate::timefmt::now() - 7 * 86_400 + 3_600);
-        let door = std::sync::Arc::new(Closes(Default::default(), r#"[{"id":"sp-b","close_reason":"TODO later","title":"B"}]"#, 0));
-        let out = invalid_closed_since(&Config::test_fixture(), &LcClient::over(door.clone(), true), &after).unwrap();
+        let door = std::sync::Arc::new(Closes(
+            Default::default(),
+            r#"[{"id":"sp-b","close_reason":"TODO later","title":"B"}]"#,
+            0,
+        ));
+        let out = invalid_closed_since(
+            &Config::test_fixture(),
+            &LcClient::over(door.clone(), true),
+            &after,
+        )
+        .unwrap();
         let seen = door.0.lock().unwrap().clone();
         assert_eq!(seen.len(), 7, "{seen:?}");
         assert_eq!(flag(&seen[0], "--closed-after"), Some(after.as_str()));
-        assert_eq!(flag(&seen[6], "--closed-before"), None, "the newest slice is open-ended: {:?}", seen[6]);
+        assert_eq!(
+            flag(&seen[6], "--closed-before"),
+            None,
+            "the newest slice is open-ended: {:?}",
+            seen[6]
+        );
         for pair in seen.windows(2) {
-            let epoch = |a: &[String], f| crate::timefmt::parse_rfc3339(flag(a, f).unwrap()).unwrap();
-            let (from, before, next) = (epoch(&pair[0], "--closed-after"), epoch(&pair[0], "--closed-before"), epoch(&pair[1], "--closed-after"));
-            assert_eq!(before, next + 1, "both bounds are strict, so a close on the edge is in exactly one slice");
+            let epoch =
+                |a: &[String], f| crate::timefmt::parse_rfc3339(flag(a, f).unwrap()).unwrap();
+            let (from, before, next) = (
+                epoch(&pair[0], "--closed-after"),
+                epoch(&pair[0], "--closed-before"),
+                epoch(&pair[1], "--closed-after"),
+            );
+            assert_eq!(
+                before,
+                next + 1,
+                "both bounds are strict, so a close on the edge is in exactly one slice"
+            );
             assert_eq!(next - from, 86_400);
         }
-        assert_eq!(out.lines().count(), 1, "a bead two slices answer is classified once: {out}");
+        assert_eq!(
+            out.lines().count(),
+            1,
+            "a bead two slices answer is classified once: {out}"
+        );
     }
 
     /// Answers each request with its own closed bead, stamped at that slice's `--closed-after`, until `refuse_from`.
@@ -546,21 +763,41 @@ mod tests {
     }
 
     impl spira_store::lc_call::Transport for PerSlice {
-        fn exchange(&self, argv: &[String], _: Option<&str>, _: std::time::Duration) -> Result<spira_store::lc_call::Reply, String> {
+        fn exchange(
+            &self,
+            argv: &[String],
+            _: Option<&str>,
+            _: std::time::Duration,
+        ) -> Result<spira_store::lc_call::Reply, String> {
             let mut seen = self.seen.lock().unwrap();
             let n = seen.len();
-            let from = crate::timefmt::parse_rfc3339(flag(argv, "--closed-after").unwrap()).unwrap();
+            let from =
+                crate::timefmt::parse_rfc3339(flag(argv, "--closed-after").unwrap()).unwrap();
             let closed = crate::timefmt::utc_stamp(from + 60);
             seen.push(closed.clone());
             let refused = n >= self.refuse_from;
-            let out = if refused { String::new() } else { format!(r#"[{{"id":"sp-{n}","closed_at":"{closed}","close_reason":"TODO later"}}]"#) };
-            Ok(spira_store::lc_call::Reply { code: if refused { 2 } else { 0 }, out, err: String::new(), read_ended: false })
+            let out = if refused {
+                String::new()
+            } else {
+                format!(r#"[{{"id":"sp-{n}","closed_at":"{closed}","close_reason":"TODO later"}}]"#)
+            };
+            Ok(spira_store::lc_call::Reply {
+                code: if refused { 2 } else { 0 },
+                out,
+                err: String::new(),
+                read_ended: false,
+            })
         }
     }
 
-    fn marked_two_and_a_half_days_ago(tag: &str) -> (testkit::TempDir, Config, std::path::PathBuf, String) {
+    fn marked_two_and_a_half_days_ago(
+        tag: &str,
+    ) -> (testkit::TempDir, Config, std::path::PathBuf, String) {
         let run = testkit::TempDir::new(tag);
-        let cfg = Config { run: Some(run.to_path_buf()), ..Config::test_fixture() };
+        let cfg = Config {
+            run: Some(run.to_path_buf()),
+            ..Config::test_fixture()
+        };
         let file = run.join("strand").join("invalid-closed.watermark");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let mark = crate::timefmt::utc_stamp(crate::timefmt::now() - 216_000);
@@ -569,35 +806,55 @@ mod tests {
     }
 
     fn classified(out: &str) -> Vec<&str> {
-        out.lines().filter_map(|l| l.split_whitespace().nth(1)).collect()
+        out.lines()
+            .filter_map(|l| l.split_whitespace().nth(1))
+            .collect()
     }
 
     #[test_id(t8rxljd)]
     #[test]
     fn every_slices_closes_are_classified_and_the_watermark_reaches_the_newest() {
         let (_run, cfg, file, _) = marked_two_and_a_half_days_ago("strand-ic-slices");
-        let door = std::sync::Arc::new(PerSlice { seen: Default::default(), refuse_from: usize::MAX });
+        let door = std::sync::Arc::new(PerSlice {
+            seen: Default::default(),
+            refuse_from: usize::MAX,
+        });
         let out = detect_invalid_closed(&cfg, &LcClient::over(door.clone(), true));
         assert_eq!(classified(&out), ["sp-0", "sp-1", "sp-2"]);
-        assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), door.seen.lock().unwrap()[2]);
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap().trim(),
+            door.seen.lock().unwrap()[2]
+        );
     }
 
     #[test_id(t8rvy9z)]
     #[test]
     fn a_refused_slice_keeps_the_older_ones_and_the_watermark_stops_at_them() {
         let (_run, cfg, file, _) = marked_two_and_a_half_days_ago("strand-ic-slice-refused");
-        let door = std::sync::Arc::new(PerSlice { seen: Default::default(), refuse_from: 2 });
+        let door = std::sync::Arc::new(PerSlice {
+            seen: Default::default(),
+            refuse_from: 2,
+        });
         let out = detect_invalid_closed(&cfg, &LcClient::over(door.clone(), true));
         assert_eq!(classified(&out), ["sp-0", "sp-1"]);
-        assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), door.seen.lock().unwrap()[1]);
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap().trim(),
+            door.seen.lock().unwrap()[1]
+        );
     }
 
     #[test_id(tb4pj9p)]
     #[test]
     fn a_display_read_with_a_refused_slice_answers_nothing_rather_than_a_part() {
         let after = crate::timefmt::utc_stamp(crate::timefmt::now() - 216_000);
-        let door = std::sync::Arc::new(PerSlice { seen: Default::default(), refuse_from: 2 });
-        assert_eq!(invalid_closed_since(&Config::test_fixture(), &LcClient::over(door, true), &after), None);
+        let door = std::sync::Arc::new(PerSlice {
+            seen: Default::default(),
+            refuse_from: 2,
+        });
+        assert_eq!(
+            invalid_closed_since(&Config::test_fixture(), &LcClient::over(door, true), &after),
+            None
+        );
     }
 
     #[test_id(ttbw9m6)]
@@ -605,7 +862,11 @@ mod tests {
     fn the_invalid_closed_read_asks_for_no_free_text_and_classifies_as_before() {
         let rows = r#"[{"id":"sp-a","title":"A","status":"closed","closed_at":"2026-11-03T00:00:00Z","close_reason":"done"},{"id":"sp-b","title":"B","status":"closed","closed_at":"2026-11-03T00:00:00Z","close_reason":"TODO later"},{"id":"sp-c","title":"C","status":"closed","closed_at":"2026-11-03T00:00:00Z","close_reason":"the real fix is pending"}]"#;
         let door = std::sync::Arc::new(Closes(Default::default(), rows, 0));
-        let out = detect_invalid_closed_since(&Config::test_fixture(), &LcClient::over(door.clone(), true), "2026-11-01T00:00:00Z");
+        let out = detect_invalid_closed_since(
+            &Config::test_fixture(),
+            &LcClient::over(door.clone(), true),
+            "2026-11-01T00:00:00Z",
+        );
         assert!(door.0.lock().unwrap()[0].iter().any(|a| a == "--brief"));
         assert_eq!(
             out,
@@ -616,23 +877,42 @@ mod tests {
     #[test_id(twph9vg)]
     #[test]
     fn list_beads_asks_for_no_free_text_and_parses_the_rows_as_before() {
-        let door = std::sync::Arc::new(Closes(Default::default(), r#"[{"id":"sp-a","status":"open"}]"#, 0));
+        let door = std::sync::Arc::new(Closes(
+            Default::default(),
+            r#"[{"id":"sp-a","status":"open"}]"#,
+            0,
+        ));
         let beads = list_beads(&LcClient::over(door.clone(), true), &[]);
-        assert_eq!(door.0.lock().unwrap()[0], ["content", "list", "--limit", "0", "--brief", "--json"]);
-        assert_eq!((beads.len(), beads[0].id.as_str(), beads[0].status.as_str()), (1, "sp-a", "open"));
+        assert_eq!(
+            door.0.lock().unwrap()[0],
+            ["content", "list", "--limit", "0", "--brief", "--json"]
+        );
+        assert_eq!(
+            (beads.len(), beads[0].id.as_str(), beads[0].status.as_str()),
+            (1, "sp-a", "open")
+        );
     }
 
     #[test_id(tju6olc)]
     #[test]
     fn a_refused_read_leaves_the_watermark_where_it_was() {
         let run = testkit::TempDir::new("strand-ic-refused");
-        let cfg = Config { run: Some(run.to_path_buf()), ..Config::test_fixture() };
+        let cfg = Config {
+            run: Some(run.to_path_buf()),
+            ..Config::test_fixture()
+        };
         let file = run.join("strand").join("invalid-closed.watermark");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "2026-11-03T00:00:00Z\n").unwrap();
         let refused = std::sync::Arc::new(Closes(Default::default(), "", 3));
-        assert_eq!(detect_invalid_closed(&cfg, &LcClient::over(refused, true)), "");
-        assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), "2026-11-03T00:00:00Z");
+        assert_eq!(
+            detect_invalid_closed(&cfg, &LcClient::over(refused, true)),
+            ""
+        );
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap().trim(),
+            "2026-11-03T00:00:00Z"
+        );
     }
 
     #[test_id(t47n5tg)]
@@ -641,25 +921,46 @@ mod tests {
         let cfg = Config::test_fixture();
         let after = "2026-11-01T00:00:00Z";
         let empty = std::sync::Arc::new(Closes(Default::default(), "[]", 0));
-        assert_eq!(invalid_closed_since(&cfg, &LcClient::over(empty, true), after), Some(String::new()));
+        assert_eq!(
+            invalid_closed_since(&cfg, &LcClient::over(empty, true), after),
+            Some(String::new())
+        );
         let refused = std::sync::Arc::new(Closes(Default::default(), "", 3));
-        assert_eq!(invalid_closed_since(&cfg, &LcClient::over(refused, true), after), None);
+        assert_eq!(
+            invalid_closed_since(&cfg, &LcClient::over(refused, true), after),
+            None
+        );
         let blank = std::sync::Arc::new(Closes(Default::default(), "  \n", 0));
-        assert_eq!(invalid_closed_since(&cfg, &LcClient::over(blank, true), after), None, "a blank answer is no answer");
+        assert_eq!(
+            invalid_closed_since(&cfg, &LcClient::over(blank, true), after),
+            None,
+            "a blank answer is no answer"
+        );
     }
 
     #[test_id(t1ap5ot)]
     #[test]
     fn the_listings_go_to_the_content_door_with_no_bound_but_their_label() {
         let door = std::sync::Arc::new(Closes(Default::default(), "[]", 0));
-        list_beads(&LcClient::over(door.clone(), true), &["--all", "--label", "incident"]);
-        assert_eq!(door.0.lock().unwrap()[0], ["content", "list", "--all", "--label", "incident", "--limit", "0", "--brief", "--json"]);
+        list_beads(
+            &LcClient::over(door.clone(), true),
+            &["--all", "--label", "incident"],
+        );
+        assert_eq!(
+            door.0.lock().unwrap()[0],
+            [
+                "content", "list", "--all", "--label", "incident", "--limit", "0", "--brief",
+                "--json"
+            ]
+        );
     }
 
     #[test_id(twhf0l9)]
     #[test]
     fn invalid_closed_reads_the_rows_that_carry_a_close_reason() {
-        let out = with_close_reason(r#"[{"id":"a","status":"open","close_reason":"done"},{"id":"b","status":"closed","close_reason":""},{"id":"c","status":"closed"}]"#);
+        let out = with_close_reason(
+            r#"[{"id":"a","status":"open","close_reason":"done"},{"id":"b","status":"closed","close_reason":""},{"id":"c","status":"closed"}]"#,
+        );
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v.as_array().unwrap().len(), 1);
         assert_eq!(v[0]["id"], "a");
@@ -694,8 +995,16 @@ mod tests {
     }
 
     fn livelock_report(map: &str, held: &[&str], asks: &str, ci: &str, all: &str) -> String {
-        let cfg = Config { ci_label: "ci-wait".into(), groom_ask_label: "groomed-ask".into(), ..Config::test_fixture() };
-        let reg = Registry::new(Some(map), &Default::default(), std::path::Path::new("nonexistent"));
+        let cfg = Config {
+            ci_label: "ci-wait".into(),
+            groom_ask_label: "groomed-ask".into(),
+            ..Config::test_fixture()
+        };
+        let reg = Registry::new(
+            Some(map),
+            &Default::default(),
+            std::path::Path::new("nonexistent"),
+        );
         let held = held.iter().map(|h| h.to_string()).collect();
         let beads = |j: &str| model::parse_beads(j).unwrap();
         livelock_rows(&cfg, &reg, &held, &beads(asks), &beads(ci), &beads(all))
@@ -743,7 +1052,10 @@ mod tests {
             {"id":"sp-m5","labels":["plan"]}]"#;
         let out = livelock_report(MAP, &["sp-m3"], "[]", "[]", all);
         assert_eq!(out.lines().count(), 1, "{out}");
-        assert!(out.contains("LIVELOCK sp-m2 unmapped-repo — repo:bogus"), "{out}");
+        assert!(
+            out.contains("LIVELOCK sp-m2 unmapped-repo — repo:bogus"),
+            "{out}"
+        );
     }
 
     // covers: UC-ops-detection-remediation-29
@@ -751,14 +1063,25 @@ mod tests {
     #[test]
     fn with_no_repo_map_no_bead_is_unmapped() {
         let cfg = Config::test_fixture();
-        let reg = Registry::new(None, &Default::default(), std::path::Path::new("nonexistent"));
+        let reg = Registry::new(
+            None,
+            &Default::default(),
+            std::path::Path::new("nonexistent"),
+        );
         let all = model::parse_beads(r#"[{"id":"sp-n1","labels":["repo:bogus"]}]"#).unwrap();
-        assert_eq!(livelock_rows(&cfg, &reg, &HashSet::new(), &[], &[], &all), "");
+        assert_eq!(
+            livelock_rows(&cfg, &reg, &HashSet::new(), &[], &[], &all),
+            ""
+        );
     }
 
     fn classify(reason: &str) -> String {
-        let raw = serde_json::json!([{"id": "zz-c", "title": "t", "close_reason": reason}]).to_string();
-        let cfg = Config { id_prefix: "zz".into(), ..Config::test_fixture() };
+        let raw =
+            serde_json::json!([{"id": "zz-c", "title": "t", "close_reason": reason}]).to_string();
+        let cfg = Config {
+            id_prefix: "zz".into(),
+            ..Config::test_fixture()
+        };
         classify_invalid_closed(&raw, &cfg)
     }
 
@@ -766,8 +1089,17 @@ mod tests {
     #[test_id(tzepolc)]
     #[test]
     fn a_permanent_fix_needed_or_temporary_workaround_close_is_invalid_closed() {
-        for r in ["PERMANENT FIX NEEDED: add real detection", "Applied a temporary workaround, real fix still needed.", "mitigated-only", "TODO wire it"] {
-            assert!(classify(r).starts_with("INVALID-CLOSED zz-c"), "{r}: {}", classify(r));
+        for r in [
+            "PERMANENT FIX NEEDED: add real detection",
+            "Applied a temporary workaround, real fix still needed.",
+            "mitigated-only",
+            "TODO wire it",
+        ] {
+            assert!(
+                classify(r).starts_with("INVALID-CLOSED zz-c"),
+                "{r}: {}",
+                classify(r)
+            );
         }
     }
 
@@ -775,8 +1107,16 @@ mod tests {
     #[test_id(t0k9993)]
     #[test]
     fn implied_follow_on_work_with_no_tracking_reference_is_unfiled_follow() {
-        for r in ["Builders should add external_ref to the list output.", "The real fix requires a migration.", "Needs a follow-up."] {
-            assert!(classify(r).starts_with("UNFILED-FOLLOW zz-c"), "{r}: {}", classify(r));
+        for r in [
+            "Builders should add external_ref to the list output.",
+            "The real fix requires a migration.",
+            "Needs a follow-up.",
+        ] {
+            assert!(
+                classify(r).starts_with("UNFILED-FOLLOW zz-c"),
+                "{r}: {}",
+                classify(r)
+            );
         }
     }
 
@@ -794,7 +1134,13 @@ mod tests {
     #[test_id(tiw3553)]
     #[test]
     fn a_clean_close_and_the_word_temporary_describing_something_else_are_not_flagged() {
-        for r in ["fixed: zz-c commit abc123 landed on main", "Removed the temporary directory after the run.", "Pulled the change from upstream.", "temporary", ""] {
+        for r in [
+            "fixed: zz-c commit abc123 landed on main",
+            "Removed the temporary directory after the run.",
+            "Pulled the change from upstream.",
+            "temporary",
+            "",
+        ] {
             assert_eq!(classify(r), "", "{r}");
         }
     }

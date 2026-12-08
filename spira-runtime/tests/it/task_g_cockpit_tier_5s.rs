@@ -9,21 +9,32 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use runtime::journal::Journal;
 use runtime::taskrig::{assert_silent_tick, effects_runnable, TaskRig};
 use runtime::StreamKey;
+use spira_runtime::tasks;
 use spira_runtime::tasks::g::cockpit::{Carry, Fragment, FragmentState, Snapshot};
 use spira_runtime::tasks::g::cockpit_tier_5s::*;
-use spira_runtime::tasks;
 
 const CADENCE_MS: u64 = 5_000;
 const BOGUS: &str = "cockpit-tier-5s.bogus";
 const MODULE: &str = include_str!("../../src/tasks/g/cockpit_tier_5s.rs");
-const LAUNCHERS: &[&str] = &["Command::new", "std::process", "process::Command", "libc::fork", "libc::exec", "posix_spawn", "nix::unistd"];
+const LAUNCHERS: &[&str] = &[
+    "Command::new",
+    "std::process",
+    "process::Command",
+    "libc::fork",
+    "libc::exec",
+    "posix_spawn",
+    "nix::unistd",
+];
 
 fn launcher(code: &str) -> Option<&'static str> {
     LAUNCHERS.iter().copied().find(|l| code.contains(l))
 }
 
 fn handler() -> CockpitTier5s {
-    CockpitTier5s { interval_ms: CADENCE_MS, config: BTreeMap::new() }
+    CockpitTier5s {
+        interval_ms: CADENCE_MS,
+        config: BTreeMap::new(),
+    }
 }
 
 fn running(r: &TaskRig) {
@@ -33,18 +44,38 @@ fn running(r: &TaskRig) {
 }
 
 fn snap(supervised: bool, inflight: &str) -> Snapshot {
-    let frag = |kv: &[(&str, &str)]| Fragment { status: FragmentState::Ok, at: 0, killed: false, kv: kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
+    let frag = |kv: &[(&str, &str)]| Fragment {
+        status: FragmentState::Ok,
+        at: 0,
+        killed: false,
+        kv: kv
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+    };
     Snapshot {
         supervised,
         unpublished: false,
         read_again_in_ms: None,
-        fragments: [("cockpit.now".to_string(), frag(&[("SP_DWARF_N", "0")])), ("cockpit.inflight".to_string(), frag(&[("SP_INFLIGHT", inflight)]))].into(),
+        fragments: [
+            ("cockpit.now".to_string(), frag(&[("SP_DWARF_N", "0")])),
+            (
+                "cockpit.inflight".to_string(),
+                frag(&[("SP_INFLIGHT", inflight)]),
+            ),
+        ]
+        .into(),
     }
 }
 
 fn rig(seed: u64, world: impl Fn(u64) -> Snapshot + Send + Sync + 'static) -> TaskRig {
     let calls = AtomicU64::new(0);
-    let mut r = TaskRig::new(seed, handler().registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&world(calls.fetch_add(1, Ordering::SeqCst))).unwrap())).double(PUBLISH, |i| Ok(i.into()));
+    let mut r = TaskRig::new(seed, handler().registration())
+        .unwrap()
+        .double(OBSERVE, move |_| {
+            Ok(serde_json::to_string(&world(calls.fetch_add(1, Ordering::SeqCst))).unwrap())
+        })
+        .double(PUBLISH, |i| Ok(i.into()));
     let (_, stream, kind) = CockpitTier5s::boot();
     r.tick(stream, kind).unwrap();
     r
@@ -53,10 +84,21 @@ fn rig(seed: u64, world: impl Fn(u64) -> Snapshot + Send + Sync + 'static) -> Ta
 #[test_id(ta34w83)]
 #[test]
 fn t1_the_task_is_registered_boots_and_arms_its_cadence_with_its_three_probes() {
-    let row = tasks::all().find(|t| t.name == NAME).unwrap_or_else(|| panic!("{NAME} is not in tasks::all()"));
+    let row = tasks::all()
+        .find(|t| t.name == NAME)
+        .unwrap_or_else(|| panic!("{NAME} is not in tasks::all()"));
     assert_eq!(row.stream(), STREAM);
-    assert!(row.keys.iter().flat_map(|k| k.iter()).any(|k| *k == CADENCE_KEY), "the cadence is pinned config");
-    assert_eq!(PROBES.iter().map(|p| p.0).collect::<Vec<_>>(), ["cockpit.now", "cockpit.slots", "cockpit.view"]);
+    assert!(
+        row.keys
+            .iter()
+            .flat_map(|k| k.iter())
+            .any(|k| *k == CADENCE_KEY),
+        "the cadence is pinned config"
+    );
+    assert_eq!(
+        PROBES.iter().map(|p| p.0).collect::<Vec<_>>(),
+        ["cockpit.now", "cockpit.slots", "cockpit.view"]
+    );
     let mut r = TaskRig::new(1, handler().registration()).unwrap();
     let (_, stream, kind) = (row.boot)();
     r.tick(stream, kind).unwrap();
@@ -92,12 +134,27 @@ fn a_publish_that_failed_is_asked_for_again_by_the_next_pass_over_the_same_value
     for outcome_of_first in [Err("disk full".to_string()), Ok(String::new())] {
         let failed = outcome_of_first.is_err();
         let calls = std::sync::atomic::AtomicU64::new(0);
-        let mut r = TaskRig::new(1, handler().registration()).unwrap().double(OBSERVE, |_| Ok(serde_json::to_string(&snap(true, "r1")).unwrap())).double(PUBLISH, move |_| if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 { outcome_of_first.clone() } else { Ok(String::new()) });
+        let mut r = TaskRig::new(1, handler().registration())
+            .unwrap()
+            .double(OBSERVE, |_| {
+                Ok(serde_json::to_string(&snap(true, "r1")).unwrap())
+            })
+            .double(PUBLISH, move |_| {
+                if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    outcome_of_first.clone()
+                } else {
+                    Ok(String::new())
+                }
+            });
         let (_, stream, kind) = CockpitTier5s::boot();
         r.tick(stream, kind).unwrap();
         r.advance(3 * CADENCE_MS).unwrap();
         let asked = r.requested().iter().filter(|q| q.name == PUBLISH).count();
-        assert_eq!(asked, if failed { 2 } else { 1 }, "publish failed: {failed}");
+        assert_eq!(
+            asked,
+            if failed { 2 } else { 1 },
+            "publish failed: {failed}"
+        );
     }
 }
 
@@ -107,14 +164,16 @@ fn t3_never_ok_stale_error_timeout_ok_is_legal_and_stale_before_ok_is_refused_na
     for t in TRANSITIONS {
         assert_eq!(step(t.from, t.on), Ok(t.to), "{:?} on {}", t.from, t.on);
     }
-    let refused = step(FragmentState::Never, "stale").expect_err("a fragment never read cannot go stale");
+    let refused =
+        step(FragmentState::Never, "stale").expect_err("a fragment never read cannot go stale");
     assert!(refused.contains("Never"), "{refused}");
 }
 
 #[test_id(tbnreqo)]
 #[test]
 fn t3_a_publish_from_an_unsupervised_instance_is_refused_naming_may_write() {
-    let refused = decide(&Carry::default(), &snap(false, "r1")).expect_err("only the supervised instance writes");
+    let refused = decide(&Carry::default(), &snap(false, "r1"))
+        .expect_err("only the supervised instance writes");
     assert!(refused.contains("may_write"), "{refused}");
     let (next, _) = decide(&Carry::default(), &snap(true, "r1")).unwrap();
     let back: Carry = serde_json::from_str(&serde_json::to_string(&next).unwrap()).unwrap();
@@ -124,12 +183,20 @@ fn t3_a_publish_from_an_unsupervised_instance_is_refused_naming_may_write() {
 #[test_id(t0ju3vm)]
 #[test]
 fn t4_every_effect_has_a_real_runner_and_a_sim_double() {
-    let row = tasks::all().find(|t| t.name == NAME).expect("the row is ported");
-    assert_eq!(row.effects, EFFECTS, "the row declares the module's effects");
+    let row = tasks::all()
+        .find(|t| t.name == NAME)
+        .expect("the row is ported");
+    assert_eq!(
+        row.effects, EFFECTS,
+        "the row declares the module's effects"
+    );
     let real: Vec<&str> = tasks::routes().keys().copied().collect();
     let doubles = sim::doubles::service().names();
     let sim: Vec<&str> = doubles.iter().map(String::as_str).collect();
-    assert!(effects_runnable(&[BOGUS], &real, &sim).is_err(), "the planted {BOGUS} must be refused");
+    assert!(
+        effects_runnable(&[BOGUS], &real, &sim).is_err(),
+        "the planted {BOGUS} must be refused"
+    );
     assert_eq!(effects_runnable(EFFECTS, &real, &sim), Ok(()));
 }
 
@@ -137,7 +204,11 @@ fn t4_every_effect_has_a_real_runner_and_a_sim_double() {
 #[test]
 fn t4_the_module_launches_no_process() {
     for l in LAUNCHERS {
-        assert_eq!(launcher(&format!("{l}(\"x\")")), Some(*l), "the scan must see {l}");
+        assert_eq!(
+            launcher(&format!("{l}(\"x\")")),
+            Some(*l),
+            "the scan must see {l}"
+        );
     }
     assert_eq!(launcher(MODULE), None);
 }
@@ -146,7 +217,10 @@ fn t4_the_module_launches_no_process() {
 #[test]
 fn t5_parity_the_merged_kv_carries_every_fragments_keys() {
     let (_, acts) = decide(&Carry::default(), &snap(true, "r1")).unwrap();
-    assert_eq!(acts.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), [PUBLISH]);
+    assert_eq!(
+        acts.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(),
+        [PUBLISH]
+    );
     for kv in ["SP_DWARF_N=0", "SP_INFLIGHT=r1"] {
         assert!(acts[0].input.contains(kv), "{kv}: {}", acts[0].input);
     }
@@ -168,13 +242,21 @@ fn with_clock(mut s: Snapshot) -> Snapshot {
 }
 
 fn boot_matches(make: impl Fn() -> TaskRig) {
-    spira_runtime::tasks::a::kit::assert_boot_matches_an_unstopped_run(make, || handler().registration(), STREAM, runtime::event::EventKind::new(TICK, ""));
+    spira_runtime::tasks::a::kit::assert_boot_matches_an_unstopped_run(
+        make,
+        || handler().registration(),
+        STREAM,
+        runtime::event::EventKind::new(TICK, ""),
+    );
 }
 
 #[test_id(t1nhfs0)]
 #[test]
 fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
-    let rows = spira_runtime::tasks::a::kit::assert_kept_as_rows(&rig(1, |_| with_clock(snap(true, ""))), NAME);
+    let rows = spira_runtime::tasks::a::kit::assert_kept_as_rows(
+        &rig(1, |_| with_clock(snap(true, ""))),
+        NAME,
+    );
     for k in ["digest", "fragments/cockpit.now"] {
         assert!(rows.iter().any(|r| r == k), "{k} missing from {rows:?}");
     }
@@ -227,27 +309,76 @@ mod document {
 
     fn rig(name: &str) -> Rig {
         let dir = testkit::TempDir::new(name);
-        let (run, view, state) = (dir.join("run"), dir.join("runtime/spira-cockpit"), dir.join("vm"));
+        let (run, view, state) = (
+            dir.join("run"),
+            dir.join("runtime/spira-cockpit"),
+            dir.join("vm"),
+        );
         std::fs::create_dir_all(&run).unwrap();
         std::fs::create_dir_all(&state).unwrap();
         let socket = dir.join("lc.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         let answers: Answers = Arc::new(Mutex::new(BTreeMap::new()));
         let served = answers.clone();
-        std::thread::spawn(move || runtime::socket::answer(&listener, &|argv| Ok(served.lock().unwrap().get(&argv.join(" ")).cloned().unwrap_or_else(|| "[]".into()))));
+        std::thread::spawn(move || {
+            runtime::socket::answer(&listener, &|argv| {
+                Ok(served
+                    .lock()
+                    .unwrap()
+                    .get(&argv.join(" "))
+                    .cloned()
+                    .unwrap_or_else(|| "[]".into()))
+            })
+        });
         let pool = state.join("pool.json");
         std::fs::write(&pool, serde_json::json!({"leases": [{"vm": {"handle": "109", "addr": "10.0.0.9"}, "owner": null, "since": 100, "run": "r-1"}]}).to_string()).unwrap();
-        let units = Arc::new(runtime::units::ScriptedUnits::new(Arc::new(runtime::ports::VirtualClock::new(0))));
-        let vm_pool = round_vm::pool::Pool { state_dir: state, retry_interval: Duration::ZERO, max_retries: 1, wait_poll: Duration::from_millis(10), acquire_deadline: Duration::ZERO };
-        let world = World { run_dir: run.clone(), lc_socket: socket, cockpit_view_dir: view.clone(), ..World::default() };
-        let fx = Effects { world, units: Some(units), vm_pool: Some(Arc::new(vm_pool)), ..Effects::default() };
-        answers.lock().unwrap().insert("list --live".into(), live(&[("sp-a", "first")]));
-        Rig { _dir: dir, run, view, pool, answers, fx }
+        let units = Arc::new(runtime::units::ScriptedUnits::new(Arc::new(
+            runtime::ports::VirtualClock::new(0),
+        )));
+        let vm_pool = round_vm::pool::Pool {
+            state_dir: state,
+            retry_interval: Duration::ZERO,
+            max_retries: 1,
+            wait_poll: Duration::from_millis(10),
+            acquire_deadline: Duration::ZERO,
+        };
+        let world = World {
+            run_dir: run.clone(),
+            lc_socket: socket,
+            cockpit_view_dir: view.clone(),
+            ..World::default()
+        };
+        let fx = Effects {
+            world,
+            units: Some(units),
+            vm_pool: Some(Arc::new(vm_pool)),
+            ..Effects::default()
+        };
+        answers
+            .lock()
+            .unwrap()
+            .insert("list --live".into(), live(&[("sp-a", "first")]));
+        Rig {
+            _dir: dir,
+            run,
+            view,
+            pool,
+            answers,
+            fx,
+        }
     }
 
     fn observe(fx: &Effects, supervised: bool, probe: &str) -> cockpit::Snapshot {
-        let cfg: BTreeMap<String, String> = [(WRITE_KEY.to_string(), if supervised { "1" } else { "0" }.to_string())].into();
-        let spec = EffectSpec::probe("observe", cockpit::probe_input(&[(probe, 60_000)], &cfg), 60_000);
+        let cfg: BTreeMap<String, String> = [(
+            WRITE_KEY.to_string(),
+            if supervised { "1" } else { "0" }.to_string(),
+        )]
+        .into();
+        let spec = EffectSpec::probe(
+            "observe",
+            cockpit::probe_input(&[(probe, 60_000)], &cfg),
+            60_000,
+        );
         serde_json::from_str(&cockpit::run_observe(fx, "", &spec).unwrap()).unwrap()
     }
 
@@ -256,7 +387,10 @@ mod document {
         observe(fx, true, "cockpit.view_slow");
         let fast = observe(fx, true, "cockpit.view");
         assert_eq!(fast.fragments["cockpit.view"].status, FragmentState::Ok);
-        assert!(fast.fragments["cockpit.view"].kv.is_empty(), "the view is not journaled: it answers no keys");
+        assert!(
+            fast.fragments["cockpit.view"].kv.is_empty(),
+            "the view is not journaled: it answers no keys"
+        );
         let (_, acts) = decide(&Carry::default(), &fast).unwrap();
         assert!(acts.iter().all(|a| a.name == PUBLISH));
         let publish = EffectSpec::keyed(PUBLISH, "k", "", 1_000);
@@ -274,7 +408,10 @@ mod document {
 
     fn age_the_file(view: &Path) -> std::time::SystemTime {
         let old = UNIX_EPOCH + Duration::from_secs(1_000);
-        std::fs::File::open(document_path(view)).unwrap().set_modified(old).unwrap();
+        std::fs::File::open(document_path(view))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
         old
     }
 
@@ -286,23 +423,44 @@ mod document {
         assert!(!document_path(&r.view).exists());
         observe(&r.fx, true, "cockpit.view");
         cockpit::view::publish(&r.view).unwrap();
-        assert!(!document_path(&r.view).exists(), "nothing is written until both groups have been read once");
+        assert!(
+            !document_path(&r.view).exists(),
+            "nothing is written until both groups have been read once"
+        );
 
         const T: u64 = 1_800_000_000;
         let at = |secs: u64| spira_config::vtime::with_now_for_test(T + secs, || pass(&r.fx));
         at(0);
         let first = read(&r.view);
         assert_eq!(first.now, T as i64);
-        assert_eq!(first.rows.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["sp-a"]);
-        assert_eq!((first.vm_runs.len(), first.vm_runs[0].since), (1, 100), "a VM is stored by its start, not by its age");
+        assert_eq!(
+            first.rows.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(),
+            ["sp-a"]
+        );
+        assert_eq!(
+            (first.vm_runs.len(), first.vm_runs[0].since),
+            (1, 100),
+            "a VM is stored by its start, not by its age"
+        );
 
         let old = age_the_file(&r.view);
         let (inode, _) = stat(&r.view);
         at(5);
-        assert_eq!(stat(&r.view), (inode, old), "a later clock and a VM that has aged since neither replace nor touch the document");
-        assert_eq!(read(&r.view).now, T as i64, "the clock fields alone are not written");
+        assert_eq!(
+            stat(&r.view),
+            (inode, old),
+            "a later clock and a VM that has aged since neither replace nor touch the document"
+        );
+        assert_eq!(
+            read(&r.view).now,
+            T as i64,
+            "the clock fields alone are not written"
+        );
 
-        r.answers.lock().unwrap().insert("list --live".into(), live(&[("sp-a", "first"), ("sp-b", "second")]));
+        r.answers.lock().unwrap().insert(
+            "list --live".into(),
+            live(&[("sp-a", "first"), ("sp-b", "second")]),
+        );
         at(10);
         assert_ne!(stat(&r.view).0, inode, "a new row replaces the document");
         let changed = read(&r.view);
@@ -311,8 +469,16 @@ mod document {
         std::fs::write(&r.pool, "{ torn").unwrap();
         at(15);
         let kept = read(&r.view);
-        assert_eq!((kept.vm_runs.len(), kept.vm_runs[0].since), (1, 100), "a source that fails keeps its last read");
-        assert!(kept.errors.iter().any(|e| e.contains("pool.json")), "and names the error: {:?}", kept.errors);
+        assert_eq!(
+            (kept.vm_runs.len(), kept.vm_runs[0].since),
+            (1, 100),
+            "a source that fails keeps its last read"
+        );
+        assert!(
+            kept.errors.iter().any(|e| e.contains("pool.json")),
+            "and names the error: {:?}",
+            kept.errors
+        );
         assert_eq!(kept.rows.len(), 2);
         std::fs::remove_dir_all(&r.run).unwrap();
     }
@@ -327,7 +493,11 @@ mod document {
         at(0);
         let before = read(&r.view);
         assert_ne!(before.inflight.seg, "\u{2699} 3 dwarves");
-        std::fs::write(r.run.join("cockpit.env"), "SP_INFLIGHT_SEG='\u{2699} 3 dwarves'\nSP_RATELIM_7D_PCT='42'\n").unwrap();
+        std::fs::write(
+            r.run.join("cockpit.env"),
+            "SP_INFLIGHT_SEG='\u{2699} 3 dwarves'\nSP_RATELIM_7D_PCT='42'\n",
+        )
+        .unwrap();
         at(5);
         let after = read(&r.view);
         assert_eq!(after.inflight.seg, "\u{2699} 3 dwarves");
@@ -344,7 +514,10 @@ mod document {
         let publish = EffectSpec::keyed(PUBLISH, "k", "SP_X=1\n", 1_000);
         let refused = cockpit::run_publish(&r.fx, "", &publish).unwrap_err();
         assert!(refused.contains("XDG_RUNTIME_DIR"), "{refused}");
-        assert!(!r.run.join("cockpit.env").exists(), "the env file waits for the document's directory too");
+        assert!(
+            !r.run.join("cockpit.env").exists(),
+            "the env file waits for the document's directory too"
+        );
     }
 
     #[test_id(tfga3he)]
@@ -353,7 +526,9 @@ mod document {
         let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
         let r = rig("cockpit-document-unsupervised");
         let snap = observe(&r.fx, false, "cockpit.view");
-        assert!(decide(&Carry::default(), &snap).unwrap_err().contains("may_write"));
+        assert!(decide(&Carry::default(), &snap)
+            .unwrap_err()
+            .contains("may_write"));
         assert!(!document_path(&r.view).exists());
         assert!(!r.view.exists(), "not even its directory");
     }
@@ -363,9 +538,29 @@ mod document {
 #[test]
 fn a_change_under_a_prefix_the_tiers_reads_depend_on_wakes_it_before_its_cadence() {
     let s = spira_runtime::fixture::fixture();
-    let wake = spira_runtime::registrations(&s).into_iter().find(|r| r.name == NAME).and_then(|r| r.wake).expect("the tier declares its reads");
-    assert!(wake.period_ms.is_none(), "it runs on what it reads and the Dues it arms, never on a period");
-    for key in ["lifecycle/sp-a", "readiness/sp-a", "batches/spira/b-1", "planning/watermark", "conditions/heimdall/disk", "asks/sp-q", "mendings/b-1", "landed/at/0000000001/sp-a"] {
-        assert!(wake.reads.iter().any(|p| key.starts_with(p)), "{key} does not wake {NAME}: {:?}", wake.reads);
+    let wake = spira_runtime::registrations(&s)
+        .into_iter()
+        .find(|r| r.name == NAME)
+        .and_then(|r| r.wake)
+        .expect("the tier declares its reads");
+    assert!(
+        wake.period_ms.is_none(),
+        "it runs on what it reads and the Dues it arms, never on a period"
+    );
+    for key in [
+        "lifecycle/sp-a",
+        "readiness/sp-a",
+        "batches/spira/b-1",
+        "planning/watermark",
+        "conditions/heimdall/disk",
+        "asks/sp-q",
+        "mendings/b-1",
+        "landed/at/0000000001/sp-a",
+    ] {
+        assert!(
+            wake.reads.iter().any(|p| key.starts_with(p)),
+            "{key} does not wake {NAME}: {:?}",
+            wake.reads
+        );
     }
 }

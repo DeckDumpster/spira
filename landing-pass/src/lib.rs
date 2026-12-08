@@ -4,7 +4,6 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
-pub mod telemetry;
 pub mod ask;
 pub mod budget;
 pub mod cli;
@@ -19,17 +18,18 @@ pub mod ports;
 pub mod pr;
 pub mod pr_branch;
 pub mod push;
-mod ref_moves;
 pub mod real;
 pub mod records;
+mod ref_moves;
 pub mod report;
 pub mod seam;
 pub mod signals;
 pub mod stops;
+pub mod telemetry;
 pub mod text_only;
 pub mod util;
 
 #[cfg(test)]
-mod testutil;
-#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod testutil;

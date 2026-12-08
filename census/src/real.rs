@@ -11,7 +11,11 @@ use std::process::{Command, Stdio};
 const MAX_RECORDED_IDS: usize = 4000;
 
 /// Three attempts, the delay doubling between them; all three failing surfaces the last driver error.
-fn retry_sql(caller: &str, mut delay_s: u64, mut attempt: impl FnMut() -> (bool, String, String)) -> Result<String, String> {
+fn retry_sql(
+    caller: &str,
+    mut delay_s: u64,
+    mut attempt: impl FnMut() -> (bool, String, String),
+) -> Result<String, String> {
     let mut last_stderr = String::new();
     for n in 1..=3 {
         let (ok, out, err) = attempt();
@@ -24,7 +28,9 @@ fn retry_sql(caller: &str, mut delay_s: u64, mut attempt: impl FnMut() -> (bool,
             delay_s *= 2;
         }
     }
-    Err(format!("{caller}: query failed after 3 attempts: {last_stderr}"))
+    Err(format!(
+        "{caller}: query failed after 3 attempts: {last_stderr}"
+    ))
 }
 
 /// `*` matches any run of characters, `?` one; everything else matches itself.
@@ -51,7 +57,7 @@ fn glob_match(pattern: &str, s: &str) -> bool {
 }
 
 pub struct Real {
-    pub home: PathBuf,   // spira/ — where conf.sh and lib.sh live
+    pub home: PathBuf, // spira/ — where conf.sh and lib.sh live
     /// `spira-lc`: `SPIRA_LC_BIN`, else the declared release's.
     pub lc: String,
     /// `PATH`/`SPIRA_RELEASE` every child runs under, from the declared release.
@@ -87,8 +93,22 @@ impl Real {
             self.home.display(),
             self.home.display()
         );
-        let out = spira_config::bounded::bounded("bash").arg("-c").arg(script).arg("--").args(args).envs(self.child_env.iter().cloned()).stdin(Stdio::null()).stderr(Stdio::null()).output();
-        out.ok().map(|o| String::from_utf8_lossy(&o.stdout).trim_end_matches('\n').to_string()).unwrap_or_default()
+        let out = spira_config::bounded::bounded("bash")
+            .arg("-c")
+            .arg(script)
+            .arg("--")
+            .args(args)
+            .envs(self.child_env.iter().cloned())
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output();
+        out.ok()
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .trim_end_matches('\n')
+                    .to_string()
+            })
+            .unwrap_or_default()
     }
 
     /// `spira-lc admin-store sql`, the statement on stdin — stdout/stderr returned separately
@@ -98,8 +118,12 @@ impl Real {
         match self.lc_run(&["admin-store", "sql"], Some(query)) {
             Ok(o) => (
                 o.status.success(),
-                String::from_utf8_lossy(&o.stdout).trim_end_matches('\n').to_string(),
-                String::from_utf8_lossy(&o.stderr).trim_end_matches('\n').to_string(),
+                String::from_utf8_lossy(&o.stdout)
+                    .trim_end_matches('\n')
+                    .to_string(),
+                String::from_utf8_lossy(&o.stderr)
+                    .trim_end_matches('\n')
+                    .to_string(),
             ),
             Err(e) => (false, String::new(), e),
         }
@@ -110,35 +134,55 @@ impl Real {
         let mut child = spira_config::bounded::bounded(&self.lc)
             .args(args)
             .envs(self.child_env.iter().cloned())
-            .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+            .stdin(if stdin.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("cannot run {}: {e}", self.lc))?;
         if let (Some(text), Some(mut si)) = (stdin, child.stdin.take()) {
-            std::io::Write::write_all(&mut si, text.as_bytes()).map_err(|e| format!("{}: writing stdin: {e}", self.lc))?;
+            std::io::Write::write_all(&mut si, text.as_bytes())
+                .map_err(|e| format!("{}: writing stdin: {e}", self.lc))?;
         }
-        child.wait_with_output().map_err(|e| format!("{}: {e}", self.lc))
+        child
+            .wait_with_output()
+            .map_err(|e| format!("{}: {e}", self.lc))
     }
 
     /// The attempt-history facts the folds read, since `since`, from the lifecycle log.
     // batch-job: census report, bounded at 30 s.
     fn fact_rows(&self, since: Option<i64>) -> Result<Vec<crate::facts::FactRow>, String> {
         let mut cmd = Command::new("timeout");
-        cmd.arg("30").arg(&self.lc).args(["fact", "list", "--kinds", &crate::facts::kinds()]);
+        cmd.arg("30")
+            .arg(&self.lc)
+            .args(["fact", "list", "--kinds", &crate::facts::kinds()]);
         if let Some(t) = since.filter(|&t| t > 0) {
             cmd.args(["--since", &t.to_string()]);
         }
-        let out = cmd.stdin(Stdio::null()).output().map_err(|e| format!("spira-lc: {e}"))?;
+        let out = cmd
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("spira-lc: {e}"))?;
         if !out.status.success() {
-            return Err(format!("lifecycle facts: {}", String::from_utf8_lossy(&out.stderr).trim()));
+            return Err(format!(
+                "lifecycle facts: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
         }
-        crate::facts::parse(&String::from_utf8_lossy(&out.stdout)).map_err(|e| format!("lifecycle facts: {e}"))
+        crate::facts::parse(&String::from_utf8_lossy(&out.stdout))
+            .map_err(|e| format!("lifecycle facts: {e}"))
     }
 
     /// bd's table and the lifecycle facts' table, one text: the history written before the move
     /// lives in bd, everything since in the lifecycle log. Either leg failing fails the query.
-    fn run_both_sql(&self, bd_query: &str, facts: impl Fn() -> Result<String, String>) -> (bool, String, String) {
+    fn run_both_sql(
+        &self,
+        bd_query: &str,
+        facts: impl Fn() -> Result<String, String>,
+    ) -> (bool, String, String) {
         let (bd_ok, bd_out, bd_err) = self.run_bd_sql(bd_query);
         if !bd_ok {
             return (false, bd_out, bd_err);
@@ -153,7 +197,10 @@ impl Real {
     fn recorded_cause_ids(rows: &[crate::facts::FactRow]) -> Result<Vec<String>, String> {
         let ids = crate::facts::recorded_cause_ids(rows);
         if ids.len() > MAX_RECORDED_IDS {
-            return Err(format!("lifecycle facts: {} beads with a recorded cause is more than one query can carry", ids.len()));
+            return Err(format!(
+                "lifecycle facts: {} beads with a recorded cause is more than one query can carry",
+                ids.len()
+            ));
         }
         Ok(ids)
     }
@@ -182,7 +229,10 @@ impl World for Real {
         let since = since.filter(|&s| s > 0);
         let since_formatted = since.map(|s| self.format_epoch_utc(s));
         let causes = self.deliberate_cause_names();
-        let delay = self.env("CENSUS_RETRY_DELAY_S").and_then(|v| v.parse().ok()).unwrap_or(2);
+        let delay = self
+            .env("CENSUS_RETRY_DELAY_S")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(2);
         retry_sql("census_events_run_sql", delay, || {
             let rows = match self.fact_rows(since) {
                 Ok(rows) => rows,
@@ -192,15 +242,21 @@ impl World for Real {
                 Ok(ids) => ids,
                 Err(e) => return (false, String::new(), e),
             };
-            let bd_query = crate::sql::events_sql_with(since_formatted.as_deref(), &causes, &recorded);
-            self.run_both_sql(&bd_query, || Ok(crate::facts::events(&rows, since, &causes)))
+            let bd_query =
+                crate::sql::events_sql_with(since_formatted.as_deref(), &causes, &recorded);
+            self.run_both_sql(&bd_query, || {
+                Ok(crate::facts::events(&rows, since, &causes))
+            })
         })
     }
     fn census_event_rows_run_sql(&self, since: Option<i64>) -> Result<String, String> {
         let since = since.filter(|&s| s > 0);
         let since_formatted = since.map(|s| self.format_epoch_utc(s));
         let causes = self.deliberate_cause_names();
-        let delay = self.env("CENSUS_RETRY_DELAY_S").and_then(|v| v.parse().ok()).unwrap_or(2);
+        let delay = self
+            .env("CENSUS_RETRY_DELAY_S")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(2);
         retry_sql("census_event_rows_run_sql", delay, || {
             let rows = match self.fact_rows(since) {
                 Ok(rows) => rows,
@@ -210,29 +266,48 @@ impl World for Real {
                 Ok(ids) => ids,
                 Err(e) => return (false, String::new(), e),
             };
-            let bd_query = crate::sql::event_rows_sql(since_formatted.as_deref(), &causes, &recorded);
-            self.run_both_sql(&bd_query, || Ok(crate::facts::event_rows(&rows, since, &causes)))
+            let bd_query =
+                crate::sql::event_rows_sql(since_formatted.as_deref(), &causes, &recorded);
+            self.run_both_sql(&bd_query, || {
+                Ok(crate::facts::event_rows(&rows, since, &causes))
+            })
         })
     }
     fn census_handwritten_run_sql(&self) -> String {
-        self.run_both_sql(&crate::sql::handwritten_sql(), || self.fact_rows(None).map(|rows| crate::facts::handwritten(&rows))).1
+        self.run_both_sql(&crate::sql::handwritten_sql(), || {
+            self.fact_rows(None)
+                .map(|rows| crate::facts::handwritten(&rows))
+        })
+        .1
     }
     fn census_deliberate_run_sql(&self, since: Option<i64>) -> String {
         let since = since.filter(|&s| s > 0);
         let since_formatted = since.map(|s| self.format_epoch_utc(s));
         let causes = self.deliberate_cause_names();
         let bd_query = crate::sql::deliberate_sql(since_formatted.as_deref(), &causes);
-        self.run_both_sql(&bd_query, || self.fact_rows(since).map(|rows| crate::facts::deliberate(&rows, since, &causes))).1
+        self.run_both_sql(&bd_query, || {
+            self.fact_rows(since)
+                .map(|rows| crate::facts::deliberate(&rows, since, &causes))
+        })
+        .1
     }
     fn census_class_fold_map(&self) -> String {
-        crate::sql::class_fold_map().trim_end_matches('\n').to_string()
+        crate::sql::class_fold_map()
+            .trim_end_matches('\n')
+            .to_string()
     }
     fn deliberate_cause_names(&self) -> Vec<String> {
-        let out = spira_config::bounded::bounded("spira-claim").arg("deliberate-causes").stdin(Stdio::null()).stderr(Stdio::null()).output();
+        let out = spira_config::bounded::bounded("spira-claim")
+            .arg("deliberate-causes")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output();
         match out {
-            Ok(o) if o.status.success() => {
-                String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.split_whitespace().next()).map(str::to_string).collect()
-            }
+            Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter_map(|l| l.split_whitespace().next())
+                .map(str::to_string)
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -245,9 +320,16 @@ impl World for Real {
         }
     }
     fn lc_landed(&self, id: &str) -> i32 {
-        let out = spira_config::bounded::bounded(&self.lc).args(["state", id]).envs(self.child_env.iter().cloned()).stdin(Stdio::null()).stderr(Stdio::null()).output();
+        let out = spira_config::bounded::bounded(&self.lc)
+            .args(["state", id])
+            .envs(self.child_env.iter().cloned())
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output();
         match out {
-            Ok(o) if o.status.success() => i32::from(String::from_utf8_lossy(&o.stdout).trim() != "LANDED"),
+            Ok(o) if o.status.success() => {
+                i32::from(String::from_utf8_lossy(&o.stdout).trim() != "LANDED")
+            }
             // rc 1 is spira-lc's NO_ROW: the record holds no row, so nothing says it landed.
             Ok(o) if o.status.code() == Some(1) => 1,
             _ => 2,
@@ -255,7 +337,11 @@ impl World for Real {
     }
 
     fn cluster(&self, tabular: &str) -> Result<String, String> {
-        let gap = self.env("SPIRA_CENSUS_CLUSTER_GAP_S").and_then(|v| v.trim().parse::<i64>().ok()).filter(|g| *g != 0).unwrap_or(300);
+        let gap = self
+            .env("SPIRA_CENSUS_CLUSTER_GAP_S")
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .filter(|g| *g != 0)
+            .unwrap_or(300);
         Ok(pipeline::cluster(tabular, gap))
     }
     fn cluster_merge(&self, all_time: &str, since_wm: &str) -> String {
@@ -265,8 +351,19 @@ impl World for Real {
         pipeline::covers(bdq_json, fold_map)
     }
     fn covers_closed(&self, bdq_json: &str, fold_map: &str) -> String {
-        let window = self.env("SPIRA_REMEDY_WINDOW").and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(30);
-        pipeline::covers_closed(bdq_json, fold_map, window, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0))
+        let window = self
+            .env("SPIRA_REMEDY_WINDOW")
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .unwrap_or(30);
+        pipeline::covers_closed(
+            bdq_json,
+            fold_map,
+            window,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0),
+        )
     }
     fn handwritten(&self, tabular: &str) -> String {
         pipeline::handwritten(tabular)
@@ -276,10 +373,29 @@ impl World for Real {
     }
 
     fn bd_list_all_json(&self, label_pattern: &str) -> String {
-        let Ok(o) = self.lc_run(&["content", "list", "--all", "--limit", "0", "--json"], None) else { return String::new() };
+        let Ok(o) = self.lc_run(
+            &["content", "list", "--all", "--limit", "0", "--json"],
+            None,
+        ) else {
+            return String::new();
+        };
         let text = String::from_utf8_lossy(&o.stdout).into_owned();
-        let Some(Ok(serde_json::Value::Array(rows))) = text.find(['[', '{']).map(|i| serde_json::from_str(&text[i..])) else { return String::new() };
-        let kept: Vec<_> = rows.into_iter().filter(|r| r["labels"].as_array().is_some_and(|ls| ls.iter().filter_map(|l| l.as_str()).any(|l| glob_match(label_pattern, l)))).collect();
+        let Some(Ok(serde_json::Value::Array(rows))) = text
+            .find(['[', '{'])
+            .map(|i| serde_json::from_str(&text[i..]))
+        else {
+            return String::new();
+        };
+        let kept: Vec<_> = rows
+            .into_iter()
+            .filter(|r| {
+                r["labels"].as_array().is_some_and(|ls| {
+                    ls.iter()
+                        .filter_map(|l| l.as_str())
+                        .any(|l| glob_match(label_pattern, l))
+                })
+            })
+            .collect();
         serde_json::to_string(&kept).unwrap_or_default()
     }
 
@@ -296,10 +412,19 @@ impl World for Real {
                 .map_err(|e| format!("cannot run {bin}: {e}"))?;
             if !o.status.success() {
                 let why = String::from_utf8_lossy(&o.stderr);
-                let why = why.lines().find(|l| !l.trim().is_empty()).unwrap_or("no message").to_string();
-                return Err(format!("{bin} list exited {}: {why}", o.status.code().unwrap_or(-1)));
+                let why = why
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("no message")
+                    .to_string();
+                return Err(format!(
+                    "{bin} list exited {}: {why}",
+                    o.status.code().unwrap_or(-1)
+                ));
             }
-            rows.extend(spira_store::lc_state::parse_rows(&String::from_utf8_lossy(&o.stdout))?);
+            rows.extend(spira_store::lc_state::parse_rows(
+                &String::from_utf8_lossy(&o.stdout),
+            )?);
         }
         Ok(rows)
     }
@@ -329,7 +454,11 @@ impl World for Real {
     fn bd_sql_utc_now_row(&self) -> Result<String, String> {
         let query = "SELECT DATE_FORMAT(UTC_TIMESTAMP(), '%Y-%m-%d %H:%i:%s') AS utc_fn";
         let o = self.lc_run(&["admin-store", "sql"], Some(query))?;
-        let combined = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        );
         if o.status.success() {
             Ok(combined.lines().nth(2).unwrap_or("").to_string())
         } else {
@@ -340,7 +469,10 @@ impl World for Real {
         if s.is_empty() {
             return None;
         }
-        let out = spira_config::bounded::bounded("date").args(["-u", "-d", s, "+%s"]).output().ok()?;
+        let out = spira_config::bounded::bounded("date")
+            .args(["-u", "-d", s, "+%s"])
+            .output()
+            .ok()?;
         if !out.status.success() {
             return None;
         }
@@ -372,7 +504,10 @@ mod tests {
     use super::{glob_match, retry_sql, Real};
     use crate::ports::World;
 
-    fn failing_then_ok(fail_first: usize, calls: &std::cell::Cell<usize>) -> (bool, String, String) {
+    fn failing_then_ok(
+        fail_first: usize,
+        calls: &std::cell::Cell<usize>,
+    ) -> (bool, String, String) {
         calls.set(calls.get() + 1);
         if calls.get() <= fail_first {
             (false, String::new(), "read tcp: i/o timeout".into())
@@ -386,7 +521,10 @@ mod tests {
     #[test]
     fn the_census_sql_call_succeeds_after_two_transient_failures_in_three_attempts() {
         let calls = std::cell::Cell::new(0);
-        assert_eq!(retry_sql("census_events_run_sql", 0, || failing_then_ok(2, &calls)), Ok("rows".into()));
+        assert_eq!(
+            retry_sql("census_events_run_sql", 0, || failing_then_ok(2, &calls)),
+            Ok("rows".into())
+        );
         assert_eq!(calls.get(), 3);
     }
 
@@ -395,9 +533,15 @@ mod tests {
     #[test]
     fn the_census_sql_call_surfaces_the_driver_error_when_all_three_attempts_fail() {
         let calls = std::cell::Cell::new(0);
-        let err = retry_sql("census_event_rows_run_sql", 0, || failing_then_ok(usize::MAX, &calls)).unwrap_err();
+        let err = retry_sql("census_event_rows_run_sql", 0, || {
+            failing_then_ok(usize::MAX, &calls)
+        })
+        .unwrap_err();
         assert_eq!(calls.get(), 3);
-        assert!(err.contains("i/o timeout") && err.contains("census_event_rows_run_sql"), "{err}");
+        assert!(
+            err.contains("i/o timeout") && err.contains("census_event_rows_run_sql"),
+            "{err}"
+        );
     }
 
     // covers: UC-ops-detection-remediation-15
@@ -418,7 +562,14 @@ mod tests {
     fn real_over(dir: &std::path::Path, fact_list_out: &str) -> (Real, std::path::PathBuf) {
         let calls = dir.join("lc-calls");
         let lc = script(dir, "lc", &format!("[ \"$1\" = admin-store ] && {{ cat >/dev/null; echo '| bd | row |'; exit 0; }}\necho \"$*\" >> '{}'\ncat <<'EOF'\n{fact_list_out}\nEOF", calls.display()));
-        (Real { home: dir.to_path_buf(), lc, child_env: Vec::new() }, calls)
+        (
+            Real {
+                home: dir.to_path_buf(),
+                lc,
+                child_env: Vec::new(),
+            },
+            calls,
+        )
     }
 
     #[test_id(taovm3f)]
@@ -431,7 +582,10 @@ mod tests {
         let out = real.census_events_run_sql(Some(1_700_000_000)).unwrap();
         let argv = std::fs::read_to_string(&calls).unwrap();
         assert!(argv.lines().count() >= 1 && argv.lines().all(|l| l == "fact list --kinds requeued,reclaimed,recurred,lapsed,reopen --since 1700000000"), "{argv}");
-        assert!(out.contains("| bd | row |") && out.contains("| requeued | gate-red | 1 | 1 | 1 |"), "{out}");
+        assert!(
+            out.contains("| bd | row |") && out.contains("| requeued | gate-red | 1 | 1 | 1 |"),
+            "{out}"
+        );
     }
 
     #[test_id(t20935z)]
@@ -443,7 +597,10 @@ mod tests {
         real.census_event_rows_run_sql(None).unwrap();
         real.census_handwritten_run_sql();
         let argv = std::fs::read_to_string(&calls).unwrap();
-        assert_eq!(argv.lines().collect::<Vec<_>>(), ["fact list --kinds requeued,reclaimed,recurred,lapsed,reopen"; 2]);
+        assert_eq!(
+            argv.lines().collect::<Vec<_>>(),
+            ["fact list --kinds requeued,reclaimed,recurred,lapsed,reopen"; 2]
+        );
     }
 
     #[test_id(tycva0u)]
@@ -459,9 +616,19 @@ mod tests {
         let handwritten = real.census_handwritten_run_sql();
         let argv = std::fs::read_to_string(&calls).unwrap();
         let kinds = "fact list --kinds requeued,reclaimed,recurred,lapsed,reopen";
-        assert_eq!(argv.lines().collect::<Vec<_>>(), [format!("{kinds} --since 1700000000"), kinds.to_string()]);
-        assert_eq!(deliberate.trim(), "| bd | row |", "no cause list is resolvable here, so the fact leg adds nothing");
-        assert!(handwritten.contains("| requeued | gate-red | alice | 1 | 1 |"), "{handwritten}");
+        assert_eq!(
+            argv.lines().collect::<Vec<_>>(),
+            [format!("{kinds} --since 1700000000"), kinds.to_string()]
+        );
+        assert_eq!(
+            deliberate.trim(),
+            "| bd | row |",
+            "no cause list is resolvable here, so the fact leg adds nothing"
+        );
+        assert!(
+            handwritten.contains("| requeued | gate-red | alice | 1 | 1 |"),
+            "{handwritten}"
+        );
     }
 
     #[test_id(t5enyh9)]
@@ -475,15 +642,30 @@ mod tests {
             log = log.display()
         );
         let lc = script(dir, "lc", &body);
-        let real = Real { home: dir.to_path_buf(), lc, child_env: Vec::new() };
+        let real = Real {
+            home: dir.to_path_buf(),
+            lc,
+            child_env: Vec::new(),
+        };
         let row = real.bd_sql_utc_now_row().unwrap();
         assert_eq!(row, "| 2026-01-01 00:00:00 |");
         assert!(real.run_bd_sql("SELECT 1").0);
         let got = real.bd_list_all_json("covers:*");
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&got).unwrap(), serde_json::json!([{"id":"sp-a","labels":["covers:x"]}]));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&got).unwrap(),
+            serde_json::json!([{"id":"sp-a","labels":["covers:x"]}])
+        );
         let calls = std::fs::read_to_string(&log).unwrap();
-        assert!(calls.contains("admin-store sql\n") && calls.contains("SELECT DATE_FORMAT") && calls.contains("SELECT 1"), "{calls}");
-        assert!(calls.contains("content list --all --limit 0 --json"), "{calls}");
+        assert!(
+            calls.contains("admin-store sql\n")
+                && calls.contains("SELECT DATE_FORMAT")
+                && calls.contains("SELECT 1"),
+            "{calls}"
+        );
+        assert!(
+            calls.contains("content list --all --limit 0 --json"),
+            "{calls}"
+        );
     }
 
     #[test_id(tcjmvok)]

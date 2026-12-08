@@ -37,13 +37,23 @@ pub struct Reading {
 pub fn measure(transitions: &[Transition], now: u64, claimable_ready: u64) -> Reading {
     let from = now.saturating_sub(DAY);
     let in_window = || transitions.iter().filter(|t| t.at > from && t.at <= now);
-    let ready: BTreeSet<&str> = in_window().filter(|t| t.to == "READY" && t.from != "READY").map(|t| t.id.as_str()).collect();
-    let dropped: BTreeSet<&str> = in_window().filter(|t| t.to == "DROPPED").map(|t| t.id.as_str()).collect();
+    let ready: BTreeSet<&str> = in_window()
+        .filter(|t| t.to == "READY" && t.from != "READY")
+        .map(|t| t.id.as_str())
+        .collect();
+    let dropped: BTreeSet<&str> = in_window()
+        .filter(|t| t.to == "DROPPED")
+        .map(|t| t.id.as_str())
+        .collect();
     let filed = ready.union(&dropped).count() as u64;
     Reading {
         filed,
         landable: ready.difference(&dropped).count() as u64,
-        dropped_share: if filed == 0 { 0.0 } else { dropped.len() as f64 / filed as f64 },
+        dropped_share: if filed == 0 {
+            0.0
+        } else {
+            dropped.len() as f64 / filed as f64
+        },
         claimable_ready,
     }
 }
@@ -52,7 +62,13 @@ pub fn measure(transitions: &[Transition], now: u64, claimable_ready: u64) -> Re
 /// entered it but not where it came from: a bead that reached READY and left it within the day
 /// is not seen, so a live `landable` is a lower bound.
 pub fn transitions_of_rows(rows: &Value) -> Vec<Transition> {
-    let num = |v: &Value| v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()).map(|f| f as i64));
+    let num = |v: &Value| {
+        v.as_i64().or_else(|| {
+            v.as_str()
+                .and_then(|s| s.trim().parse::<f64>().ok())
+                .map(|f| f as i64)
+        })
+    };
     rows.as_array()
         .map(|a| {
             a.iter()
@@ -112,8 +128,12 @@ fn lc_ok(lc: &dyn Lc, what: &str, args: &[String]) -> Result<Value, String> {
 /// The READY work a claimer can take: the claim view's rows that are claimable and that some rune takes.
 pub fn claimable_ready(lc: &dyn Lc) -> Result<u64, String> {
     let v = lc_ok(lc, "claimable", &argv(&["claimable"]))?;
-    let beads = v["beads"].as_array().ok_or("claimable: no beads in the answer")?;
-    let taken = |b: &&Value| b["verdict"] == "claimable" && b["runes"].as_array().is_some_and(|r| !r.is_empty());
+    let beads = v["beads"]
+        .as_array()
+        .ok_or("claimable: no beads in the answer")?;
+    let taken = |b: &&Value| {
+        b["verdict"] == "claimable" && b["runes"].as_array().is_some_and(|r| !r.is_empty())
+    };
     Ok(beads.iter().filter(taken).count() as u64)
 }
 
@@ -129,7 +149,11 @@ pub fn filed_transitions(lc: &dyn Lc) -> Result<Vec<Transition>, String> {
         }
         let page = lc_ok(lc, "list", &args)?;
         let rows = page.as_array().map_or(0, Vec::len);
-        after = page.as_array().and_then(|a| a.last()).and_then(|r| r["bead_id"].as_str()).map(str::to_string);
+        after = page
+            .as_array()
+            .and_then(|a| a.last())
+            .and_then(|r| r["bead_id"].as_str())
+            .map(str::to_string);
         out.extend(transitions_of_rows(&page));
         if rows < PAGE || after.is_none() {
             return Ok(out);
@@ -139,18 +163,42 @@ pub fn filed_transitions(lc: &dyn Lc) -> Result<Vec<Transition>, String> {
 
 /// Publishes the section for this reading, compared on the revision the store holds. A section
 /// that moved under the write, or a refusal, is an `Err`: the next groom pass measures again.
-pub fn run(lc: &dyn Lc, now: u64, interval_secs: u64, transitions: &[Transition], claimable_ready: u64) -> Result<Reading, String> {
+pub fn run(
+    lc: &dyn Lc,
+    now: u64,
+    interval_secs: u64,
+    transitions: &[Transition],
+    claimable_ready: u64,
+) -> Result<Reading, String> {
     let name = format!("{}/{}", kind::NAME, kind::SECTION);
     let (code, v) = lc.call(&argv(&["section", "get", &name]));
     let prev = match code {
-        0 => Some(parse_section(&v["section"]).map_err(|r| format!("{name} is unreadable: {r:?}"))?),
+        0 => {
+            Some(parse_section(&v["section"]).map_err(|r| format!("{name} is unreadable: {r:?}"))?)
+        }
         1 => None,
         _ => return Err(format!("section get {name}: exit {code}: {v}")),
     };
-    let rev = prev.as_ref().and_then(|s| s.metadata.resource_version.clone()).unwrap_or_else(|| "0".into());
+    let rev = prev
+        .as_ref()
+        .and_then(|s| s.metadata.resource_version.clone())
+        .unwrap_or_else(|| "0".into());
     let reading = measure(transitions, now, claimable_ready);
     let body = section_body(&status_of(prev.as_ref(), &reading), now, interval_secs).to_string();
-    lc_ok(lc, &format!("publish {name}"), &argv(&["section", "publish-status", "--actor", kind::OWNER, "--expect-rev", &rev, "--json", &body]))?;
+    lc_ok(
+        lc,
+        &format!("publish {name}"),
+        &argv(&[
+            "section",
+            "publish-status",
+            "--actor",
+            kind::OWNER,
+            "--expect-rev",
+            &rev,
+            "--json",
+            &body,
+        ]),
+    )?;
     Ok(reading)
 }
 
@@ -167,7 +215,11 @@ pub struct SpiraLc(pub spira_store::lc_call::LcClient);
 impl Lc for SpiraLc {
     fn call(&self, args: &[String]) -> (i32, Value) {
         match self.0.call(args) {
-            Ok(r) => (r.code, serde_json::from_str(r.out.trim()).unwrap_or_else(|_| json!({ "cannot_tell": r.why() }))),
+            Ok(r) => (
+                r.code,
+                serde_json::from_str(r.out.trim())
+                    .unwrap_or_else(|_| json!({ "cannot_tell": r.why() })),
+            ),
             Err(e) => (-1, json!({ "cannot_tell": e.to_string() })),
         }
     }
@@ -181,7 +233,11 @@ mod claimable_ready_tests {
 
     impl Lc for View {
         fn call(&self, args: &[String]) -> (i32, Value) {
-            assert_eq!(args, ["claimable"], "the count reads the claim view and nothing else");
+            assert_eq!(
+                args,
+                ["claimable"],
+                "the count reads the claim view and nothing else"
+            );
             (0, self.0.clone())
         }
     }
@@ -216,7 +272,11 @@ mod filed_transitions_tests {
         fn call(&self, args: &[String]) -> (i32, Value) {
             let mut seen = self.0.lock().unwrap();
             seen.push(args.to_vec());
-            let page: Vec<Value> = if seen.len() == 1 { (0..1000).map(|i| json!({"bead_id": format!("sp-{i:04}"), "state": "READY", "updated_at": 5})).collect() } else { vec![json!({"bead_id": "sp-z", "state": "DROPPED", "updated_at": 6})] };
+            let page: Vec<Value> = if seen.len() == 1 {
+                (0..1000).map(|i| json!({"bead_id": format!("sp-{i:04}"), "state": "READY", "updated_at": 5})).collect()
+            } else {
+                vec![json!({"bead_id": "sp-z", "state": "DROPPED", "updated_at": 6})]
+            };
             (0, Value::Array(page))
         }
     }
@@ -228,7 +288,21 @@ mod filed_transitions_tests {
         let got = filed_transitions(&lc).unwrap();
         assert_eq!(got.len(), 1001);
         let seen = lc.0.lock().unwrap();
-        assert_eq!(seen[0], ["list", "--state", "READY,DROPPED", "--limit", "1000"]);
-        assert_eq!(seen[1], ["list", "--state", "READY,DROPPED", "--limit", "1000", "--after", "sp-0999"]);
+        assert_eq!(
+            seen[0],
+            ["list", "--state", "READY,DROPPED", "--limit", "1000"]
+        );
+        assert_eq!(
+            seen[1],
+            [
+                "list",
+                "--state",
+                "READY,DROPPED",
+                "--limit",
+                "1000",
+                "--after",
+                "sp-0999"
+            ]
+        );
     }
 }

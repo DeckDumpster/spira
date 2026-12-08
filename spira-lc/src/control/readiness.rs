@@ -110,9 +110,14 @@ fn publish<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> Answer
 
 /// `mark-rejudge <id> [--blocked-by a,b]`: a planning write changed what the bead's claim reads.
 fn mark_rejudge<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> Answer {
-    let id = args.first().filter(|a| !a.starts_with('-')).ok_or_else(|| (CANNOT_TELL, "mark-rejudge: the bead id is missing".into()))?;
+    let id = args
+        .first()
+        .filter(|a| !a.starts_with('-'))
+        .ok_or_else(|| (CANNOT_TELL, "mark-rejudge: the bead id is missing".into()))?;
     let req = Request::new(call.request, "spira-lc", "lc.mark-rejudge");
-    let rev = store.mark_rejudge(id, &ids(args, "--blocked-by"), &req).map_err(cannot_tell)?;
+    let rev = store
+        .mark_rejudge(id, &ids(args, "--blocked-by"), &req)
+        .map_err(cannot_tell)?;
     Ok(json!({ "rev": rev }).to_string())
 }
 

@@ -28,7 +28,10 @@ pub struct CtxStatus {
 
 impl CtxStatus {
     /// Pinned from `cfg`; `status_root` is the user runtime directory's records directory.
-    pub fn configured(cfg: &dyn Fn(&str) -> Result<String, String>, status_root: PathBuf) -> Result<CtxStatus, String> {
+    pub fn configured(
+        cfg: &dyn Fn(&str) -> Result<String, String>,
+        status_root: PathBuf,
+    ) -> Result<CtxStatus, String> {
         let mut meter = ctx_meter::Config::from_lookup(cfg)?;
         meter.status = status_root;
         let write = matches!(cfg(WRITE_KEY)?.as_str(), "1" | "true");
@@ -43,7 +46,10 @@ fn now() -> i64 {
 /// Every session recomputed, then the records and statuses past idle removed.
 pub fn start(cfg: &ctx_meter::Config, now: i64) -> Vec<(String, Wrote)> {
     let _guard = status::lock();
-    let done = status::sessions(&cfg.status).into_iter().filter_map(|sid| status::refresh_session(cfg, now, &sid).map(|w| (sid, w))).collect();
+    let done = status::sessions(&cfg.status)
+        .into_iter()
+        .filter_map(|sid| status::refresh_session(cfg, now, &sid).map(|w| (sid, w)))
+        .collect();
     status::prune(&cfg.status, now, cfg.idle);
     done
 }
@@ -63,13 +69,20 @@ pub fn apply(cfg: &ctx_meter::Config, now: i64, changes: &Changes) -> Vec<(Strin
     sids.sort();
     sids.dedup();
     let _guard = status::lock();
-    let done = sids.into_iter().filter_map(|sid| status::refresh_session(cfg, now, &sid).map(|w| (sid, w))).collect();
+    let done = sids
+        .into_iter()
+        .filter_map(|sid| status::refresh_session(cfg, now, &sid).map(|w| (sid, w)))
+        .collect();
     status::prune(&cfg.status, now, cfg.idle);
     done
 }
 
 async fn say(what: String) {
-    let _ = on_pool(NAME, Arc::new(move || eprintln!("spira-runtime: source {NAME}: {what}"))).await;
+    let _ = on_pool(
+        NAME,
+        Arc::new(move || eprintln!("spira-runtime: source {NAME}: {what}")),
+    )
+    .await;
 }
 
 impl Source for CtxStatus {
@@ -94,9 +107,16 @@ impl Source for CtxStatus {
 /// Creates the directories, watches the records, recomputes every
 /// session once, then applies each change heard until the watch fails or the pool refuses.
 async fn serve(cfg: Arc<ctx_meter::Config>, mut watch: Box<dyn Watch>) {
-    let dirs = [status::sessions_dir(&cfg.status), status::status_dir(&cfg.status)];
+    let dirs = [
+        status::sessions_dir(&cfg.status),
+        status::status_dir(&cfg.status),
+    ];
     let made = dirs.clone();
-    let _ = on_pool(NAME, Arc::new(move || made.iter().for_each(|d| drop(std::fs::create_dir_all(d))))).await;
+    let _ = on_pool(
+        NAME,
+        Arc::new(move || made.iter().for_each(|d| drop(std::fs::create_dir_all(d)))),
+    )
+    .await;
     if let Err(e) = watch.add(&dirs[0]) {
         return say(e).await;
     }
@@ -108,7 +128,10 @@ async fn serve(cfg: Arc<ctx_meter::Config>, mut watch: Box<dyn Watch>) {
             Err(e) => return say(e).await,
         };
         let (cfg, changes) = (cfg.clone(), Arc::new(changes));
-        if on_pool(NAME, Arc::new(move || apply(&cfg, now(), &changes))).await.is_err() {
+        if on_pool(NAME, Arc::new(move || apply(&cfg, now(), &changes)))
+            .await
+            .is_err()
+        {
             return;
         }
     }
@@ -116,11 +139,11 @@ async fn serve(cfg: Arc<ctx_meter::Config>, mut watch: Box<dyn Watch>) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::watch::Changed;
-    use std::path::Path;
+    use super::*;
     use ctx_meter::status::{put_record, read_status, Record};
     use std::os::unix::fs::MetadataExt;
+    use std::path::Path;
 
     struct Rig {
         dir: testkit::TempDir,
@@ -132,30 +155,54 @@ mod tests {
 
     impl Rig {
         fn new() -> Rig {
-            let rig = Rig { dir: testkit::TempDir::new("ctx-status") };
+            let rig = Rig {
+                dir: testkit::TempDir::new("ctx-status"),
+            };
             std::fs::create_dir_all(rig.dir.path().join("run")).unwrap();
             std::fs::write(rig.transcript(), row(0, 1000)).unwrap();
             rig.record();
             rig
         }
         fn cfg(&self) -> ctx_meter::Config {
-            ctx_meter::Config { warn: 200_000, high: 400_000, limit: 1_000_000, projects: self.dir.path().join("projects"), run: self.dir.path().join("run"), status: self.dir.path().join("rt"), scheduler_socket: Default::default(), idle: 1800 }
+            ctx_meter::Config {
+                warn: 200_000,
+                high: 400_000,
+                limit: 1_000_000,
+                projects: self.dir.path().join("projects"),
+                run: self.dir.path().join("run"),
+                status: self.dir.path().join("rt"),
+                scheduler_socket: Default::default(),
+                idle: 1800,
+            }
         }
         fn transcript(&self) -> PathBuf {
             self.dir.path().join("s1.jsonl")
         }
         fn record(&self) {
             let len = std::fs::metadata(self.transcript()).unwrap().len();
-            put_record(&status::sessions_dir(&self.cfg().status).join("s1.json"), &Record { session: "s1".into(), transcript: self.transcript().display().to_string(), cwd: String::new(), len });
+            put_record(
+                &status::sessions_dir(&self.cfg().status).join("s1.json"),
+                &Record {
+                    session: "s1".into(),
+                    transcript: self.transcript().display().to_string(),
+                    cwd: String::new(),
+                    len,
+                },
+            );
         }
         fn ino(&self) -> u64 {
-            std::fs::metadata(status::status_dir(&self.cfg().status).join("s1.json")).unwrap().ino()
+            std::fs::metadata(status::status_dir(&self.cfg().status).join("s1.json"))
+                .unwrap()
+                .ino()
         }
         fn heard(&self, dir: PathBuf, name: &str) -> Changes {
             vec![(dir, vec![watch::Heard::file(name)])]
         }
         fn applied(&self, dir: PathBuf, name: &str) -> Vec<Wrote> {
-            apply(&self.cfg(), now(), &self.heard(dir, name)).into_iter().map(|(_, w)| w).collect()
+            apply(&self.cfg(), now(), &self.heard(dir, name))
+                .into_iter()
+                .map(|(_, w)| w)
+                .collect()
         }
     }
 
@@ -164,16 +211,29 @@ mod tests {
     fn a_changed_record_rewrites_its_status_once_and_an_unchanged_one_does_not() {
         let rig = Rig::new();
         let records = status::sessions_dir(&rig.cfg().status);
-        assert_eq!(rig.applied(records.clone(), "s1.json"), [Wrote::Rewrote], "the first status is a write");
+        assert_eq!(
+            rig.applied(records.clone(), "s1.json"),
+            [Wrote::Rewrote],
+            "the first status is a write"
+        );
         let first = rig.ino();
         assert_eq!(rig.applied(records.clone(), "s1.json"), [Wrote::Touched]);
-        assert_eq!(rig.ino(), first, "an unchanged record leaves the status file alone");
+        assert_eq!(
+            rig.ino(),
+            first,
+            "an unchanged record leaves the status file alone"
+        );
 
         std::fs::write(rig.transcript(), row(0, 1000) + &row(1, 2000)).unwrap();
         rig.record();
         assert_eq!(rig.applied(records, "s1.json"), [Wrote::Rewrote]);
         assert_ne!(rig.ino(), first);
-        assert_eq!(read_status(&status::status_dir(&rig.cfg().status).join("s1.json")).unwrap().turns, 2);
+        assert_eq!(
+            read_status(&status::status_dir(&rig.cfg().status).join("s1.json"))
+                .unwrap()
+                .turns,
+            2
+        );
     }
 
     #[test_id(tghhptq)]
@@ -181,24 +241,55 @@ mod tests {
     fn start_writes_every_session_and_prunes_what_has_gone_idle() {
         let rig = Rig::new();
         let records = status::sessions_dir(&rig.cfg().status);
-        put_record(&records.join("gone.json"), &Record { session: "gone".into(), ..Default::default() });
+        put_record(
+            &records.join("gone.json"),
+            &Record {
+                session: "gone".into(),
+                ..Default::default()
+            },
+        );
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(5000);
-        std::fs::File::open(records.join("gone.json")).unwrap().set_modified(old).unwrap();
+        std::fs::File::open(records.join("gone.json"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
         let done = start(&rig.cfg(), now());
-        assert_eq!(done.iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>(), ["gone", "s1"]);
-        assert!(!records.join("gone.json").exists(), "a record past idle is removed");
-        assert!(!status::status_dir(&rig.cfg().status).join("gone.json").exists(), "and its status with it");
-        assert!(status::status_dir(&rig.cfg().status).join("s1.json").exists());
+        assert_eq!(
+            done.iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>(),
+            ["gone", "s1"]
+        );
+        assert!(
+            !records.join("gone.json").exists(),
+            "a record past idle is removed"
+        );
+        assert!(
+            !status::status_dir(&rig.cfg().status)
+                .join("gone.json")
+                .exists(),
+            "and its status with it"
+        );
+        assert!(status::status_dir(&rig.cfg().status)
+            .join("s1.json")
+            .exists());
     }
 
     #[test_id(tlccnii)]
     #[test]
     fn the_source_is_dormant_unless_this_instance_writes() {
-        let cfg = |k: &str| -> Result<String, String> { Ok(if k == WRITE_KEY { "0".into() } else { "1".into() }) };
+        let cfg = |k: &str| -> Result<String, String> {
+            Ok(if k == WRITE_KEY {
+                "0".into()
+            } else {
+                "1".into()
+            })
+        };
         let source = CtxStatus::configured(&cfg, PathBuf::from("rt")).unwrap();
         assert!(!source.write);
         let (tx, _rx) = mpsc::channel(1);
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         rt.block_on(Box::new(source).run(tx));
         assert!(!Path::new("rt").exists(), "a dormant source writes nothing");
     }
@@ -210,7 +301,11 @@ mod tests {
             Ok(())
         }
         fn changed(&mut self) -> Changed<'_> {
-            let next = if self.0.is_empty() { Err("script ended".to_string()) } else { Ok(self.0.remove(0)) };
+            let next = if self.0.is_empty() {
+                Err("script ended".to_string())
+            } else {
+                Ok(self.0.remove(0))
+            };
             Box::pin(async move { next })
         }
     }
@@ -223,7 +318,19 @@ mod tests {
         let records = status::sessions_dir(&cfg.status);
         std::fs::write(rig.transcript(), row(0, 1000) + &row(1, 2000)).unwrap();
         rig.record();
-        serve(cfg.clone(), Box::new(Scripted(vec![vec![(records, vec![watch::Heard::file("s1.json")])]]))).await;
-        assert_eq!(read_status(&status::status_dir(&cfg.status).join("s1.json")).unwrap().turns, 2);
+        serve(
+            cfg.clone(),
+            Box::new(Scripted(vec![vec![(
+                records,
+                vec![watch::Heard::file("s1.json")],
+            )]])),
+        )
+        .await;
+        assert_eq!(
+            read_status(&status::status_dir(&cfg.status).join("s1.json"))
+                .unwrap()
+                .turns,
+            2
+        );
     }
 }

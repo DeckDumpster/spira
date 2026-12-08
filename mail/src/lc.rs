@@ -75,12 +75,21 @@ pub fn lift_ask(lc: &dyn Lc, work_bead: &str, how: Lift, actor: &str) -> Option<
         }
     }
     let args: Vec<String> = match how {
-        Lift::Reply { message_id } => vec!["reply".into(), work_bead.into(), message_id.into(), actor.into()],
+        Lift::Reply { message_id } => vec![
+            "reply".into(),
+            work_bead.into(),
+            message_id.into(),
+            actor.into(),
+        ],
         Lift::Withdraw => vec!["withdraw-ask".into(), work_bead.into(), actor.into()],
     };
     match lc.call(&args) {
         (0, _) | (1, _) | (3, _) => None,
-        (code, out) => Some(format!("mail: the ask hold on {work_bead} was not lifted (spira-lc {} exit {code}): {}", args[0], out.trim())),
+        (code, out) => Some(format!(
+            "mail: the ask hold on {work_bead} was not lifted (spira-lc {} exit {code}): {}",
+            args[0],
+            out.trim()
+        )),
     }
 }
 
@@ -88,11 +97,31 @@ pub fn lift_ask(lc: &dyn Lc, work_bead: &str, how: Lift, actor: &str) -> Option<
 /// close also lifts the `ask` hold on the work bead the ask names. `Some(warning)` only when
 /// the machine could not tell; exit 1 (a legacy ask bead, no ask row) and 3 (already closed)
 /// are quiet.
-pub fn answer_ask(lc: &dyn Lc, ask: &str, quote: &str, actor: &str, channel: &str, message_id: &str) -> Option<String> {
-    let args: Vec<String> = ["close-ask", ask, "--exit", "answered", "--quote", quote, "--actor", actor, "--channel", channel, "--message-id", message_id]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+pub fn answer_ask(
+    lc: &dyn Lc,
+    ask: &str,
+    quote: &str,
+    actor: &str,
+    channel: &str,
+    message_id: &str,
+) -> Option<String> {
+    let args: Vec<String> = [
+        "close-ask",
+        ask,
+        "--exit",
+        "answered",
+        "--quote",
+        quote,
+        "--actor",
+        actor,
+        "--channel",
+        channel,
+        "--message-id",
+        message_id,
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
     match lc.call(&args) {
         (0, _) | (1, _) | (3, _) => None,
         (code, out) => Some(format!("mail: the answer to {ask} was not recorded on the ask machine (spira-lc close-ask exit {code}): {}", out.trim())),
@@ -102,7 +131,12 @@ pub fn answer_ask(lc: &dyn Lc, ask: &str, quote: &str, actor: &str, channel: &st
 /// The mailbox-style actor a reply's `From:` names (`Operator <operator@spira>` → `operator`).
 pub fn actor_of(from: &str, fallback: &str) -> String {
     let inner = from.rsplit_once('<').map(|(_, r)| r).unwrap_or(from);
-    let local = inner.split('@').next().unwrap_or("").trim().trim_end_matches('>');
+    let local = inner
+        .split('@')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches('>');
     if local.is_empty() || local.contains(char::is_whitespace) {
         fallback.to_string()
     } else {
@@ -124,7 +158,11 @@ pub mod fake {
 
     impl FakeLc {
         pub fn new(code: i32) -> FakeLc {
-            FakeLc { code, state: "READY".into(), calls: Mutex::new(Vec::new()) }
+            FakeLc {
+                code,
+                state: "READY".into(),
+                calls: Mutex::new(Vec::new()),
+            }
         }
         pub fn calls(&self) -> Vec<Vec<String>> {
             self.calls.lock().unwrap().clone()
@@ -151,17 +189,35 @@ mod tests {
     #[test]
     fn a_reply_names_the_work_bead_and_the_answers_message_id() {
         let lc = FakeLc::new(0);
-        assert_eq!(lift_ask(&lc, "sp-w1", Lift::Reply { message_id: "m-1@spira" }, "operator"), None);
-        assert_eq!(lc.calls(), vec![vec!["reply", "sp-w1", "m-1@spira", "operator"]]);
+        assert_eq!(
+            lift_ask(
+                &lc,
+                "sp-w1",
+                Lift::Reply {
+                    message_id: "m-1@spira"
+                },
+                "operator"
+            ),
+            None
+        );
+        assert_eq!(
+            lc.calls(),
+            vec![vec!["reply", "sp-w1", "m-1@spira", "operator"]]
+        );
     }
 
     #[test_id(tw7qyx7)]
     #[test]
     fn no_hold_or_no_row_is_quiet_but_cannot_tell_warns() {
         for quiet in [1, 3] {
-            assert_eq!(lift_ask(&FakeLc::new(quiet), "sp-w1", Lift::Withdraw, "a"), None);
+            assert_eq!(
+                lift_ask(&FakeLc::new(quiet), "sp-w1", Lift::Withdraw, "a"),
+                None
+            );
         }
-        assert!(lift_ask(&FakeLc::new(2), "sp-w1", Lift::Withdraw, "a").unwrap().contains("sp-w1"));
+        assert!(lift_ask(&FakeLc::new(2), "sp-w1", Lift::Withdraw, "a")
+            .unwrap()
+            .contains("sp-w1"));
         assert!(FakeLc::new(0).calls().is_empty());
         let lc = FakeLc::new(0);
         assert_eq!(lift_ask(&lc, "", Lift::Withdraw, "a"), None);
@@ -172,13 +228,34 @@ mod tests {
     #[test]
     fn an_answer_is_recorded_with_who_his_words_and_the_channel() {
         let lc = FakeLc::new(0);
-        assert_eq!(answer_ask(&lc, "sp-a", "yes", "operator", "mail", "m-1@spira"), None);
+        assert_eq!(
+            answer_ask(&lc, "sp-a", "yes", "operator", "mail", "m-1@spira"),
+            None
+        );
         assert_eq!(
             lc.calls(),
-            vec![vec!["close-ask", "sp-a", "--exit", "answered", "--quote", "yes", "--actor", "operator", "--channel", "mail", "--message-id", "m-1@spira"]]
+            vec![vec![
+                "close-ask",
+                "sp-a",
+                "--exit",
+                "answered",
+                "--quote",
+                "yes",
+                "--actor",
+                "operator",
+                "--channel",
+                "mail",
+                "--message-id",
+                "m-1@spira"
+            ]]
         );
-        assert!(answer_ask(&FakeLc::new(2), "sp-a", "y", "o", "mail", "m").unwrap().contains("sp-a"));
-        assert_eq!(answer_ask(&FakeLc::new(1), "sp-a", "y", "o", "mail", "m"), None);
+        assert!(answer_ask(&FakeLc::new(2), "sp-a", "y", "o", "mail", "m")
+            .unwrap()
+            .contains("sp-a"));
+        assert_eq!(
+            answer_ask(&FakeLc::new(1), "sp-a", "y", "o", "mail", "m"),
+            None
+        );
     }
 
     struct Scripted {
@@ -187,14 +264,24 @@ mod tests {
     }
 
     impl spira_store::lc_call::Transport for Scripted {
-        fn exchange(&self, argv: &[String], _stdin: Option<&str>, _d: std::time::Duration) -> Result<spira_store::lc_call::Reply, String> {
+        fn exchange(
+            &self,
+            argv: &[String],
+            _stdin: Option<&str>,
+            _d: std::time::Duration,
+        ) -> Result<spira_store::lc_call::Reply, String> {
             self.seen.lock().unwrap().push(argv.to_vec());
             self.reply.clone()
         }
     }
 
-    fn client(reply: Result<spira_store::lc_call::Reply, String>) -> (std::sync::Arc<Scripted>, spira_store::lc_call::LcClient) {
-        let t = std::sync::Arc::new(Scripted { seen: Default::default(), reply });
+    fn client(
+        reply: Result<spira_store::lc_call::Reply, String>,
+    ) -> (std::sync::Arc<Scripted>, spira_store::lc_call::LcClient) {
+        let t = std::sync::Arc::new(Scripted {
+            seen: Default::default(),
+            reply,
+        });
         (t.clone(), spira_store::lc_call::LcClient::over(t, false))
     }
 
@@ -203,13 +290,33 @@ mod tests {
     #[test_id(tykvthc)]
     #[test]
     fn close_ask_goes_through_the_client_and_unserved_verbs_through_the_program() {
-        let (t, c) = client(Ok(spira_store::lc_call::Reply { code: 0, ..Default::default() }));
+        let (t, c) = client(Ok(spira_store::lc_call::Reply {
+            code: 0,
+            ..Default::default()
+        }));
         let program = FakeLc::new(0);
-        let lc = Routed { client: Ok(&c), unserved: &program };
-        assert_eq!(answer_ask(&lc, "sp-a", "yes", "operator", "mail", "m-1"), None);
+        let lc = Routed {
+            client: Ok(&c),
+            unserved: &program,
+        };
+        assert_eq!(
+            answer_ask(&lc, "sp-a", "yes", "operator", "mail", "m-1"),
+            None
+        );
         assert_eq!(lift_ask(&lc, "sp-w1", Lift::Withdraw, "operator"), None);
-        assert_eq!(t.seen.lock().unwrap().iter().map(|a| a[0].clone()).collect::<Vec<_>>(), vec!["close-ask"]);
-        assert_eq!(program.calls(), vec![vec!["withdraw-ask", "sp-w1", "operator"]]);
+        assert_eq!(
+            t.seen
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|a| a[0].clone())
+                .collect::<Vec<_>>(),
+            vec!["close-ask"]
+        );
+        assert_eq!(
+            program.calls(),
+            vec![vec!["withdraw-ask", "sp-w1", "operator"]]
+        );
     }
 
     #[test_id(tary972)]
@@ -217,12 +324,40 @@ mod tests {
     fn a_client_with_no_answer_is_cannot_tell_and_a_refusal_keeps_its_code() {
         let (_, down) = client(Err("cannot tell: not answering".into()));
         let program = FakeLc::new(0);
-        let lc = Routed { client: Ok(&down), unserved: &program };
-        assert!(answer_ask(&lc, "sp-a", "y", "o", "mail", "m").unwrap().contains("exit 2"));
-        let (_, refused) = client(Ok(spira_store::lc_call::Reply { code: 3, out: "already closed".into(), err: String::new(), read_ended: false }));
-        assert_eq!(answer_ask(&Routed { client: Ok(&refused), unserved: &program }, "sp-a", "y", "o", "mail", "m"), None);
-        let unbuilt = Routed { client: Err("SPIRA_LC_SOCKET does not resolve"), unserved: &program };
-        assert!(answer_ask(&unbuilt, "sp-a", "y", "o", "mail", "m").unwrap().contains("SPIRA_LC_SOCKET"));
+        let lc = Routed {
+            client: Ok(&down),
+            unserved: &program,
+        };
+        assert!(answer_ask(&lc, "sp-a", "y", "o", "mail", "m")
+            .unwrap()
+            .contains("exit 2"));
+        let (_, refused) = client(Ok(spira_store::lc_call::Reply {
+            code: 3,
+            out: "already closed".into(),
+            err: String::new(),
+            read_ended: false,
+        }));
+        assert_eq!(
+            answer_ask(
+                &Routed {
+                    client: Ok(&refused),
+                    unserved: &program
+                },
+                "sp-a",
+                "y",
+                "o",
+                "mail",
+                "m"
+            ),
+            None
+        );
+        let unbuilt = Routed {
+            client: Err("SPIRA_LC_SOCKET does not resolve"),
+            unserved: &program,
+        };
+        assert!(answer_ask(&unbuilt, "sp-a", "y", "o", "mail", "m")
+            .unwrap()
+            .contains("SPIRA_LC_SOCKET"));
     }
 
     #[test_id(t7re3rd)]

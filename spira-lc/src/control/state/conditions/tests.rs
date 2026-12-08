@@ -20,17 +20,31 @@ impl Rig {
         let c = Contract::open(
             MemBackend::new(),
             Ports::virtual_clock(&VirtualClock::new(AT as u64 * 1_000)),
-            Config { min_lock_ttl_ms: 1_000 },
+            Config {
+                min_lock_ttl_ms: 1_000,
+            },
         )
         .unwrap();
-        Rig { s: Store::new(c, 1_000), n: Cell::new(0), now: Cell::new(AT) }
+        Rig {
+            s: Store::new(c, 1_000),
+            n: Cell::new(0),
+            now: Cell::new(AT),
+        }
     }
 
     fn lc(&self, argv: &[&str]) -> (i32, String) {
         self.n.set(self.n.get() + 1);
         let args: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
         let req = format!("r{}", self.n.get());
-        state::run(&self.s, &args, &Call { now: self.now.get(), request: &req, inputs: &crate::control::claimable::FIXED })
+        state::run(
+            &self.s,
+            &args,
+            &Call {
+                now: self.now.get(),
+                request: &req,
+                inputs: &crate::control::claimable::FIXED,
+            },
+        )
     }
 
     fn ok(&self, argv: &[&str]) {
@@ -48,12 +62,25 @@ impl Rig {
     }
 
     fn one(&self, key: &str) -> Value {
-        self.listed(&[]).into_iter().find(|c| c["key"] == key).unwrap_or(Value::Null)
+        self.listed(&[])
+            .into_iter()
+            .find(|c| c["key"] == key)
+            .unwrap_or(Value::Null)
     }
 }
 
 fn raise(r: &Rig, key: &str, msg: &str) {
-    r.ok(&["condition", "set", key, "--type", "Alert", "--reason", "Firing", "--message", msg]);
+    r.ok(&[
+        "condition",
+        "set",
+        key,
+        "--type",
+        "Alert",
+        "--reason",
+        "Firing",
+        "--message",
+        msg,
+    ]);
 }
 
 #[test_id(t1w3sxs)]
@@ -65,8 +92,15 @@ fn a_refresh_keeps_the_transition_and_a_reraise_counts_a_flap_from_the_first_sig
     r.now.set(AT + 10);
     raise(&r, "k", "two");
     let c = r.one("k");
-    assert_eq!((c["message"].as_str(), c["flaps"].as_u64()), (Some("two"), Some(1)));
-    assert_eq!(c["last_transition_rev"].as_u64(), first, "a message refresh is not a transition");
+    assert_eq!(
+        (c["message"].as_str(), c["flaps"].as_u64()),
+        (Some("two"), Some(1))
+    );
+    assert_eq!(
+        c["last_transition_rev"].as_u64(),
+        first,
+        "a message refresh is not a transition"
+    );
 
     r.ok(&["condition", "ack", "k"]);
     assert_eq!(r.one("k")["acked"], true);
@@ -74,7 +108,10 @@ fn a_refresh_keeps_the_transition_and_a_reraise_counts_a_flap_from_the_first_sig
     r.now.set(AT + 100);
     raise(&r, "k", "three");
     let c = r.one("k");
-    assert_eq!((c["flaps"].as_u64(), c["first_seen"].as_i64()), (Some(2), Some(AT)));
+    assert_eq!(
+        (c["flaps"].as_u64(), c["first_seen"].as_i64()),
+        (Some(2), Some(AT))
+    );
     assert_eq!(c["acked"], false, "a new firing is unseen");
 }
 

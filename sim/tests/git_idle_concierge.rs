@@ -12,16 +12,26 @@ use std::process::Command;
 
 fn scope(f: &Fixture, active: bool, invocation: &str) {
     let name = spira_runtime::tasks::g::concierge_ensure::SCOPE;
-    f.units.install_detail(runtime::units::UnitDetail { name: name.into(), active_state: Some(if active { "active" } else { "inactive" }.into()), invocation_id: Some(invocation.into()), ..Default::default() });
+    f.units.install_detail(runtime::units::UnitDetail {
+        name: name.into(),
+        active_state: Some(if active { "active" } else { "inactive" }.into()),
+        invocation_id: Some(invocation.into()),
+        ..Default::default()
+    });
 }
 
 fn concierge_starts(f: &Fixture) -> usize {
-    f.units.calls().iter().filter(|c| *c == "start concierge.service").count()
+    f.units
+        .calls()
+        .iter()
+        .filter(|c| *c == "start concierge.service")
+        .count()
 }
 
 #[test_id(tx2g5qt)]
 #[test]
-fn an_idle_hour_starts_neither_the_concierge_service_nor_a_program_and_a_dead_holder_starts_it_once() {
+fn an_idle_hour_starts_neither_the_concierge_service_nor_a_program_and_a_dead_holder_starts_it_once(
+) {
     let f = fixture(testkit::env);
     spira_config::process::with_fresh(|| {
     let run = std::path::PathBuf::from(spira_config::process::cfg("SPIRA_RUN").unwrap());

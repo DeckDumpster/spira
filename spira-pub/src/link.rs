@@ -26,7 +26,10 @@ pub struct Lost {
 impl Lost {
     fn from_v5(e: v5::ConnectionError) -> Lost {
         let refused = matches!(&e, v5::ConnectionError::Io(io) if nothing_listening(io));
-        Lost { why: e.to_string(), refused }
+        Lost {
+            why: e.to_string(),
+            refused,
+        }
     }
 }
 
@@ -37,12 +40,19 @@ pub fn nothing_listening(e: &std::io::Error) -> bool {
 
 /// `attempt`, handed the time left of `deadline`. `announced` says the broker's socket
 /// has just appeared, so a failure `refused` accepts is waited out until the deadline.
-pub fn wait_out_refusal<T, E>(announced: bool, deadline: Duration, mut attempt: impl FnMut(Duration) -> Result<T, E>, refused: impl Fn(&E) -> bool) -> Result<T, E> {
+pub fn wait_out_refusal<T, E>(
+    announced: bool,
+    deadline: Duration,
+    mut attempt: impl FnMut(Duration) -> Result<T, E>,
+    refused: impl Fn(&E) -> bool,
+) -> Result<T, E> {
     // Real time, not an injected clock: this bounds socket I/O, which virtual time never ends.
     let started = Instant::now();
     loop {
         match attempt(deadline.saturating_sub(started.elapsed())) {
-            Err(e) if announced && refused(&e) && started.elapsed() < deadline => std::thread::sleep(LISTEN_PAUSE),
+            Err(e) if announced && refused(&e) && started.elapsed() < deadline => {
+                std::thread::sleep(LISTEN_PAUSE)
+            }
             other => return other,
         }
     }
@@ -77,10 +87,17 @@ pub struct Dial<'a> {
 
 impl Dial<'_> {
     fn path(&self) -> Result<&str, Lost> {
-        self.socket.to_str().ok_or_else(|| Lost { why: format!("socket path {} is not UTF-8", self.socket.display()), refused: false })
+        self.socket.to_str().ok_or_else(|| Lost {
+            why: format!("socket path {} is not UTF-8", self.socket.display()),
+            refused: false,
+        })
     }
 
-    fn once_v5(&self, within: Duration, will_properties: &[(String, String)]) -> Result<(v5::Client, v5::Connection), Lost> {
+    fn once_v5(
+        &self,
+        within: Duration,
+        will_properties: &[(String, String)],
+    ) -> Result<(v5::Client, v5::Connection), Lost> {
         use v5::mqttbytes::v5::{LastWill, LastWillProperties, Packet};
         let mut options = options_v5(self.client_id, self.path()?, self.deadline);
         let properties = LastWillProperties {
@@ -92,22 +109,43 @@ impl Dial<'_> {
             correlation_data: None,
             user_properties: will_properties.to_vec(),
         };
-        let will = LastWill::new(self.will_topic.clone(), gone().to_string(), v5::mqttbytes::QoS::AtLeastOnce, true, Some(properties));
+        let will = LastWill::new(
+            self.will_topic.clone(),
+            gone().to_string(),
+            v5::mqttbytes::QoS::AtLeastOnce,
+            true,
+            Some(properties),
+        );
         options.set_last_will(will);
         let (client, mut connection) = v5::Client::new(options, self.capacity);
         match connection.recv_timeout(within) {
             Ok(Ok(v5::Event::Incoming(Packet::ConnAck(_)))) => Ok((client, connection)),
-            Ok(Ok(other)) => Err(Lost { why: format!("expected CONNACK, got {other:?}"), refused: false }),
+            Ok(Ok(other)) => Err(Lost {
+                why: format!("expected CONNACK, got {other:?}"),
+                refused: false,
+            }),
             Ok(Err(e)) => Err(Lost::from_v5(e)),
-            Err(e) => Err(Lost { why: format!("no CONNACK: {e:?}"), refused: false }),
+            Err(e) => Err(Lost {
+                why: format!("no CONNACK: {e:?}"),
+                refused: false,
+            }),
         }
     }
 
     /// A connection over MQTT 5 within [`Dial::deadline`], with `will_properties` as the last
     /// will's user properties. `announced` says the broker's socket has just appeared, so a
     /// refusal is waited out until the deadline.
-    pub fn connect_v5(&self, announced: bool, will_properties: &[(String, String)]) -> Result<(v5::Client, v5::Connection), Lost> {
-        wait_out_refusal(announced, self.deadline, |within| self.once_v5(within, will_properties), |lost| lost.refused)
+    pub fn connect_v5(
+        &self,
+        announced: bool,
+        will_properties: &[(String, String)],
+    ) -> Result<(v5::Client, v5::Connection), Lost> {
+        wait_out_refusal(
+            announced,
+            self.deadline,
+            |within| self.once_v5(within, will_properties),
+            |lost| lost.refused,
+        )
     }
 }
 
@@ -124,14 +162,25 @@ pub fn sleep_until_readable(fds: [Option<RawFd>; 2], timeout: Option<Duration>) 
 }
 
 /// [`sleep_until_readable`], saying which of `fds` is readable; neither after an interrupt.
-pub fn poll_readable(fds: [Option<RawFd>; 2], timeout: Option<Duration>) -> std::io::Result<[bool; 2]> {
+pub fn poll_readable(
+    fds: [Option<RawFd>; 2],
+    timeout: Option<Duration>,
+) -> std::io::Result<[bool; 2]> {
     // poll(2) ignores a negative descriptor.
-    let mut fds = fds.map(|fd| libc::pollfd { fd: fd.unwrap_or(-1), events: libc::POLLIN, revents: 0 });
+    let mut fds = fds.map(|fd| libc::pollfd {
+        fd: fd.unwrap_or(-1),
+        events: libc::POLLIN,
+        revents: 0,
+    });
     let ms = timeout.map_or(-1, |t| i32::try_from(t.as_millis()).unwrap_or(i32::MAX));
     // SAFETY: `fds` is a live array of the length passed.
     if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) } < 0 {
         let e = std::io::Error::last_os_error();
-        return if e.kind() == std::io::ErrorKind::Interrupted { Ok([false; 2]) } else { Err(e) };
+        return if e.kind() == std::io::ErrorKind::Interrupted {
+            Ok([false; 2])
+        } else {
+            Err(e)
+        };
     }
     Ok(fds.map(|fd| fd.revents & libc::POLLIN != 0))
 }
@@ -144,7 +193,11 @@ mod tests {
     #[test]
     fn a_connect_timeout_in_whole_seconds_is_never_shorter_than_the_deadline_nor_zero() {
         for (millis, seconds) in [(0, 1), (200, 1), (1000, 1), (1500, 2), (30_000, 30)] {
-            assert_eq!(whole_seconds(Duration::from_millis(millis)), seconds, "{millis} ms");
+            assert_eq!(
+                whole_seconds(Duration::from_millis(millis)),
+                seconds,
+                "{millis} ms"
+            );
         }
     }
 }

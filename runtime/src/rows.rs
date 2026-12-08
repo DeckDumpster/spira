@@ -14,12 +14,19 @@ pub enum Part {
     /// A top-level field, one row.
     Field(&'static str),
     /// A top-level object field, one row per entry, each entry kept without the fields in `drop`.
-    Map { name: &'static str, drop: &'static [&'static str] },
+    Map {
+        name: &'static str,
+        drop: &'static [&'static str],
+    },
 }
 
 /// A stable digest of `s`, for a row key that must not carry the text itself.
 pub fn digest(s: &str) -> String {
-    format!("{:016x}{:016x}", crate::event::fnv1a(s), crate::event::fnv1a(&format!("\u{0}{s}")))
+    format!(
+        "{:016x}{:016x}",
+        crate::event::fnv1a(s),
+        crate::event::fnv1a(&format!("\u{0}{s}"))
+    )
 }
 
 /// An effect's key as the store keeps it: the key itself when it fits, else its digest. The
@@ -47,7 +54,9 @@ pub fn join_whole(rows: &BTreeMap<String, String>) -> String {
 }
 
 pub fn split(body: &str, parts: &[Part]) -> BTreeMap<String, String> {
-    let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(body) else { return BTreeMap::new() };
+    let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(body) else {
+        return BTreeMap::new();
+    };
     let mut rows = BTreeMap::new();
     for part in parts {
         match *part {
@@ -57,7 +66,9 @@ pub fn split(body: &str, parts: &[Part]) -> BTreeMap<String, String> {
                 }
             }
             Part::Map { name, drop } => {
-                let Some(Value::Object(entries)) = obj.get(name) else { continue };
+                let Some(Value::Object(entries)) = obj.get(name) else {
+                    continue;
+                };
                 for (k, v) in entries {
                     let mut v = v.clone();
                     if let Value::Object(o) = &mut v {
@@ -65,7 +76,10 @@ pub fn split(body: &str, parts: &[Part]) -> BTreeMap<String, String> {
                             o.remove(*d);
                         });
                     }
-                    rows.insert(entry_key(name, k), serde_json::json!({ "key": k, "value": v }).to_string());
+                    rows.insert(
+                        entry_key(name, k),
+                        serde_json::json!({ "key": k, "value": v }).to_string(),
+                    );
                 }
             }
         }
@@ -85,9 +99,14 @@ pub fn join(rows: &BTreeMap<String, String>, parts: &[Part]) -> String {
             Part::Map { name, .. } => {
                 let prefix = format!("{name}/");
                 let mut entries = Map::new();
-                for (_, v) in rows.range(prefix.clone()..).take_while(|(k, _)| k.starts_with(&prefix)) {
+                for (_, v) in rows
+                    .range(prefix.clone()..)
+                    .take_while(|(k, _)| k.starts_with(&prefix))
+                {
                     if let Ok(Value::Object(mut e)) = serde_json::from_str::<Value>(v) {
-                        if let (Some(Value::String(k)), Some(v)) = (e.remove("key"), e.remove("value")) {
+                        if let (Some(Value::String(k)), Some(v)) =
+                            (e.remove("key"), e.remove("value"))
+                        {
                             entries.insert(k, v);
                         }
                     }
@@ -103,15 +122,27 @@ pub fn join(rows: &BTreeMap<String, String>, parts: &[Part]) -> String {
 mod tests {
     use super::*;
 
-    const PARTS: &[Part] = &[Part::Field("n"), Part::Map { name: "repos", drop: &["cache"] }];
+    const PARTS: &[Part] = &[
+        Part::Field("n"),
+        Part::Map {
+            name: "repos",
+            drop: &["cache"],
+        },
+    ];
 
     #[test_id(tr91pkk)]
     #[test]
     fn a_split_carry_joins_back_without_what_was_dropped() {
         let body = r#"{"n":3,"repos":{"o/r":{"a":1,"cache":"x"},"p":{"a":2,"cache":"y"}}}"#;
         let rows = split(body, PARTS);
-        assert_eq!(rows.keys().collect::<Vec<_>>(), ["n", "repos/o/r", "repos/p"]);
-        assert_eq!(join(&rows, PARTS), r#"{"n":3,"repos":{"o/r":{"a":1},"p":{"a":2}}}"#);
+        assert_eq!(
+            rows.keys().collect::<Vec<_>>(),
+            ["n", "repos/o/r", "repos/p"]
+        );
+        assert_eq!(
+            join(&rows, PARTS),
+            r#"{"n":3,"repos":{"o/r":{"a":1},"p":{"a":2}}}"#
+        );
     }
 
     #[test_id(tyq319q)]

@@ -45,7 +45,10 @@ impl SiftEvent {
 
     pub fn tip(&self) -> &str {
         match self {
-            SiftEvent::Screened { tip } | SiftEvent::SentBack { tip, .. } | SiftEvent::Capped { tip } | SiftEvent::Mending { tip, .. } => tip,
+            SiftEvent::Screened { tip }
+            | SiftEvent::SentBack { tip, .. }
+            | SiftEvent::Capped { tip }
+            | SiftEvent::Mending { tip, .. } => tip,
         }
     }
 
@@ -73,7 +76,10 @@ pub struct Sifted {
 
 impl Sifted {
     pub fn new(id: &str) -> Sifted {
-        Sifted { id: id.into(), events: Vec::new() }
+        Sifted {
+            id: id.into(),
+            events: Vec::new(),
+        }
     }
 
     pub fn state(&self) -> Option<SiftState> {
@@ -82,7 +88,17 @@ impl Sifted {
 
     /// How many times this bead has been sent back; the last `sent_back(n)` is the count.
     pub fn send_backs(&self) -> u32 {
-        self.events.iter().rev().find_map(|r| if let SiftEvent::SentBack { n, .. } = r.event { Some(n) } else { None }).unwrap_or(0)
+        self.events
+            .iter()
+            .rev()
+            .find_map(|r| {
+                if let SiftEvent::SentBack { n, .. } = r.event {
+                    Some(n)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0)
     }
 
     /// Whether `event` is a move from the recorded state.
@@ -90,14 +106,22 @@ impl Sifted {
         let ok = match (self.state(), event) {
             (_, SiftEvent::Screened { .. } | SiftEvent::Mending { .. }) => true,
             (Some(SiftState::Capped), SiftEvent::SentBack { .. }) => false,
-            (_, SiftEvent::SentBack { n, .. }) => *n == self.send_backs() + 1 && *n <= SEND_BACK_CAP,
+            (_, SiftEvent::SentBack { n, .. }) => {
+                *n == self.send_backs() + 1 && *n <= SEND_BACK_CAP
+            }
             (_, SiftEvent::Capped { .. }) => self.send_backs() >= SEND_BACK_CAP,
         };
         if ok {
             return None;
         }
-        let from = self.state().map_or("unrecorded".to_string(), SiftState::name);
-        Some(format!("{} is {from}; it cannot become {}", self.id, event.to().name()))
+        let from = self
+            .state()
+            .map_or("unrecorded".to_string(), SiftState::name);
+        Some(format!(
+            "{} is {from}; it cannot become {}",
+            self.id,
+            event.to().name()
+        ))
     }
 
     /// Records `event` at `at`, or refuses naming the state. Repeating the last event for the
@@ -106,7 +130,12 @@ impl Sifted {
         if let Some(e) = self.refusal(&event) {
             return Err(e);
         }
-        let repeats = self.events.last().is_some_and(|r| matches!(event, SiftEvent::Screened { .. } | SiftEvent::Capped { .. } | SiftEvent::Mending { .. }) && r.event == event);
+        let repeats = self.events.last().is_some_and(|r| {
+            matches!(
+                event,
+                SiftEvent::Screened { .. } | SiftEvent::Capped { .. } | SiftEvent::Mending { .. }
+            ) && r.event == event
+        });
         if repeats {
             return Ok(false);
         }
@@ -134,18 +163,45 @@ impl Sifted {
 
     pub fn from_json(text: &str) -> Result<Sifted, String> {
         let v: Value = serde_json::from_str(text).map_err(|e| format!("not a sift record: {e}"))?;
-        let id = v.get("id").and_then(Value::as_str).ok_or("sift record has no id")?.to_string();
+        let id = v
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or("sift record has no id")?
+            .to_string();
         let mut out = Sifted::new(&id);
-        for e in v.get("events").and_then(Value::as_array).ok_or("sift record has no events")? {
-            let s = |k: &str| e.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+        for e in v
+            .get("events")
+            .and_then(Value::as_array)
+            .ok_or("sift record has no events")?
+        {
+            let s = |k: &str| {
+                e.get(k)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            };
             let event = match e.get("event").and_then(Value::as_str) {
                 Some("screened") => SiftEvent::Screened { tip: s("tip") },
-                Some("sent_back") => SiftEvent::SentBack { n: e.get("n").and_then(Value::as_u64).unwrap_or(0) as u32, tip: s("tip"), reason: s("reason") },
+                Some("sent_back") => SiftEvent::SentBack {
+                    n: e.get("n").and_then(Value::as_u64).unwrap_or(0) as u32,
+                    tip: s("tip"),
+                    reason: s("reason"),
+                },
                 Some("capped") => SiftEvent::Capped { tip: s("tip") },
-                Some("mending") => SiftEvent::Mending { tip: s("tip"), bead: s("bead") },
-                _ => return Err(format!("sift record of {id} has an event of an unknown kind")),
+                Some("mending") => SiftEvent::Mending {
+                    tip: s("tip"),
+                    bead: s("bead"),
+                },
+                _ => {
+                    return Err(format!(
+                        "sift record of {id} has an event of an unknown kind"
+                    ))
+                }
             };
-            out.events.push(Recorded { event, at: e.get("at").and_then(Value::as_u64).unwrap_or(0) });
+            out.events.push(Recorded {
+                event,
+                at: e.get("at").and_then(Value::as_u64).unwrap_or(0),
+            });
         }
         Ok(out)
     }

@@ -22,7 +22,10 @@ fn run_main() -> ExitCode {
 
     if diff {
         // unit-ensure.sh --diff execs install.sh --diff — the same diff, from units-install.
-        let status = spira_config::bounded::bounded("units-install").arg(&instance).arg("--diff").status();
+        let status = spira_config::bounded::bounded("units-install")
+            .arg(&instance)
+            .arg("--diff")
+            .status();
         return match status {
             Ok(s) => ExitCode::from(s.code().unwrap_or(1) as u8),
             Err(e) => {
@@ -57,7 +60,15 @@ fn run_main() -> ExitCode {
     let systemctl = RealSystemctl::from_env();
     let world_halted = bootstrap::world_halted();
     let no_suspend = |_: &str| false; // unit-ensure.sh never read ctrl.sh's suspended set either.
-    let ctx = Ctx { unit_dir: &dir, templates_dir: &templates_dir, host: &host, manifest: &manifest, systemctl: &systemctl, suspended: &no_suspend, world_halted };
+    let ctx = Ctx {
+        unit_dir: &dir,
+        templates_dir: &templates_dir,
+        host: &host,
+        manifest: &manifest,
+        systemctl: &systemctl,
+        suspended: &no_suspend,
+        world_halted,
+    };
 
     let r = ensure::run(&ctx, retire);
     for e in &r.errors {
@@ -73,7 +84,11 @@ fn run_main() -> ExitCode {
         println!("unit-ensure: updated    {u}");
     }
     if !r.installed.is_empty() || !r.updated.is_empty() {
-        println!("unit-ensure: daemon-reload after {} change(s), {} unchanged", r.installed.len() + r.updated.len(), r.unchanged);
+        println!(
+            "unit-ensure: daemon-reload after {} change(s), {} unchanged",
+            r.installed.len() + r.updated.len(),
+            r.unchanged
+        );
     } else {
         println!("unit-ensure: no changes — {} unit(s) current", r.unchanged);
     }

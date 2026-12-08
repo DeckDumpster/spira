@@ -54,7 +54,9 @@ use serde::{Deserialize, Serialize};
 
 use spira_store::lc_call::LcClient;
 
-use super::trigger_groom::{config_input, config_of, dedup_labels, file_effect, guard, halted, run_file_with, walk};
+use super::trigger_groom::{
+    config_input, config_of, dedup_labels, file_effect, guard, halted, run_file_with, walk,
+};
 use super::{Bead, Cycle, Decision, Transition};
 
 pub const NAME: &str = "trigger.warden";
@@ -66,14 +68,24 @@ pub const FILE: &str = "trigger.warden.file";
 pub const EFFECTS: &[&str] = &[OBSERVE, FILE];
 
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_TRIGGER_WARDEN_SECS";
-pub const KEYS: &[&str] = &[CADENCE_KEY, "SPIRA_SCOPE_LABEL", "SPIRA_WARDEN_LABEL", "SPIRA_RUN"];
+pub const KEYS: &[&str] = &[
+    CADENCE_KEY,
+    "SPIRA_SCOPE_LABEL",
+    "SPIRA_WARDEN_LABEL",
+    "SPIRA_RUN",
+];
 
 pub const TITLE: &str = "Warden sweep — landed work in force, anomalies attributed";
 pub const DESCRIPTION: &str = "Scheduled sweep: the warden persona judges whether landed fixes are in force (filing a follow-up for any that are not) and attributes anomalies no probe could. See spira/runes/warden.md.";
 
 const OBSERVE_DEADLINE_MS: u64 = 30_000;
 const FILE_DEADLINE_MS: u64 = 600_000;
-const CYCLE: Cycle = Cycle { stream: STREAM, tick: TICK, observe: OBSERVE, deadline_ms: OBSERVE_DEADLINE_MS };
+const CYCLE: Cycle = Cycle {
+    stream: STREAM,
+    tick: TICK,
+    observe: OBSERVE,
+    deadline_ms: OBSERVE_DEADLINE_MS,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -89,12 +101,17 @@ pub struct Snapshot {
 
 /// The seconds `SPIRA_RUNTIME_TRIGGER_WARDEN_SECS` gives between a sweep's close and the next filing.
 fn cooldown_s(config: &BTreeMap<String, String>) -> u64 {
-    config.get(CADENCE_KEY).and_then(|v| v.trim().parse().ok()).unwrap_or(0)
+    config
+        .get(CADENCE_KEY)
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(0)
 }
 
 /// The seconds left of the last sweep's cooldown, or `None` when it has ended or no sweep closed.
 fn cooldown_left_s(snap: &Snapshot, config: &BTreeMap<String, String>) -> Option<u64> {
-    (snap.last_close > 0).then(|| (snap.last_close + cooldown_s(config)).saturating_sub(snap.now)).filter(|left| *left > 0)
+    (snap.last_close > 0)
+        .then(|| (snap.last_close + cooldown_s(config)).saturating_sub(snap.now))
+        .filter(|left| *left > 0)
 }
 
 /// The moment the cooldown ends, on the clock `now_ms` reads.
@@ -114,18 +131,44 @@ pub fn files(s: &crate::Settings) -> Vec<std::path::PathBuf> {
 
 /// When the newest bead under `labels` closed, from the store's own `closed_at`.
 fn last_close(lc: &LcClient, labels: &str) -> u64 {
-    let Ok(listed) = lc.call(&["content", "list", "--all", "--limit", "0", "--label", labels, "--json"]) else { return 0 };
+    let Ok(listed) = lc.call(&[
+        "content", "list", "--all", "--limit", "0", "--label", labels, "--json",
+    ]) else {
+        return 0;
+    };
     let text = listed.out.find('[').map_or("", |i| &listed.out[i..]);
-    let Ok(serde_json::Value::Array(rows)) = serde_json::from_str::<serde_json::Value>(text) else { return 0 };
-    rows.iter().filter(|_| listed.code == 0).filter_map(|r| r.get("closed_at")?.as_str()).filter_map(reconciler_engine::clock::epoch_of_iso).max().unwrap_or(0)
+    let Ok(serde_json::Value::Array(rows)) = serde_json::from_str::<serde_json::Value>(text) else {
+        return 0;
+    };
+    rows.iter()
+        .filter(|_| listed.code == 0)
+        .filter_map(|r| r.get("closed_at")?.as_str())
+        .filter_map(reconciler_engine::clock::epoch_of_iso)
+        .max()
+        .unwrap_or(0)
 }
 
 pub use super::trigger_groom::Step;
 
 pub const TRANSITIONS: &[Transition<Step>] = &[
-    Transition { from: Step::Observe, on: "unreadable", to: Step::Skip, effects: &[] },
-    Transition { from: Step::Observe, on: "open", to: Step::Skip, effects: &[] },
-    Transition { from: Step::Observe, on: "file", to: Step::Filed, effects: &[FILE] },
+    Transition {
+        from: Step::Observe,
+        on: "unreadable",
+        to: Step::Skip,
+        effects: &[],
+    },
+    Transition {
+        from: Step::Observe,
+        on: "open",
+        to: Step::Skip,
+        effects: &[],
+    },
+    Transition {
+        from: Step::Observe,
+        on: "file",
+        to: Step::Filed,
+        effects: &[FILE],
+    },
 ];
 
 /// The tick's next step on `on`, or a refusal naming the step it is in.
@@ -149,9 +192,21 @@ pub fn decide(snap: &Snapshot, config: &BTreeMap<String, String>) -> Decision {
         Ok(_) if cooldown_left_s(snap, config).is_some() => Decision::Skip("cooldown".into()),
         Ok(_) => {
             let run = config.get("SPIRA_RUN").cloned().unwrap_or_default();
-            let mut labels: Vec<String> = dedup_labels(config, "SPIRA_WARDEN_LABEL").split(',').filter(|l| !l.is_empty()).map(str::to_string).collect();
+            let mut labels: Vec<String> = dedup_labels(config, "SPIRA_WARDEN_LABEL")
+                .split(',')
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect();
             labels.push(format!("delivers:note:{run}/warden.log"));
-            Decision::File(Bead { title: TITLE.into(), kind: "task".into(), priority: 3, labels, body: DESCRIPTION.into(), persona: None, repo: None })
+            Decision::File(Bead {
+                title: TITLE.into(),
+                kind: "task".into(),
+                priority: 3,
+                labels,
+                body: DESCRIPTION.into(),
+                persona: None,
+                repo: None,
+            })
         }
     }
 }
@@ -159,9 +214,15 @@ pub fn decide(snap: &Snapshot, config: &BTreeMap<String, String>) -> Decision {
 /// `trigger.warden.observe`: whether the world is halted and how many sweeps are open.
 pub fn run_observe(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
     let config = config_of(s)?;
-    let lc = LcClient::socket(&e.world.lc_socket).within(std::time::Duration::from_millis(OBSERVE_DEADLINE_MS));
+    let lc = LcClient::socket(&e.world.lc_socket)
+        .within(std::time::Duration::from_millis(OBSERVE_DEADLINE_MS));
     let labels = dedup_labels(&config, "SPIRA_WARDEN_LABEL");
-    let snap = Snapshot { halted: halted(e), open_sweeps: mimir_trigger::observe::open_trigger_count_on(&lc, &labels), last_close: last_close(&lc, &labels), now: spira_config::vtime::now_epoch() };
+    let snap = Snapshot {
+        halted: halted(e),
+        open_sweeps: mimir_trigger::observe::open_trigger_count_on(&lc, &labels),
+        last_close: last_close(&lc, &labels),
+        now: spira_config::vtime::now_epoch(),
+    };
     serde_json::to_string(&snap).map_err(|e| e.to_string())
 }
 
@@ -178,7 +239,10 @@ pub struct TriggerWarden {
 
 impl TriggerWarden {
     pub fn from_settings(settings: &crate::Settings) -> Result<Self, String> {
-        Ok(TriggerWarden { interval_ms: super::cadence_ms(settings, CADENCE_KEY)?, config: super::pinned(settings, KEYS)? })
+        Ok(TriggerWarden {
+            interval_ms: super::cadence_ms(settings, CADENCE_KEY)?,
+            config: super::pinned(settings, KEYS)?,
+        })
     }
 
     pub fn boot() -> (&'static str, &'static str, EventKind) {
@@ -196,16 +260,35 @@ impl Handler for TriggerWarden {
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
-        CYCLE.handle_due(self.interval_ms, view, ev, || config_input(&self.config), |body| {
-            let Ok(snap) = serde_json::from_str::<Snapshot>(body) else { return vec![] };
-            match decide(&snap, &self.config) {
-                Decision::Skip(why) => {
-                    ctx.event().set("warden.skip", why.as_str());
-                    vec![]
+        CYCLE.handle_due(
+            self.interval_ms,
+            view,
+            ev,
+            || config_input(&self.config),
+            |body| {
+                let Ok(snap) = serde_json::from_str::<Snapshot>(body) else {
+                    return vec![];
+                };
+                match decide(&snap, &self.config) {
+                    Decision::Skip(why) => {
+                        ctx.event().set("warden.skip", why.as_str());
+                        vec![]
+                    }
+                    Decision::File(bead) => vec![file_effect(
+                        FILE,
+                        filing_key(snap.last_close),
+                        bead,
+                        dedup_labels(&self.config, "SPIRA_WARDEN_LABEL"),
+                        FILE_DEADLINE_MS,
+                    )],
                 }
-                Decision::File(bead) => vec![file_effect(FILE, filing_key(snap.last_close), bead, dedup_labels(&self.config, "SPIRA_WARDEN_LABEL"), FILE_DEADLINE_MS)],
-            }
-        }, |body| serde_json::from_str::<Snapshot>(body).ok().and_then(|snap| due(&snap, &self.config, ev.at)))
+            },
+            |body| {
+                serde_json::from_str::<Snapshot>(body)
+                    .ok()
+                    .and_then(|snap| due(&snap, &self.config, ev.at))
+            },
+        )
     }
 }
 
@@ -217,12 +300,19 @@ mod tests {
     const NOW: u64 = 1_800_000_000;
 
     fn snapshot(last_close: u64) -> Snapshot {
-        Snapshot { halted: false, open_sweeps: Ok(0), last_close, now: NOW }
+        Snapshot {
+            halted: false,
+            open_sweeps: Ok(0),
+            last_close,
+            now: NOW,
+        }
     }
 
     fn observing(s: &crate::Settings, snap: &Snapshot) -> runtime::taskrig::TaskRig {
         let body = serde_json::to_string(snap).unwrap();
-        let rig = swept(NAME, s).double(OBSERVE, move |_| Ok(body.clone())).double(FILE, |_| Ok(String::new()));
+        let rig = swept(NAME, s)
+            .double(OBSERVE, move |_| Ok(body.clone()))
+            .double(FILE, |_| Ok(String::new()));
         boot(TASKS.iter().find(|t| t.name == NAME).unwrap(), rig)
     }
 
@@ -232,14 +322,19 @@ mod tests {
 
     #[test_id(teyo71l)]
     #[test]
-    fn a_sweep_closed_inside_the_cadence_arms_a_due_at_its_close_plus_the_cadence_and_files_nothing_before() {
+    fn a_sweep_closed_inside_the_cadence_arms_a_due_at_its_close_plus_the_cadence_and_files_nothing_before(
+    ) {
         let s = crate::settings::fixture();
         let mut rig = observing(&s, &snapshot(NOW - cadence_s(&s) + 4));
         assert_eq!(asked(&rig, FILE), 0, "the cooldown holds the filing");
         rig.advance(3_999).unwrap();
         assert_eq!(asked(&rig, OBSERVE), 1);
         rig.advance(1).unwrap();
-        assert_eq!(asked(&rig, OBSERVE), 2, "the observe runs at the close plus the cadence");
+        assert_eq!(
+            asked(&rig, OBSERVE),
+            2,
+            "the observe runs at the close plus the cadence"
+        );
     }
 
     #[test_id(tntluyg)]
@@ -257,9 +352,23 @@ mod tests {
     fn the_filing_key_is_the_close_of_the_sweep_before_it() {
         let s = crate::settings::fixture();
         let past = NOW - cadence_s(&s) - 1;
-        let keys = |rig: &runtime::taskrig::TaskRig| -> Vec<String> { rig.requested().iter().filter(|q| q.name == FILE).map(|q| q.key.clone()).collect() };
+        let keys = |rig: &runtime::taskrig::TaskRig| -> Vec<String> {
+            rig.requested()
+                .iter()
+                .filter(|q| q.name == FILE)
+                .map(|q| q.key.clone())
+                .collect()
+        };
         assert_eq!(keys(&observing(&s, &snapshot(past))), [filing_key(past)]);
-        assert_eq!(keys(&observing(&s, &snapshot(past))), keys(&observing(&s, &snapshot(past))), "two passes over one input share a key");
-        assert_eq!(keys(&observing(&s, &snapshot(past - 1))), [filing_key(past - 1)], "a moved input is a new key");
+        assert_eq!(
+            keys(&observing(&s, &snapshot(past))),
+            keys(&observing(&s, &snapshot(past))),
+            "two passes over one input share a key"
+        );
+        assert_eq!(
+            keys(&observing(&s, &snapshot(past - 1))),
+            [filing_key(past - 1)],
+            "a moved input is a new key"
+        );
     }
 }

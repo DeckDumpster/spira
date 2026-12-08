@@ -13,8 +13,12 @@ pub const DONE: &str = "done";
 /// mark, so one written afterwards would never be deleted. Answers whether it wrote.
 pub fn done<B: Backend>(contract: &Contract<B>, id: &str, request: &Request) -> Result<bool> {
     let open = keys::runtime(OPEN_EFFECT, &[id]);
-    let Some(found) = contract.get(&open)? else { return Ok(false) };
-    let t = Txn::new().when(Compare::ModRev(open, Some(found.mod_rev))).put(&keys::runtime(DONE, &[id]), Object::new(json!({})));
+    let Some(found) = contract.get(&open)? else {
+        return Ok(false);
+    };
+    let t = Txn::new()
+        .when(Compare::ModRev(open, Some(found.mod_rev)))
+        .put(&keys::runtime(DONE, &[id]), Object::new(json!({})));
     Ok(contract.txn(&t, request)?.succeeded)
 }
 

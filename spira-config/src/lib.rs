@@ -33,8 +33,8 @@ pub fn cockpit_view_dir(runtime_dir: &std::path::Path) -> std::path::PathBuf {
 }
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -44,83 +44,83 @@ use serde::{Deserialize, Serialize};
 pub mod amendment;
 mod retired_keys;
 pub use retired_keys::RETIRED_SPIRA_KEYS;
-pub mod funnel;
-pub mod scheduler_link;
 pub mod admission;
 pub mod bounded;
-pub mod reach;
-pub mod readers;
-pub mod suite_header;
 pub mod branch_key;
 pub mod broker;
+pub mod build;
+pub mod build_dir;
 pub mod cite;
-pub mod cockpit_hooks;
 pub mod claude_channel;
 pub mod claude_signin;
 pub mod claude_usage;
-pub mod build;
-pub mod build_dir;
-pub mod runes;
+pub mod cockpit_hooks;
 pub mod containment;
 pub mod convert;
 pub mod cut_hold;
-pub mod host_disk;
-pub mod input_hash;
 pub mod delta;
 pub mod deps;
 pub mod dirty_checkout;
 pub mod edges;
 pub mod ejection;
-pub mod sendback;
-pub mod send_back;
 pub mod env_bootstrap;
-pub mod hostaddr;
-pub mod eval;
-pub mod rune_file;
-pub mod init;
-pub mod legacy_map;
-pub mod local_pass;
 pub mod escalation;
+pub mod eval;
 pub mod fact_kind;
-pub mod gate_death;
-pub mod hold_diagnosis;
-pub mod gate_source;
 pub mod foreign_cache;
+pub mod funnel;
+pub mod gate_death;
+pub mod gate_source;
 pub mod git_lock;
 pub mod git_refs;
+pub mod hold_diagnosis;
+pub mod holds;
+pub mod host_disk;
+pub mod hostaddr;
+pub mod init;
+pub mod input_hash;
+pub mod legacy_map;
+pub mod local_pass;
 pub mod locate;
 pub mod nonwork;
 pub mod overrides;
 pub mod pin;
 pub mod process;
+pub mod proof;
+pub mod reach;
+pub mod readers;
+pub mod rebase_check;
+pub mod recipe;
 pub mod red_at;
 pub mod red_pass;
 pub mod red_set_record;
 pub mod red_tip_record;
-pub mod proof;
-pub mod round_step;
-pub mod results_retention;
-pub mod rebase_check;
-pub mod recipe;
-pub mod round_ended;
-pub mod round_reads;
-pub mod rename;
 pub mod registry;
-pub mod holds;
 pub mod release_env;
 pub mod release_skew;
 pub mod release_tag;
+pub mod rename;
 pub mod repo_admin;
 pub mod repos;
 pub mod resolve;
+pub mod results_retention;
 pub mod retire;
 pub mod room;
+pub mod round_ended;
+pub mod round_reads;
+pub mod round_step;
+pub mod rune_file;
+pub mod runes;
+pub mod scheduler_link;
 pub mod scoped_stop;
 pub mod scratch;
+pub mod send_back;
+pub mod sendback;
 pub mod session;
 pub mod session_containers;
 pub mod stack_conflict;
 pub mod sub;
+pub mod suite_header;
 pub mod target;
 pub mod ticked;
 pub mod unit;
@@ -128,7 +128,6 @@ pub mod unit_tier;
 pub mod vtime;
 
 pub use locate::LocateOutcome;
-
 
 /// The one filename this schema's document is ever named on disk — every path-resolution
 /// function below builds on this instead of a caller spelling `"spira.toml"` itself.
@@ -179,9 +178,15 @@ pub fn load(path: &Path) -> Result<SpiraToml, String> {
 
 /// Refuses an added value that names a host path through a `placeholder` segment: a delta is
 /// written without knowing the host, so such a path is right on none.
-pub fn placeholder_paths<'a>(added: impl Iterator<Item = (&'a str, &'a toml::Value)>) -> Result<(), String> {
+pub fn placeholder_paths<'a>(
+    added: impl Iterator<Item = (&'a str, &'a toml::Value)>,
+) -> Result<(), String> {
     for (k, v) in added {
-        if let Some(s) = v.as_str().filter(|s| s.starts_with('/') && s.split('/').any(|seg| seg.eq_ignore_ascii_case("placeholder"))) {
+        if let Some(s) = v.as_str().filter(|s| {
+            s.starts_with('/')
+                && s.split('/')
+                    .any(|seg| seg.eq_ignore_ascii_case("placeholder"))
+        }) {
             return Err(format!("{k} = {s:?} is a placeholder path; omit the key so its registry default derives from the install's own roots"));
         }
     }
@@ -210,9 +215,17 @@ pub fn delta_added(text: &str) -> Result<toml::map::Map<String, toml::Value>, St
 
 /// The dotted path and value of every leaf under `t`.
 pub fn leaf_paths(t: &toml::map::Map<String, toml::Value>) -> Vec<(String, toml::Value)> {
-    fn walk(prefix: &str, t: &toml::map::Map<String, toml::Value>, out: &mut Vec<(String, toml::Value)>) {
+    fn walk(
+        prefix: &str,
+        t: &toml::map::Map<String, toml::Value>,
+        out: &mut Vec<(String, toml::Value)>,
+    ) {
         for (k, v) in t {
-            let path = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
+            let path = if prefix.is_empty() {
+                k.clone()
+            } else {
+                format!("{prefix}.{k}")
+            };
             match v {
                 toml::Value::Table(inner) => walk(&path, inner, out),
                 v => out.push((path, v.clone())),
@@ -228,8 +241,12 @@ pub fn leaf_paths(t: &toml::map::Map<String, toml::Value>) -> Vec<(String, toml:
 /// registry of `<home>`: a value the key's type refuses is an error naming the key.
 pub fn check_delta(home: &Path, added: &toml::map::Map<String, toml::Value>) -> Result<(), String> {
     let fixture = home.join("testlib/complete.toml");
-    let text = std::fs::read_to_string(&fixture).map_err(|e| format!("{}: {e}", fixture.display()))?;
-    let toml::Value::Table(mut merged) = text.parse::<toml::Value>().map_err(|e| format!("{}: {e}", fixture.display()))? else {
+    let text =
+        std::fs::read_to_string(&fixture).map_err(|e| format!("{}: {e}", fixture.display()))?;
+    let toml::Value::Table(mut merged) = text
+        .parse::<toml::Value>()
+        .map_err(|e| format!("{}: {e}", fixture.display()))?
+    else {
         return Err(format!("{}: not a TOML table", fixture.display()));
     };
     union_into(&mut merged, added.clone());
@@ -246,7 +263,11 @@ pub fn parse_config_delta(text: &str) -> Result<(Vec<String>, Vec<String>), Stri
     let removed = v
         .get("removed")
         .and_then(|a| a.as_array())
-        .map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|s| s.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default();
     Ok((added, removed))
 }
@@ -296,7 +317,8 @@ fn load_layered(spec: &str) -> Result<(SpiraToml, Vec<String>), String> {
     }
     let merged = merge_texts(&layers)?;
     DOCUMENTS_VALIDATED.fetch_add(1, Ordering::Relaxed);
-    let valid = validate_value(toml::Value::Table(merged), registry?).map_err(|e| format!("{spec}: {e}"))?;
+    let valid = validate_value(toml::Value::Table(merged), registry?)
+        .map_err(|e| format!("{spec}: {e}"))?;
     *last = Some((layers, valid.clone()));
     Ok(valid)
 }
@@ -311,7 +333,11 @@ fn read_layers(spec: &str) -> Result<Vec<(String, String)>, String> {
     let layers = spec
         .split(':')
         .filter(|p| !p.is_empty())
-        .map(|p| registry::read_counted(Path::new(p)).map(|text| (p.to_string(), text)).map_err(|e| format!("{p}: {e}")))
+        .map(|p| {
+            registry::read_counted(Path::new(p))
+                .map(|text| (p.to_string(), text))
+                .map_err(|e| format!("{p}: {e}"))
+        })
         .collect::<Result<Vec<_>, _>>()?;
     if layers.is_empty() {
         return Err("no config file named".to_string());
@@ -322,7 +348,10 @@ fn read_layers(spec: &str) -> Result<Vec<(String, String)>, String> {
 fn merge_texts(layers: &[(String, String)]) -> Result<toml::map::Map<String, toml::Value>, String> {
     let mut merged = toml::map::Map::new();
     for (p, text) in layers {
-        let toml::Value::Table(layer) = text.parse::<toml::Value>().map_err(|e| format!("{p}: {e}"))? else {
+        let toml::Value::Table(layer) = text
+            .parse::<toml::Value>()
+            .map_err(|e| format!("{p}: {e}"))?
+        else {
             return Err(format!("{p}: not a TOML table"));
         };
         union_into(&mut merged, layer);
@@ -331,7 +360,10 @@ fn merge_texts(layers: &[(String, String)]) -> Result<toml::map::Map<String, tom
 }
 
 /// `over`'s keys into `base`: a nested table merges, anything else replaces.
-fn union_into(base: &mut toml::map::Map<String, toml::Value>, over: toml::map::Map<String, toml::Value>) {
+fn union_into(
+    base: &mut toml::map::Map<String, toml::Value>,
+    over: toml::map::Map<String, toml::Value>,
+) {
     for (k, v) in over {
         match (base.get_mut(&k), v) {
             (Some(toml::Value::Table(b)), toml::Value::Table(o)) => union_into(b, o),
@@ -426,7 +458,10 @@ pub fn spira_env_bin(home: &str) -> String {
 /// Every colon-separated entry of `tail` that [`tail_segment_refusal`] flags, in order — the
 /// pure check [`release_path_with_tail`] applies before it will append anything.
 pub fn tail_refusals(tail: &str) -> Vec<String> {
-    tail.split(':').filter(|s| !s.is_empty()).filter_map(tail_segment_refusal).collect()
+    tail.split(':')
+        .filter(|s| !s.is_empty())
+        .filter_map(tail_segment_refusal)
+        .collect()
 }
 
 /// [`release_path`] plus the box's own tool-directory tail (`spira.path`: `~/.local/bin` for
@@ -443,9 +478,20 @@ pub fn release_path_with_tail(release: &str, tail: &str) -> Result<String, Strin
 /// The PATH every unit template renders:
 /// `<release>/bin:<release>/spira:<env_bin>:<system dirs>[:<tail>]`. An empty `env_bin` has no
 /// entry. Refuses a tail as [`release_path_with_tail`] does.
-pub fn release_path_with_env_and_tail(release: &str, env_bin: &str, tail: &str) -> Result<String, String> {
-    let env = if env_bin.is_empty() { String::new() } else { format!("{env_bin}:") };
-    append_tail(format!("{release}/bin:{release}/spira:{env}{SYSTEM_PATH}"), tail)
+pub fn release_path_with_env_and_tail(
+    release: &str,
+    env_bin: &str,
+    tail: &str,
+) -> Result<String, String> {
+    let env = if env_bin.is_empty() {
+        String::new()
+    } else {
+        format!("{env_bin}:")
+    };
+    append_tail(
+        format!("{release}/bin:{release}/spira:{env}{SYSTEM_PATH}"),
+        tail,
+    )
 }
 
 fn append_tail(base: String, tail: &str) -> Result<String, String> {
@@ -463,7 +509,10 @@ fn append_tail(base: String, tail: &str) -> Result<String, String> {
 /// [`release_path_with_tail`] of `$SPIRA_RELEASE`, or the refusal naming it — the tail-aware
 /// counterpart to [`release_path_from_env`], for a launcher that resets its environment
 /// (`env -i`) and so cannot lean on an inherited PATH for either half.
-pub fn release_path_from_env_with_tail(release: Option<&str>, tail: &str) -> Result<String, String> {
+pub fn release_path_from_env_with_tail(
+    release: Option<&str>,
+    tail: &str,
+) -> Result<String, String> {
     append_tail(release_path_from_env(release)?, tail)
 }
 
@@ -576,14 +625,20 @@ impl JsonSchema for SpiraSection {
         "SpiraSection".into()
     }
     fn json_schema(_: &mut schemars::gen::SchemaGenerator) -> schemars::schema::Schema {
-        schemars::schema::SchemaObject { instance_type: Some(schemars::schema::InstanceType::Object.into()), ..Default::default() }.into()
+        schemars::schema::SchemaObject {
+            instance_type: Some(schemars::schema::InstanceType::Object.into()),
+            ..Default::default()
+        }
+        .into()
     }
 }
 
 impl SpiraSection {
     fn value(&self, key: &str, want: &[&str]) -> Result<Option<&toml::Value>, String> {
         let reg = registry::for_process()?;
-        let rk = reg.get(key).ok_or_else(|| format!("{key} is not a registered config key — refusing"))?;
+        let rk = reg
+            .get(key)
+            .ok_or_else(|| format!("{key} is not a registered config key — refusing"))?;
         if !want.contains(&rk.ty.as_str()) {
             return Err(format!("{key} is TYPE={}, not {}", rk.ty, want.join("/")));
         }
@@ -591,15 +646,24 @@ impl SpiraSection {
     }
 
     pub fn get_str(&self, key: &str) -> Result<Option<String>, String> {
-        Ok(self.value(key, &["string", "onoff", "czar_stage"])?.and_then(|v| v.as_str()).map(str::to_string))
+        Ok(self
+            .value(key, &["string", "onoff", "czar_stage"])?
+            .and_then(|v| v.as_str())
+            .map(str::to_string))
     }
 
     pub fn get_u32(&self, key: &str) -> Result<Option<u32>, String> {
-        Ok(self.value(key, &["u32"])?.and_then(|v| v.as_integer()).and_then(|n| u32::try_from(n).ok()))
+        Ok(self
+            .value(key, &["u32"])?
+            .and_then(|v| v.as_integer())
+            .and_then(|n| u32::try_from(n).ok()))
     }
 
     pub fn get_u64(&self, key: &str) -> Result<Option<u64>, String> {
-        Ok(self.value(key, &["u64", "u32"])?.and_then(|v| v.as_integer()).and_then(|n| u64::try_from(n).ok()))
+        Ok(self
+            .value(key, &["u64", "u32"])?
+            .and_then(|v| v.as_integer())
+            .and_then(|n| u64::try_from(n).ok()))
     }
 
     pub fn get_bool(&self, key: &str) -> Result<Option<bool>, String> {
@@ -610,12 +674,18 @@ impl SpiraSection {
         Ok(self
             .value(key, &["list"])? // not-a-lifecycle-list: the config value's type
             .and_then(|v| v.as_array())
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()))
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            }))
     }
 
     /// Whether any key is set at all, an empty list not counting.
     fn sets_anything(&self) -> bool {
-        self.0.values().any(|v| !matches!(v, toml::Value::Array(a) if a.is_empty()))
+        self.0
+            .values()
+            .any(|v| !matches!(v, toml::Value::Array(a) if a.is_empty()))
     }
 }
 
@@ -644,13 +714,21 @@ fn type_error(ty: &str, v: &toml::Value) -> Option<String> {
         Some(s) if words.contains(&s) => None,
         Some(s) => Some(format!(
             "unknown variant `{s}`, expected {}",
-            words.iter().map(|w| format!("`{w}`")).collect::<Vec<_>>().join(" or ")
+            words
+                .iter()
+                .map(|w| format!("`{w}`"))
+                .collect::<Vec<_>>()
+                .join(" or ")
         )),
         None => invalid_type(&format!("one of {}", words.join(", "))),
     };
     match ty {
-        "string" => v.as_str().map_or_else(|| invalid_type("a string"), |_| None),
-        "bool" => v.as_bool().map_or_else(|| invalid_type("a boolean"), |_| None),
+        "string" => v
+            .as_str()
+            .map_or_else(|| invalid_type("a string"), |_| None),
+        "bool" => v
+            .as_bool()
+            .map_or_else(|| invalid_type("a boolean"), |_| None),
         "u32" | "u64" => match v.as_integer() {
             None => invalid_type(ty),
             Some(n) if (ty == "u32" && u32::try_from(n).is_err()) || n < 0 => {
@@ -749,7 +827,9 @@ impl ExistingIssues {
     }
 
     pub fn parse(s: &str) -> Option<ExistingIssues> {
-        [ExistingIssues::File, ExistingIssues::FromNow].into_iter().find(|e| e.as_str() == s)
+        [ExistingIssues::File, ExistingIssues::FromNow]
+            .into_iter()
+            .find(|e| e.as_str() == s)
     }
 }
 
@@ -757,7 +837,10 @@ impl ExistingIssues {
 pub fn repo_existing_issues(doc: &SpiraToml, repo: &str) -> Result<Option<ExistingIssues>, String> {
     let path = format!("repo.{repo}.existing_issues");
     if let Some(v) = doc.unknown_values.get(&path) {
-        return Err(format!("{path}: unknown value {v:?}; this release knows {}", ExistingIssues::WORDS));
+        return Err(format!(
+            "{path}: unknown value {v:?}; this release knows {}",
+            ExistingIssues::WORDS
+        ));
     }
     Ok(doc.repo.get(repo).and_then(|r| r.existing_issues))
 }
@@ -808,9 +891,15 @@ impl GateMode {
 pub fn repo_gate_mode(doc: &SpiraToml, repo: &str) -> Result<GateMode, String> {
     let path = format!("repo.{repo}.gate_mode");
     if let Some(v) = doc.unknown_values.get(&path) {
-        return Err(format!("{path}: unknown value {v:?}; this release knows unit, suites, fences"));
+        return Err(format!(
+            "{path}: unknown value {v:?}; this release knows unit, suites, fences"
+        ));
     }
-    Ok(doc.repo.get(repo).map(RepoSection::gate_mode).unwrap_or_default())
+    Ok(doc
+        .repo
+        .get(repo)
+        .map(RepoSection::gate_mode)
+        .unwrap_or_default())
 }
 
 /// `append` keeps Claude Code's own coding guidance underneath the persona layer;
@@ -877,7 +966,11 @@ impl PersonaSection {
     pub fn claude_config_dirs(&self) -> Vec<std::path::PathBuf> {
         match &self.claude_config_dir {
             None => vec![],
-            Some(ClaudeConfigDirs::One(d)) => Some(d).filter(|d| !d.is_empty()).map(std::path::PathBuf::from).into_iter().collect(),
+            Some(ClaudeConfigDirs::One(d)) => Some(d)
+                .filter(|d| !d.is_empty())
+                .map(std::path::PathBuf::from)
+                .into_iter()
+                .collect(),
             Some(ClaudeConfigDirs::Many(ds)) => ds.iter().map(std::path::PathBuf::from).collect(),
         }
     }
@@ -893,14 +986,25 @@ pub fn json_schema() -> Result<schemars::schema::RootSchema, String> {
 pub fn json_schema_with(reg: &registry::Registry) -> schemars::schema::RootSchema {
     use schemars::schema::{InstanceType, Metadata, Schema, SchemaObject, SingleOrVec};
     let mut root = schemars::schema_for!(SpiraToml);
-    let Some(Schema::Object(section)) = root.definitions.get_mut("SpiraSection") else { return root };
+    let Some(Schema::Object(section)) = root.definitions.get_mut("SpiraSection") else {
+        return root;
+    };
     let mut keys: Vec<&registry::RegistryKey> = reg.keys.values().collect();
     keys.sort_by(|a, b| a.field.cmp(&b.field));
     for k in keys {
-        let strings = || SchemaObject { instance_type: Some(InstanceType::String.into()), ..Default::default() };
+        let strings = || SchemaObject {
+            instance_type: Some(InstanceType::String.into()),
+            ..Default::default()
+        };
         let mut prop = match k.ty.as_str() {
-            "u32" | "u64" => SchemaObject { instance_type: Some(InstanceType::Integer.into()), ..Default::default() },
-            "bool" => SchemaObject { instance_type: Some(InstanceType::Boolean.into()), ..Default::default() },
+            "u32" | "u64" => SchemaObject {
+                instance_type: Some(InstanceType::Integer.into()),
+                ..Default::default()
+            },
+            "bool" => SchemaObject {
+                instance_type: Some(InstanceType::Boolean.into()),
+                ..Default::default()
+            },
             "list" => SchemaObject {
                 instance_type: Some(InstanceType::Array.into()),
                 array: Some(Box::new(schemars::schema::ArrayValidation {
@@ -909,17 +1013,29 @@ pub fn json_schema_with(reg: &registry::Registry) -> schemars::schema::RootSchem
                 })),
                 ..Default::default()
             },
-            "onoff" => SchemaObject { enum_values: Some(vec!["on".into(), "off".into()]), ..strings() },
-            "czar_stage" => SchemaObject { enum_values: Some(vec!["shadow".into(), "act".into()]), ..strings() },
+            "onoff" => SchemaObject {
+                enum_values: Some(vec!["on".into(), "off".into()]),
+                ..strings()
+            },
+            "czar_stage" => SchemaObject {
+                enum_values: Some(vec!["shadow".into(), "act".into()]),
+                ..strings()
+            },
             _ => strings(),
         };
         if let Some(d) = &k.schema_doc {
-            prop.metadata = Some(Box::new(Metadata { description: Some(d.clone()), ..Default::default() }));
+            prop.metadata = Some(Box::new(Metadata {
+                description: Some(d.clone()),
+                ..Default::default()
+            }));
         }
         if let Some(m) = k.max {
             prop.number().maximum = Some(m);
         }
-        section.object().properties.insert(k.field.clone(), prop.into());
+        section
+            .object()
+            .properties
+            .insert(k.field.clone(), prop.into());
     }
     root
 }
@@ -944,7 +1060,10 @@ pub const RETIRED_REPO_KEYS: &[RetiredKey] = &[
     // The gate string moved into the tree under test (`gate.steps`, gate/DESIGN.md "The tree
     // owns its gate"): a branch that ports a fence edits it in the same commit. The legacy
     // repo-map column still gates a repository whose landing ref has never carried one.
-    RetiredKey { key: "gate", bead: "sp-quu2w" },
+    RetiredKey {
+        key: "gate",
+        bead: "sp-quu2w",
+    },
 ];
 
 /// Every key in `history` that is neither an active `[spira]` field (`active`) nor listed in
@@ -972,7 +1091,10 @@ pub fn validate(text: &str) -> Result<SpiraToml, String> {
 }
 
 /// [`validate_with_warnings`] against a registry the caller already holds.
-pub fn validate_with(text: &str, reg: &registry::Registry) -> Result<(SpiraToml, Vec<String>), String> {
+pub fn validate_with(
+    text: &str,
+    reg: &registry::Registry,
+) -> Result<(SpiraToml, Vec<String>), String> {
     let root: toml::Value = text.parse().map_err(|e: toml::de::Error| e.to_string())?;
     validate_value(root, reg)
 }
@@ -991,14 +1113,20 @@ pub fn validate_strict(text: &str) -> Result<(SpiraToml, Vec<String>), String> {
 /// A rostered persona with no `persona.<name>.model` is called and dies before its session
 /// starts: refused here, naming the key, rather than at every call.
 fn require_roster_declares_models(root: &toml::Value) -> Result<(), String> {
-    let Some(spira) = root.get("spira").and_then(|v| v.as_table()) else { return Ok(()) };
+    let Some(spira) = root.get("spira").and_then(|v| v.as_table()) else {
+        return Ok(());
+    };
     let roster: Vec<&str> = match spira.get("runes") {
         Some(toml::Value::Array(a)) => a.iter().filter_map(|v| v.as_str()).collect(),
         Some(toml::Value::String(s)) => s.split_whitespace().collect(),
         _ => return Ok(()),
     };
     for p in roster {
-        let model = root.get("persona").and_then(|v| v.get(p)).and_then(|v| v.get("model")).and_then(|v| v.as_str());
+        let model = root
+            .get("persona")
+            .and_then(|v| v.get(p))
+            .and_then(|v| v.get("model"))
+            .and_then(|v| v.as_str());
         if model.is_none_or(str::is_empty) {
             return Err(format!(
                 "spira.runes rosters {p:?} but persona.{p}.model is not declared — every call of it would die before its session starts; run `spira-config set persona.{p}.model <model>`"
@@ -1013,18 +1141,26 @@ const PERSONAS_NOT_STARTED_BY_DWARF: &[&str] = &["concierge"];
 /// `persona.<name>.claude_config_dir` is one absolute directory or a list of distinct absolute
 /// ones, and names a rune that dwarf starts: nothing else would pick among a list.
 fn require_claude_config_dirs_usable(root: &toml::Value) -> Result<(), String> {
-    let Some(personas) = root.get("persona").and_then(|v| v.as_table()) else { return Ok(()) };
+    let Some(personas) = root.get("persona").and_then(|v| v.as_table()) else {
+        return Ok(());
+    };
     for (name, p) in personas {
-        let Some(v) = p.get("claude_config_dir") else { continue };
+        let Some(v) = p.get("claude_config_dir") else {
+            continue;
+        };
         let key = format!("persona.{name}.claude_config_dir");
         if PERSONAS_NOT_STARTED_BY_DWARF.contains(&name.as_str()) {
-            return Err(format!("{key} is refused: {name} sessions are not started by dwarf and would ignore it"));
+            return Err(format!(
+                "{key} is refused: {name} sessions are not started by dwarf and would ignore it"
+            ));
         }
         let dirs: Vec<&str> = match v {
             toml::Value::String(d) => vec![d.as_str()],
             toml::Value::Array(a) => {
                 if a.is_empty() {
-                    return Err(format!("{key} is an empty list; unset it for the default sign-in"));
+                    return Err(format!(
+                        "{key} is an empty list; unset it for the default sign-in"
+                    ));
                 }
                 a.iter().filter_map(|e| e.as_str()).collect()
             }
@@ -1042,12 +1178,16 @@ fn require_claude_config_dirs_usable(root: &toml::Value) -> Result<(), String> {
     Ok(())
 }
 
-const TIMER_PARTITION_PERSONAS: &[&str] = &["groomer", "mimir", "czar", "warden", "mender", "pilgrim", "skuld"];
+const TIMER_PARTITION_PERSONAS: &[&str] = &[
+    "groomer", "mimir", "czar", "warden", "mender", "pilgrim", "skuld",
+];
 
 /// A timer-filed partition label whose persona is not in an explicit `spira.runes` roster is
 /// work nothing can claim: refused, naming both keys.
 fn require_roster_covers_partitions(root: &toml::Value) -> Result<(), String> {
-    let Some(spira) = root.get("spira").and_then(|v| v.as_table()) else { return Ok(()) };
+    let Some(spira) = root.get("spira").and_then(|v| v.as_table()) else {
+        return Ok(());
+    };
     let roster: Vec<&str> = match spira.get("runes") {
         Some(toml::Value::Array(a)) => a.iter().filter_map(|v| v.as_str()).collect(),
         Some(toml::Value::String(s)) => s.split_whitespace().collect(),
@@ -1084,7 +1224,9 @@ pub fn valid_id_prefix(p: &str) -> bool {
 /// refuse a whole document for it: a daemon that cannot parse its config falls back to
 /// defaults for every key, which is a far wider failure than the one key being absent.
 pub fn require_id_prefix(doc: &SpiraToml) -> Result<(), String> {
-    let Some(s) = doc.spira.as_ref() else { return Ok(()) };
+    let Some(s) = doc.spira.as_ref() else {
+        return Ok(());
+    };
     match s.get_str("SPIRA_ID_PREFIX")?.as_deref() {
         Some(p) if valid_id_prefix(p) => Ok(()),
         Some(p) => Err(format!(
@@ -1113,13 +1255,20 @@ pub fn validate_with_warnings(text: &str) -> Result<(SpiraToml, Vec<String>), St
 
 /// The checks and the typed deserialize, on an already-parsed document — one parse per layer,
 /// never a text round trip after a merge.
-fn validate_value(mut root: toml::Value, reg: &registry::Registry) -> Result<(SpiraToml, Vec<String>), String> {
+fn validate_value(
+    mut root: toml::Value,
+    reg: &registry::Registry,
+) -> Result<(SpiraToml, Vec<String>), String> {
     let mut warnings = Vec::new();
     require_claude_config_dirs_usable(&root)?;
     if let Some(spira) = root.get_mut("spira").and_then(|v| v.as_table_mut()) {
         // BEFORE the generic strip: a batcher_bin that is not the batcher switched the cuts
         // off, and dropping it silently would switch them back on (sp-gypjk).
-        let off = spira.get("batcher_bin").and_then(|v| v.as_str()).map(batcher_bin_means_off).unwrap_or(false);
+        let off = spira
+            .get("batcher_bin")
+            .and_then(|v| v.as_str())
+            .map(batcher_bin_means_off)
+            .unwrap_or(false);
         if off && !spira.contains_key("batcher_enable") {
             spira.insert("batcher_enable".into(), toml::Value::String("0".into()));
             warnings.push(
@@ -1130,10 +1279,16 @@ fn validate_value(mut root: toml::Value, reg: &registry::Registry) -> Result<(Sp
         // dropped — a document that believes the box runs off is wrong (sp-v62vn).
         if let Some(v) = spira.get("lifecycle_enforce") {
             if v.as_bool() != Some(true) {
-                return Err(lifecycle_switch_refusal("spira.lifecycle_enforce", &v.to_string()));
+                return Err(lifecycle_switch_refusal(
+                    "spira.lifecycle_enforce",
+                    &v.to_string(),
+                ));
             }
         }
-        for retired in RETIRED_SPIRA_KEYS.iter().filter(|r| reg.by_field(r.key).is_none()) {
+        for retired in RETIRED_SPIRA_KEYS
+            .iter()
+            .filter(|r| reg.by_field(r.key).is_none())
+        {
             if spira.remove(retired.key).is_some() {
                 warnings.push(format!(
                     "{} is retired ({}) and ignored — remove it",
@@ -1144,7 +1299,9 @@ fn validate_value(mut root: toml::Value, reg: &registry::Registry) -> Result<(Sp
     }
     if let Some(repos) = root.get_mut("repo").and_then(|v| v.as_table_mut()) {
         for (name, table) in repos.iter_mut() {
-            let Some(table) = table.as_table_mut() else { continue };
+            let Some(table) = table.as_table_mut() else {
+                continue;
+            };
             for retired in RETIRED_REPO_KEYS {
                 if table.remove(retired.key).is_some() {
                     warnings.push(format!(
@@ -1166,7 +1323,9 @@ fn validate_value(mut root: toml::Value, reg: &registry::Registry) -> Result<(Sp
             };
             let v = &spira[&field];
             if let Some(e) = type_error(&rk.ty, v) {
-                let Some(value) = unknown_variant(&e) else { return Err(format!("spira.{field}: {e}")) };
+                let Some(value) = unknown_variant(&e) else {
+                    return Err(format!("spira.{field}: {e}"));
+                };
                 spira.remove(&field);
                 warnings.push(format!(
                     "spira.{field}: unknown value {value:?} (written by a newer release?); ignored until a reader needs it"
@@ -1213,7 +1372,12 @@ fn validate_value(mut root: toml::Value, reg: &registry::Registry) -> Result<(Sp
 
 /// The value serde refused, from `unknown variant \`v\`, expected ...`.
 fn unknown_variant(msg: &str) -> Option<String> {
-    Some(msg.strip_prefix("unknown variant `")?.split("`, expected").next()?.to_string())
+    Some(
+        msg.strip_prefix("unknown variant `")?
+            .split("`, expected")
+            .next()?
+            .to_string(),
+    )
 }
 
 /// Removes the table key or array element at a serde path (`repo.r.gate_mode`, `repo.r.lanes[2]`).
@@ -1229,10 +1393,17 @@ fn remove_at(root: &mut toml::Value, path: &str) -> bool {
         if last && idx.is_none() {
             return cur.as_table_mut().is_some_and(|t| t.remove(name).is_some());
         }
-        let Some(next) = cur.get_mut(name) else { return false };
+        let Some(next) = cur.get_mut(name) else {
+            return false;
+        };
         match idx {
             Some(i) if last => {
-                return next.as_array_mut().is_some_and(|a| i < a.len() && { a.remove(i); true });
+                return next.as_array_mut().is_some_and(|a| {
+                    i < a.len() && {
+                        a.remove(i);
+                        true
+                    }
+                });
             }
             Some(i) => match next.get_mut(i) {
                 Some(v) => cur = v,
@@ -1259,7 +1430,9 @@ fn unknown_key_path(path: &str, msg: &str) -> Option<String> {
 
 fn remove_key(root: &mut toml::Value, path: &str) -> bool {
     let mut parts: Vec<&str> = path.split('.').collect();
-    let Some(last) = parts.pop() else { return false };
+    let Some(last) = parts.pop() else {
+        return false;
+    };
     let mut cur = root;
     for p in parts {
         match cur.get_mut(p) {
@@ -1303,12 +1476,23 @@ pub fn atomic_write_start(path: &std::path::Path, contents: &str) -> std::io::Re
     // Two pending writes sharing a temp file publish one's text with the other's tail.
     static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
     loop {
-        let tmp = dir.join(format!(".{name}.tmp.{}.{}", std::process::id(), SEQUENCE.fetch_add(1, Ordering::Relaxed)));
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+        let tmp = dir.join(format!(
+            ".{name}.tmp.{}.{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
             Ok(mut file) => {
-                let pending = PendingWrite { tmp, dest: path.to_path_buf() };
+                let pending = PendingWrite {
+                    tmp,
+                    dest: path.to_path_buf(),
+                };
                 file.write_all(contents.as_bytes())?;
                 return Ok(pending);
             }
@@ -1336,10 +1520,16 @@ pub struct ConfigLock(#[allow(dead_code)] admission::Mutex);
 /// Waits for the [`ConfigLock`] on `path`. The lock is a sibling file because every write
 /// replaces `path` itself.
 pub fn lock_config(path: &std::path::Path) -> std::io::Result<ConfigLock> {
-    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
     // `Mutex` creates a missing directory; a config write into one is refused.
     std::fs::metadata(dir)?;
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("spira-config-out");
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("spira-config-out");
     admission::Mutex::lock(dir, &format!(".{name}.lock")).map(ConfigLock)
 }
 
@@ -1474,7 +1664,11 @@ pub(crate) fn shell_value(val: &toml::Value) -> Option<String> {
         toml::Value::Integer(n) => n.to_string(),
         toml::Value::Array(items) => items
             .iter()
-            .map(|v| v.as_str().map(|s| s.to_string()).unwrap_or_else(|| v.to_string()))
+            .map(|v| {
+                v.as_str()
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| v.to_string())
+            })
             .collect::<Vec<_>>()
             .join(" "),
         _ => return None,
@@ -1514,16 +1708,25 @@ fn set_path_leaf(
     };
     let mut json = serde_json::to_value(doc).map_err(|e| e.to_string())?;
     if let ["spira", field] = segs.as_slice() {
-        let rk = reg.by_field(field).ok_or_else(|| format!("spira.{field}: unknown field `{field}`"))?;
-        let table = json.as_object_mut().expect("a document is an object").entry("spira").or_insert_with(|| serde_json::Value::Object(Default::default()));
+        let rk = reg
+            .by_field(field)
+            .ok_or_else(|| format!("spira.{field}: unknown field `{field}`"))?;
+        let table = json
+            .as_object_mut()
+            .expect("a document is an object")
+            .entry("spira")
+            .or_insert_with(|| serde_json::Value::Object(Default::default()));
         if table.is_null() {
             *table = serde_json::Value::Object(Default::default());
         }
-        let table = table.as_object_mut().ok_or_else(|| "spira: not a table".to_string())?;
+        let table = table
+            .as_object_mut()
+            .ok_or_else(|| "spira: not a table".to_string())?;
         if leaf_value.is_null() {
             table.remove(*field);
         } else {
-            let v: toml::Value = serde_json::from_value(leaf_value.clone()).map_err(|e| format!("spira.{field}: {e}"))?;
+            let v: toml::Value = serde_json::from_value(leaf_value.clone())
+                .map_err(|e| format!("spira.{field}: {e}"))?;
             if let Some(e) = type_error(&rk.ty, &v) {
                 return Err(format!("spira.{field}: {e}"));
             }
@@ -1562,7 +1765,9 @@ fn set_path_leaf(
 /// comments, order, quoting, empty strings — stays byte-identical. A whole-file re-serialise
 /// rewrites keys the caller never named.
 pub fn edit_text(text: &str, old: &SpiraToml, new: &SpiraToml) -> Result<String, String> {
-    let mut edited: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let mut edited: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|e: toml_edit::TomlError| e.to_string())?;
     let old_v = toml::Value::try_from(old).map_err(|e| e.to_string())?;
     let new_v = toml::Value::try_from(new).map_err(|e| e.to_string())?;
     let mut path = Vec::new();
@@ -1588,7 +1793,9 @@ fn diff_apply(
         }
         return Ok(());
     }
-    let Some((leaf, parents)) = path.split_last() else { return Ok(()) };
+    let Some((leaf, parents)) = path.split_last() else {
+        return Ok(());
+    };
     let mut cur: &mut dyn toml_edit::TableLike = root;
     for seg in parents {
         if new.is_none() && cur.get(seg).is_none() {
@@ -1599,7 +1806,9 @@ fn diff_apply(
             t.set_implicit(true);
             toml_edit::Item::Table(t)
         });
-        cur = entry.as_table_like_mut().ok_or_else(|| format!("{}: not a table", parents.join(".")))?;
+        cur = entry
+            .as_table_like_mut()
+            .ok_or_else(|| format!("{}: not a table", parents.join(".")))?;
     }
     let Some(new) = new else {
         cur.remove(leaf);
@@ -1607,10 +1816,14 @@ fn diff_apply(
     };
     let mut wrap = toml::map::Map::new();
     wrap.insert(leaf.clone(), new.clone());
-    let doc: toml_edit::DocumentMut =
-        toml::to_string(&wrap).map_err(|e| e.to_string())?.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let doc: toml_edit::DocumentMut = toml::to_string(&wrap)
+        .map_err(|e| e.to_string())?
+        .parse()
+        .map_err(|e: toml_edit::TomlError| e.to_string())?;
     let mut item = doc.as_table().get(leaf).cloned().ok_or("lost the value")?;
-    if let (Some(prev), toml_edit::Item::Value(v)) = (cur.get(leaf).and_then(|i| i.as_value()), &mut item) {
+    if let (Some(prev), toml_edit::Item::Value(v)) =
+        (cur.get(leaf).and_then(|i| i.as_value()), &mut item)
+    {
         *v.decor_mut() = prev.decor().clone();
     }
     cur.insert(leaf, item);
@@ -1637,17 +1850,23 @@ pub fn set_path(doc: &SpiraToml, path: &str, value: &str) -> Result<SpiraToml, S
 
 /// [`set_path`] typed against `reg` rather than this process's release: a staged release's
 /// registry declares keys the installed one does not yet.
-pub fn set_path_with(reg: &registry::Registry, doc: &SpiraToml, path: &str, value: &str) -> Result<SpiraToml, String> {
-    if let Ok(list @ serde_json::Value::Array(_)) = serde_json::from_str::<serde_json::Value>(value) {
+pub fn set_path_with(
+    reg: &registry::Registry,
+    doc: &SpiraToml,
+    path: &str,
+    value: &str,
+) -> Result<SpiraToml, String> {
+    if let Ok(list @ serde_json::Value::Array(_)) = serde_json::from_str::<serde_json::Value>(value)
+    {
         if let Ok(d) = set_path_leaf(reg, doc, path, list) {
             return Ok(d);
         }
     }
-    let as_string_err = match set_path_leaf(reg, doc, path, serde_json::Value::String(value.to_string()))
-    {
-        Ok(d) => return Ok(d),
-        Err(e) => e,
-    };
+    let as_string_err =
+        match set_path_leaf(reg, doc, path, serde_json::Value::String(value.to_string())) {
+            Ok(d) => return Ok(d),
+            Err(e) => e,
+        };
     if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(value) {
         if !parsed.is_string() {
             if let Ok(d) = set_path_leaf(reg, doc, path, parsed) {
@@ -1674,7 +1893,11 @@ pub fn unset_path(doc: &SpiraToml, path: &str) -> Result<SpiraToml, String> {
 }
 
 /// [`unset_path`] typed against `reg`; see [`set_path_with`].
-pub fn unset_path_with(reg: &registry::Registry, doc: &SpiraToml, path: &str) -> Result<SpiraToml, String> {
+pub fn unset_path_with(
+    reg: &registry::Registry,
+    doc: &SpiraToml,
+    path: &str,
+) -> Result<SpiraToml, String> {
     if is_retired_path(path) {
         return Ok(doc.clone());
     }
@@ -1683,10 +1906,14 @@ pub fn unset_path_with(reg: &registry::Registry, doc: &SpiraToml, path: &str) ->
 
 /// `text` without the retired key at `path`, every other line untouched.
 pub fn remove_retired_text(text: &str, path: &str) -> Result<String, String> {
-    let mut edited: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let mut edited: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|e: toml_edit::TomlError| e.to_string())?;
     let mut cur: &mut dyn toml_edit::TableLike = edited.as_table_mut();
     let segs: Vec<&str> = path.split('.').collect();
-    let Some((leaf, parents)) = segs.split_last() else { return Ok(text.to_string()) };
+    let Some((leaf, parents)) = segs.split_last() else {
+        return Ok(text.to_string());
+    };
     for seg in parents {
         match cur.get_mut(seg).and_then(|i| i.as_table_like_mut()) {
             Some(t) => cur = t,
@@ -1722,10 +1949,18 @@ pub fn unset_paths_in_file(file: &std::path::Path, paths: &[&str]) -> Result<(),
 }
 
 /// Sets and clears in one write.
-pub(crate) fn edit_paths_in_file(file: &std::path::Path, sets: &[(&str, &str)], unsets: &[&str]) -> Result<(), String> {
+pub(crate) fn edit_paths_in_file(
+    file: &std::path::Path,
+    sets: &[(&str, &str)],
+    unsets: &[&str],
+) -> Result<(), String> {
     let lock = lock_config(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let before = if text.trim().is_empty() { SpiraToml::default() } else { validate(&text)? };
+    let before = if text.trim().is_empty() {
+        SpiraToml::default()
+    } else {
+        validate(&text)?
+    };
     let mut doc = before.clone();
     for (path, value) in sets {
         doc = set_path(&doc, path, value)?;
@@ -1739,7 +1974,12 @@ pub(crate) fn edit_paths_in_file(file: &std::path::Path, sets: &[(&str, &str)], 
 
 /// The last step of every library write: validate, stage the repo-map mirror (whose refusal
 /// refuses the whole write), then replace the config and the map.
-fn commit_edit(lock: &ConfigLock, file: &std::path::Path, old: &str, new: &str) -> Result<(), String> {
+fn commit_edit(
+    lock: &ConfigLock,
+    file: &std::path::Path,
+    old: &str,
+    new: &str,
+) -> Result<(), String> {
     validate(new)?;
     let mirror = repos::stage_mirror(file, old, new, None)?;
     write_locked(lock, file, new)?;
@@ -1748,7 +1988,11 @@ fn commit_edit(lock: &ConfigLock, file: &std::path::Path, old: &str, new: &str) 
 
 /// Removes each `[<table>.<name>]` table (`publish.<name>`) from `file` in one write; other
 /// tables stay as written. Returns whether any was there.
-pub fn remove_named_tables_in_file(file: &std::path::Path, tables: &[&str], name: &str) -> Result<bool, String> {
+pub fn remove_named_tables_in_file(
+    file: &std::path::Path,
+    tables: &[&str],
+    name: &str,
+) -> Result<bool, String> {
     let lock = lock_config(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     if text.trim().is_empty() {
@@ -1758,7 +2002,10 @@ pub fn remove_named_tables_in_file(file: &std::path::Path, tables: &[&str], name
     let mut json = serde_json::to_value(&before).map_err(|e| e.to_string())?;
     let mut removed = false;
     for table in tables {
-        removed |= json.get_mut(table).and_then(|t| t.as_object_mut()).is_some_and(|t| t.remove(name).is_some());
+        removed |= json
+            .get_mut(table)
+            .and_then(|t| t.as_object_mut())
+            .is_some_and(|t| t.remove(name).is_some());
     }
     if !removed {
         return Ok(false);
@@ -1775,7 +2022,8 @@ pub fn remove_named_tables_in_file(file: &std::path::Path, tables: &[&str], name
 #[cfg(test)]
 pub(crate) fn fixture_doc(declare: &std::collections::BTreeMap<String, String>) -> SpiraToml {
     process::load_fixture_registry();
-    let mut d = validate(&process::complete_fixture_text()).expect("the complete fixture validates");
+    let mut d =
+        validate(&process::complete_fixture_text()).expect("the complete fixture validates");
     for (k, v) in declare {
         if let Some(rest) = k.strip_prefix("SPIRA_") {
             if let Ok(n) = set_path(&d, &format!("spira.{}", rest.to_ascii_lowercase()), v) {
@@ -1789,7 +2037,10 @@ pub(crate) fn fixture_doc(declare: &std::collections::BTreeMap<String, String>) 
 /// [`fixture_doc`] written to `<dir>/spira.toml`, its path returned: for a test that resolves
 /// through a process-level entry point, which reads only the file `SPIRA_TOML` names.
 #[cfg(test)]
-pub(crate) fn fixture_toml_file(dir: &std::path::Path, declare: &std::collections::BTreeMap<String, String>) -> PathBuf {
+pub(crate) fn fixture_toml_file(
+    dir: &std::path::Path,
+    declare: &std::collections::BTreeMap<String, String>,
+) -> PathBuf {
     let p = dir.join(FILE_NAME);
     serialize_and_write(&p, &fixture_doc(declare)).expect("the fixture writes");
     p

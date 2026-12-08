@@ -63,8 +63,13 @@ pub fn members<W: World>(w: &W, ctx: &Ctx, tree: &Path) -> Result<Vec<compose::M
     // amending sp-31gtu, which omitted it): cargo for `cargo metadata` lives there, not in
     // the release. A bad tail (inside a release or a checkout) falls back to no members
     // rather than a panic — `compose::compose` already handles that as "unknown".
-    match spira_config::release_path_with_tail(ctx.var(spira_config::RELEASE_ENV), ctx.var("SPIRA_PATH")) {
-        Ok(path) => w.cargo_metadata(tree, &path, ctx.var("HOME")).and_then(|j| compose::parse_metadata(&j)),
+    match spira_config::release_path_with_tail(
+        ctx.var(spira_config::RELEASE_ENV),
+        ctx.var("SPIRA_PATH"),
+    ) {
+        Ok(path) => w
+            .cargo_metadata(tree, &path, ctx.var("HOME"))
+            .and_then(|j| compose::parse_metadata(&j)),
         Err(e) => Err(e),
     }
 }
@@ -141,7 +146,12 @@ impl GateRun {
         if self.compile_meter.is_empty() {
             return String::new();
         }
-        let f = |name: &str, v: Option<u64>| format!(" {name}={}", v.map_or("unread".to_string(), |v| v.to_string()));
+        let f = |name: &str, v: Option<u64>| {
+            format!(
+                " {name}={}",
+                v.map_or("unread".to_string(), |v| v.to_string())
+            )
+        };
         format!(
             " compile_meter={}{}{}{}{}{}",
             self.compile_meter,
@@ -194,11 +204,26 @@ pub fn render(ts: &str, host: &str, r: &GateRun) -> Result<String, String> {
         ("slowest_step".into(), s(&r.slowest_step)),
         ("reruns".into(), s(&r.reruns)),
         ("compile_meter".into(), s(&r.compile_meter)),
-        ("tools_written_bytes".into(), Value::from(r.tools_written_bytes)),
-        ("build_written_bytes".into(), Value::from(r.build_written_bytes)),
-        ("tools_dir_growth_bytes".into(), Value::from(r.tools_dir_growth_bytes)),
-        ("build_dir_growth_bytes".into(), Value::from(r.build_dir_growth_bytes)),
-        ("test_binaries_linked".into(), Value::from(r.test_binaries_linked)),
+        (
+            "tools_written_bytes".into(),
+            Value::from(r.tools_written_bytes),
+        ),
+        (
+            "build_written_bytes".into(),
+            Value::from(r.build_written_bytes),
+        ),
+        (
+            "tools_dir_growth_bytes".into(),
+            Value::from(r.tools_dir_growth_bytes),
+        ),
+        (
+            "build_dir_growth_bytes".into(),
+            Value::from(r.build_dir_growth_bytes),
+        ),
+        (
+            "test_binaries_linked".into(),
+            Value::from(r.test_binaries_linked),
+        ),
     ];
     tsd::build_row(ts, host, FAMILY, &fields)
 }
@@ -213,7 +238,13 @@ pub fn build_dir_kind(field: &str) -> &str {
 pub fn build_dir_meter(field: &str) -> String {
     let mut out = format!(" build_dir={}", build_dir_kind(field));
     if let Some(from) = field.strip_prefix("warm from ") {
-        let from: String = from.split(' ').next().unwrap_or("").chars().take(12).collect();
+        let from: String = from
+            .split(' ')
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(12)
+            .collect();
         out.push_str(&format!(" warm_from={from}"));
     }
     out
@@ -250,8 +281,13 @@ pub enum PoolMiss {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BuildDir {
     Builder,
-    Warm { from: String },
-    Cold { builder: BuilderMiss, pool: PoolMiss },
+    Warm {
+        from: String,
+    },
+    Cold {
+        builder: BuilderMiss,
+        pool: PoolMiss,
+    },
 }
 
 impl BuildDir {
@@ -266,7 +302,9 @@ impl BuildDir {
 
     /// The row's `cold_reason` field: `<builder>/<pool>`, empty unless the gate built cold.
     pub fn cold_reason(&self) -> String {
-        let BuildDir::Cold { builder, pool } = self else { return String::new() };
+        let BuildDir::Cold { builder, pool } = self else {
+            return String::new();
+        };
         let b = match builder {
             BuilderMiss::None => "none",
             BuilderMiss::Held => "held",
@@ -334,10 +372,16 @@ pub fn keep_gate_out<W: World>(w: &W, run: &str, ts: &str, out: &str) -> Option<
     if run.is_empty() || out.is_empty() {
         return None;
     }
-    let dir = tsd::family_path(Path::new(run), FAMILY).parent()?.to_path_buf();
+    let dir = tsd::family_path(Path::new(run), FAMILY)
+        .parent()?
+        .to_path_buf();
     w.mkdir_p(&dir);
     let name = format!("{GATE_OUT_PREFIX}{ts}.log");
-    w.write_atomic(&dir, &name, &crate::parse::tail_bytes(out, GATE_OUT_MAX_BYTES));
+    w.write_atomic(
+        &dir,
+        &name,
+        &crate::parse::tail_bytes(out, GATE_OUT_MAX_BYTES),
+    );
     let mut names = w.list_dir(&dir);
     names.push(name.clone());
     for old in stale_outs(names, KEEP_GATE_OUTS) {
@@ -367,8 +411,16 @@ mod keep_tests {
     #[test_id(twl7jzb)]
     #[test]
     fn the_oldest_by_timestamp_goes_and_other_files_stay() {
-        let all = names(&["gate-out-2026-02-01T00:00:00Z.log", "cargo-timing-2020-01-01T00:00:00Z.html", "gate-out-2026-01-01T00:00:00Z.log", "gate-out-2026-03-01T00:00:00Z.log"]);
-        assert_eq!(stale_outs(all.clone(), 2), names(&["gate-out-2026-01-01T00:00:00Z.log"]));
+        let all = names(&[
+            "gate-out-2026-02-01T00:00:00Z.log",
+            "cargo-timing-2020-01-01T00:00:00Z.html",
+            "gate-out-2026-01-01T00:00:00Z.log",
+            "gate-out-2026-03-01T00:00:00Z.log",
+        ]);
+        assert_eq!(
+            stale_outs(all.clone(), 2),
+            names(&["gate-out-2026-01-01T00:00:00Z.log"])
+        );
         assert!(stale_outs(all, 3).is_empty());
     }
 }
@@ -379,10 +431,18 @@ pub const TEST_BINARIES_LINKED: &str = "spira_gate_test_binaries_linked";
 
 /// The compile gauges of a trial as (phase, metric, value); a reading never taken is absent.
 pub fn compile_samples(r: &GateRun) -> Vec<(&'static str, &'static str, f64)> {
-    let by_phase = [("tools", r.tools_written_bytes, r.tools_dir_growth_bytes), ("build", r.build_written_bytes, r.build_dir_growth_bytes)];
+    let by_phase = [
+        ("tools", r.tools_written_bytes, r.tools_dir_growth_bytes),
+        ("build", r.build_written_bytes, r.build_dir_growth_bytes),
+    ];
     by_phase
         .into_iter()
-        .flat_map(|(phase, written, growth)| [(phase, COMPILE_WRITTEN_BYTES, written), (phase, COMPILE_DIR_GROWTH_BYTES, growth)])
+        .flat_map(|(phase, written, growth)| {
+            [
+                (phase, COMPILE_WRITTEN_BYTES, written),
+                (phase, COMPILE_DIR_GROWTH_BYTES, growth),
+            ]
+        })
         .filter_map(|(phase, name, v)| Some((phase, name, v? as f64)))
         .collect()
 }
@@ -391,27 +451,60 @@ pub fn compile_samples(r: &GateRun) -> Vec<(&'static str, &'static str, f64)> {
 /// TSD row stays the record. Labels are bounded: no branch or bead.
 pub fn push_metrics(sink: &spira_otel::metrics::MetricsSink, r: &GateRun) {
     use spira_otel::metrics::Point;
-    let mode = if r.gate_mode.is_empty() { "unknown" } else { &r.gate_mode };
-    let bt = if r.branch_type.is_empty() { "unknown" } else { &r.branch_type };
-    let secs = |name, v: u64| Point::Seconds { name, value: v as f64 };
-    let parts: Vec<(&str, u64)> = r.phases.split(',').filter_map(|p| p.split_once(':')).filter_map(|(n, v)| Some((n, v.parse().ok()?))).collect();
+    let mode = if r.gate_mode.is_empty() {
+        "unknown"
+    } else {
+        &r.gate_mode
+    };
+    let bt = if r.branch_type.is_empty() {
+        "unknown"
+    } else {
+        &r.branch_type
+    };
+    let secs = |name, v: u64| Point::Seconds {
+        name,
+        value: v as f64,
+    };
+    let parts: Vec<(&str, u64)> = r
+        .phases
+        .split(',')
+        .filter_map(|p| p.split_once(':'))
+        .filter_map(|(n, v)| Some((n, v.parse().ok()?)))
+        .collect();
     let recompiled = crate::parse::recompiled_secs(parts.iter().copied());
     sink.push(
         &[
             secs("spira_gate_run_seconds", r.ran_secs),
             secs("spira_gate_queue_seconds", r.queue_secs),
             secs("spira_gate_wait_seconds", r.waited_secs),
-            Point::Count { name: "spira_gate_runs", value: 1 },
+            Point::Count {
+                name: "spira_gate_runs",
+                value: 1,
+            },
         ]
         .into_iter()
         .collect::<Vec<_>>(),
-        &[("repo", &r.repo), ("status", &r.status), ("gate_mode", mode), ("branch_type", bt)],
+        &[
+            ("repo", &r.repo),
+            ("status", &r.status),
+            ("gate_mode", mode),
+            ("branch_type", bt),
+        ],
     );
     if parts.iter().any(|(n, _)| *n == "test-build") {
-        for (part, v) in parts.iter().filter(|(n, _)| crate::parse::TEST_PARTS.contains(n)) {
+        for (part, v) in parts
+            .iter()
+            .filter(|(n, _)| crate::parse::TEST_PARTS.contains(n))
+        {
             sink.push(
                 &[secs("spira_gate_unit_test_part_seconds", *v)],
-                &[("repo", &r.repo), ("status", &r.status), ("gate_mode", mode), ("branch_type", bt), ("part", part)],
+                &[
+                    ("repo", &r.repo),
+                    ("status", &r.status),
+                    ("gate_mode", mode),
+                    ("branch_type", bt),
+                    ("part", part),
+                ],
             );
         }
     }
@@ -425,21 +518,62 @@ pub fn push_metrics(sink: &spira_otel::metrics::MetricsSink, r: &GateRun) {
             Some("held") => "held",
             _ => "red-twice",
         };
-        sink.push(&[Point::Count { name: "spira_gate_test_reruns", value: 1 }], &[("repo", &r.repo), ("result", result)]);
+        sink.push(
+            &[Point::Count {
+                name: "spira_gate_test_reruns",
+                value: 1,
+            }],
+            &[("repo", &r.repo), ("result", result)],
+        );
     }
     for phase in ["tools", "build"] {
-        let points: Vec<Point> = compile_samples(r).into_iter().filter(|s| s.0 == phase).map(|(_, name, value)| Point::Gauge { name, value }).collect();
+        let points: Vec<Point> = compile_samples(r)
+            .into_iter()
+            .filter(|s| s.0 == phase)
+            .map(|(_, name, value)| Point::Gauge { name, value })
+            .collect();
         if !points.is_empty() {
-            sink.push(&points, &[("repo", r.repo.as_str()), ("status", r.status.as_str()), ("gate_mode", mode), ("branch_type", bt), ("phase", phase)]);
+            sink.push(
+                &points,
+                &[
+                    ("repo", r.repo.as_str()),
+                    ("status", r.status.as_str()),
+                    ("gate_mode", mode),
+                    ("branch_type", bt),
+                    ("phase", phase),
+                ],
+            );
         }
     }
     if let Some(n) = r.test_binaries_linked {
-        sink.push(&[Point::Gauge { name: TEST_BINARIES_LINKED, value: n as f64 }], &[("repo", &r.repo), ("status", &r.status), ("gate_mode", mode), ("branch_type", bt)]);
+        sink.push(
+            &[Point::Gauge {
+                name: TEST_BINARIES_LINKED,
+                value: n as f64,
+            }],
+            &[
+                ("repo", &r.repo),
+                ("status", &r.status),
+                ("gate_mode", mode),
+                ("branch_type", bt),
+            ],
+        );
     }
     if let Some(s) = recompiled {
         sink.push(
-            &[Point::Count { name: "spira_gate_unit_test_recompiled_total", value: 1 }, secs("spira_gate_unit_test_recompile_seconds", s)],
-            &[("repo", &r.repo), ("status", &r.status), ("gate_mode", mode), ("branch_type", bt)],
+            &[
+                Point::Count {
+                    name: "spira_gate_unit_test_recompiled_total",
+                    value: 1,
+                },
+                secs("spira_gate_unit_test_recompile_seconds", s),
+            ],
+            &[
+                ("repo", &r.repo),
+                ("status", &r.status),
+                ("gate_mode", mode),
+                ("branch_type", bt),
+            ],
         );
     }
 }
@@ -447,7 +581,11 @@ pub fn push_metrics(sink: &spira_otel::metrics::MetricsSink, r: &GateRun) {
 /// The sink for `SPIRA_METRICS_ENDPOINT`; disabled when the config does not resolve.
 pub fn metrics_sink() -> spira_otel::metrics::MetricsSink {
     let endpoint = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok();
-    spira_otel::metrics::MetricsSink::new(endpoint.as_deref(), "spira-gate", std::time::Duration::from_secs(2))
+    spira_otel::metrics::MetricsSink::new(
+        endpoint.as_deref(),
+        "spira-gate",
+        std::time::Duration::from_secs(2),
+    )
 }
 
 #[cfg(test)]
@@ -467,9 +605,19 @@ mod tests {
             loop {
                 let n = c.read(&mut chunk).unwrap();
                 buf.extend_from_slice(&chunk[..n]);
-                let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                    continue;
+                };
                 let head = String::from_utf8_lossy(&buf[..i]).to_lowercase();
-                let len: usize = head.split("content-length: ").nth(1).unwrap().split("\r\n").next().unwrap().parse().unwrap();
+                let len: usize = head
+                    .split("content-length: ")
+                    .nth(1)
+                    .unwrap()
+                    .split("\r\n")
+                    .next()
+                    .unwrap()
+                    .parse()
+                    .unwrap();
                 if buf.len() >= i + 4 + len {
                     break;
                 }
@@ -477,11 +625,29 @@ mod tests {
             c.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").unwrap();
             String::from_utf8_lossy(&buf).into_owned()
         });
-        let sink = spira_otel::metrics::MetricsSink::new(Some(&addr), "spira-gate", std::time::Duration::from_secs(2));
-        let r = GateRun { repo: "r".into(), status: "PASS".into(), ran_secs: 40, queue_secs: 3, waited_secs: 7, ..Default::default() };
+        let sink = spira_otel::metrics::MetricsSink::new(
+            Some(&addr),
+            "spira-gate",
+            std::time::Duration::from_secs(2),
+        );
+        let r = GateRun {
+            repo: "r".into(),
+            status: "PASS".into(),
+            ran_secs: 40,
+            queue_secs: 3,
+            waited_secs: 7,
+            ..Default::default()
+        };
         push_metrics(&sink, &r);
         let body = h.join().unwrap();
-        for name in ["spira_gate_run_seconds", "spira_gate_queue_seconds", "spira_gate_wait_seconds", "spira_gate_runs", "gate_mode", "branch_type"] {
+        for name in [
+            "spira_gate_run_seconds",
+            "spira_gate_queue_seconds",
+            "spira_gate_wait_seconds",
+            "spira_gate_runs",
+            "gate_mode",
+            "branch_type",
+        ] {
             assert!(body.contains(name), "{name} missing from the push");
         }
     }
@@ -512,9 +678,19 @@ mod tests {
                 loop {
                     let n = c.read(&mut chunk).unwrap();
                     buf.extend_from_slice(&chunk[..n]);
-                    let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                    let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        continue;
+                    };
                     let head = String::from_utf8_lossy(&buf[..i]).to_lowercase();
-                    let len: usize = head.split("content-length: ").nth(1).unwrap().split("\r\n").next().unwrap().parse().unwrap();
+                    let len: usize = head
+                        .split("content-length: ")
+                        .nth(1)
+                        .unwrap()
+                        .split("\r\n")
+                        .next()
+                        .unwrap()
+                        .parse()
+                        .unwrap();
                     if buf.len() >= i + 4 + len {
                         break;
                     }
@@ -524,13 +700,31 @@ mod tests {
             }
             all
         });
-        let sink = spira_otel::metrics::MetricsSink::new(Some(&addr), "spira-gate", std::time::Duration::from_secs(2));
-        let r = GateRun { repo: "r".into(), status: "PASS".into(), phases: "build:1,test-build:207,test-list:2,test:5,test-integration:0,test-other:1".into(), ..Default::default() };
+        let sink = spira_otel::metrics::MetricsSink::new(
+            Some(&addr),
+            "spira-gate",
+            std::time::Duration::from_secs(2),
+        );
+        let r = GateRun {
+            repo: "r".into(),
+            status: "PASS".into(),
+            phases: "build:1,test-build:207,test-list:2,test:5,test-integration:0,test-other:1"
+                .into(),
+            ..Default::default()
+        };
         push_metrics(&sink, &r);
         done.store(true, std::sync::atomic::Ordering::SeqCst);
         let body = h.join().unwrap();
-        assert!(body.contains("spira_gate_unit_test_part_seconds") && body.contains("part") && body.contains("test-build"), "{body}");
-        assert!(body.contains("spira_gate_unit_test_recompiled_total"), "{body}");
+        assert!(
+            body.contains("spira_gate_unit_test_part_seconds")
+                && body.contains("part")
+                && body.contains("test-build"),
+            "{body}"
+        );
+        assert!(
+            body.contains("spira_gate_unit_test_recompiled_total"),
+            "{body}"
+        );
     }
 
     /// The body `push_metrics` sends for `r`, from a listener standing in for the metrics store.
@@ -558,9 +752,19 @@ mod tests {
                 loop {
                     let n = c.read(&mut chunk).unwrap();
                     buf.extend_from_slice(&chunk[..n]);
-                    let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                    let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        continue;
+                    };
                     let head = String::from_utf8_lossy(&buf[..i]).to_lowercase();
-                    let len: usize = head.split("content-length: ").nth(1).unwrap().split("\r\n").next().unwrap().parse().unwrap();
+                    let len: usize = head
+                        .split("content-length: ")
+                        .nth(1)
+                        .unwrap()
+                        .split("\r\n")
+                        .next()
+                        .unwrap()
+                        .parse()
+                        .unwrap();
                     if buf.len() >= i + 4 + len {
                         break;
                     }
@@ -570,7 +774,11 @@ mod tests {
             }
             all
         });
-        let sink = spira_otel::metrics::MetricsSink::new(Some(&addr), "spira-gate", std::time::Duration::from_secs(2));
+        let sink = spira_otel::metrics::MetricsSink::new(
+            Some(&addr),
+            "spira-gate",
+            std::time::Duration::from_secs(2),
+        );
         push_metrics(&sink, &r);
         done.store(true, std::sync::atomic::Ordering::SeqCst);
         h.join().unwrap()
@@ -591,51 +799,126 @@ mod tests {
             ..Default::default()
         };
         let body = pushed(compiled.clone());
-        for name in [COMPILE_WRITTEN_BYTES, COMPILE_DIR_GROWTH_BYTES, TEST_BINARIES_LINKED, "tools", "build"] {
+        for name in [
+            COMPILE_WRITTEN_BYTES,
+            COMPILE_DIR_GROWTH_BYTES,
+            TEST_BINARIES_LINKED,
+            "tools",
+            "build",
+        ] {
             assert!(body.contains(name), "{name}: {body}");
         }
         assert_eq!(
             compile_samples(&compiled),
-            vec![("tools", COMPILE_WRITTEN_BYTES, 1000.0), ("tools", COMPILE_DIR_GROWTH_BYTES, 40.0), ("build", COMPILE_WRITTEN_BYTES, 5000.0), ("build", COMPILE_DIR_GROWTH_BYTES, 200.0)]
+            vec![
+                ("tools", COMPILE_WRITTEN_BYTES, 1000.0),
+                ("tools", COMPILE_DIR_GROWTH_BYTES, 40.0),
+                ("build", COMPILE_WRITTEN_BYTES, 5000.0),
+                ("build", COMPILE_DIR_GROWTH_BYTES, 200.0)
+            ]
         );
-        let none = pushed(GateRun { repo: "r".into(), status: "PASS".into(), ..Default::default() });
-        assert!(!none.contains("_bytes") && !none.contains("binaries_linked"), "{none}");
+        let none = pushed(GateRun {
+            repo: "r".into(),
+            status: "PASS".into(),
+            ..Default::default()
+        });
+        assert!(
+            !none.contains("_bytes") && !none.contains("binaries_linked"),
+            "{none}"
+        );
     }
 
     #[test_id(tiuumk6)]
     #[test]
     fn the_compile_panels_query_the_metrics_the_gate_pushes() {
-        let dash: serde_json::Value = serde_json::from_str(include_str!("../../spira/metrics/grafana/dashboards/gate-tooling.json")).unwrap();
-        let exprs: Vec<String> = dash["panels"].as_array().unwrap().iter().flat_map(|p| p["targets"].as_array().cloned().unwrap_or_default()).filter_map(|t| t["expr"].as_str().map(String::from)).collect();
-        for name in [COMPILE_WRITTEN_BYTES, COMPILE_DIR_GROWTH_BYTES, TEST_BINARIES_LINKED] {
-            assert!(exprs.iter().any(|e| e.contains(name)), "no panel queries {name}");
+        let dash: serde_json::Value = serde_json::from_str(include_str!(
+            "../../spira/metrics/grafana/dashboards/gate-tooling.json"
+        ))
+        .unwrap();
+        let exprs: Vec<String> = dash["panels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|p| p["targets"].as_array().cloned().unwrap_or_default())
+            .filter_map(|t| t["expr"].as_str().map(String::from))
+            .collect();
+        for name in [
+            COMPILE_WRITTEN_BYTES,
+            COMPILE_DIR_GROWTH_BYTES,
+            TEST_BINARIES_LINKED,
+        ] {
+            assert!(
+                exprs.iter().any(|e| e.contains(name)),
+                "no panel queries {name}"
+            );
         }
     }
 
     #[test_id(t1dcp7z)]
     #[test]
     fn a_rerun_test_is_pushed_by_result_with_no_test_label() {
-        let body = pushed(GateRun { repo: "r".into(), status: "PASS".into(), reruns: "m::t0aaaaa:red/green".into(), ..Default::default() });
-        assert!(body.contains("spira_gate_test_reruns") && body.contains("result") && body.contains("flip"), "{body}");
+        let body = pushed(GateRun {
+            repo: "r".into(),
+            status: "PASS".into(),
+            reruns: "m::t0aaaaa:red/green".into(),
+            ..Default::default()
+        });
+        assert!(
+            body.contains("spira_gate_test_reruns")
+                && body.contains("result")
+                && body.contains("flip"),
+            "{body}"
+        );
         assert!(!body.contains("t0aaaaa"), "{body}");
     }
 
     #[test_id(t36lezt)]
     #[test]
     fn a_rerun_test_held_back_by_the_flip_cap_is_counted_as_held() {
-        let body = pushed(GateRun { repo: "r".into(), status: "FAIL".into(), reruns: "m::t0aaaaa:red/held".into(), ..Default::default() });
-        assert!(body.contains("spira_gate_test_reruns") && body.contains("held") && !body.contains("red-twice"), "{body}");
+        let body = pushed(GateRun {
+            repo: "r".into(),
+            status: "FAIL".into(),
+            reruns: "m::t0aaaaa:red/held".into(),
+            ..Default::default()
+        });
+        assert!(
+            body.contains("spira_gate_test_reruns")
+                && body.contains("held")
+                && !body.contains("red-twice"),
+            "{body}"
+        );
     }
 
     #[test_id(thkmffo)]
     #[test]
     fn a_cleared_test_the_judge_ruled_the_hosts_or_the_branchs_is_not_counted_as_a_flip() {
-        let host = pushed(GateRun { repo: "r".into(), status: "PASS".into(), reruns: "m::t0aaaaa:timeout/host".into(), ..Default::default() });
+        let host = pushed(GateRun {
+            repo: "r".into(),
+            status: "PASS".into(),
+            reruns: "m::t0aaaaa:timeout/host".into(),
+            ..Default::default()
+        });
         assert!(host.contains("host") && !host.contains("flip"), "{host}");
-        let load = pushed(GateRun { repo: "r".into(), status: "PASS".into(), reruns: "m::t0aaaaa:timeout/load".into(), ..Default::default() });
-        assert!(load.contains("load") && !load.contains("flip") && !load.contains("red-twice"), "{load}");
-        let branch = pushed(GateRun { repo: "r".into(), status: "FAIL".into(), reruns: "m::t0aaaaa:red/branch".into(), ..Default::default() });
-        assert!(branch.contains("judged-branch") && !branch.contains("flip"), "{branch}");
+        let load = pushed(GateRun {
+            repo: "r".into(),
+            status: "PASS".into(),
+            reruns: "m::t0aaaaa:timeout/load".into(),
+            ..Default::default()
+        });
+        assert!(
+            load.contains("load") && !load.contains("flip") && !load.contains("red-twice"),
+            "{load}"
+        );
+        let branch = pushed(GateRun {
+            repo: "r".into(),
+            status: "FAIL".into(),
+            reruns: "m::t0aaaaa:red/branch".into(),
+            ..Default::default()
+        });
+        assert!(
+            branch.contains("judged-branch") && !branch.contains("flip"),
+            "{branch}"
+        );
     }
 
     #[test_id(tx32x6r)]
@@ -704,23 +987,58 @@ mod tests {
     #[test_id(t9isqt4)]
     #[test]
     fn a_branch_red_renders_its_unit_and_line_and_a_pass_renders_both_empty() {
-        let red = GateRun { status: "FAIL".into(), reason: "branch-red".into(), red_unit: "unit-tests".into(), red_line: "bwrap: execvp cargo".into(), ..Default::default() };
+        let red = GateRun {
+            status: "FAIL".into(),
+            reason: "branch-red".into(),
+            red_unit: "unit-tests".into(),
+            red_line: "bwrap: execvp cargo".into(),
+            ..Default::default()
+        };
         let v: Value = serde_json::from_str(&render("t", "h", &red).unwrap()).unwrap();
-        assert_eq!((v["red_unit"].as_str(), v["red_line"].as_str()), (Some("unit-tests"), Some("bwrap: execvp cargo")));
-        let pass = GateRun { status: "PASS".into(), ..Default::default() };
+        assert_eq!(
+            (v["red_unit"].as_str(), v["red_line"].as_str()),
+            (Some("unit-tests"), Some("bwrap: execvp cargo"))
+        );
+        let pass = GateRun {
+            status: "PASS".into(),
+            ..Default::default()
+        };
         let v: Value = serde_json::from_str(&render("t", "h", &pass).unwrap()).unwrap();
-        assert_eq!((v["red_unit"].as_str(), v["red_line"].as_str()), (Some(""), Some("")));
+        assert_eq!(
+            (v["red_unit"].as_str(), v["red_line"].as_str()),
+            (Some(""), Some(""))
+        );
     }
 
     #[test_id(tf24on0)]
     #[test]
     fn the_build_directory_field_says_how_it_was_filled_and_a_cold_one_why() {
-        let cold = BuildDir::Cold { builder: BuilderMiss::Taken, pool: PoolMiss::Shed };
-        assert_eq!((cold.field().as_str(), cold.cold_reason().as_str()), ("cold", "taken/shed"));
-        let warm = BuildDir::Warm { from: "c0ffee".into() };
-        assert_eq!((warm.field().as_str(), warm.cold_reason().as_str()), ("warm from c0ffee", ""));
-        assert_eq!((BuildDir::Builder.field().as_str(), BuildDir::Builder.cold_reason().as_str()), ("builder", ""));
-        assert_eq!(["builder", "warm from c1", "cold"].map(build_dir_kind), ["builder", "warm", "cold"]);
+        let cold = BuildDir::Cold {
+            builder: BuilderMiss::Taken,
+            pool: PoolMiss::Shed,
+        };
+        assert_eq!(
+            (cold.field().as_str(), cold.cold_reason().as_str()),
+            ("cold", "taken/shed")
+        );
+        let warm = BuildDir::Warm {
+            from: "c0ffee".into(),
+        };
+        assert_eq!(
+            (warm.field().as_str(), warm.cold_reason().as_str()),
+            ("warm from c0ffee", "")
+        );
+        assert_eq!(
+            (
+                BuildDir::Builder.field().as_str(),
+                BuildDir::Builder.cold_reason().as_str()
+            ),
+            ("builder", "")
+        );
+        assert_eq!(
+            ["builder", "warm from c1", "cold"].map(build_dir_kind),
+            ["builder", "warm", "cold"]
+        );
     }
 
     #[test_id(t0bh4o2)]

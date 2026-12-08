@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use crate::backend::{Backend, Version, Write};
 use crate::{
     events_key, limits, request_key, Error, Item, Object, Result, Rev, EVENTS_PREFIX, LOCKS_PREFIX,
-    MAX_WATCH_WAIT_MS, ORPHANS_PREFIX, REQUESTS_PREFIX, REQUEST_TTL_SECS, RETAINED_PREFIXES, TELEMETRY_PREFIX, TTL_PREFIXES,
+    MAX_WATCH_WAIT_MS, ORPHANS_PREFIX, REQUESTS_PREFIX, REQUEST_TTL_SECS, RETAINED_PREFIXES,
+    TELEMETRY_PREFIX, TTL_PREFIXES,
 };
 
 /// In real time: advancing a virtual clock wakes nothing.
@@ -451,7 +452,10 @@ fn held_lifetime(key: &str, v: &Object) -> Option<u64> {
 }
 
 fn stored_expiry(key: &str) -> bool {
-    TTL_PREFIXES.iter().chain(RETAINED_PREFIXES).any(|p| key.starts_with(p))
+    TTL_PREFIXES
+        .iter()
+        .chain(RETAINED_PREFIXES)
+        .any(|p| key.starts_with(p))
 }
 
 fn ttl_ms(key: &str, v: &Object) -> Option<u64> {
@@ -771,7 +775,13 @@ impl<B: Backend> Contract<B> {
 
     /// The items under `prefix` whose `data.seq` is above `after_seq`, ascending by `(seq, key)`,
     /// at most `limit`, read through the backend's `seq` index.
-    pub fn range_by_seq(&self, prefix: &str, after_seq: u64, limit: usize, at: u64) -> Result<Vec<Item>> {
+    pub fn range_by_seq(
+        &self,
+        prefix: &str,
+        after_seq: u64,
+        limit: usize,
+        at: u64,
+    ) -> Result<Vec<Item>> {
         crate::phases::note_read(prefix);
         self.backend
             .range_by_seq(prefix, after_seq, limit, at)?
@@ -982,7 +992,9 @@ impl<B: Backend> Contract<B> {
             // `closing` is read again under the lock `wake_watchers` takes, or a close landing
             // after the check above notifies nobody and the watch sleeps out its deadline.
             if *g == seen && !self.closing.load(Ordering::SeqCst) {
-                let wait = self.ports.watch_slice.unwrap_or_else(|| Duration::from_millis(deadline.saturating_sub(self.now_ms())));
+                let wait = self.ports.watch_slice.unwrap_or_else(|| {
+                    Duration::from_millis(deadline.saturating_sub(self.now_ms()))
+                });
                 let _ = self
                     .committed
                     .wait_timeout(g, wait)
@@ -1332,12 +1344,14 @@ impl<B: Backend> Contract<B> {
                         op: if finished { "delete" } else { "put" },
                     });
                 }
-                Op::LockAcquire { key, ttl_ms } | Op::LockRenew { key, ttl_ms, .. } => out.push(Staged {
-                    key: key.clone(),
-                    value: Some(lock_value(*ttl_ms)),
-                    prev,
-                    op: "put",
-                }),
+                Op::LockAcquire { key, ttl_ms } | Op::LockRenew { key, ttl_ms, .. } => {
+                    out.push(Staged {
+                        key: key.clone(),
+                        value: Some(lock_value(*ttl_ms)),
+                        prev,
+                        op: "put",
+                    })
+                }
                 Op::Delete(k) => match prev {
                     None => {}
                     Some(p) if !p.value.metadata.finalizers.is_empty() => {
@@ -1382,7 +1396,10 @@ impl<B: Backend> Contract<B> {
             }
         }
         for s in staged {
-            let Some(v) = s.value.as_ref().filter(|v| v.metadata.deletion_timestamp.is_none())
+            let Some(v) = s
+                .value
+                .as_ref()
+                .filter(|v| v.metadata.deletion_timestamp.is_none())
             else {
                 continue;
             };
@@ -1443,7 +1460,9 @@ impl<B: Backend> Contract<B> {
         let mut set: Vec<(String, Option<u64>, u64, u64)> = Vec::new();
         let mut cleared: Vec<(String, Option<u64>)> = Vec::new();
         {
-            let mut d = crate::phases::time(crate::phases::Phase::DeadlinesWait, || self.deadlines.lock().unwrap_or_else(lock_err));
+            let mut d = crate::phases::time(crate::phases::Phase::DeadlinesWait, || {
+                self.deadlines.lock().unwrap_or_else(lock_err)
+            });
             let mut shown = self.shown.write().unwrap_or_else(lock_err);
             for s in &staged {
                 match s.value.as_ref().and_then(|v| held_lifetime(&s.key, v)) {
@@ -1462,7 +1481,9 @@ impl<B: Backend> Contract<B> {
         }
         let res = crate::phases::commit(|| self.backend.commit(head, &batch));
         {
-            let mut d = crate::phases::time(crate::phases::Phase::DeadlinesWait, || self.deadlines.lock().unwrap_or_else(lock_err));
+            let mut d = crate::phases::time(crate::phases::Phase::DeadlinesWait, || {
+                self.deadlines.lock().unwrap_or_else(lock_err)
+            });
             let mut shown = self.shown.write().unwrap_or_else(lock_err);
             if res.is_err() {
                 for (key, was, stamp, _) in set {
@@ -1589,7 +1610,9 @@ impl<B: Backend> Contract<B> {
                 for k in chunk {
                     if let Some(i) = self.read(k, head)? {
                         let m = &i.value.metadata;
-                        if m.deletion_timestamp.is_none() && m.expires_at.is_some_and(|at| at <= now) {
+                        if m.deletion_timestamp.is_none()
+                            && m.expires_at.is_some_and(|at| at <= now)
+                        {
                             planned.push(k.clone());
                         }
                     }
@@ -1685,7 +1708,9 @@ impl<B: Backend> Contract<B> {
     /// the outer `None` when there is no such record, the inner when it is unstamped.
     fn stamped_at_or_after(&self, m: u64, head: u64) -> Result<Option<Option<u64>>> {
         let after = m.checked_sub(1).map(events_key);
-        let page = self.backend.range(EVENTS_PREFIX, after.as_deref(), 1, head)?;
+        let page = self
+            .backend
+            .range(EVENTS_PREFIX, after.as_deref(), 1, head)?;
         page.first().map(|(_, v)| recorded_at(v)).transpose()
     }
 
@@ -1711,13 +1736,28 @@ mod phase_tests {
     #[test]
     fn a_tracked_contract_commit_records_the_deadlines_wait_and_one_commit() {
         let clock = VirtualClock::new(1_000_000);
-        let c = Contract::open(MemBackend::new(), Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: 1_000 }).unwrap();
+        let c = Contract::open(
+            MemBackend::new(),
+            Ports::virtual_clock(&clock),
+            Config {
+                min_lock_ttl_ms: 1_000,
+            },
+        )
+        .unwrap();
         let rec = Arc::new(Recorder::default());
         phases::track(rec.clone());
-        c.txn(&Txn::new().put("k", Object::new(serde_json::json!(1))), &Request::new("1", "t", "w")).unwrap();
+        c.txn(
+            &Txn::new().put("k", Object::new(serde_json::json!(1))),
+            &Request::new("1", "t", "w"),
+        )
+        .unwrap();
         phases::untrack();
         let s = rec.snapshot();
-        assert!(s.phases.iter().any(|p| p.0 == "deadlines_wait"), "{:?}", s.phases);
+        assert!(
+            s.phases.iter().any(|p| p.0 == "deadlines_wait"),
+            "{:?}",
+            s.phases
+        );
         assert_eq!(s.commits_us.len(), 1);
     }
 
@@ -1726,13 +1766,28 @@ mod phase_tests {
     fn a_write_past_the_thread_deadline_is_refused_unstarted_and_one_before_it_commits() {
         use std::time::{Duration, Instant};
         let clock = VirtualClock::new(1_000_000);
-        let c = Contract::open(MemBackend::new(), Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: 1_000 }).unwrap();
-        let put = |id: &str, k: &str| c.txn(&Txn::new().put(k, Object::new(serde_json::json!(1))), &Request::new(id, "t", "w"));
+        let c = Contract::open(
+            MemBackend::new(),
+            Ports::virtual_clock(&clock),
+            Config {
+                min_lock_ttl_ms: 1_000,
+            },
+        )
+        .unwrap();
+        let put = |id: &str, k: &str| {
+            c.txn(
+                &Txn::new().put(k, Object::new(serde_json::json!(1))),
+                &Request::new(id, "t", "w"),
+            )
+        };
         {
             let _d = phases::deadline_scoped(Instant::now() - Duration::from_millis(1)); // clock-safe: a deadline already behind the monotonic clock
             assert_eq!(put("1", "late").unwrap_err(), Error::Deadline);
         }
-        assert!(c.get("late").unwrap().is_none(), "the refused write did not apply");
+        assert!(
+            c.get("late").unwrap().is_none(),
+            "the refused write did not apply"
+        );
         put("2", "on-time").unwrap();
         {
             let _d = phases::deadline_scoped(Instant::now() + Duration::from_secs(60)); // clock-safe: far ahead of the monotonic clock
@@ -1740,7 +1795,10 @@ mod phase_tests {
         }
         assert!(c.get("on-time").unwrap().is_some() && c.get("within").unwrap().is_some());
         let _d = phases::deadline_scoped(Instant::now() - Duration::from_millis(1)); // clock-safe: already behind the monotonic clock
-        assert!(c.get("on-time").unwrap().is_some(), "a read past the deadline is not refused");
+        assert!(
+            c.get("on-time").unwrap().is_some(),
+            "a read past the deadline is not refused"
+        );
     }
 
     use crate::backend::{LogEntry, Version, Write};
@@ -1757,7 +1815,12 @@ mod phase_tests {
 
     impl Parked {
         fn new() -> Self {
-            Parked { inner: MemBackend::new(), before: Mutex::new(None), after: Mutex::new(None), fail: Mutex::new(false) }
+            Parked {
+                inner: MemBackend::new(),
+                before: Mutex::new(None),
+                after: Mutex::new(None),
+                fail: Mutex::new(false),
+            }
         }
     }
 
@@ -1768,13 +1831,32 @@ mod phase_tests {
         fn get(&self, key: &str, at: u64) -> Result<Option<Version>> {
             self.inner.get(key, at)
         }
-        fn range(&self, prefix: &str, after: Option<&str>, limit: usize, at: u64) -> Result<Vec<(String, Version)>> {
+        fn range(
+            &self,
+            prefix: &str,
+            after: Option<&str>,
+            limit: usize,
+            at: u64,
+        ) -> Result<Vec<(String, Version)>> {
             self.inner.range(prefix, after, limit, at)
         }
-        fn range_in_state(&self, prefix: &str, state: &str, after: Option<&str>, limit: usize, at: u64) -> Result<Vec<(String, Version)>> {
+        fn range_in_state(
+            &self,
+            prefix: &str,
+            state: &str,
+            after: Option<&str>,
+            limit: usize,
+            at: u64,
+        ) -> Result<Vec<(String, Version)>> {
             self.inner.range_in_state(prefix, state, after, limit, at)
         }
-        fn owned_by(&self, owner: &str, after: Option<&str>, limit: usize, at: u64) -> Result<Vec<String>> {
+        fn owned_by(
+            &self,
+            owner: &str,
+            after: Option<&str>,
+            limit: usize,
+            at: u64,
+        ) -> Result<Vec<String>> {
             self.inner.owned_by(owner, after, limit, at)
         }
         fn due(&self, now: u64, limit: usize, at: u64) -> Result<Vec<String>> {
@@ -1807,7 +1889,10 @@ mod phase_tests {
     }
 
     fn put(c: &Contract<Parked>, id: &str, key: &str) -> Result<crate::TxnResult> {
-        c.txn(&Txn::new().put(key, Object::new(serde_json::json!(1))), &Request::new(id, "t", "w"))
+        c.txn(
+            &Txn::new().put(key, Object::new(serde_json::json!(1))),
+            &Request::new(id, "t", "w"),
+        )
     }
 
     // A probe that waits on the parked write deadlocks this test; the unit tier's nextest slow-timeout reports it.
@@ -1815,8 +1900,18 @@ mod phase_tests {
     #[test]
     fn a_write_inside_the_backend_commit_blocks_no_other_deadline_bookkeeping() {
         let clock = VirtualClock::new(1_000_000);
-        let c = Arc::new(Contract::open(Parked::new(), Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: 1_000 }).unwrap());
-        c.lock("r", 1_000, &Request::new("l0", "t", "lock")).unwrap();
+        let c = Arc::new(
+            Contract::open(
+                Parked::new(),
+                Ports::virtual_clock(&clock),
+                Config {
+                    min_lock_ttl_ms: 1_000,
+                },
+            )
+            .unwrap(),
+        );
+        c.lock("r", 1_000, &Request::new("l0", "t", "lock"))
+            .unwrap();
         clock.advance(5_000);
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
@@ -1832,17 +1927,38 @@ mod phase_tests {
         let acquire = c.lock("r", 1_000, &Request::new("l1", "t", "lock")).is_ok();
         release_tx.send(()).unwrap();
         let _ = a.join().unwrap();
-        assert!(second, "a second write waited on the write inside the backend");
-        assert_eq!(due, vec![format!("{LOCKS_PREFIX}r")], "due missed the expired lock while a write was inside the backend");
-        assert!(acquire, "a lock acquire failed while a write was inside the backend");
+        assert!(
+            second,
+            "a second write waited on the write inside the backend"
+        );
+        assert_eq!(
+            due,
+            vec![format!("{LOCKS_PREFIX}r")],
+            "due missed the expired lock while a write was inside the backend"
+        );
+        assert!(
+            acquire,
+            "a lock acquire failed while a write was inside the backend"
+        );
     }
 
     #[test_id(tmrxgt7)]
     #[test]
     fn a_plan_at_a_head_holding_a_renew_reads_the_lock_live_before_the_renew_returns() {
         let clock = VirtualClock::new(1_000_000);
-        let c = Arc::new(Contract::open(Parked::new(), Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: 1_000 }).unwrap());
-        let fence = c.lock("r", 1_000, &Request::new("l0", "t", "lock")).unwrap();
+        let c = Arc::new(
+            Contract::open(
+                Parked::new(),
+                Ports::virtual_clock(&clock),
+                Config {
+                    min_lock_ttl_ms: 1_000,
+                },
+            )
+            .unwrap(),
+        );
+        let fence = c
+            .lock("r", 1_000, &Request::new("l0", "t", "lock"))
+            .unwrap();
         clock.advance(900);
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
@@ -1853,7 +1969,9 @@ mod phase_tests {
         };
         entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         clock.advance(500);
-        let t = Txn::new().when(Compare::CreateRev(fence.key(), Some(fence.token))).put("x", Object::new(serde_json::json!(1)));
+        let t = Txn::new()
+            .when(Compare::CreateRev(fence.key(), Some(fence.token)))
+            .put("x", Object::new(serde_json::json!(1)));
         let got = c.txn(&t, &Request::new("b", "t", "w"));
         release_tx.send(()).unwrap();
         a.join().unwrap().unwrap();
@@ -1864,8 +1982,19 @@ mod phase_tests {
     #[test]
     fn a_removal_applied_after_the_commit_leaves_a_lock_a_later_writer_retook() {
         let clock = VirtualClock::new(1_000_000);
-        let c = Arc::new(Contract::open(Parked::new(), Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: 1_000 }).unwrap());
-        let fence = c.lock("r", 10_000, &Request::new("l0", "t", "lock")).unwrap();
+        let c = Arc::new(
+            Contract::open(
+                Parked::new(),
+                Ports::virtual_clock(&clock),
+                Config {
+                    min_lock_ttl_ms: 1_000,
+                },
+            )
+            .unwrap(),
+        );
+        let fence = c
+            .lock("r", 10_000, &Request::new("l0", "t", "lock"))
+            .unwrap();
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
         *c.backend().after.lock().unwrap() = Some((entered_tx, release_rx));
@@ -1874,18 +2003,32 @@ mod phase_tests {
             std::thread::spawn(move || c.release(&f, &Request::new("rel", "t", "release")))
         };
         entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        let retaken = c.lock("r", 10_000, &Request::new("l1", "t", "lock")).is_ok();
+        let retaken = c
+            .lock("r", 10_000, &Request::new("l1", "t", "lock"))
+            .is_ok();
         release_tx.send(()).unwrap();
         a.join().unwrap().unwrap();
         assert!(retaken);
-        assert!(c.live(&fence.key()), "the release erased the deadline of the lock taken after it");
+        assert!(
+            c.live(&fence.key()),
+            "the release erased the deadline of the lock taken after it"
+        );
     }
 
     #[test_id(t6gpgnu)]
     #[test]
     fn a_stale_commit_restores_nothing_a_later_writer_set() {
         let clock = VirtualClock::new(1_000_000);
-        let c = Arc::new(Contract::open(Parked::new(), Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: 1_000 }).unwrap());
+        let c = Arc::new(
+            Contract::open(
+                Parked::new(),
+                Ports::virtual_clock(&clock),
+                Config {
+                    min_lock_ttl_ms: 1_000,
+                },
+            )
+            .unwrap(),
+        );
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
         *c.backend().before.lock().unwrap() = Some((entered_tx, release_rx));
@@ -1894,33 +2037,64 @@ mod phase_tests {
             std::thread::spawn(move || c.lock("r", 10_000, &Request::new("la", "t", "lock")))
         };
         entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        let taken = c.lock("r", 10_000, &Request::new("lb", "t", "lock")).is_ok();
+        let taken = c
+            .lock("r", 10_000, &Request::new("lb", "t", "lock"))
+            .is_ok();
         release_tx.send(()).unwrap();
         assert!(matches!(a.join().unwrap(), Err(Error::Locked { .. })));
         assert!(taken);
-        assert!(c.live(&format!("{LOCKS_PREFIX}r")), "the stale commit's restore removed the winner's deadline");
+        assert!(
+            c.live(&format!("{LOCKS_PREFIX}r")),
+            "the stale commit's restore removed the winner's deadline"
+        );
     }
 
     #[test_id(tjcgd3a)]
     #[test]
     fn a_commit_that_fails_for_any_reason_leaves_no_deadline_for_a_lock_never_written() {
         let clock = VirtualClock::new(1_000_000);
-        let c = Contract::open(Parked::new(), Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: 1_000 }).unwrap();
+        let c = Contract::open(
+            Parked::new(),
+            Ports::virtual_clock(&clock),
+            Config {
+                min_lock_ttl_ms: 1_000,
+            },
+        )
+        .unwrap();
         *c.backend().fail.lock().unwrap() = true;
-        assert!(matches!(c.lock("r", 10_000, &Request::new("la", "t", "lock")), Err(Error::Backend(_))));
-        assert!(!c.live(&format!("{LOCKS_PREFIX}r")), "a failed commit left a deadline for a lock that was never written");
+        assert!(matches!(
+            c.lock("r", 10_000, &Request::new("la", "t", "lock")),
+            Err(Error::Backend(_))
+        ));
+        assert!(
+            !c.live(&format!("{LOCKS_PREFIX}r")),
+            "a failed commit left a deadline for a lock that was never written"
+        );
     }
 
     #[test_id(tavmqeq)]
     #[test]
     fn a_failed_renew_restores_the_lock_deadline_it_replaced() {
         let clock = VirtualClock::new(1_000_000);
-        let c = Contract::open(Parked::new(), Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: 1_000 }).unwrap();
-        c.lock("r", 2_000, &Request::new("la", "t", "lock")).unwrap();
+        let c = Contract::open(
+            Parked::new(),
+            Ports::virtual_clock(&clock),
+            Config {
+                min_lock_ttl_ms: 1_000,
+            },
+        )
+        .unwrap();
+        c.lock("r", 2_000, &Request::new("la", "t", "lock"))
+            .unwrap();
         *c.backend().fail.lock().unwrap() = true;
-        assert!(c.lock("r", 100_000, &Request::new("lb", "t", "lock")).is_err());
+        assert!(c
+            .lock("r", 100_000, &Request::new("lb", "t", "lock"))
+            .is_err());
         clock.advance(3_000);
-        assert!(!c.live(&format!("{LOCKS_PREFIX}r")), "a failed renew left the lock live for its new TTL");
+        assert!(
+            !c.live(&format!("{LOCKS_PREFIX}r")),
+            "a failed renew left the lock live for its new TTL"
+        );
     }
 }
 
@@ -1945,7 +2119,12 @@ mod watch_tests {
 
     impl Counting {
         fn new() -> Self {
-            Counting { inner: MemBackend::new(), logs: AtomicUsize::new(0), read: Mutex::new(None), lose_reply: AtomicBool::new(false) }
+            Counting {
+                inner: MemBackend::new(),
+                logs: AtomicUsize::new(0),
+                read: Mutex::new(None),
+                lose_reply: AtomicBool::new(false),
+            }
         }
     }
 
@@ -1956,10 +2135,22 @@ mod watch_tests {
         fn get(&self, key: &str, at: u64) -> Result<Option<Version>> {
             self.inner.get(key, at)
         }
-        fn range(&self, prefix: &str, after: Option<&str>, limit: usize, at: u64) -> Result<Vec<(String, Version)>> {
+        fn range(
+            &self,
+            prefix: &str,
+            after: Option<&str>,
+            limit: usize,
+            at: u64,
+        ) -> Result<Vec<(String, Version)>> {
             self.inner.range(prefix, after, limit, at)
         }
-        fn owned_by(&self, owner: &str, after: Option<&str>, limit: usize, at: u64) -> Result<Vec<String>> {
+        fn owned_by(
+            &self,
+            owner: &str,
+            after: Option<&str>,
+            limit: usize,
+            at: u64,
+        ) -> Result<Vec<String>> {
             self.inner.owned_by(owner, after, limit, at)
         }
         fn due(&self, now: u64, limit: usize, at: u64) -> Result<Vec<String>> {
@@ -1986,7 +2177,12 @@ mod watch_tests {
     }
 
     fn open_on(mono: Arc<dyn Clock>) -> Contract<Counting> {
-        let ports = Ports { mono, wall: Arc::new(MonotonicClock::new()), watch_slice: None, watch_page: WATCH_PAGE };
+        let ports = Ports {
+            mono,
+            wall: Arc::new(MonotonicClock::new()),
+            watch_slice: None,
+            watch_page: WATCH_PAGE,
+        };
         Contract::open(Counting::new(), ports, Config { min_lock_ttl_ms: 1 }).unwrap()
     }
 
@@ -2012,11 +2208,25 @@ mod watch_tests {
         let held = c.clone();
         std::thread::spawn(move || tx.send(held.watch("w/", head, 30_000)));
         read.recv().unwrap();
-        let rev = c.txn(&Txn::new().put("w/a", Object::new(serde_json::json!(1))), &Request::new("1", "t", "w")).unwrap().rev;
+        let rev = c
+            .txn(
+                &Txn::new().put("w/a", Object::new(serde_json::json!(1))),
+                &Request::new("1", "t", "w"),
+            )
+            .unwrap()
+            .rev;
         // A hang guard well inside the watch's own deadline: only the commit's wake gets here.
-        let got = rx.recv_timeout(Duration::from_secs(10)).expect("the commit did not wake the watch").unwrap();
-        let Watched::Events { events, through } = got else { panic!("{got:?}") };
-        assert_eq!(events.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(), ["w/a"]);
+        let got = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the commit did not wake the watch")
+            .unwrap();
+        let Watched::Events { events, through } = got else {
+            panic!("{got:?}")
+        };
+        assert_eq!(
+            events.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(),
+            ["w/a"]
+        );
         assert_eq!(through, rev);
     }
 
@@ -2032,8 +2242,15 @@ mod watch_tests {
         std::thread::spawn(move || tx.send(held.watch("w/", head, 30_000)));
         read.recv().unwrap();
         c.backend().lose_reply.store(true, Ordering::SeqCst);
-        c.txn(&Txn::new().put("w/a", Object::new(serde_json::json!(1))), &Request::new("1", "t", "w")).unwrap_err();
-        let got = rx.recv_timeout(Duration::from_secs(10)).expect("the applied commit did not wake the watch").unwrap();
+        c.txn(
+            &Txn::new().put("w/a", Object::new(serde_json::json!(1))),
+            &Request::new("1", "t", "w"),
+        )
+        .unwrap_err();
+        let got = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the applied commit did not wake the watch")
+            .unwrap();
         assert!(matches!(got, Watched::Events { .. }), "{got:?}");
     }
 
@@ -2049,9 +2266,14 @@ mod watch_tests {
     impl Clock for CloseOnRead {
         fn now_ms(&self) -> u64 {
             let left = self.reads_left.load(Ordering::SeqCst);
-            self.reads_left.store(left.saturating_sub(1), Ordering::SeqCst);
+            self.reads_left
+                .store(left.saturating_sub(1), Ordering::SeqCst);
             if left == 1 {
-                let c = self.store.get().and_then(Weak::upgrade).expect("armed with a store");
+                let c = self
+                    .store
+                    .get()
+                    .and_then(Weak::upgrade)
+                    .expect("armed with a store");
                 let (closed_tx, closed) = mpsc::channel();
                 std::thread::spawn(move || {
                     c.close_watches();
@@ -2067,7 +2289,12 @@ mod watch_tests {
     /// A watch with the close landing during its `nth` clock read: 1 sets its deadline, 2 follows
     /// its `closing` check, 3 sizes its wait with the commits lock held.
     fn watch_closed_during_read(nth: usize, grace: Duration) {
-        let clock = Arc::new(CloseOnRead { inner: MonotonicClock::new(), reads_left: AtomicUsize::new(0), store: OnceLock::new(), grace });
+        let clock = Arc::new(CloseOnRead {
+            inner: MonotonicClock::new(),
+            reads_left: AtomicUsize::new(0),
+            store: OnceLock::new(),
+            grace,
+        });
         let c = Arc::new(open_on(clock.clone()));
         assert!(clock.store.set(Arc::downgrade(&c)).is_ok(), "set once");
         let head = c.head().unwrap();
@@ -2075,7 +2302,9 @@ mod watch_tests {
         let (tx, rx) = mpsc::channel();
         let held = c.clone();
         std::thread::spawn(move || tx.send(held.watch("w/", head, 30_000)));
-        let got = rx.recv_timeout(Duration::from_secs(10)).expect("the close's wake-up was lost");
+        let got = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the close's wake-up was lost");
         assert_eq!(got, Ok(Watched::Progress { progress_rev: head }));
     }
 

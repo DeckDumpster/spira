@@ -34,7 +34,16 @@ pub enum HbTick {
 /// Trace growth renews unconditionally; only a still trace can lapse; only a trace that
 /// neither grew nor lapsed can thrash. A harness wait renews ahead of both. A fuse that is not a plain integer never trips.
 #[allow(clippy::too_many_arguments)]
-pub fn hb_tick(prev_mtime: i64, cur_mtime: i64, now: i64, deadline: i64, waiting: bool, fuse: &str, wall_min: i64, session_start: i64) -> HbTick {
+pub fn hb_tick(
+    prev_mtime: i64,
+    cur_mtime: i64,
+    now: i64,
+    deadline: i64,
+    waiting: bool,
+    fuse: &str,
+    wall_min: i64,
+    session_start: i64,
+) -> HbTick {
     if waiting || cur_mtime != prev_mtime {
         return HbTick::Renew;
     }
@@ -43,7 +52,11 @@ pub fn hb_tick(prev_mtime: i64, cur_mtime: i64, now: i64, deadline: i64, waiting
     }
     let dsess = (now - session_start) / 60;
     if let Ok(f) = fuse.parse::<i64>() {
-        if !fuse.is_empty() && fuse.chars().all(|c| c.is_ascii_digit()) && f >= wall_min && dsess >= wall_min {
+        if !fuse.is_empty()
+            && fuse.chars().all(|c| c.is_ascii_digit())
+            && f >= wall_min
+            && dsess >= wall_min
+        {
             return HbTick::Thrash;
         }
     }
@@ -112,7 +125,12 @@ pub struct Disposition {
 }
 
 fn d(status: &str, charge: bool, cause: Option<&str>, note: NoteKey) -> Disposition {
-    Disposition { ledger_status: status.to_string(), charge, requeue_cause: cause.map(|s| s.to_string()), note }
+    Disposition {
+        ledger_status: status.to_string(),
+        charge,
+        requeue_cause: cause.map(|s| s.to_string()),
+        note,
+    }
 }
 
 /// `outcome_charges`: only a session that ran to its own end (`unlanded`) may charge —
@@ -154,24 +172,43 @@ pub enum Mark {
 const SESSION_AGES_MIN: [i64; 3] = [15, 30, 60];
 
 /// The marks a session has reached by `now` and not yet `published`.
-pub fn session_marks(started_at: i64, now: i64, published: &[Mark], left_working_at: Option<i64>, linger_s: i64) -> Vec<Mark> {
-    let ages = SESSION_AGES_MIN.iter().filter(|&&m| now - started_at >= m * 60).map(|&m| Mark::Age(m));
-    let lingering = left_working_at.filter(|&left| now - left >= linger_s).map(|_| Mark::Lingering);
-    ages.chain(lingering).filter(|m| !published.contains(m)).collect()
+pub fn session_marks(
+    started_at: i64,
+    now: i64,
+    published: &[Mark],
+    left_working_at: Option<i64>,
+    linger_s: i64,
+) -> Vec<Mark> {
+    let ages = SESSION_AGES_MIN
+        .iter()
+        .filter(|&&m| now - started_at >= m * 60)
+        .map(|&m| Mark::Age(m));
+    let lingering = left_working_at
+        .filter(|&left| now - left >= linger_s)
+        .map(|_| Mark::Lingering);
+    ages.chain(lingering)
+        .filter(|m| !published.contains(m))
+        .collect()
 }
 
 /// The row's state and reason once a refused renewal shows the bead claimable again.
 pub fn sent_back(row: Option<&spira_store::lc_state::Row>, renew_refused: bool) -> Option<String> {
     let row = row.filter(|r| renew_refused && r.claimable())?;
-    Some(match row.disposition_note.as_deref().filter(|n| !n.is_empty()) {
-        Some(n) => format!("{} {n}", row.state),
-        None => row.state.clone(),
-    })
+    Some(
+        match row.disposition_note.as_deref().filter(|n| !n.is_empty()) {
+            Some(n) => format!("{} {n}", row.state),
+            None => row.state.clone(),
+        },
+    )
 }
 
 pub fn disposition(i: &DispositionIn) -> Disposition {
     use NoteKey::*;
-    let status = if i.status.is_empty() { "?" } else { i.status.as_str() };
+    let status = if i.status.is_empty() {
+        "?"
+    } else {
+        i.status.as_str()
+    };
     if i.sent_back {
         return d("sent-back", false, None, SentBack);
     }
@@ -182,14 +219,29 @@ pub fn disposition(i: &DispositionIn) -> Disposition {
         return d("slain", false, Some("unjudged-slain"), Slain);
     }
     if i.harness_red {
-        return d("harness-red", false, Some("unjudged-harness-red"), HarnessRed);
+        return d(
+            "harness-red",
+            false,
+            Some("unjudged-harness-red"),
+            HarnessRed,
+        );
     }
     if i.lease_refused {
-        return d("lease-refused", false, Some("unjudged-lease-refused"), LeaseRefused);
+        return d(
+            "lease-refused",
+            false,
+            Some("unjudged-lease-refused"),
+            LeaseRefused,
+        );
     }
     if i.thrash {
         return if i.thrash_charged {
-            d("requeue-thrash-charged", true, Some("thrash-stale"), ThrashCharged)
+            d(
+                "requeue-thrash-charged",
+                true,
+                Some("thrash-stale"),
+                ThrashCharged,
+            )
         } else {
             d("requeue-thrash", false, Some("thrash"), Thrash)
         };
@@ -198,16 +250,35 @@ pub fn disposition(i: &DispositionIn) -> Disposition {
         return d("lapsed", true, None, Lapsed);
     }
     if i.decision_blocked {
-        return d("decision-blocked", false, Some("unjudged-decision-blocked"), DecisionBlocked);
+        return d(
+            "decision-blocked",
+            false,
+            Some("unjudged-decision-blocked"),
+            DecisionBlocked,
+        );
     }
     if i.session_rc == 124 && !i.committed {
         return d("timeout", false, Some("unjudged-timeout"), Timeout);
     }
-    if let Some(c) = i.requeue_cause.as_deref().filter(|c| !c.is_empty() && *c != "-") {
-        return Disposition { ledger_status: format!("requeue-{c}"), charge: false, requeue_cause: Some(c.to_string()), note: Requeue };
+    if let Some(c) = i
+        .requeue_cause
+        .as_deref()
+        .filter(|c| !c.is_empty() && *c != "-")
+    {
+        return Disposition {
+            ledger_status: format!("requeue-{c}"),
+            charge: false,
+            requeue_cause: Some(c.to_string()),
+            note: Requeue,
+        };
     }
     if i.operator_wait {
-        return d("operator-wait", false, Some("unjudged-operator-wait"), OperatorWait);
+        return d(
+            "operator-wait",
+            false,
+            Some("unjudged-operator-wait"),
+            OperatorWait,
+        );
     }
     if i.submitted {
         return d("submitted", false, None, Submitted);
@@ -234,7 +305,12 @@ pub fn disposition(i: &DispositionIn) -> Disposition {
             d(status, false, Some(NO_PROGRESS_CAUSE), NoProgress)
         }
     } else {
-        Disposition { ledger_status: status.to_string(), charge: false, requeue_cause: Some(format!("unjudged-{outcome}")), note: NotJudged }
+        Disposition {
+            ledger_status: status.to_string(),
+            charge: false,
+            requeue_cause: Some(format!("unjudged-{outcome}")),
+            note: NotJudged,
+        }
     }
 }
 
@@ -259,8 +335,17 @@ pub fn ledger_word(row: Option<&spira_store::lc_state::Row>) -> &'static str {
 
 /// The ids a bead's `blocks` edges point at, from its row: what the teardown reads next.
 pub fn blocks_targets(row_json: &str) -> Vec<String> {
-    let Some(row) = bd::first_row(row_json) else { return vec![] };
-    row.dependencies.as_deref().unwrap_or(&[]).iter().filter(|d| d.kind() == Some("blocks")).filter_map(|d| d.depends_on_id.clone()).filter(|i| !i.is_empty()).collect()
+    let Some(row) = bd::first_row(row_json) else {
+        return vec![];
+    };
+    row.dependencies
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .filter(|d| d.kind() == Some("blocks"))
+        .filter_map(|d| d.depends_on_id.clone())
+        .filter(|i| !i.is_empty())
+        .collect()
 }
 
 /// Does the bead carry an open, ask-labelled `blocks` dependency? (the teardown's
@@ -274,19 +359,43 @@ pub fn blocks_targets(row_json: &str) -> Vec<String> {
 /// THIS BEAD'S OWN gh-closeout ASK IS NOT ITS OWN BLOCKER (sp-2a4hd): a "Close GitHub issue
 /// ... for bead <id>" ask targeting this same bead is excluded, or a reopened bead would
 /// decision-block on the ask it is itself waiting to close.
-pub fn open_ask_blocker(row_json: &str, targets_json: &str, bead_id: &str, ask_label: &str) -> bool {
-    let Some(row) = bd::first_row(row_json) else { return false };
-    let Ok(serde_json::Value::Array(targets)) = serde_json::from_str::<serde_json::Value>(targets_json.trim()) else { return false };
+pub fn open_ask_blocker(
+    row_json: &str,
+    targets_json: &str,
+    bead_id: &str,
+    ask_label: &str,
+) -> bool {
+    let Some(row) = bd::first_row(row_json) else {
+        return false;
+    };
+    let Ok(serde_json::Value::Array(targets)) =
+        serde_json::from_str::<serde_json::Value>(targets_json.trim())
+    else {
+        return false;
+    };
     let close_sfx = (!bead_id.is_empty()).then(|| format!(" for bead {bead_id}"));
-    row.dependencies.as_deref().unwrap_or(&[]).iter().filter(|d| d.kind() == Some("blocks")).any(|d| {
-        let Some(t) = targets.iter().filter_map(|t| serde_json::from_value::<bd::BeadRow>(t.clone()).ok()).find(|t| Some(t.id.as_str()) == d.depends_on_id.as_deref()) else { return false };
-        // An ask is not a work bead: bd's status is its only state (spira_config::nonwork).
-        let open = !nonwork::is_closed(nonwork::Kind::Ask, t.status.as_deref().unwrap_or(""));
-        let has_ask = t.has_label(ask_label);
-        let title = t.title.as_deref().unwrap_or("");
-        let own_closeout = close_sfx.as_deref().is_some_and(|sfx| title.contains("Close GitHub issue ") && title.contains(sfx));
-        open && has_ask && !own_closeout
-    })
+    row.dependencies
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .filter(|d| d.kind() == Some("blocks"))
+        .any(|d| {
+            let Some(t) = targets
+                .iter()
+                .filter_map(|t| serde_json::from_value::<bd::BeadRow>(t.clone()).ok())
+                .find(|t| Some(t.id.as_str()) == d.depends_on_id.as_deref())
+            else {
+                return false;
+            };
+            // An ask is not a work bead: bd's status is its only state (spira_config::nonwork).
+            let open = !nonwork::is_closed(nonwork::Kind::Ask, t.status.as_deref().unwrap_or(""));
+            let has_ask = t.has_label(ask_label);
+            let title = t.title.as_deref().unwrap_or("");
+            let own_closeout = close_sfx
+                .as_deref()
+                .is_some_and(|sfx| title.contains("Close GitHub issue ") && title.contains(sfx));
+            open && has_ask && !own_closeout
+        })
 }
 
 /// `session_outcome`'s classification over an already-extracted trace segment (lib.sh's
@@ -318,7 +427,9 @@ pub fn session_outcome(segment: Option<&str>) -> &'static str {
                 "refused"
             }
         }
-        Some(l) if l.contains("\"api_error_status\"") || l.contains("\"error\":\"rate_limit\"") => "refused",
+        Some(l) if l.contains("\"api_error_status\"") || l.contains("\"error\":\"rate_limit\"") => {
+            "refused"
+        }
         Some(_) => {
             if acted {
                 "unlanded"
@@ -350,9 +461,16 @@ pub fn session_yield_headless(segment: &str) -> bool {
         if !line.starts_with('{') {
             continue;
         }
-        let Ok(e) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        let Ok(e) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
         let etype = e.get("type").and_then(|t| t.as_str()).unwrap_or("");
-        let content: Vec<serde_json::Value> = e.get("message").and_then(|m| m.get("content")).and_then(|c| c.as_array()).cloned().unwrap_or_default();
+        let content: Vec<serde_json::Value> = e
+            .get("message")
+            .and_then(|m| m.get("content"))
+            .and_then(|c| c.as_array())
+            .cloned()
+            .unwrap_or_default();
         match etype {
             "assistant" => {
                 for c in &content {
@@ -365,7 +483,9 @@ pub fn session_yield_headless(segment: &str) -> bool {
                             }
                         }
                         Some("tool_use") => {
-                            if let (Some(id), Some(input)) = (c.get("id").and_then(|i| i.as_str()), c.get("input")) {
+                            if let (Some(id), Some(input)) =
+                                (c.get("id").and_then(|i| i.as_str()), c.get("input"))
+                            {
                                 if truthy(input.get("run_in_background")) {
                                     pending.insert(id.to_string(), true);
                                 }
@@ -380,7 +500,9 @@ pub fn session_yield_headless(segment: &str) -> bool {
                     if c.get("type").and_then(|t| t.as_str()) != Some("tool_result") {
                         continue;
                     }
-                    let Some(tid) = c.get("tool_use_id").and_then(|t| t.as_str()) else { continue };
+                    let Some(tid) = c.get("tool_use_id").and_then(|t| t.as_str()) else {
+                        continue;
+                    };
                     let text = match c.get("content") {
                         Some(serde_json::Value::String(s)) => s.clone(),
                         Some(v) => v.to_string(),
@@ -402,7 +524,11 @@ pub fn session_yield_headless(segment: &str) -> bool {
     if last_text.is_empty() {
         return false;
     }
-    PATTERNS.iter().any(|p| regex::Regex::new(&format!("(?is){p}")).unwrap().is_match(&last_text))
+    PATTERNS.iter().any(|p| {
+        regex::Regex::new(&format!("(?is){p}"))
+            .unwrap()
+            .is_match(&last_text)
+    })
 }
 
 /// The session's own last word (sp-1zxru): the last non-empty assistant text block in the
@@ -418,11 +544,18 @@ pub fn last_assistant_text(segment: Option<&str>) -> Option<String> {
         if !line.starts_with('{') {
             continue;
         }
-        let Ok(e) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        let Ok(e) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
         if e.get("type").and_then(|t| t.as_str()) != Some("assistant") {
             continue;
         }
-        let content: Vec<serde_json::Value> = e.get("message").and_then(|m| m.get("content")).and_then(|c| c.as_array()).cloned().unwrap_or_default();
+        let content: Vec<serde_json::Value> = e
+            .get("message")
+            .and_then(|m| m.get("content"))
+            .and_then(|c| c.as_array())
+            .cloned()
+            .unwrap_or_default();
         for c in &content {
             if c.get("type").and_then(|t| t.as_str()) == Some("text") {
                 if let Some(t) = c.get("text").and_then(|t| t.as_str()) {
@@ -502,24 +635,48 @@ mod tests {
     #[test_id(tac1zgo)]
     #[test]
     fn the_fifteen_minute_mark_is_alone_at_fifteen_minutes() {
-        assert_eq!(session_marks(1000, 1000 + 900, &[], None, 300), [Mark::Age(15)]);
+        assert_eq!(
+            session_marks(1000, 1000 + 900, &[], None, 300),
+            [Mark::Age(15)]
+        );
     }
 
     #[test_id(t8we2vk)]
     #[test]
     fn a_published_mark_is_not_repeated_and_a_late_beat_returns_every_mark_it_passed() {
         assert_eq!(session_marks(0, 901, &[Mark::Age(15)], None, 300), []);
-        assert_eq!(session_marks(0, 7200, &[], None, 300), [Mark::Age(15), Mark::Age(30), Mark::Age(60)]);
-        assert_eq!(session_marks(0, 7200, &[Mark::Age(15), Mark::Age(60)], None, 300), [Mark::Age(30)]);
-        assert_eq!(session_marks(0, 7200, &[Mark::Age(15), Mark::Age(30), Mark::Age(60), Mark::Lingering], Some(10), 300), []);
+        assert_eq!(
+            session_marks(0, 7200, &[], None, 300),
+            [Mark::Age(15), Mark::Age(30), Mark::Age(60)]
+        );
+        assert_eq!(
+            session_marks(0, 7200, &[Mark::Age(15), Mark::Age(60)], None, 300),
+            [Mark::Age(30)]
+        );
+        assert_eq!(
+            session_marks(
+                0,
+                7200,
+                &[Mark::Age(15), Mark::Age(30), Mark::Age(60), Mark::Lingering],
+                Some(10),
+                300
+            ),
+            []
+        );
     }
 
     #[test_id(t3c5g8d)]
     #[test]
     fn lingering_comes_the_configured_time_after_the_item_left_working_and_not_before() {
         assert_eq!(session_marks(0, 399, &[], Some(100), 300), []);
-        assert_eq!(session_marks(0, 400, &[], Some(100), 300), [Mark::Lingering]);
-        assert_eq!(session_marks(0, 400, &[Mark::Lingering], Some(100), 300), []);
+        assert_eq!(
+            session_marks(0, 400, &[], Some(100), 300),
+            [Mark::Lingering]
+        );
+        assert_eq!(
+            session_marks(0, 400, &[Mark::Lingering], Some(100), 300),
+            []
+        );
         assert_eq!(session_marks(0, 400, &[], Some(100), 301), []);
         assert_eq!(session_marks(0, 400, &[], None, 300), []);
     }
@@ -527,10 +684,22 @@ mod tests {
     #[test_id(t9b7mqc)]
     #[test]
     fn harness_red_streak_table() {
-        let done = |status: &str, wall: &str| format!("2026-11-18T09:38:46Z done pilgrim sp-a rc=1 status={status} wall_s={wall} api_s=1");
-        let (r, u, q) = (done("harness-red", "342"), done("unlanded", "342"), done("harness-red", "2"));
+        let done = |status: &str, wall: &str| {
+            format!(
+                "2026-11-18T09:38:46Z done pilgrim sp-a rc=1 status={status} wall_s={wall} api_s=1"
+            )
+        };
+        let (r, u, q) = (
+            done("harness-red", "342"),
+            done("unlanded", "342"),
+            done("harness-red", "2"),
+        );
         assert_eq!(harness_red_streak(&[&r, &r, &r]), 3, "wall_s plays no part");
-        assert_eq!(harness_red_streak(&[&r, &u, &r]), 1, "another status resets the count");
+        assert_eq!(
+            harness_red_streak(&[&r, &u, &r]),
+            1,
+            "another status resets the count"
+        );
         assert_eq!(harness_red_streak(&[&r, &r, &u]), 0);
         assert_eq!(harness_red_streak(&[&q, &r]), 2);
         assert_eq!(harness_red_streak(&[]), 0);
@@ -539,7 +708,12 @@ mod tests {
     #[test_id(tb29hhz)]
     #[test]
     fn deadline_kills_with_harness_wall_do_not_streak() {
-        let line = |f: &crate::ledger::SessionFields| format!("2026-10-28T10:49:05Z done mender sp-x rc=124 status=in_progress {}", f.render());
+        let line = |f: &crate::ledger::SessionFields| {
+            format!(
+                "2026-10-28T10:49:05Z done mender sp-x rc=124 status=in_progress {}",
+                f.render()
+            )
+        };
         let lines = |wall: Option<i64>| {
             let mut f = crate::ledger::SessionFields::default();
             f.fill_wall(wall);
@@ -548,19 +722,34 @@ mod tests {
         };
         let killed = lines(Some(430));
         let refs: Vec<&str> = killed.iter().map(String::as_str).collect();
-        assert_eq!(rapid_recur_streak(&refs), 0, "three seven-minute deadline kills are not a setup loop");
+        assert_eq!(
+            rapid_recur_streak(&refs),
+            0,
+            "three seven-minute deadline kills are not a setup loop"
+        );
         let setup = lines(None);
         let refs: Vec<&str> = setup.iter().map(String::as_str).collect();
         assert_eq!(rapid_recur_streak(&refs), 3, "no wall known still streaks");
-        let mut f = crate::ledger::SessionFields { wall_s: Some(2), ..Default::default() };
+        let mut f = crate::ledger::SessionFields {
+            wall_s: Some(2),
+            ..Default::default()
+        };
         f.fill_wall(Some(430));
-        assert_eq!(f.wall_s, Some(2), "a reported wall time is never overwritten");
+        assert_eq!(
+            f.wall_s,
+            Some(2),
+            "a reported wall time is never overwritten"
+        );
     }
 
     #[test_id(tljuc5i)]
     #[test]
     fn a_restricted_submission_is_judged_by_the_close_guards() {
-        let row = |st: &str| spira_store::lc_state::Row { bead_id: "sp-x".into(), state: st.into(), ..Default::default() };
+        let row = |st: &str| spira_store::lc_state::Row {
+            bead_id: "sp-x".into(),
+            state: st.into(),
+            ..Default::default()
+        };
         // Every session is restricted: its hand-on is SUBMITTED, never a bd close.
         assert!(builder_submitted(true, Some(&row("SUBMITTED"))));
         assert!(!builder_submitted(true, Some(&row("WORKING"))));
@@ -586,12 +775,26 @@ mod tests {
     #[test]
     fn the_thrash_wall_trips_only_when_the_fuse_and_the_session_age_both_clear_it() {
         let now = 1_000_000;
-        let thrash = |fuse: &str, age_min: i64| hb_tick(1, 1, now, now + 600, false, fuse, 20, now - age_min * 60);
+        let thrash = |fuse: &str, age_min: i64| {
+            hb_tick(1, 1, now, now + 600, false, fuse, 20, now - age_min * 60)
+        };
         assert_eq!(thrash("20", 20), HbTick::Thrash, "both at the wall");
-        assert_eq!(thrash("19", 90), HbTick::Ok, "an old session with a fresh fuse");
-        assert_eq!(thrash("90", 19), HbTick::Ok, "an old fuse in a young session");
+        assert_eq!(
+            thrash("19", 90),
+            HbTick::Ok,
+            "an old session with a fresh fuse"
+        );
+        assert_eq!(
+            thrash("90", 19),
+            HbTick::Ok,
+            "an old fuse in a young session"
+        );
         for unknown in ["?", "gate", "", "-5", "+30"] {
-            assert_eq!(thrash(unknown, 90), HbTick::Ok, "fuse {unknown:?} is not a number of minutes");
+            assert_eq!(
+                thrash(unknown, 90),
+                HbTick::Ok,
+                "fuse {unknown:?} is not a number of minutes"
+            );
         }
     }
 
@@ -599,25 +802,77 @@ mod tests {
     #[test]
     fn hb_tick_table() {
         let t0 = 1_000_000;
-        assert_eq!(hb_tick(1, 2, t0, t0 + 600, false, "0", 20, t0), HbTick::Renew);
-        assert_eq!(hb_tick(1, 2, t0 + 700, t0, false, "99", 20, t0 - 9999), HbTick::Renew, "grew, deadline past, fuse past wall → still renew");
+        assert_eq!(
+            hb_tick(1, 2, t0, t0 + 600, false, "0", 20, t0),
+            HbTick::Renew
+        );
+        assert_eq!(
+            hb_tick(1, 2, t0 + 700, t0, false, "99", 20, t0 - 9999),
+            HbTick::Renew,
+            "grew, deadline past, fuse past wall → still renew"
+        );
         assert_eq!(hb_tick(1, 1, t0, t0 + 10, false, "0", 20, t0), HbTick::Ok);
-        assert_eq!(hb_tick(1, 1, t0 + 700, t0 + 10, true, "99", 20, t0 - 9999), HbTick::Renew, "waiting on a harness slot: past the deadline, still trace → renew");
-        assert_eq!(hb_tick(1, 1, t0 + 10, t0 + 10, false, "0", 20, t0), HbTick::Lapse, "now at the deadline");
-        assert_eq!(hb_tick(1, 1, t0 + 11, t0 + 10, false, "0", 20, t0), HbTick::Lapse);
-        assert_eq!(hb_tick(1, 1, t0, t0 - 1, false, "99", 20, t0 - 9999), HbTick::Lapse, "lapse wins over thrash");
+        assert_eq!(
+            hb_tick(1, 1, t0 + 700, t0 + 10, true, "99", 20, t0 - 9999),
+            HbTick::Renew,
+            "waiting on a harness slot: past the deadline, still trace → renew"
+        );
+        assert_eq!(
+            hb_tick(1, 1, t0 + 10, t0 + 10, false, "0", 20, t0),
+            HbTick::Lapse,
+            "now at the deadline"
+        );
+        assert_eq!(
+            hb_tick(1, 1, t0 + 11, t0 + 10, false, "0", 20, t0),
+            HbTick::Lapse
+        );
+        assert_eq!(
+            hb_tick(1, 1, t0, t0 - 1, false, "99", 20, t0 - 9999),
+            HbTick::Lapse,
+            "lapse wins over thrash"
+        );
         let start = t0 - 20 * 60;
-        assert_eq!(hb_tick(1, 1, t0, t0 + 600, false, "20", 20, start), HbTick::Thrash);
-        assert_eq!(hb_tick(1, 1, t0, t0 + 600, false, "20", 20, t0 - 19 * 60), HbTick::Ok, "session just under the wall");
-        assert_eq!(hb_tick(1, 1, t0, t0 + 600, false, "5", 20, t0 - 30 * 60), HbTick::Ok, "fuse below the wall");
-        assert_eq!(hb_tick(1, 1, t0, t0 + 600, false, "?", 20, t0 - 30 * 60), HbTick::Ok, "probe failed never trips");
-        assert_eq!(hb_tick(1, 1, t0, t0 + 600, false, "gate", 20, t0 - 30 * 60), HbTick::Ok);
-        assert_eq!(hb_tick(1, 1, t0, t0 + 600, false, "43", 20, t0), HbTick::Ok, "old fuse, fresh session");
-        assert_eq!(hb_tick(1, 1, t0, t0 + 600, false, "43", 20, t0 - 21 * 60), HbTick::Thrash);
+        assert_eq!(
+            hb_tick(1, 1, t0, t0 + 600, false, "20", 20, start),
+            HbTick::Thrash
+        );
+        assert_eq!(
+            hb_tick(1, 1, t0, t0 + 600, false, "20", 20, t0 - 19 * 60),
+            HbTick::Ok,
+            "session just under the wall"
+        );
+        assert_eq!(
+            hb_tick(1, 1, t0, t0 + 600, false, "5", 20, t0 - 30 * 60),
+            HbTick::Ok,
+            "fuse below the wall"
+        );
+        assert_eq!(
+            hb_tick(1, 1, t0, t0 + 600, false, "?", 20, t0 - 30 * 60),
+            HbTick::Ok,
+            "probe failed never trips"
+        );
+        assert_eq!(
+            hb_tick(1, 1, t0, t0 + 600, false, "gate", 20, t0 - 30 * 60),
+            HbTick::Ok
+        );
+        assert_eq!(
+            hb_tick(1, 1, t0, t0 + 600, false, "43", 20, t0),
+            HbTick::Ok,
+            "old fuse, fresh session"
+        );
+        assert_eq!(
+            hb_tick(1, 1, t0, t0 + 600, false, "43", 20, t0 - 21 * 60),
+            HbTick::Thrash
+        );
     }
 
     fn base() -> DispositionIn {
-        DispositionIn { status: "open".into(), session_started: true, outcome: Some("unlanded".into()), ..Default::default() }
+        DispositionIn {
+            status: "open".into(),
+            session_started: true,
+            outcome: Some("unlanded".into()),
+            ..Default::default()
+        }
     }
 
     // test-dwarf-disposition.sh: one row per precedence level, and precedence itself.
@@ -625,79 +880,171 @@ mod tests {
     #[test]
     fn disposition_table() {
         let mut i = base();
-        assert_eq!(disposition(&i), d("open", false, Some(NO_PROGRESS_CAUSE), NoteKey::NoProgress), "unlanded with no commit is a no-progress exit, not charged (sp-1zxru)");
+        assert_eq!(
+            disposition(&i),
+            d("open", false, Some(NO_PROGRESS_CAUSE), NoteKey::NoProgress),
+            "unlanded with no commit is a no-progress exit, not charged (sp-1zxru)"
+        );
         i.committed = true; // ambient: a commit exists somewhere in the window, but not from THIS session
         assert_eq!(disposition(&i), d("open", false, Some(NO_PROGRESS_CAUSE), NoteKey::NoProgress), "sp-1zxru-2: committed alone (an earlier session's work) is still no-progress — tip_moved is the question, not committed");
         i.tip_moved = true;
-        assert_eq!(disposition(&i), d("open", true, None, NoteKey::Unlanded), "a real failed attempt — THIS session moved the tip, still open — still counts");
+        assert_eq!(
+            disposition(&i),
+            d("open", true, None, NoteKey::Unlanded),
+            "a real failed attempt — THIS session moved the tip, still open — still counts"
+        );
         i.committed = false;
         i.tip_moved = false;
         i.outcome = Some("killed".into());
-        assert_eq!(disposition(&i), d("open", false, Some("unjudged-killed"), NoteKey::NotJudged));
+        assert_eq!(
+            disposition(&i),
+            d("open", false, Some("unjudged-killed"), NoteKey::NotJudged)
+        );
         i.session_started = false;
-        assert_eq!(disposition(&i), d("pre-session", true, None, NoteKey::PreSession));
+        assert_eq!(
+            disposition(&i),
+            d("pre-session", true, None, NoteKey::PreSession)
+        );
         i.harness_red = true;
-        assert_eq!(disposition(&i), d("harness-red", false, Some("unjudged-harness-red"), NoteKey::HarnessRed), "a session the harness could not start is not an attempt");
+        assert_eq!(
+            disposition(&i),
+            d(
+                "harness-red",
+                false,
+                Some("unjudged-harness-red"),
+                NoteKey::HarnessRed
+            ),
+            "a session the harness could not start is not an attempt"
+        );
         i.harness_red = false;
         i.yield_headless = true;
         assert_eq!(disposition(&i).note, NoteKey::YieldHeadless);
         i.submitted = true;
-        assert_eq!(disposition(&i), d("submitted", false, None, NoteKey::Submitted));
+        assert_eq!(
+            disposition(&i),
+            d("submitted", false, None, NoteKey::Submitted)
+        );
         i.operator_wait = true;
         assert_eq!(disposition(&i).note, NoteKey::OperatorWait);
         i.requeue_cause = Some("rebase-conflict".into());
-        assert_eq!(disposition(&i), d("requeue-rebase-conflict", false, Some("rebase-conflict"), NoteKey::Requeue));
+        assert_eq!(
+            disposition(&i),
+            d(
+                "requeue-rebase-conflict",
+                false,
+                Some("rebase-conflict"),
+                NoteKey::Requeue
+            )
+        );
         i.session_rc = 124;
         assert_eq!(disposition(&i).note, NoteKey::Timeout);
         i.committed = true;
-        assert_eq!(disposition(&i).note, NoteKey::Requeue, "a timeout with work committed is not a timeout");
+        assert_eq!(
+            disposition(&i).note,
+            NoteKey::Requeue,
+            "a timeout with work committed is not a timeout"
+        );
         i.decision_blocked = true;
         assert_eq!(disposition(&i).note, NoteKey::DecisionBlocked);
         i.lapsed = true;
         assert_eq!(disposition(&i), d("lapsed", true, None, NoteKey::Lapsed));
         i.thrash = true;
-        assert_eq!(disposition(&i), d("requeue-thrash", false, Some("thrash"), NoteKey::Thrash));
+        assert_eq!(
+            disposition(&i),
+            d("requeue-thrash", false, Some("thrash"), NoteKey::Thrash)
+        );
         i.thrash_charged = true;
-        assert_eq!(disposition(&i), d("requeue-thrash-charged", true, Some("thrash-stale"), NoteKey::ThrashCharged));
+        assert_eq!(
+            disposition(&i),
+            d(
+                "requeue-thrash-charged",
+                true,
+                Some("thrash-stale"),
+                NoteKey::ThrashCharged
+            )
+        );
         i.slain = true;
-        assert_eq!(disposition(&i), d("slain", false, Some("unjudged-slain"), NoteKey::Slain));
+        assert_eq!(
+            disposition(&i),
+            d("slain", false, Some("unjudged-slain"), NoteKey::Slain)
+        );
         i.capacity = true;
-        assert_eq!(disposition(&i), d("capacity", false, Some("unjudged-capacity"), NoteKey::Capacity));
+        assert_eq!(
+            disposition(&i),
+            d(
+                "capacity",
+                false,
+                Some("unjudged-capacity"),
+                NoteKey::Capacity
+            )
+        );
     }
 
     fn row(state: &str) -> spira_store::lc_state::Row {
-        spira_store::lc_state::Row { bead_id: "sp-a".into(), state: state.into(), ..Default::default() }
+        spira_store::lc_state::Row {
+            bead_id: "sp-a".into(),
+            state: state.into(),
+            ..Default::default()
+        }
     }
 
     #[test_id(tcj2ls5)]
     #[test]
     fn sent_back_needs_a_refused_renewal_and_a_claimable_row() {
         for s in ["REWORK", "READY"] {
-            assert_eq!(sent_back(Some(&row(s)), false), None, "renewal applied: the session still holds it ({s})");
+            assert_eq!(
+                sent_back(Some(&row(s)), false),
+                None,
+                "renewal applied: the session still holds it ({s})"
+            );
             assert_eq!(sent_back(Some(&row(s)), true), Some(s.to_string()));
         }
         for s in ["SUBMITTED", "CERTIFIED", "IN_DELIVERY", "LANDED"] {
             assert_eq!(sent_back(Some(&row(s)), true), None, "{s} is not claimable");
         }
-        assert_eq!(sent_back(None, true), None, "an unreadable row is not a send-back");
+        assert_eq!(
+            sent_back(None, true),
+            None,
+            "an unreadable row is not a send-back"
+        );
         let mut r = row("REWORK");
         r.disposition_note = Some("suites-failed".into());
-        assert_eq!(sent_back(Some(&r), true), Some("REWORK suites-failed".to_string()));
+        assert_eq!(
+            sent_back(Some(&r), true),
+            Some("REWORK suites-failed".to_string())
+        );
     }
 
     #[test_id(t6cizks)]
     #[test]
     fn a_send_back_outranks_every_other_outcome() {
-        let i = DispositionIn { sent_back: true, slain: true, thrash: true, lapsed: true, capacity: true, ..base() };
-        assert_eq!(disposition(&i), d("sent-back", false, None, NoteKey::SentBack));
+        let i = DispositionIn {
+            sent_back: true,
+            slain: true,
+            thrash: true,
+            lapsed: true,
+            capacity: true,
+            ..base()
+        };
+        assert_eq!(
+            disposition(&i),
+            d("sent-back", false, None, NoteKey::SentBack)
+        );
     }
 
     #[test_id(tdgltym)]
     #[test]
     fn disposition_unreadable_status_renders_question_mark() {
-        let i = DispositionIn { status: String::new(), ..base() };
+        let i = DispositionIn {
+            status: String::new(),
+            ..base()
+        };
         assert_eq!(disposition(&i).ledger_status, "?");
-        let r = DispositionIn { requeue_cause: Some("-".into()), tip_moved: true, ..base() };
+        let r = DispositionIn {
+            requeue_cause: Some("-".into()),
+            tip_moved: true,
+            ..base()
+        };
         assert_eq!(disposition(&r).note, NoteKey::Unlanded, "`-` is no cause");
     }
 
@@ -707,17 +1054,56 @@ mod tests {
     fn open_ask_blocker_table() {
         // literal-ok: a test fixture's own ask label, substituted into every row below so the literal appears exactly once, here.
         let ask = "needs-operator";
-        let own = |kind: &str| format!(r#"[{{"id":"sp-x","dependencies":[{{"issue_id":"sp-x","depends_on_id":"sp-ask","type":"{kind}"}}]}}]"#);
-        let target = |status: &str, label: &str, title: &str| format!(r#"[{{"id":"sp-ask","status":"{status}","labels":["{label}"],"title":"{title}"}}]"#);
-        let blocked = |kind: &str, status: &str, label: &str, title: &str| open_ask_blocker(&own(kind), &target(status, label, title), "sp-x", ask);
-        assert!(blocked("blocks", "open", ask, "decide"), "positive control: an open ask-labelled blocks dep IS a blocker");
-        assert!(!blocked("relates-to", "open", ask, "decide"), "sp-dvsqc: relates-to is not a blocker");
-        assert!(!blocked("blocks", "closed", ask, "decide"), "a closed ask dep is not a blocker");
-        assert!(!blocked("blocks", "open", "plan", "decide"), "an open blocks dep with no ask label is not a blocker");
-        assert!(!blocked("blocks", "open", ask, "Close GitHub issue 5 for bead sp-x"), "sp-2a4hd: this bead's own gh-closeout ask is not its own blocker");
-        assert!(blocked("blocks", "open", ask, "Close GitHub issue 5 for bead sp-OTHER"), "a gh-closeout ask for a DIFFERENT bead IS still a blocker");
-        assert!(!open_ask_blocker("", &target("open", ask, "decide"), "sp-x", ask), "unparseable row fails closed");
-        assert!(!open_ask_blocker(&own("blocks"), "", "sp-x", ask), "unparseable targets fail closed");
+        let own = |kind: &str| {
+            format!(
+                r#"[{{"id":"sp-x","dependencies":[{{"issue_id":"sp-x","depends_on_id":"sp-ask","type":"{kind}"}}]}}]"#
+            )
+        };
+        let target = |status: &str, label: &str, title: &str| {
+            format!(
+                r#"[{{"id":"sp-ask","status":"{status}","labels":["{label}"],"title":"{title}"}}]"#
+            )
+        };
+        let blocked = |kind: &str, status: &str, label: &str, title: &str| {
+            open_ask_blocker(&own(kind), &target(status, label, title), "sp-x", ask)
+        };
+        assert!(
+            blocked("blocks", "open", ask, "decide"),
+            "positive control: an open ask-labelled blocks dep IS a blocker"
+        );
+        assert!(
+            !blocked("relates-to", "open", ask, "decide"),
+            "sp-dvsqc: relates-to is not a blocker"
+        );
+        assert!(
+            !blocked("blocks", "closed", ask, "decide"),
+            "a closed ask dep is not a blocker"
+        );
+        assert!(
+            !blocked("blocks", "open", "plan", "decide"),
+            "an open blocks dep with no ask label is not a blocker"
+        );
+        assert!(
+            !blocked("blocks", "open", ask, "Close GitHub issue 5 for bead sp-x"),
+            "sp-2a4hd: this bead's own gh-closeout ask is not its own blocker"
+        );
+        assert!(
+            blocked(
+                "blocks",
+                "open",
+                ask,
+                "Close GitHub issue 5 for bead sp-OTHER"
+            ),
+            "a gh-closeout ask for a DIFFERENT bead IS still a blocker"
+        );
+        assert!(
+            !open_ask_blocker("", &target("open", ask, "decide"), "sp-x", ask),
+            "unparseable row fails closed"
+        );
+        assert!(
+            !open_ask_blocker(&own("blocks"), "", "sp-x", ask),
+            "unparseable targets fail closed"
+        );
         assert_eq!(blocks_targets(&own("blocks")), vec!["sp-ask".to_string()]);
         assert!(blocks_targets(&own("relates-to")).is_empty());
     }
@@ -725,8 +1111,16 @@ mod tests {
     #[test_id(t5dmwov)]
     #[test]
     fn session_outcome_table() {
-        assert_eq!(session_outcome(None), "unknown", "a missing/unreadable trace is not classified at all");
-        assert_eq!(session_outcome(Some("")), "refused", "an empty trace is a session that never ran");
+        assert_eq!(
+            session_outcome(None),
+            "unknown",
+            "a missing/unreadable trace is not classified at all"
+        );
+        assert_eq!(
+            session_outcome(Some("")),
+            "refused",
+            "an empty trace is a session that never ran"
+        );
         assert_eq!(
             session_outcome(Some(
                 "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"x\"}\n\
@@ -781,14 +1175,32 @@ mod tests {
     #[test_id(tovy15h)]
     #[test]
     fn rapid_recur_streak_table() {
-        let done = |wall_s: &str| format!("2026-09-27T00:00:00Z done f b rc=0 status=unlanded wall_s={wall_s} api_s=1 turns=1 in_tok=1 cache_read_tok=0 out_tok=1 think_tok=0 cost_usd=0.01");
+        let done = |wall_s: &str| {
+            format!("2026-09-27T00:00:00Z done f b rc=0 status=unlanded wall_s={wall_s} api_s=1 turns=1 in_tok=1 cache_read_tok=0 out_tok=1 think_tok=0 cost_usd=0.01")
+        };
         let (a, b, c) = (done("1"), done("2.5"), done("9.9"));
-        assert_eq!(rapid_recur_streak(&[&a, &b, &c]), 3, "three consecutive sub-10s lines streak to 3");
+        assert_eq!(
+            rapid_recur_streak(&[&a, &b, &c]),
+            3,
+            "three consecutive sub-10s lines streak to 3"
+        );
         let q = done("?");
-        assert_eq!(rapid_recur_streak(&[&q, &q]), 2, "a wall_s=? line still counts (missing spend, never a free pass)");
+        assert_eq!(
+            rapid_recur_streak(&[&q, &q]),
+            2,
+            "a wall_s=? line still counts (missing spend, never a free pass)"
+        );
         let real = done("90");
-        assert_eq!(rapid_recur_streak(&[&a, &real]), 0, "a real run (wall_s>=10) resets the streak to 0");
-        assert_eq!(rapid_recur_streak(&[&real, &a]), 1, "the streak resets AFTER the real run, not before it");
+        assert_eq!(
+            rapid_recur_streak(&[&a, &real]),
+            0,
+            "a real run (wall_s>=10) resets the streak to 0"
+        );
+        assert_eq!(
+            rapid_recur_streak(&[&real, &a]),
+            1,
+            "the streak resets AFTER the real run, not before it"
+        );
     }
 
     // ---- sp-1zxru: no-progress exits ----------------------------------------------------
@@ -805,18 +1217,34 @@ mod tests {
         assert_eq!(last_assistant_text(Some(seg)), Some("Nothing has changed since the last check, so I'm leaving the bead open with a note".to_string()));
         let blank = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"kept\"}]}}\n\
                      {\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"   \"}]}}\n";
-        assert_eq!(last_assistant_text(Some(blank)), Some("kept".to_string()), "a later blank text block does not overwrite a real one");
+        assert_eq!(
+            last_assistant_text(Some(blank)),
+            Some("kept".to_string()),
+            "a later blank text block does not overwrite a real one"
+        );
     }
 
     #[test_id(t7nhnra)]
     #[test]
     fn no_progress_backoff_minutes_doubles_from_thirty() {
-        assert_eq!(no_progress_backoff_minutes(1), 30, "first no-progress exit: 30m");
+        assert_eq!(
+            no_progress_backoff_minutes(1),
+            30,
+            "first no-progress exit: 30m"
+        );
         assert_eq!(no_progress_backoff_minutes(2), 60);
         assert_eq!(no_progress_backoff_minutes(3), 120);
-        assert_eq!(no_progress_backoff_minutes(0), 30, "a streak of 0 (or less) still floors at 30m");
+        assert_eq!(
+            no_progress_backoff_minutes(0),
+            30,
+            "a streak of 0 (or less) still floors at 30m"
+        );
         assert_eq!(no_progress_backoff_minutes(-5), 30);
-        assert_eq!(no_progress_backoff_minutes(100), 30 * (1 << 6), "the shift is capped so a huge streak is still a plain number");
+        assert_eq!(
+            no_progress_backoff_minutes(100),
+            30 * (1 << 6),
+            "the shift is capped so a huge streak is still a plain number"
+        );
     }
 
     // sp-1zxru-2: THIS session's own tip movement — a branch an earlier session already
@@ -827,12 +1255,30 @@ mod tests {
     #[test]
     fn tip_moved_table() {
         assert!(tip_moved("abc123", "def456"), "a real move");
-        assert!(!tip_moved("abc123", "abc123"), "same tip start to end — nothing landed this session");
-        assert!(!tip_moved("", "def456"), "start never read — cannot tell, not moved");
-        assert!(!tip_moved("abc123", ""), "now never read — cannot tell, not moved");
-        assert!(!tip_moved("?", "def456"), "start read failed — cannot tell, not moved");
-        assert!(!tip_moved("abc123", "?"), "now read failed — cannot tell, not moved");
+        assert!(
+            !tip_moved("abc123", "abc123"),
+            "same tip start to end — nothing landed this session"
+        );
+        assert!(
+            !tip_moved("", "def456"),
+            "start never read — cannot tell, not moved"
+        );
+        assert!(
+            !tip_moved("abc123", ""),
+            "now never read — cannot tell, not moved"
+        );
+        assert!(
+            !tip_moved("?", "def456"),
+            "start read failed — cannot tell, not moved"
+        );
+        assert!(
+            !tip_moved("abc123", "?"),
+            "now read failed — cannot tell, not moved"
+        );
         assert!(!tip_moved("", ""), "neither read — cannot tell, not moved");
-        assert!(!tip_moved("?", "?"), "both reads failed — cannot tell, not moved");
+        assert!(
+            !tip_moved("?", "?"),
+            "both reads failed — cannot tell, not moved"
+        );
     }
 }

@@ -4,18 +4,24 @@
 
 use spira_config::bounded::Counted as _;
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use crate::procs::{command, command_within, feed_script, FileLock};
-use crate::run::{remote_command, BatchJob, Remote, FOREIGN_SCRIPT, REMOTE_EXIT_FILE, REMOTE_SCRIPT};
 use crate::pressure::HostLoad;
+use crate::procs::{command, command_within, feed_script, FileLock};
+use crate::run::{
+    remote_command, BatchJob, Remote, FOREIGN_SCRIPT, REMOTE_EXIT_FILE, REMOTE_SCRIPT,
+};
 
 /// The `podman` arguments that ask whether a store holds the testenv image `tag`.
 pub fn image_exists_args(tag: &str) -> [String; 3] {
-    ["image".into(), "exists".into(), format!("localhost/spira-testenv:{tag}")]
+    [
+        "image".into(),
+        "exists".into(),
+        format!("localhost/spira-testenv:{tag}"),
+    ]
 }
 
 pub const HOST_HANDLE: &str = "host";
@@ -53,16 +59,27 @@ pub struct HostPlan {
 
 impl HostPlan {
     /// `None` when `SPIRA_ROUND_VM_HOST` is `off`; any other word is refused rather than read as on.
-    pub fn from_config(run_dir: &Path, get: &dyn Fn(&str) -> Option<String>) -> Result<Option<HostPlan>, String> {
+    pub fn from_config(
+        run_dir: &Path,
+        get: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Option<HostPlan>, String> {
         match get("SPIRA_ROUND_VM_HOST").as_deref().unwrap_or("on") {
             "off" => return Ok(None),
             "on" => {}
-            other => return Err(format!("round-vm: SPIRA_ROUND_VM_HOST = {other:?} is not on or off")),
+            other => {
+                return Err(format!(
+                    "round-vm: SPIRA_ROUND_VM_HOST = {other:?} is not on or off"
+                ))
+            }
         }
         Ok(Some(HostPlan {
             home: round_home(run_dir),
-            remote: Box::new(LocalRemote { home: round_home(run_dir) }),
-            foreign_remote: Box::new(LocalRemote { home: foreign_home(run_dir) }),
+            remote: Box::new(LocalRemote {
+                home: round_home(run_dir),
+            }),
+            foreign_remote: Box::new(LocalRemote {
+                home: foreign_home(run_dir),
+            }),
             load: Box::new(crate::pressure::host_load),
             cache_pause: Box::new(std::thread::sleep),
         }))
@@ -93,16 +110,29 @@ impl HostSlot {
 
     /// Who holds the slot, as its holder recorded it.
     pub fn holder(state_dir: &Path) -> String {
-        fs::read_to_string(state_dir.join(SLOT_FILE)).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).unwrap_or_else(|| "a holder that recorded no pid".into())
+        fs::read_to_string(state_dir.join(SLOT_FILE))
+            .ok()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| "a holder that recorded no pid".into())
     }
 }
 
 /// What the round's private `HOME` would hide that the host already has: the operator's own
 /// container store and container config. Declared here, once; the round's `HOME` stays its own.
 pub fn operator_dirs(get: &dyn Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
-    let Some(home) = get("HOME").filter(|h| !h.is_empty()) else { return Vec::new() };
-    let pick = |key: &str, rel: &str| get(key).filter(|v| !v.is_empty()).unwrap_or_else(|| format!("{home}/{rel}"));
-    vec![("XDG_DATA_HOME", pick("XDG_DATA_HOME", ".local/share")), ("XDG_CONFIG_HOME", pick("XDG_CONFIG_HOME", ".config"))]
+    let Some(home) = get("HOME").filter(|h| !h.is_empty()) else {
+        return Vec::new();
+    };
+    let pick = |key: &str, rel: &str| {
+        get(key)
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| format!("{home}/{rel}"))
+    };
+    vec![
+        ("XDG_DATA_HOME", pick("XDG_DATA_HOME", ".local/share")),
+        ("XDG_CONFIG_HOME", pick("XDG_CONFIG_HOME", ".config")),
+    ]
 }
 
 /// The search path a round script starts with on this host: what a fresh login on a round VM has.
@@ -117,7 +147,14 @@ pub const LOGIN_PATH: &str = system_paths::LOGIN_PATH;
 /// `SPIRA_HOME` once made a round read its tree's config against the active release's registry.
 pub fn round_env(get: &dyn Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
     let mut env: Vec<(&'static str, String)> = vec![("PATH", LOGIN_PATH.to_string())];
-    for key in ["USER", "LOGNAME", "LANG", "SHELL", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
+    for key in [
+        "USER",
+        "LOGNAME",
+        "LANG",
+        "SHELL",
+        "XDG_RUNTIME_DIR",
+        "DBUS_SESSION_BUS_ADDRESS",
+    ] {
         if let Some(v) = get(key).filter(|v| !v.is_empty()) {
             env.push((key, v));
         }
@@ -136,11 +173,23 @@ pub fn reclaim(home: &Path) {
     use std::os::unix::fs::MetadataExt;
     for name in RECLAIMED {
         let path = home.join(name);
-        let Ok(meta) = path.symlink_metadata() else { continue };
+        let Ok(meta) = path.symlink_metadata() else {
+            continue;
+        };
         let bytes = crate::run::tree_bytes(&path, meta.dev());
         let removed = fs::remove_dir_all(&path).or_else(|first| {
-            let made_writable = command("chmod").arg("-R").arg("u+rwX").arg(&path).counted().status().is_ok_and(|s| s.success());
-            if made_writable { fs::remove_dir_all(&path) } else { Err(first) }
+            let made_writable = command("chmod")
+                .arg("-R")
+                .arg("u+rwX")
+                .arg(&path)
+                .counted()
+                .status()
+                .is_ok_and(|s| s.success());
+            if made_writable {
+                fs::remove_dir_all(&path)
+            } else {
+                Err(first)
+            }
         });
         match removed {
             Ok(()) => eprintln!("round-vm: reclaimed {} ({bytes} bytes)", path.display()),
@@ -157,12 +206,20 @@ pub struct LocalRemote {
 impl LocalRemote {
     fn at(&self, rel: &str) -> PathBuf {
         let p = Path::new(rel);
-        if p.is_absolute() { p.to_path_buf() } else { self.home.join(p) }
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            self.home.join(p)
+        }
     }
 
     fn shell(&self, script: &str) -> std::process::Command {
         let mut c = command("bash");
-        c.arg("-c").arg(script).current_dir(&self.home).env_clear().env("HOME", &self.home);
+        c.arg("-c")
+            .arg(script)
+            .current_dir(&self.home)
+            .env_clear()
+            .env("HOME", &self.home);
         for (k, v) in round_env(&|k| std::env::var(k).ok()) {
             c.env(k, v);
         }
@@ -185,7 +242,10 @@ impl LocalRemote {
     pub fn stop_pass_of(&self, owner: Option<u32>) {
         let text = fs::read_to_string(self.group_file()).unwrap_or_default();
         let mut words = text.split_whitespace();
-        let pgid = words.next().and_then(|p| p.parse::<i32>().ok()).filter(|p| *p > 1);
+        let pgid = words
+            .next()
+            .and_then(|p| p.parse::<i32>().ok())
+            .filter(|p| *p > 1);
         let started = words.next().map(str::to_string);
         if owner.is_some() && self.pass_owner() != owner {
             return;
@@ -199,13 +259,21 @@ impl LocalRemote {
 
     /// Ends the pass a signalled round-vm has running here, keeping what a signalled VM run
     /// keeps. A home running another's pass, or none, holds some other round's results.
-    pub fn end_signalled_pass(&self, owner: u32, results_dir: &Path, scratch: &Path, deadline: Instant) {
+    pub fn end_signalled_pass(
+        &self,
+        owner: u32,
+        results_dir: &Path,
+        scratch: &Path,
+        deadline: Instant,
+    ) {
         let ours = self.pass_owner() == Some(owner);
         // Stopped before the copy: a slow copy must not outlast the caller's kill-after with the
         // pass and its container still running. The files stay on disk.
         self.stop_pass_of(Some(owner));
         if ours {
-            let home = std::sync::Arc::new(LocalRemote { home: self.home.clone() });
+            let home = std::sync::Arc::new(LocalRemote {
+                home: self.home.clone(),
+            });
             match crate::run::salvage_results(home, "", results_dir, scratch, deadline.saturating_duration_since(Instant::now())) {
                 Some(n) => eprintln!("round-vm run: salvaged {n} suite result(s) from the host pass before stopping it"),
                 None => eprintln!("round-vm run: the host pass's results could not be copied; they stay under {}", self.home.display()),
@@ -214,7 +282,12 @@ impl LocalRemote {
     }
 
     fn pass_owner(&self) -> Option<u32> {
-        fs::read_to_string(self.group_file()).ok()?.split_whitespace().nth(2)?.parse().ok()
+        fs::read_to_string(self.group_file())
+            .ok()?
+            .split_whitespace()
+            .nth(2)?
+            .parse()
+            .ok()
     }
 
     fn kill_pass(pgid: i32, started: Option<String>) {
@@ -245,12 +318,26 @@ impl LocalRemote {
     /// A container outlives the podman client that started it, so killing the pass is not enough.
     fn remove_entry_container(&self) {
         let file = self.home.join(ENTRY_CID_FILE);
-        let Ok(cid) = fs::read_to_string(&file) else { return };
+        let Ok(cid) = fs::read_to_string(&file) else {
+            return;
+        };
         if !cid.trim().is_empty() {
-            match self.shell(&entry_removal(cid.trim())).stdin(Stdio::null()).counted().output() {
+            match self
+                .shell(&entry_removal(cid.trim()))
+                .stdin(Stdio::null())
+                .counted()
+                .output()
+            {
                 Ok(o) if o.status.success() => {}
-                Ok(o) => eprintln!("round-vm: could not remove the entry's container {}: {}", cid.trim(), String::from_utf8_lossy(&o.stderr).trim()),
-                Err(e) => eprintln!("round-vm: could not remove the entry's container {}: {e}", cid.trim()),
+                Ok(o) => eprintln!(
+                    "round-vm: could not remove the entry's container {}: {}",
+                    cid.trim(),
+                    String::from_utf8_lossy(&o.stderr).trim()
+                ),
+                Err(e) => eprintln!(
+                    "round-vm: could not remove the entry's container {}: {e}",
+                    cid.trim()
+                ),
             }
         }
         let _ = fs::remove_file(&file);
@@ -260,32 +347,61 @@ impl LocalRemote {
         self.stop_pass();
         let child = cmd.process_group(0).counted().spawn()?;
         let id = child.id();
-        let line = format!("{id} {} {}\n", proc_start(id as i32).unwrap_or_default(), std::process::id());
+        let line = format!(
+            "{id} {} {}\n",
+            proc_start(id as i32).unwrap_or_default(),
+            std::process::id()
+        );
         let _ = fs::write(self.group_file(), line);
         Ok(child)
     }
 
-    fn pull_from(&self, remote_path: &str, local: &Path, within: Option<Duration>) -> Result<(), crate::run::PullError> {
+    fn pull_from(
+        &self,
+        remote_path: &str,
+        local: &Path,
+        within: Option<Duration>,
+    ) -> Result<(), crate::run::PullError> {
         let from = self.at(remote_path);
         if !from.exists() {
-            return Err(crate::run::PullError::Missing(format!("{}: no such file or directory", from.display())));
+            return Err(crate::run::PullError::Missing(format!(
+                "{}: no such file or directory",
+                from.display()
+            )));
         }
         if from.is_dir() {
             Ok(Self::copy_dir(&from, local, within)?)
         } else {
             fs::create_dir_all(local).map_err(|e| format!("{}: {e}", local.display()))?;
-            let to = local.join(from.file_name().ok_or_else(|| format!("{remote_path}: no file name"))?);
-            Ok(fs::copy(&from, &to).map(|_| ()).map_err(|e| format!("{}: {e}", from.display()))?)
+            let to = local.join(
+                from.file_name()
+                    .ok_or_else(|| format!("{remote_path}: no file name"))?,
+            );
+            Ok(fs::copy(&from, &to)
+                .map(|_| ())
+                .map_err(|e| format!("{}: {e}", from.display()))?)
         }
     }
 
     fn copy_dir(from: &Path, to: &Path, within: Option<Duration>) -> Result<(), String> {
         fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
-        let st = command_within("cp", within).arg("-a").arg(format!("{}/.", from.display())).arg(to).stdin(Stdio::null()).counted().output().map_err(|e| format!("cp: {e}"))?;
+        let st = command_within("cp", within)
+            .arg("-a")
+            .arg(format!("{}/.", from.display()))
+            .arg(to)
+            .stdin(Stdio::null())
+            .counted()
+            .output()
+            .map_err(|e| format!("cp: {e}"))?;
         if st.status.success() {
             Ok(())
         } else {
-            Err(format!("cp {} exited {}: {}", from.display(), st.status.code().unwrap_or(-1), String::from_utf8_lossy(&st.stderr).trim()))
+            Err(format!(
+                "cp {} exited {}: {}",
+                from.display(),
+                st.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&st.stderr).trim()
+            ))
         }
     }
 }
@@ -300,7 +416,16 @@ impl Remote for LocalRemote {
         let mut shell = self.shell(&remote_command(job));
         shell.stdin(Stdio::piped());
         let mut child = self.start_pass(shell).map_err(|e| format!("bash: {e}"))?;
-        feed_script(&mut child, if job.ci_entry.is_some() { FOREIGN_SCRIPT } else { REMOTE_SCRIPT }.as_bytes()).map_err(|e| format!("stdin: {e}"))?;
+        feed_script(
+            &mut child,
+            if job.ci_entry.is_some() {
+                FOREIGN_SCRIPT
+            } else {
+                REMOTE_SCRIPT
+            }
+            .as_bytes(),
+        )
+        .map_err(|e| format!("stdin: {e}"))?;
         loop {
             if let Some(st) = child.try_wait().map_err(|e| format!("bash: {e}"))? {
                 self.stop_pass();
@@ -318,24 +443,39 @@ impl Remote for LocalRemote {
     fn clear_results(&self, _addr: &str) -> Result<(), String> {
         let dir = self.at(crate::run::REMOTE_RESULTS);
         match fs::remove_dir_all(&dir) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", dir.display())),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("{}: {e}", dir.display()))
+            }
             _ => Ok(()),
         }
     }
 
     fn round_started(&self, _addr: &str) -> bool {
-        fs::metadata(self.home.join(crate::vm_fault::SCRIPT_LOG_FILE)).map(|m| m.len() > 0).unwrap_or(false)
+        fs::metadata(self.home.join(crate::vm_fault::SCRIPT_LOG_FILE))
+            .map(|m| m.len() > 0)
+            .unwrap_or(false)
     }
 
     fn boot_log_tail(&self, _addr: &str) -> Result<String, String> {
         Ok(String::new())
     }
 
-    fn pull(&self, _addr: &str, remote_path: &str, local: &Path) -> Result<(), crate::run::PullError> {
+    fn pull(
+        &self,
+        _addr: &str,
+        remote_path: &str,
+        local: &Path,
+    ) -> Result<(), crate::run::PullError> {
         self.pull_from(remote_path, local, None)
     }
 
-    fn pull_within(&self, _addr: &str, remote_path: &str, local: &Path, within: Duration) -> Result<(), crate::run::PullError> {
+    fn pull_within(
+        &self,
+        _addr: &str,
+        remote_path: &str,
+        local: &Path,
+        within: Duration,
+    ) -> Result<(), crate::run::PullError> {
         self.pull_from(remote_path, local, Some(within))
     }
 
@@ -343,32 +483,60 @@ impl Remote for LocalRemote {
         Self::copy_dir(local, &self.at(remote_path), None)
     }
 
-    fn await_exit(&self, _addr: &str, within: Duration, _ssh_log: &Path) -> Result<Option<i32>, String> {
+    fn await_exit(
+        &self,
+        _addr: &str,
+        within: Duration,
+        _ssh_log: &Path,
+    ) -> Result<Option<i32>, String> {
         let deadline = Instant::now() + within;
         let file = self.home.join(REMOTE_EXIT_FILE);
         loop {
             if let Ok(text) = fs::read_to_string(&file) {
-                return match text.trim().strip_prefix("rc=").and_then(|n| n.parse::<i32>().ok()) {
+                return match text
+                    .trim()
+                    .strip_prefix("rc=")
+                    .and_then(|n| n.parse::<i32>().ok())
+                {
                     Some(rc) => Ok(Some(rc)),
-                    None => Err(format!("{REMOTE_EXIT_FILE} holds {:?}, not rc=N", text.trim())),
+                    None => Err(format!(
+                        "{REMOTE_EXIT_FILE} holds {:?}, not rc=N",
+                        text.trim()
+                    )),
                 };
             }
             if Instant::now() >= deadline {
                 return Ok(None);
             }
-            std::thread::sleep(Duration::from_millis(200).min(deadline.saturating_duration_since(Instant::now())));
+            std::thread::sleep(
+                Duration::from_millis(200).min(deadline.saturating_duration_since(Instant::now())),
+            );
         }
     }
 
     fn run_attr(&self, _addr: &str, job: &crate::spool::AttrJob) -> Result<i32, String> {
-        let mut child = self.shell(&crate::spool::attr_command(job)).stdin(Stdio::piped()).stdout(Stdio::null()).counted().spawn().map_err(|e| format!("bash: {e}"))?;
-        feed_script(&mut child, crate::spool::REMOTE_ATTR_SCRIPT.as_bytes()).map_err(|e| format!("stdin: {e}"))?;
-        Ok(child.wait().map_err(|e| format!("bash: {e}"))?.code().unwrap_or(255))
+        let mut child = self
+            .shell(&crate::spool::attr_command(job))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .counted()
+            .spawn()
+            .map_err(|e| format!("bash: {e}"))?;
+        feed_script(&mut child, crate::spool::REMOTE_ATTR_SCRIPT.as_bytes())
+            .map_err(|e| format!("stdin: {e}"))?;
+        Ok(child
+            .wait()
+            .map_err(|e| format!("bash: {e}"))?
+            .code()
+            .unwrap_or(255))
     }
 }
 
 fn entry_removal(cid: &str) -> String {
-    format!("timeout 30 podman rm --force --ignore --time 0 {}", crate::run::shell_quote(cid))
+    format!(
+        "timeout 30 podman rm --force --ignore --time 0 {}",
+        crate::run::shell_quote(cid)
+    )
 }
 
 /// `(parent, process group)` of a live process.
@@ -382,7 +550,12 @@ fn groups_under(pgid: i32) -> std::collections::BTreeSet<i32> {
     // SAFETY: getpgrp has no preconditions.
     let own = unsafe { libc::getpgrp() };
     groups_by_descent(pgid, own, spira_config::bounded::children, |pid| {
-        fs::read_to_string(Path::new(system_paths::PROC).join(pid.to_string()).join("stat")).ok()
+        fs::read_to_string(
+            Path::new(system_paths::PROC)
+                .join(pid.to_string())
+                .join("stat"),
+        )
+        .ok()
     })
 }
 
@@ -416,14 +589,23 @@ fn group_live(pgid: i32) -> bool {
 }
 
 fn leader_is_zombie(pid: i32) -> bool {
-    let stat = fs::read_to_string(Path::new(system_paths::PROC).join(pid.to_string()).join("stat")).unwrap_or_default();
-    stat.rsplit_once(')').and_then(|(_, rest)| rest.trim_start().chars().next()) == Some('Z')
+    let stat = fs::read_to_string(
+        Path::new(system_paths::PROC)
+            .join(pid.to_string())
+            .join("stat"),
+    )
+    .unwrap_or_default();
+    stat.rsplit_once(')')
+        .and_then(|(_, rest)| rest.trim_start().chars().next())
+        == Some('Z')
 }
 
 /// When the process started, which tells a pid's reuse.
 fn proc_start(pid: i32) -> Option<String> {
     use spira_config::admission::{Procs, RealProcs};
-    RealProcs.start_of(u32::try_from(pid).ok()?).map(|t| t.to_string())
+    RealProcs
+        .start_of(u32::try_from(pid).ok()?)
+        .map(|t| t.to_string())
 }
 
 #[cfg(test)]
@@ -451,12 +633,19 @@ mod tests {
     #[test_id(tga6f59)]
     #[test]
     fn a_group_is_live_until_its_last_member_is_reaped() {
-        let mut leader = std::process::Command::new("sleep").arg("60").process_group(0).spawn().expect("sleep");
+        let mut leader = std::process::Command::new("sleep")
+            .arg("60")
+            .process_group(0)
+            .spawn()
+            .expect("sleep");
         let pgid = leader.id() as i32;
         assert!(group_live(pgid));
         leader.kill().expect("kill");
         wait_until_exited(pgid);
-        assert!(!group_live(pgid), "a killed leader its parent has not reaped still holds the group live");
+        assert!(
+            !group_live(pgid),
+            "a killed leader its parent has not reaped still holds the group live"
+        );
         leader.wait().expect("reap");
         assert!(!group_live(pgid));
     }
@@ -464,7 +653,11 @@ mod tests {
     #[test_id(tm2u53p)]
     #[test]
     fn finding_a_childless_leaders_groups_reads_no_proc_table() {
-        let mut leader = std::process::Command::new("sleep").arg("60").process_group(0).spawn().expect("sleep");
+        let mut leader = std::process::Command::new("sleep")
+            .arg("60")
+            .process_group(0)
+            .spawn()
+            .expect("sleep");
         let me = leader.id() as i32;
         let before = runtime::ports::thread_read_calls().expect("syscr is readable");
         let groups = groups_under(me);
@@ -484,7 +677,12 @@ mod tests {
 
     fn wait_until_free(d: &Path) {
         use std::os::fd::AsRawFd;
-        let f = fs::OpenOptions::new().create(true).truncate(false).write(true).open(d.join(SLOT_FILE)).unwrap();
+        let f = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(d.join(SLOT_FILE))
+            .unwrap();
         // SAFETY: a blocking flock on a descriptor this function owns; it returns when every holder of the lock has closed it.
         assert_eq!(unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) }, 0);
     }
@@ -501,7 +699,11 @@ mod tests {
         let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
         assert!(fd >= 0, "{}", std::io::Error::last_os_error());
         let pidfd = unsafe { OwnedFd::from_raw_fd(fd as i32) };
-        let mut p = libc::pollfd { fd: pidfd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        let mut p = libc::pollfd {
+            fd: pidfd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
         // SAFETY: one pollfd, owned by this frame; readable once the process has exited, reaped or not.
         assert_eq!(unsafe { libc::poll(&mut p, 1, -1) }, 1);
     }
@@ -517,13 +719,22 @@ mod tests {
             "HOME" => Some("ops/home".to_string()),
             _ => None,
         };
-        assert_eq!(operator_dirs(&env), vec![("XDG_DATA_HOME", "ops/home/.local/share".to_string()), ("XDG_CONFIG_HOME", "ops/home/.config".to_string())]);
+        assert_eq!(
+            operator_dirs(&env),
+            vec![
+                ("XDG_DATA_HOME", "ops/home/.local/share".to_string()),
+                ("XDG_CONFIG_HOME", "ops/home/.config".to_string())
+            ]
+        );
         let set = |k: &str| match k {
             "HOME" => Some("ops/home".to_string()),
             "XDG_DATA_HOME" => Some("data".to_string()),
             _ => None,
         };
-        assert_eq!(operator_dirs(&set)[0], ("XDG_DATA_HOME", "data".to_string()));
+        assert_eq!(
+            operator_dirs(&set)[0],
+            ("XDG_DATA_HOME", "data".to_string())
+        );
         assert!(operator_dirs(&|_| None).is_empty());
     }
 
@@ -535,21 +746,39 @@ mod tests {
             "USER" => Some("ops".to_string()),
             "XDG_RUNTIME_DIR" => Some("run/user/7".to_string()),
             "PATH" => Some("active/release/bin:usr/bin".to_string()),
-            "SPIRA_HOME" | "SPIRA_RELEASE" | "SPIRA_TOML" | "SPIRA_DB" | "SPIRA_RUN" | "SSH_AUTH_SOCK" | "NOTIFY_SOCKET" => Some("leak".to_string()),
+            "SPIRA_HOME" | "SPIRA_RELEASE" | "SPIRA_TOML" | "SPIRA_DB" | "SPIRA_RUN"
+            | "SSH_AUTH_SOCK" | "NOTIFY_SOCKET" => Some("leak".to_string()),
             _ => None,
         };
         let env = round_env(&caller);
         let names: Vec<&str> = env.iter().map(|(k, _)| *k).collect();
-        assert_eq!(names, vec!["PATH", "USER", "XDG_RUNTIME_DIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME"]);
+        assert_eq!(
+            names,
+            vec![
+                "PATH",
+                "USER",
+                "XDG_RUNTIME_DIR",
+                "XDG_DATA_HOME",
+                "XDG_CONFIG_HOME"
+            ]
+        );
         assert_eq!(env[0].1, LOGIN_PATH, "the caller's PATH is not the round's");
         assert!(env.iter().all(|(_, v)| v != "leak"), "{env:?}");
 
         // Through the real spawn: a variable the caller exports is not in the script's environment.
         let home = testkit::TempDir::new("host-round-env");
-        let remote = LocalRemote { home: home.path().to_path_buf() };
+        let remote = LocalRemote {
+            home: home.path().to_path_buf(),
+        };
         let _probe = testkit::env(&[("SPIRA_ROUND_ENV_LEAK_PROBE", Some("leak"))]);
-        let out = remote.shell("printf '%s|%s|%s' \"${SPIRA_ROUND_ENV_LEAK_PROBE-unset}\" \"$PATH\" \"$HOME\"").output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&out.stdout), format!("unset|{LOGIN_PATH}|{}", home.path().display()));
+        let out = remote
+            .shell("printf '%s|%s|%s' \"${SPIRA_ROUND_ENV_LEAK_PROBE-unset}\" \"$PATH\" \"$HOME\"")
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            format!("unset|{LOGIN_PATH}|{}", home.path().display())
+        );
     }
 
     #[test_id(tlildv0)]
@@ -575,18 +804,33 @@ mod tests {
         drop(first);
         // A sibling test's fork holds the descriptor until its exec closes it.
         wait_until_free(d.path());
-        assert!(free(d.path()), "the slot stayed taken after its holder dropped it");
+        assert!(
+            free(d.path()),
+            "the slot stayed taken after its holder dropped it"
+        );
     }
 
     #[test_id(tptyiig)]
     #[test]
     fn the_host_is_on_unless_the_operator_says_off_and_a_stray_word_is_refused() {
         let run = Path::new("r");
-        let get = |v: Option<&'static str>| move |k: &str| (k == "SPIRA_ROUND_VM_HOST").then(|| v.map(String::from)).flatten();
+        let get = |v: Option<&'static str>| {
+            move |k: &str| {
+                (k == "SPIRA_ROUND_VM_HOST")
+                    .then(|| v.map(String::from))
+                    .flatten()
+            }
+        };
         assert!(HostPlan::from_config(run, &get(None)).unwrap().is_some());
-        assert!(HostPlan::from_config(run, &get(Some("on"))).unwrap().is_some());
-        assert!(HostPlan::from_config(run, &get(Some("off"))).unwrap().is_none());
-        assert!(HostPlan::from_config(run, &get(Some("yes"))).err().is_some_and(|e| e.contains("SPIRA_ROUND_VM_HOST")));
+        assert!(HostPlan::from_config(run, &get(Some("on")))
+            .unwrap()
+            .is_some());
+        assert!(HostPlan::from_config(run, &get(Some("off")))
+            .unwrap()
+            .is_none());
+        assert!(HostPlan::from_config(run, &get(Some("yes")))
+            .err()
+            .is_some_and(|e| e.contains("SPIRA_ROUND_VM_HOST")));
     }
 
     #[test_id(tezk9xm)]
@@ -597,7 +841,9 @@ mod tests {
             asked.borrow_mut().push(k.to_string());
             None
         };
-        let p = HostPlan::from_config(Path::new("some/run"), &get).unwrap().unwrap();
+        let p = HostPlan::from_config(Path::new("some/run"), &get)
+            .unwrap()
+            .unwrap();
         assert_eq!(p.home, Path::new("some/run/host-round"));
         assert_eq!(*asked.borrow(), vec!["SPIRA_ROUND_VM_HOST"]);
     }
@@ -606,7 +852,9 @@ mod tests {
     #[test]
     fn a_local_remote_drops_the_earlier_rounds_results_before_the_next_pull() {
         let d = dir("clear");
-        let r = LocalRemote { home: d.path().to_path_buf() };
+        let r = LocalRemote {
+            home: d.path().to_path_buf(),
+        };
         let res = d.path().join(crate::run::REMOTE_RESULTS);
         fs::create_dir_all(&res).unwrap();
         fs::write(res.join("test-old.sh.result"), "ok 1 3 - p e 0\n").unwrap();
@@ -633,8 +881,15 @@ mod tests {
         r.pull("127.0.0.1", "round-work/results", &out).unwrap();
         assert_eq!(fs::read_to_string(out.join("a.result")).unwrap(), "ok");
         r.push("127.0.0.1", &out, "staged").unwrap();
-        assert_eq!(fs::read_to_string(home.join("staged/a.result")).unwrap(), "ok");
-        assert_eq!(r.await_exit("127.0.0.1", Duration::from_secs(1), Path::new("")).unwrap(), Some(5));
+        assert_eq!(
+            fs::read_to_string(home.join("staged/a.result")).unwrap(),
+            "ok"
+        );
+        assert_eq!(
+            r.await_exit("127.0.0.1", Duration::from_secs(1), Path::new(""))
+                .unwrap(),
+            Some(5)
+        );
         assert!(!r.round_started("x"));
         fs::write(home.join(crate::vm_fault::SCRIPT_LOG_FILE), "x").unwrap();
         assert!(r.round_started("x"));
@@ -651,32 +906,48 @@ mod tests {
     #[test]
     fn a_pull_of_a_folder_the_round_never_made_is_settled_not_retried() {
         let d = dir("pull-missing");
-        let r = LocalRemote { home: d.path().to_path_buf() };
+        let r = LocalRemote {
+            home: d.path().to_path_buf(),
+        };
         let got = r.pull("", "round-bins/", &d.path().join("to"));
-        assert!(matches!(got, Err(crate::run::PullError::Missing(_))), "{got:?}");
+        assert!(
+            matches!(got, Err(crate::run::PullError::Missing(_))),
+            "{got:?}"
+        );
     }
 
     #[test_id(t0zfyai)]
     #[test]
     fn an_attribution_job_runs_under_the_round_home() {
         let d = dir("attr");
-        let r = LocalRemote { home: d.path().to_path_buf() };
+        let r = LocalRemote {
+            home: d.path().to_path_buf(),
+        };
         let mut c = r.shell("pwd; echo $HOME");
         let out = c.output().unwrap();
         let said = String::from_utf8_lossy(&out.stdout).to_string();
-        assert_eq!(said.lines().collect::<Vec<_>>(), vec![d.path().to_str().unwrap(); 2]);
+        assert_eq!(
+            said.lines().collect::<Vec<_>>(),
+            vec![d.path().to_str().unwrap(); 2]
+        );
     }
 
     #[test_id(tpghpq1)]
     #[test]
     fn starting_a_pass_kills_what_the_earlier_pass_left_running_in_the_home() {
         let home = dir("stop-pass");
-        let remote = LocalRemote { home: home.path().to_path_buf() };
+        let remote = LocalRemote {
+            home: home.path().to_path_buf(),
+        };
         fifo(&home.path().join("straggler"));
         let mut sh = remote.shell("sleep 300 & echo $! > straggler; wait");
         sh.stdin(Stdio::null());
         let mut child = remote.start_pass(sh).unwrap();
-        let straggler: i32 = fs::read_to_string(home.path().join("straggler")).expect("the script started its job").trim().parse().unwrap();
+        let straggler: i32 = fs::read_to_string(home.path().join("straggler"))
+            .expect("the script started its job")
+            .trim()
+            .parse()
+            .unwrap();
         assert!(testkit::alive(straggler as u32));
         let mut next = remote.shell("exit 0");
         next.stdin(Stdio::null());
@@ -687,20 +958,36 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         let _ = second.wait();
-        assert!(gone, "the earlier pass's job outlived the start of the next pass");
+        assert!(
+            gone,
+            "the earlier pass's job outlived the start of the next pass"
+        );
     }
 
     #[test_id(thfciw3)]
     #[test]
     fn stopping_a_pass_kills_the_runner_the_launcher_detached_into_its_own_session() {
         let home = dir("stop-detached");
-        let remote = LocalRemote { home: home.path().to_path_buf() };
+        let remote = LocalRemote {
+            home: home.path().to_path_buf(),
+        };
         fifo(&home.path().join("straggler"));
-        let mut sh = remote.shell(&format!("bash -c {} launcher", crate::run::shell_quote(crate::run::REMOTE_LAUNCHER)));
+        let mut sh = remote.shell(&format!(
+            "bash -c {} launcher",
+            crate::run::shell_quote(crate::run::REMOTE_LAUNCHER)
+        ));
         sh.stdin(Stdio::piped());
         let mut child = remote.start_pass(sh).unwrap();
-        feed_script(&mut child, b"sleep 300 & echo $! > \"$HOME/straggler\"; wait\n").unwrap();
-        let straggler: i32 = fs::read_to_string(home.path().join("straggler")).expect("the script started its job").trim().parse().unwrap();
+        feed_script(
+            &mut child,
+            b"sleep 300 & echo $! > \"$HOME/straggler\"; wait\n",
+        )
+        .unwrap();
+        let straggler: i32 = fs::read_to_string(home.path().join("straggler"))
+            .expect("the script started its job")
+            .trim()
+            .parse()
+            .unwrap();
         remote.stop_pass();
         let _ = child.wait();
         // A missed kill leaves the job alive for its 300s; a killed one can still be exiting
@@ -717,14 +1004,19 @@ mod tests {
             // SAFETY: SIGKILL to the one process this test started and found still running.
             unsafe { libc::kill(straggler, libc::SIGKILL) };
         }
-        assert!(gone, "the detached runner's job outlived the stop of its pass");
+        assert!(
+            gone,
+            "the detached runner's job outlived the stop of its pass"
+        );
     }
 
     #[test_id(t0g7pei)]
     #[test]
     fn a_stopped_pass_forgets_its_entry_container_and_another_round_vms_end_leaves_it() {
         let home = dir("entry-cid");
-        let remote = LocalRemote { home: home.path().to_path_buf() };
+        let remote = LocalRemote {
+            home: home.path().to_path_buf(),
+        };
         let cid = home.path().join(ENTRY_CID_FILE);
         fs::write(home.path().join(PASS_GROUP_FILE), "999999999 1 7\n").unwrap();
         fs::write(&cid, "").unwrap();
@@ -732,13 +1024,17 @@ mod tests {
         assert!(cid.exists());
         remote.stop_pass_of(Some(7));
         assert!(!cid.exists());
-        assert_eq!(entry_removal("abc"), "timeout 30 podman rm --force --ignore --time 0 'abc'");
+        assert_eq!(
+            entry_removal("abc"),
+            "timeout 30 podman rm --force --ignore --time 0 'abc'"
+        );
     }
 
     // Spawns `cp`: copying the results folder is the host's real pull.
     #[test_id(tjvqrkz)]
     #[test]
-    fn a_signalled_host_pass_leaves_its_log_and_phase_stamps_in_the_results_and_only_its_owner_takes_them() {
+    fn a_signalled_host_pass_leaves_its_log_and_phase_stamps_in_the_results_and_only_its_owner_takes_them(
+    ) {
         let d = dir("signalled-host");
         let home = d.path().join("home");
         let stamps = home.join(crate::run::REMOTE_RESULTS);
@@ -750,12 +1046,22 @@ mod tests {
         let remote = LocalRemote { home: home.clone() };
         let (dest, scratch) = (d.path().join("results"), d.path().join("scratch"));
         remote.end_signalled_pass(8, &dest, &scratch, Instant::now() + Duration::from_secs(5));
-        assert!(!dest.exists() && home.join(PASS_GROUP_FILE).exists(), "another round-vm's pass is neither read nor stopped");
+        assert!(
+            !dest.exists() && home.join(PASS_GROUP_FILE).exists(),
+            "another round-vm's pass is neither read nor stopped"
+        );
         remote.end_signalled_pass(7, &dest, &scratch, Instant::now() + Duration::from_secs(5));
-        let read = |f: &str| fs::read_to_string(dest.join(f)).unwrap_or_else(|e| panic!("{f}: {e}"));
+        let read =
+            |f: &str| fs::read_to_string(dest.join(f)).unwrap_or_else(|e| panic!("{f}: {e}"));
         assert_eq!(read(crate::run::PHASE_TIMES), "entry 2 - -\n");
-        assert_eq!(read(crate::vm_fault::LAUNCHER_OUT_FILE), "the entry's output\n");
-        assert_eq!(read(crate::vm_fault::LAUNCHER_ERR_FILE), "round-vm: PHASE entry\n");
+        assert_eq!(
+            read(crate::vm_fault::LAUNCHER_OUT_FILE),
+            "the entry's output\n"
+        );
+        assert_eq!(
+            read(crate::vm_fault::LAUNCHER_ERR_FILE),
+            "round-vm: PHASE entry\n"
+        );
         assert!(!home.join(PASS_GROUP_FILE).exists(), "the pass is stopped");
     }
 
@@ -763,13 +1069,18 @@ mod tests {
     #[test]
     fn a_round_that_ends_stops_its_own_pass_and_leaves_another_round_vms_running() {
         let home = dir("owner");
-        let remote = LocalRemote { home: home.path().to_path_buf() };
+        let remote = LocalRemote {
+            home: home.path().to_path_buf(),
+        };
         let mut sh = remote.shell("sleep 300");
         sh.stdin(Stdio::null());
         let mut child = remote.start_pass(sh).unwrap();
         let id = child.id() as i32;
         remote.stop_pass_of(Some(std::process::id() + 1));
-        assert!(testkit::alive(id as u32), "another round-vm's end killed this pass");
+        assert!(
+            testkit::alive(id as u32),
+            "another round-vm's end killed this pass"
+        );
         remote.stop_pass_of(Some(std::process::id()));
         let _ = child.wait();
         assert!(!testkit::alive(id as u32));
@@ -779,26 +1090,48 @@ mod tests {
     #[test]
     fn a_group_file_naming_a_recycled_pid_kills_nothing() {
         let home = dir("recycled");
-        let remote = LocalRemote { home: home.path().to_path_buf() };
-        let mut bystander = command("sleep").arg("300").process_group(0).spawn().unwrap();
+        let remote = LocalRemote {
+            home: home.path().to_path_buf(),
+        };
+        let mut bystander = command("sleep")
+            .arg("300")
+            .process_group(0)
+            .spawn()
+            .unwrap();
         let id = bystander.id();
         fs::write(home.path().join(PASS_GROUP_FILE), format!("{id} 1 1\n")).unwrap();
         remote.stop_pass();
-        assert!(testkit::alive(id), "a process that is not the recorded script was killed");
+        assert!(
+            testkit::alive(id),
+            "a process that is not the recorded script was killed"
+        );
         let _ = bystander.kill();
         let _ = bystander.wait();
     }
 
     fn attr_job() -> crate::spool::AttrJob {
-        crate::spool::AttrJob { host_addr: "h".into(), mirror_port: 1, job: "j".into(), mirror_ref: "r".into(), suites: String::new(), build: crate::spool::Build::Artifacts, toolchain: None }
+        crate::spool::AttrJob {
+            host_addr: "h".into(),
+            mirror_port: 1,
+            job: "j".into(),
+            mirror_ref: "r".into(),
+            suites: String::new(),
+            build: crate::spool::Build::Artifacts,
+            toolchain: None,
+        }
     }
 
     #[test_id(thmkj07)]
     #[test]
-    fn a_host_script_that_refuses_before_reading_itself_is_reported_by_its_exit_not_as_a_stdin_error() {
+    fn a_host_script_that_refuses_before_reading_itself_is_reported_by_its_exit_not_as_a_stdin_error(
+    ) {
         let home = dir("attr-refuses");
-        let remote = LocalRemote { home: home.path().to_path_buf() };
-        let rc = remote.run_attr("h", &attr_job()).expect("the script's exit, not a stdin error");
+        let remote = LocalRemote {
+            home: home.path().to_path_buf(),
+        };
+        let rc = remote
+            .run_attr("h", &attr_job())
+            .expect("the script's exit, not a stdin error");
         assert_ne!(rc, 0);
     }
 
@@ -806,13 +1139,21 @@ mod tests {
     #[test]
     fn the_plans_load_ignores_a_samples_file_and_reads_the_kernels_five_minute_average() {
         let tmp = testkit::TempDir::new("host-plan-load");
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-        let body: String = (0..30u64).map(|i| format!("{} 95 1\n", now - 10 * i)).collect();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let body: String = (0..30u64)
+            .map(|i| format!("{} 95 1\n", now - 10 * i))
+            .collect();
         std::fs::write(tmp.path().join("psi-samples"), body).unwrap();
-        let plan = HostPlan::from_config(tmp.path(), &|_| None).unwrap().unwrap();
+        let plan = HostPlan::from_config(tmp.path(), &|_| None)
+            .unwrap()
+            .unwrap();
         let load = (plan.load)();
         assert!(load.io_full.is_none_or(|p| p.value != 95.0), "{load:?}");
-        let readable = crate::pressure::read_psi(crate::pressure::PSI_IO, "full", "avg300").is_some();
+        let readable =
+            crate::pressure::read_psi(crate::pressure::PSI_IO, "full", "avg300").is_some();
         assert_eq!(load.io_full.is_some(), readable, "{load:?}");
     }
 }

@@ -64,7 +64,10 @@ fn run_as(
     c.stderr(Stdio::piped());
     spira_config::bounded::count_start(c.get_program());
     spira_config::bounded::count_start(gh.as_ref());
-    #[allow(clippy::disallowed_methods, reason = "the gh runner counts both timeout and gh itself, above")]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the gh runner counts both timeout and gh itself, above"
+    )]
     let mut child = match c.spawn() {
         Ok(c) => c,
         Err(_) => {

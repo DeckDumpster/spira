@@ -6,7 +6,9 @@ use std::panic::RefUnwindSafe;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
-use reconciler_engine::table::{Engine, EngineConfig, Incidents, Reads, Record, RecordStore, Row, Wake};
+use reconciler_engine::table::{
+    Engine, EngineConfig, Incidents, Reads, Record, RecordStore, Row, Wake,
+};
 use runtime::ports::Clock;
 use serde::{Deserialize, Serialize};
 use spira_store::lc_call::LcClient;
@@ -33,12 +35,19 @@ pub struct Links {
 }
 
 impl RowSource {
-    pub fn new(rows: impl Fn() -> Vec<Box<dyn Row>> + Send + Sync + RefUnwindSafe + 'static) -> RowSource {
+    pub fn new(
+        rows: impl Fn() -> Vec<Box<dyn Row>> + Send + Sync + RefUnwindSafe + 'static,
+    ) -> RowSource {
         RowSource::linked(move |_| rows())
     }
 
-    pub fn linked(rows: impl Fn(&Links) -> Vec<Box<dyn Row>> + Send + Sync + RefUnwindSafe + 'static) -> RowSource {
-        RowSource { build: Arc::new(rows), links: Links::default() }
+    pub fn linked(
+        rows: impl Fn(&Links) -> Vec<Box<dyn Row>> + Send + Sync + RefUnwindSafe + 'static,
+    ) -> RowSource {
+        RowSource {
+            build: Arc::new(rows),
+            links: Links::default(),
+        }
     }
 
     pub fn rows(&self) -> Vec<Box<dyn Row>> {
@@ -84,9 +93,15 @@ struct Kept {
 
 impl ControlRecords {
     pub fn open(client: LcClient) -> Result<ControlRecords, String> {
-        let said = client.answer(&[ROW_VERB, "list"]).map_err(|e| format!("reconciler records: {e}"))?;
-        let kept: Vec<Kept> = serde_json::from_str(&said).map_err(|e| format!("reconciler records unparsed: {e}"))?;
-        Ok(ControlRecords { client, held: kept.into_iter().map(|k| (k.row, k.record)).collect() })
+        let said = client
+            .answer(&[ROW_VERB, "list"])
+            .map_err(|e| format!("reconciler records: {e}"))?;
+        let kept: Vec<Kept> =
+            serde_json::from_str(&said).map_err(|e| format!("reconciler records unparsed: {e}"))?;
+        Ok(ControlRecords {
+            client,
+            held: kept.into_iter().map(|k| (k.row, k.record)).collect(),
+        })
     }
 }
 
@@ -97,11 +112,17 @@ impl RecordStore for ControlRecords {
 
     fn put(&mut self, row: &str, record: &Record) -> Result<(), String> {
         let body = serde_json::to_string(record).map_err(|e| e.to_string())?;
-        self.client.answer(&[ROW_VERB, "put", row, &body]).map(|_| ()).map_err(|e| e.to_string())
+        self.client
+            .answer(&[ROW_VERB, "put", row, &body])
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 
     fn delete(&mut self, row: &str) -> Result<(), String> {
-        self.client.answer(&[ROW_VERB, "delete", row]).map(|_| ()).map_err(|e| e.to_string())
+        self.client
+            .answer(&[ROW_VERB, "delete", row])
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -170,20 +191,53 @@ pub struct RowHost {
 }
 
 impl RowHost {
-    pub fn new(cfg: EngineConfig, source: RowSource, clock: Arc<dyn Clock>, client: LcClient, incidents: Box<dyn Incidents>) -> RowHost {
-        RowHost { cfg, source, clock, client, incidents: Mutex::new(Some(incidents)), running: Mutex::new(None), refused: Mutex::new(None), metrics: None }
+    pub fn new(
+        cfg: EngineConfig,
+        source: RowSource,
+        clock: Arc<dyn Clock>,
+        client: LcClient,
+        incidents: Box<dyn Incidents>,
+    ) -> RowHost {
+        RowHost {
+            cfg,
+            source,
+            clock,
+            client,
+            incidents: Mutex::new(Some(incidents)),
+            running: Mutex::new(None),
+            refused: Mutex::new(None),
+            metrics: None,
+        }
     }
 
     /// The host `serve` runs: its engine pushes each pass's measures to the settings' metrics endpoint.
-    pub fn from_settings(s: &Settings, clock: Arc<dyn Clock>, incidents: Box<dyn Incidents>) -> RowHost {
-        let mut host = RowHost::new(s.reconciler_table, s.reconciler_rows.clone(), clock, LcClient::socket(&s.lc_socket), incidents);
-        host.metrics = Some(spira_otel::metrics::MetricsSink::for_component(s.metrics_endpoint.as_deref(), "spira-runtime"));
+    pub fn from_settings(
+        s: &Settings,
+        clock: Arc<dyn Clock>,
+        incidents: Box<dyn Incidents>,
+    ) -> RowHost {
+        let mut host = RowHost::new(
+            s.reconciler_table,
+            s.reconciler_rows.clone(),
+            clock,
+            LcClient::socket(&s.lc_socket),
+            incidents,
+        );
+        host.metrics = Some(spira_otel::metrics::MetricsSink::for_component(
+            s.metrics_endpoint.as_deref(),
+            "spira-runtime",
+        ));
         host
     }
 
     fn start(&self) -> Result<Running, String> {
         let records = ControlRecords::open(self.client.clone())?;
-        let incidents = self.incidents.lock().unwrap_or_else(|p| p.into_inner()).take().ok_or("the incident intake was spent by a start that failed")?;
+        let incidents = self
+            .incidents
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+            .ok_or("the incident intake was spent by a start that failed")?;
         let mut engine = Engine::new(self.cfg, self.clock.clone(), Box::new(records), incidents);
         if let Some(sink) = &self.metrics {
             engine = engine.with_metrics(sink.clone());
@@ -195,27 +249,43 @@ impl RowHost {
                 return Err(why);
             }
         }
-        Ok(Running { engine, anchor: None })
+        Ok(Running {
+            engine,
+            anchor: None,
+        })
     }
 
     /// Runs the wakes, then every row if a backstop period has passed since the last backstop, or
     /// just the rows whose judgement or backoff is due. The first tick after a start only starts the period.
     pub fn pass(&self, input: &PassIn) -> Result<PassOut, String> {
-        if let Some(why) = self.refused.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+        if let Some(why) = self
+            .refused
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+        {
             return Err(why);
         }
         let mut guard = self.running.lock().unwrap_or_else(|p| p.into_inner());
         if guard.is_none() {
             *guard = Some(self.start()?);
         }
-        let Some(run) = guard.as_mut() else { return Err("the engine did not start".into()) };
+        let Some(run) = guard.as_mut() else {
+            return Err("the engine did not start".into());
+        };
         let mut out = PassOut::default();
-        *self.source.links.stranded.lock().unwrap_or_else(|p| p.into_inner()) = input.stranded.clone();
+        *self
+            .source
+            .links
+            .stranded
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = input.stranded.clone();
         let mut merge = |report: reconciler_engine::table::PassReport| {
             out.stranded_settled |= report.satisfied.iter().any(|r| r == STRANDED_ROW);
             out.ran.extend(report.ran);
             out.stepped.extend(report.stepped);
-            out.errors.extend(report.store_errors.into_iter().chain(report.handoff_errors));
+            out.errors
+                .extend(report.store_errors.into_iter().chain(report.handoff_errors));
         };
         for woken in &input.woken {
             merge(run.engine.wake(&woken.wake()));
@@ -223,8 +293,14 @@ impl RowHost {
         if input.tick && run.anchor.is_none() {
             run.anchor = Some(input.at);
         }
-        let period_passed = input.tick && run.anchor.is_some_and(|anchor| input.at.saturating_sub(anchor) >= self.cfg.backstop_ms);
-        let judgement_due = run.engine.next_row_due_ms().is_some_and(|due| self.clock.now_ms() >= due);
+        let period_passed = input.tick
+            && run
+                .anchor
+                .is_some_and(|anchor| input.at.saturating_sub(anchor) >= self.cfg.backstop_ms);
+        let judgement_due = run
+            .engine
+            .next_row_due_ms()
+            .is_some_and(|due| self.clock.now_ms() >= due);
         if period_passed {
             merge(run.engine.wake(&Wake::Backstop));
             run.anchor = Some(input.at);
@@ -232,19 +308,36 @@ impl RowHost {
             merge(run.engine.wake(&Wake::Due));
         }
         out.due = run.engine.next_row_due_ms();
-        out.calls = self.source.links.calls.swap(0, std::sync::atomic::Ordering::SeqCst);
+        out.calls = self
+            .source
+            .links
+            .calls
+            .swap(0, std::sync::atomic::Ordering::SeqCst);
         Ok(out)
     }
 }
 
 /// What the registered rows add to the `reconciler` task's wake.
 pub fn files(s: &Settings) -> Vec<std::path::PathBuf> {
-    s.reconciler_rows.reads().into_iter().flat_map(|r| r.files).map(std::path::PathBuf::from).collect()
+    s.reconciler_rows
+        .reads()
+        .into_iter()
+        .flat_map(|r| r.files)
+        .map(std::path::PathBuf::from)
+        .collect()
 }
 
 pub fn forge_kinds(s: &Settings) -> BTreeSet<runtime::ForgeKind> {
-    let declared: BTreeSet<String> = s.reconciler_rows.reads().into_iter().flat_map(|r| r.forge).collect();
-    runtime::ForgeKind::ALL.into_iter().filter(|k| declared.contains(k.as_str())).collect()
+    let declared: BTreeSet<String> = s
+        .reconciler_rows
+        .reads()
+        .into_iter()
+        .flat_map(|r| r.forge)
+        .collect();
+    runtime::ForgeKind::ALL
+        .into_iter()
+        .filter(|k| declared.contains(k.as_str()))
+        .collect()
 }
 
 /// A prefix as the `'static` string a wake holds, kept once however often the registration is built.
@@ -264,7 +357,13 @@ fn interned(prefix: String) -> &'static str {
 /// `base` with what the registered rows declare added: their store prefixes and forge kinds, and the moved keys delivered with each run.
 pub fn wake_of(s: &Settings, mut base: runtime::Wake) -> runtime::Wake {
     let mut prefixes: BTreeSet<&'static str> = base.reads.iter().copied().collect();
-    prefixes.extend(s.reconciler_rows.reads().into_iter().flat_map(|r| r.prefixes).map(interned));
+    prefixes.extend(
+        s.reconciler_rows
+            .reads()
+            .into_iter()
+            .flat_map(|r| r.prefixes)
+            .map(interned),
+    );
     base.reads = prefixes.into_iter().collect();
     for kind in forge_kinds(s) {
         if !base.forge.contains(&kind) {
@@ -280,12 +379,24 @@ pub fn declared() -> Vec<crate::compose::Declared> {
     use crate::compose::{Declared, Delivery};
     let drive = |hosted: &crate::compose::Hosted, drive: &crate::compose::Drive| {
         let pass = |at: u64| {
-            let input = PassIn { at, tick: true, ..PassIn::default() };
-            hosted.run(crate::watchers::reconciler_rows::PASS, &serde_json::to_string(&input).map_err(|e| e.to_string())?).map(|_| ())
+            let input = PassIn {
+                at,
+                tick: true,
+                ..PassIn::default()
+            };
+            hosted
+                .run(
+                    crate::watchers::reconciler_rows::PASS,
+                    &serde_json::to_string(&input).map_err(|e| e.to_string())?,
+                )
+                .map(|_| ())
         };
         pass(hosted.clock.now_ms())?;
         (drive.advance_ms)(drive.settings.reconciler_table.backstop_ms + 1_000);
         pass(hosted.clock.now_ms())
     };
-    vec![Declared { delivers: Delivery::Metric("spira_reconciler_passes"), drive }]
+    vec![Declared {
+        delivers: Delivery::Metric("spira_reconciler_passes"),
+        drive,
+    }]
 }

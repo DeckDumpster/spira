@@ -11,11 +11,11 @@ use crate::ports::{Ports, SeededRng, SourceTree};
 use crate::record::{self, Kind, Review, State};
 use crate::rustsrc;
 use crate::units;
-use serde::{Deserialize, Serialize};
 use margin_client::{Anchor, Doc, Source};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 const DAY_MS: u64 = 86_400_000;
@@ -36,7 +36,10 @@ pub struct Sealed {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum StoredSeal {
-    Halves { lens: Vec<Comment>, fresh: Vec<Comment> },
+    Halves {
+        lens: Vec<Comment>,
+        fresh: Vec<Comment>,
+    },
     Single(Vec<Comment>),
 }
 
@@ -51,7 +54,10 @@ impl Sealed {
         };
         match serde_json::from_slice(&bytes).map_err(|e| format!("sealed.json: {e}"))? {
             StoredSeal::Halves { lens, fresh } => Ok(Some(Sealed { lens, fresh })),
-            StoredSeal::Single(lens) => Ok(Some(Sealed { lens, fresh: Vec::new() })),
+            StoredSeal::Single(lens) => Ok(Some(Sealed {
+                lens,
+                fresh: Vec::new(),
+            })),
         }
     }
 }
@@ -68,15 +74,26 @@ struct Progress {
 }
 
 fn done(stdout: String) -> Outcome {
-    Outcome { code: 0, stdout, stderr: String::new() }
+    Outcome {
+        code: 0,
+        stdout,
+        stderr: String::new(),
+    }
 }
 
 fn refuse(code: i32, msg: &str) -> Outcome {
-    Outcome { code, stdout: String::new(), stderr: format!("cr: {msg}\n") }
+    Outcome {
+        code,
+        stdout: String::new(),
+        stderr: format!("cr: {msg}\n"),
+    }
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 // ───────────────────────────── open ─────────────────────────────
@@ -98,11 +115,25 @@ pub fn open(a: &OpenArgs, ports: &Ports) -> Outcome {
             Err(e) => return refuse(1, &e),
         };
         if let Some((n, state)) = record::scheduled_blocker(&known) {
-            return refuse(1, &format!("scheduled review {n:03} is {}; it must close first (cr close --review {n:03})", state.as_str()));
+            return refuse(
+                1,
+                &format!(
+                    "scheduled review {n:03} is {}; it must close first (cr close --review {n:03})",
+                    state.as_str()
+                ),
+            );
         }
     }
     let now = ports.clock.now_ms();
-    let seed = a.seed.or_else(|| ports.env_seed.as_deref().and_then(|s| s.trim().parse().ok())).unwrap_or(now);
+    let seed = a
+        .seed
+        .or_else(|| {
+            ports
+                .env_seed
+                .as_deref()
+                .and_then(|s| s.trim().parse().ok())
+        })
+        .unwrap_or(now);
     let ix = match Index::build(ports.tree.as_ref()) {
         Ok(i) => i,
         Err(e) => return refuse(1, &e),
@@ -111,8 +142,20 @@ pub fn open(a: &OpenArgs, ports: &Ports) -> Outcome {
     let pool = match &a.aim {
         None => all,
         Some(aim) => match pick::resolve_aim(&ix, &all, aim) {
-            Ok(m) => all.into_iter().filter(|u| m.unit_ids.contains(&u.id)).collect(),
-            Err(tried) => return refuse(2, &format!("--aim {aim:?} matched nothing at commit {}\n  tried {}", ix.commit, tried.join("\n  tried "))),
+            Ok(m) => all
+                .into_iter()
+                .filter(|u| m.unit_ids.contains(&u.id))
+                .collect(),
+            Err(tried) => {
+                return refuse(
+                    2,
+                    &format!(
+                        "--aim {aim:?} matched nothing at commit {}\n  tried {}",
+                        ix.commit,
+                        tried.join("\n  tried ")
+                    ),
+                )
+            }
         },
     };
     let (scored, mut ledger) = match pick::candidates(ports, &ix, pool, now) {
@@ -122,12 +165,26 @@ pub fn open(a: &OpenArgs, ports: &Ports) -> Outcome {
     let mut rng = SeededRng::new(seed);
     let mut chosen: Vec<units::Unit> = Vec::new();
     for _ in 0..a.count {
-        let left: Vec<pick::Scored> = scored.iter().filter(|s| !chosen.iter().any(|u| u.id == s.unit.id)).cloned().collect();
+        let left: Vec<pick::Scored> = scored
+            .iter()
+            .filter(|s| !chosen.iter().any(|u| u.id == s.unit.id))
+            .cloned()
+            .collect();
         let Some((i, _)) = pick::draw(&left, &ledger, &mut rng) else {
             return refuse(1, &format!("only {} of {} units are drawable: the rest are excluded, in flight, or reviewed at their current blobs", chosen.len(), a.count));
         };
         let unit = left[i].unit.clone();
-        ledger.rows.push(Row { review: String::new(), kind: unit.kind.as_str().to_string(), unit_id: unit.id.clone(), commit: ix.commit.clone(), files: Vec::new(), opened_at: now, closed_at: None, closed_as: None, attention: None });
+        ledger.rows.push(Row {
+            review: String::new(),
+            kind: unit.kind.as_str().to_string(),
+            unit_id: unit.id.clone(),
+            commit: ix.commit.clone(),
+            files: Vec::new(),
+            opened_at: now,
+            closed_at: None,
+            closed_as: None,
+            attention: None,
+        });
         chosen.push(unit);
     }
     let mut out = String::new();
@@ -138,7 +195,11 @@ pub fn open(a: &OpenArgs, ports: &Ports) -> Outcome {
         };
         let r = Review {
             number,
-            kind: if a.scheduled { Kind::Scheduled } else { Kind::OnDemand },
+            kind: if a.scheduled {
+                Kind::Scheduled
+            } else {
+                Kind::OnDemand
+            },
             state: State::Staged,
             source_repo: ports.source_repo.clone(),
             source_sha: ix.commit.clone(),
@@ -154,17 +215,27 @@ pub fn open(a: &OpenArgs, ports: &Ports) -> Outcome {
         if let Err(e) = record::save(&ports.run_dir, &r) {
             return refuse(1, &e);
         }
-        out.push_str(&format!("{number:03} {}\nseal with: cr seal --review {number:03} < seal.json\n", unit.id));
+        out.push_str(&format!(
+            "{number:03} {}\nseal with: cr seal --review {number:03} < seal.json\n",
+            unit.id
+        ));
     }
     done(out)
 }
 
 // ───────────────────────────── seal ─────────────────────────────
 
-fn branch_files(tree: &dyn SourceTree, unit: &units::Unit) -> Result<Vec<(String, Vec<u8>)>, String> {
+fn branch_files(
+    tree: &dyn SourceTree,
+    unit: &units::Unit,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
     unit.files
         .iter()
-        .map(|f| tree.read(&f.path).map(|bytes| (f.path.clone(), bytes)).ok_or_else(|| format!("{} is not readable at the source commit", f.path)))
+        .map(|f| {
+            tree.read(&f.path)
+                .map(|bytes| (f.path.clone(), bytes))
+                .ok_or_else(|| format!("{} is not readable at the source commit", f.path))
+        })
         .collect()
 }
 
@@ -190,21 +261,36 @@ fn parse_input(stdin: &str) -> Result<SealInput, String> {
     let Some(obj) = v.as_object() else {
         return Err(format!("{SHAPE}; a bare array is refused"));
     };
-    let prose = |key: &str| match obj.get(key).and_then(Value::as_str).map(str::trim) {
+    let prose = |key: &str| {
+        match obj.get(key).and_then(Value::as_str).map(str::trim) {
         Some(t) if t.lines().any(|l| l.starts_with("## ")) => Err(format!("`{key}` has a line starting `## `, which would be read as a section heading of the cover note")),
         Some(t) if !t.is_empty() => Ok(t.to_string()),
         _ => Err(format!("`{key}` is missing or blank; {SHAPE}")),
+    }
     };
-    let cover = Cover { does: prose("does")?, look_first: prose("look_first")? };
+    let cover = Cover {
+        does: prose("does")?,
+        look_first: prose("look_first")?,
+    };
     let half = |key: &str| -> Result<Vec<Comment>, String> {
-        serde_json::from_value(obj.get(key).cloned().unwrap_or(Value::Null)).map_err(|e| format!("`{key}` is missing or not a JSON array of {{path, line, body}}: {e}"))
+        serde_json::from_value(obj.get(key).cloned().unwrap_or(Value::Null)).map_err(|e| {
+            format!("`{key}` is missing or not a JSON array of {{path, line, body}}: {e}")
+        })
     };
-    Ok(SealInput { cover, sealed: Sealed { lens: half("lens")?, fresh: half("fresh")? } })
+    Ok(SealInput {
+        cover,
+        sealed: Sealed {
+            lens: half("lens")?,
+            fresh: half("fresh")?,
+        },
+    })
 }
 
 fn validate(half: &str, comments: &[Comment], files: &[(String, Vec<u8>)]) -> Result<(), String> {
     if comments.is_empty() {
-        return Err(format!("the `{half}` half of the sealed review is empty: each half needs at least one comment"));
+        return Err(format!(
+            "the `{half}` half of the sealed review is empty: each half needs at least one comment"
+        ));
     }
     for c in comments {
         let Some((_, bytes)) = files.iter().find(|(p, _)| *p == c.path) else {
@@ -218,12 +304,26 @@ fn validate(half: &str, comments: &[Comment], files: &[(String, Vec<u8>)]) -> Re
     Ok(())
 }
 
-const SECTIONS: [&str; 7] = ["## What it does", "## What to look at first", "## Files", "## Who calls it", "## How often it changed", "## Incidents that touched it", "## Tests that exercise it"];
+const SECTIONS: [&str; 7] = [
+    "## What it does",
+    "## What to look at first",
+    "## Files",
+    "## Who calls it",
+    "## How often it changed",
+    "## Incidents that touched it",
+    "## Tests that exercise it",
+];
 
 pub(crate) fn missing_section(body: &str) -> Option<&'static str> {
     SECTIONS.into_iter().find(|h| {
-        let Some(at) = body.lines().position(|l| l.trim_end() == *h) else { return true };
-        !body.lines().skip(at + 1).take_while(|l| !l.starts_with("## ")).any(|l| !l.trim().is_empty())
+        let Some(at) = body.lines().position(|l| l.trim_end() == *h) else {
+            return true;
+        };
+        !body
+            .lines()
+            .skip(at + 1)
+            .take_while(|l| !l.starts_with("## "))
+            .any(|l| !l.trim().is_empty())
     })
 }
 
@@ -242,7 +342,11 @@ fn test_search_files(ix: &Index, u: &units::Unit, dependents: &[String]) -> Vec<
 }
 
 /// `(file, test fn, callee used)` for each test whose body calls a `pub` item of the unit.
-fn tests_by_call_path(ix: &Index, u: &units::Unit, dependents: &[String]) -> Vec<(String, String, String)> {
+fn tests_by_call_path(
+    ix: &Index,
+    u: &units::Unit,
+    dependents: &[String],
+) -> Vec<(String, String, String)> {
     let mut callees: Vec<String> = Vec::new();
     for f in &u.files {
         if let Some(t) = ix.text.get(&f.path) {
@@ -254,7 +358,9 @@ fn tests_by_call_path(ix: &Index, u: &units::Unit, dependents: &[String]) -> Vec
     callees.dedup();
     let mut found = Vec::new();
     for path in test_search_files(ix, u, dependents) {
-        let Some(t) = ix.text.get(&path) else { continue };
+        let Some(t) = ix.text.get(&path) else {
+            continue;
+        };
         let raw: Vec<&str> = t.lines().collect();
         for (test, body) in rustsrc::test_fns(&raw, &rustsrc::code_lines(t)) {
             for c in &callees {
@@ -273,14 +379,32 @@ fn used_callee(body: &str, name: &str) -> Option<String> {
         return Some(name.to_string());
     }
     let pat = format!("{name}::");
-    body.match_indices(&pat).find(|(at, _)| !body[..*at].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_')).map(|(at, _)| {
-        let rest = &body[at + pat.len()..];
-        let tail: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-        format!("{name}::{tail}")
-    })
+    body.match_indices(&pat)
+        .find(|(at, _)| {
+            !body[..*at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_')
+        })
+        .map(|(at, _)| {
+            let rest = &body[at + pat.len()..];
+            let tail: String = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            format!("{name}::{tail}")
+        })
 }
 
-fn cover_note(r: &Review, tree: &dyn SourceTree, ix: &Index, files: &[(String, Vec<u8>)], cover: &Cover, sealed_sha: &str, ports: &Ports) -> String {
+fn cover_note(
+    r: &Review,
+    tree: &dyn SourceTree,
+    ix: &Index,
+    files: &[(String, Vec<u8>)],
+    cover: &Cover,
+    sealed_sha: &str,
+    ports: &Ports,
+) -> String {
     let now = ports.clock.now_ms();
     let u = &r.unit;
     let mut m = format!(
@@ -312,17 +436,29 @@ fn cover_note(r: &Review, tree: &dyn SourceTree, ix: &Index, files: &[(String, V
     let paths: Vec<String> = u.files.iter().map(|f| f.path.clone()).collect();
     let commits = history::unit_commits(&paths, tree);
     m.push_str(&format!("\n{}\n\n", SECTIONS[4]));
-    m.push_str(&history::commits_lines(&commits, ports.beads.as_ref(), now, r.staged_at, ports.config.churn_days));
+    m.push_str(&history::commits_lines(
+        &commits,
+        ports.beads.as_ref(),
+        now,
+        r.staged_at,
+        ports.config.churn_days,
+    ));
     let first = commits.iter().map(|c| c.at_ms).min();
     let rewrite_since = now.saturating_sub(u64::from(ports.config.rewrite_days) * DAY_MS);
     if !first.is_some_and(|t| t >= rewrite_since) {
-        m.push_str(&history::rewritten_line(&paths, tree, now, ports.config.rewrite_days));
+        m.push_str(&history::rewritten_line(
+            &paths,
+            tree,
+            now,
+            ports.config.rewrite_days,
+        ));
     }
     m.push_str(&format!("\n{}\n\n", SECTIONS[5]));
     m.push_str(&history::incident_lines(&paths, tree, ports.beads.as_ref()));
     m.push_str(&format!("\n{}\n\n", SECTIONS[6]));
     let tests = tests_by_call_path(ix, u, &dependents);
-    let (inside, outside): (Vec<_>, Vec<_>) = tests.iter().partition(|(path, _, _)| paths.contains(path));
+    let (inside, outside): (Vec<_>, Vec<_>) =
+        tests.iter().partition(|(path, _, _)| paths.contains(path));
     if outside.is_empty() {
         m.push_str("No test outside this review found by call path.\n");
     }
@@ -335,7 +471,10 @@ fn cover_note(r: &Review, tree: &dyn SourceTree, ix: &Index, files: &[(String, V
         *per_file.entry(path).or_default() += 1;
     }
     if !per_file.is_empty() {
-        let parts: Vec<String> = per_file.iter().map(|(p, n)| format!("{n} test{} in `{p}`", if *n == 1 { "" } else { "s" })).collect();
+        let parts: Vec<String> = per_file
+            .iter()
+            .map(|(p, n)| format!("{n} test{} in `{p}`", if *n == 1 { "" } else { "s" }))
+            .collect();
         m.push_str(&format!("- {}, in this review\n", parts.join(", ")));
     }
     test_fns.extend(tests.iter().map(|(_, test, _)| test.clone()));
@@ -348,11 +487,19 @@ fn cover_note(r: &Review, tree: &dyn SourceTree, ix: &Index, files: &[(String, V
 }
 
 fn load_progress(dir: &Path) -> Progress {
-    std::fs::read_to_string(dir.join("progress.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    std::fs::read_to_string(dir.join("progress.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
 }
 
 fn save_progress(dir: &Path, p: &Progress) -> Result<(), String> {
-    record::write_atomic(&dir.join("progress.json"), serde_json::to_string_pretty(p).map_err(|e| e.to_string())?.as_bytes())
+    record::write_atomic(
+        &dir.join("progress.json"),
+        serde_json::to_string_pretty(p)
+            .map_err(|e| e.to_string())?
+            .as_bytes(),
+    )
 }
 
 pub fn seal(number: u32, ports: &Ports) -> Outcome {
@@ -362,7 +509,13 @@ pub fn seal(number: u32, ports: &Ports) -> Outcome {
         Err(e) => return refuse(2, &e),
     };
     if r.state != State::Staged {
-        return refuse(2, &format!("review {number:03} is {}, not staged; only a staged review can be sealed", r.state.as_str()));
+        return refuse(
+            2,
+            &format!(
+                "review {number:03} is {}, not staged; only a staged review can be sealed",
+                r.state.as_str()
+            ),
+        );
     }
     if let Err(e) = &ports.source_url {
         return refuse(1, e);
@@ -382,7 +535,13 @@ pub fn seal(number: u32, ports: &Ports) -> Outcome {
     // A collection already posted holds the saved list, so a resume must keep it.
     if p.collection.is_none() {
         let Some(drawn) = units::all(&ix).into_iter().find(|u| u.id == r.unit.id) else {
-            return refuse(2, &format!("review {number:03}'s unit {} is not drawn at {sha7}; {way_out}", r.unit.id));
+            return refuse(
+                2,
+                &format!(
+                    "review {number:03}'s unit {} is not drawn at {sha7}; {way_out}",
+                    r.unit.id
+                ),
+            );
         };
         if drawn.files != r.unit.files {
             p.staged_files.get_or_insert(r.unit.files.len());
@@ -398,8 +557,14 @@ pub fn seal(number: u32, ports: &Ports) -> Outcome {
     };
     let sealed_path = dir.join("sealed.json");
     let cover_path = dir.join("cover.json");
-    let stored_cover: Option<Cover> = std::fs::read(&cover_path).ok().and_then(|b| serde_json::from_slice(&b).ok());
-    let supplied = if ports.stdin.trim().is_empty() { None } else { Some(parse_input(&ports.stdin)) };
+    let stored_cover: Option<Cover> = std::fs::read(&cover_path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok());
+    let supplied = if ports.stdin.trim().is_empty() {
+        None
+    } else {
+        Some(parse_input(&ports.stdin))
+    };
     if let Some(Err(e)) = &supplied {
         return refuse(2, e);
     }
@@ -426,23 +591,45 @@ pub fn seal(number: u32, ports: &Ports) -> Outcome {
                 return refuse(2, &e);
             }
         }
-        let bytes = serde_json::to_string_pretty(&input.sealed).expect("comments serialise").into_bytes();
-        let cover_bytes = serde_json::to_string_pretty(&input.cover).expect("cover serialises").into_bytes();
+        let bytes = serde_json::to_string_pretty(&input.sealed)
+            .expect("comments serialise")
+            .into_bytes();
+        let cover_bytes = serde_json::to_string_pretty(&input.cover)
+            .expect("cover serialises")
+            .into_bytes();
         r.sealed_sha256 = Some(sha256_hex(&bytes));
-        if let Err(e) = record::write_atomic(&cover_path, &cover_bytes).and_then(|()| record::write_atomic(&sealed_path, &bytes)).and_then(|()| record::save(run, &r)) {
+        if let Err(e) = record::write_atomic(&cover_path, &cover_bytes)
+            .and_then(|()| record::write_atomic(&sealed_path, &bytes))
+            .and_then(|()| record::save(run, &r))
+        {
             return refuse(1, &e);
         }
     }
-    let cover = match std::fs::read(&cover_path).ok().and_then(|b| serde_json::from_slice::<Cover>(&b).ok()) {
+    let cover = match std::fs::read(&cover_path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Cover>(&b).ok())
+    {
         Some(c) => c,
         None => match &supplied {
             Some(Ok(i)) => {
-                if let Err(e) = record::write_atomic(&cover_path, serde_json::to_string_pretty(&i.cover).expect("cover serialises").as_bytes()) {
+                if let Err(e) = record::write_atomic(
+                    &cover_path,
+                    serde_json::to_string_pretty(&i.cover)
+                        .expect("cover serialises")
+                        .as_bytes(),
+                ) {
                     return refuse(1, &e);
                 }
                 i.cover.clone()
             }
-            _ => return refuse(2, &format!("review {number:03} has no cover.json; supply the cover again. {SHAPE}")),
+            _ => {
+                return refuse(
+                    2,
+                    &format!(
+                        "review {number:03} has no cover.json; supply the cover again. {SHAPE}"
+                    ),
+                )
+            }
         },
     };
     let sealed = match std::fs::read(&sealed_path) {
@@ -451,7 +638,13 @@ pub fn seal(number: u32, ports: &Ports) -> Outcome {
     };
     let sha = sha256_hex(&sealed);
     if r.sealed_sha256.as_deref() != Some(sha.as_str()) {
-        return refuse(1, &format!("{} no longer hashes to the sealed review recorded for review {number:03}", sealed_path.display()));
+        return refuse(
+            1,
+            &format!(
+                "{} no longer hashes to the sealed review recorded for review {number:03}",
+                sealed_path.display()
+            ),
+        );
     }
     let held = sealed_halves(run, number);
     // A sealed.json written by this run was validated above; a stored one may predate this unit.
@@ -468,7 +661,10 @@ pub fn seal(number: u32, ports: &Ports) -> Outcome {
     }
     let body = cover_note(&r, source.as_ref(), &ix, &files, &cover, &sha, ports);
     if let Some(h) = missing_section(&body) {
-        return refuse(2, &format!("the cover note has no text under {h:?}; nothing is sent to the reader"));
+        return refuse(
+            2,
+            &format!("the cover note has no text under {h:?}; nothing is sent to the reader"),
+        );
     }
 
     let url = match post_review(&mut p, &dir, &r, &files, &body, &held, ports) {
@@ -481,7 +677,15 @@ pub fn seal(number: u32, ports: &Ports) -> Outcome {
             kind: r.unit.kind.as_str().to_string(),
             unit_id: r.unit.id.clone(),
             commit: r.source_sha.clone(),
-            files: r.unit.files.iter().map(|f| LedgerFile { path: f.path.clone(), blob: ix.blobs.get(&f.path).cloned().unwrap_or_default() }).collect(),
+            files: r
+                .unit
+                .files
+                .iter()
+                .map(|f| LedgerFile {
+                    path: f.path.clone(),
+                    blob: ix.blobs.get(&f.path).cloned().unwrap_or_default(),
+                })
+                .collect(),
             opened_at: ports.clock.now_ms(),
             closed_at: None,
             closed_as: None,
@@ -496,41 +700,77 @@ pub fn seal(number: u32, ports: &Ports) -> Outcome {
     }
     r.collection = p.collection.clone();
     r.url = Some(url.clone());
-    if let Err(e) = record::save(run, &r).and_then(|()| record::set_state(run, number, State::Open, ports.clock.now_ms()).map(|_| ())) {
+    if let Err(e) = record::save(run, &r).and_then(|()| {
+        record::set_state(run, number, State::Open, ports.clock.now_ms()).map(|_| ())
+    }) {
         return refuse(1, &e);
     }
     let stderr = p.staged_files.map_or_else(String::new, |staged| {
         let now = r.unit.files.len();
         format!("cr: review {number:03} was staged with {staged} files; cr draws {now} for {} at {sha7}; posting {now}\n", r.unit.id)
     });
-    Outcome { code: 0, stdout: format!("{url}\n"), stderr }
+    Outcome {
+        code: 0,
+        stdout: format!("{url}\n"),
+        stderr,
+    }
 }
 
 fn sealed_halves(run: &Path, number: u32) -> Sealed {
-    Sealed::load(run, number).ok().flatten().unwrap_or(Sealed { lens: Vec::new(), fresh: Vec::new() })
+    Sealed::load(run, number).ok().flatten().unwrap_or(Sealed {
+        lens: Vec::new(),
+        fresh: Vec::new(),
+    })
 }
 
 /// Posts the collection, then each sealed comment held, recording each step so a rerun resumes.
-fn post_review(p: &mut Progress, dir: &Path, r: &Review, files: &[(String, Vec<u8>)], body: &str, sealed: &Sealed, ports: &Ports) -> Result<String, String> {
+fn post_review(
+    p: &mut Progress,
+    dir: &Path,
+    r: &Review,
+    files: &[(String, Vec<u8>)],
+    body: &str,
+    sealed: &Sealed,
+    ports: &Ports,
+) -> Result<String, String> {
     if p.collection.is_none() {
         let docs = files
             .iter()
             .map(|(path, bytes)| String::from_utf8(bytes.clone()).map(|text| Doc { path: path.clone(), kind: "code".to_string(), text }).map_err(|_| format!("{path} is not UTF-8; the reader holds text, and a file is posted whole or not at all")))
             .collect::<Result<Vec<Doc>, String>>()?;
-        let source = Source { repository: ports.source_url.clone()?, commit: r.source_sha.clone() };
-        let c = ports.margin.post_collection(&r.unit.title, body, &docs, Some(&source))?;
+        let source = Source {
+            repository: ports.source_url.clone()?,
+            commit: r.source_sha.clone(),
+        };
+        let c = ports
+            .margin
+            .post_collection(&r.unit.title, body, &docs, Some(&source))?;
         p.collection = Some(c.id);
         p.url = Some(c.url);
         save_progress(dir, p)?;
     }
     let collection = p.collection.clone().unwrap_or_default();
-    let labelled = sealed.lens.iter().map(|c| ("**His lens:** ", c)).chain(sealed.fresh.iter().map(|c| ("**Fresh read:** ", c)));
+    let labelled = sealed
+        .lens
+        .iter()
+        .map(|c| ("**His lens:** ", c))
+        .chain(sealed.fresh.iter().map(|c| ("**Fresh read:** ", c)));
     for (i, (label, c)) in labelled.enumerate() {
         if p.posted.contains(&i) {
             continue;
         }
-        let anchor = Anchor { path: c.path.clone(), first: c.line, last: c.line };
-        ports.margin.post_comment(&collection, &anchor, &format!("{label}{}", c.body), true, None)?;
+        let anchor = Anchor {
+            path: c.path.clone(),
+            first: c.line,
+            last: c.line,
+        };
+        ports.margin.post_comment(
+            &collection,
+            &anchor,
+            &format!("{label}{}", c.body),
+            true,
+            None,
+        )?;
         p.posted.push(i);
         save_progress(dir, p)?;
     }
@@ -549,19 +789,38 @@ pub fn unseal(number: u32, ports: &Ports) -> Outcome {
     match r.state {
         State::Published => return published,
         State::Open => {}
-        state => return refuse(2, &format!("review {number:03} is {}; only an open review can be unsealed", state.as_str())),
+        state => {
+            return refuse(
+                2,
+                &format!(
+                    "review {number:03} is {}; only an open review can be unsealed",
+                    state.as_str()
+                ),
+            )
+        }
     }
     let Some(collection) = &r.collection else {
-        return refuse(2, &format!("review {number:03} has no collection; seal it first"));
+        return refuse(
+            2,
+            &format!("review {number:03} has no collection; seal it first"),
+        );
     };
     let info = match ports.margin.collection(collection) {
         Ok(i) => i,
         Err(e) => return refuse(1, &e),
     };
     if info.state != "published" {
-        return refuse(2, &format!("review {number:03} is not published in the reader; it waits on his Publish"));
+        return refuse(
+            2,
+            &format!("review {number:03} is not published in the reader; it waits on his Publish"),
+        );
     }
-    match record::set_state(run, number, State::Published, info.published_at_ms.unwrap_or_else(|| ports.clock.now_ms())) {
+    match record::set_state(
+        run,
+        number,
+        State::Published,
+        info.published_at_ms.unwrap_or_else(|| ports.clock.now_ms()),
+    ) {
         Ok(_) => published,
         Err(e) => refuse(1, &e),
     }
@@ -583,14 +842,31 @@ pub fn close(number: u32, ports: &Ports) -> Outcome {
         if let (State::Open, Some(c)) = (r.state, &r.collection) {
             let info = ports.margin.collection(c)?;
             if info.state == "published" {
-                r = record::set_state(run, number, State::Published, info.published_at_ms.unwrap_or_else(|| ports.clock.now_ms()))?;
+                r = record::set_state(
+                    run,
+                    number,
+                    State::Published,
+                    info.published_at_ms.unwrap_or_else(|| ports.clock.now_ms()),
+                )?;
             }
         }
-        let how = if r.published_at.is_some() { ClosedAs::Published } else { ClosedAs::Unpublished };
+        let how = if r.published_at.is_some() {
+            ClosedAs::Published
+        } else {
+            ClosedAs::Unpublished
+        };
         let now = ports.clock.now_ms();
         let latest = ledger::load(ports)?.latest_of(&id).cloned();
         let closing = match latest {
-            Some(row) if row.closed_at.is_none() => Some(row.closing(now, how, if how == ClosedAs::Published { Some(ledger::attention_of(ports, &r)?) } else { None })),
+            Some(row) if row.closed_at.is_none() => Some(row.closing(
+                now,
+                how,
+                if how == ClosedAs::Published {
+                    Some(ledger::attention_of(ports, &r)?)
+                } else {
+                    None
+                },
+            )),
             _ => None,
         };
         if let Some(c) = &r.collection {
@@ -652,32 +928,70 @@ pub fn status(json_out: bool, ports: &Ports) -> Outcome {
             }})
         ));
     }
-    let pct = |r: u32, t: u32| if t == 0 { 0 } else { u64::from(r) * 100 / u64::from(t) };
+    let pct = |r: u32, t: u32| {
+        if t == 0 {
+            0
+        } else {
+            u64::from(r) * 100 / u64::from(t)
+        }
+    };
     let mut out = String::from("open reviews\n");
     for r in rs {
-        out.push_str(&format!("{:03} {} {} {} {} {}\n", r.number, r.kind.as_str(), r.state.as_str(), age(r.staged_at, now), r.url.as_deref().unwrap_or("-"), r.unit.title));
+        out.push_str(&format!(
+            "{:03} {} {} {} {} {}\n",
+            r.number,
+            r.kind.as_str(),
+            r.state.as_str(),
+            age(r.staged_at, now),
+            r.url.as_deref().unwrap_or("-"),
+            r.unit.title
+        ));
     }
     out.push_str("\nscores\n");
     for (n, s) in &scores {
-        out.push_str(&format!("  {n:03} lens {}/{} fresh {}/{}\n", s.lens_predicted, s.his_comments, s.fresh_endorsed, s.fresh_points));
+        out.push_str(&format!(
+            "  {n:03} lens {}/{} fresh {}/{}\n",
+            s.lens_predicted, s.his_comments, s.fresh_endorsed, s.fresh_points
+        ));
     }
-    out.push_str(&format!("\ncoverage at {}: {}/{} files ({}%), {} at their current blob\n", cov.commit, cov.files.reviewed, cov.files.total, pct(cov.files.reviewed, cov.files.total), cov.files.current));
+    out.push_str(&format!(
+        "\ncoverage at {}: {}/{} files ({}%), {} at their current blob\n",
+        cov.commit,
+        cov.files.reviewed,
+        cov.files.total,
+        pct(cov.files.reviewed, cov.files.total),
+        cov.files.current
+    ));
     for (a, t) in &cov.areas {
-        out.push_str(&format!("  area {a}: {}/{} ({}%), {} current\n", t.reviewed, t.total, pct(t.reviewed, t.total), t.current));
+        out.push_str(&format!(
+            "  area {a}: {}/{} ({}%), {} current\n",
+            t.reviewed,
+            t.total,
+            pct(t.reviewed, t.total),
+            t.current
+        ));
     }
     for (k, r, t) in &cov.kinds {
         out.push_str(&format!("  kind {k}: {r}/{t} units ({}%)\n", pct(*r, *t)));
     }
     out.push_str("\noldest never-reviewed files\n");
     for n in cov.never_reviewed.iter().take(limit) {
-        out.push_str(&format!("  {} first committed {}\n", n.path, n.first_commit_ms.map_or("unknown".to_string(), |m| format!("{} ago", age(m, now)))));
+        out.push_str(&format!(
+            "  {} first committed {}\n",
+            n.path,
+            n.first_commit_ms
+                .map_or("unknown".to_string(), |m| format!("{} ago", age(m, now)))
+        ));
     }
     if cut(cov.never_reviewed.len()) > 0 {
         out.push_str(&format!("  … {} more\n", cut(cov.never_reviewed.len())));
     }
     out.push_str("\nchanged since review\n");
     for c in cov.changed.iter().take(limit) {
-        out.push_str(&format!("  {} {} lines since review {}\n", c.path, c.changed_lines, c.review));
+        out.push_str(&format!(
+            "  {} {} lines since review {}\n",
+            c.path, c.changed_lines, c.review
+        ));
     }
     if cut(cov.changed.len()) > 0 {
         out.push_str(&format!("  … {} more\n", cut(cov.changed.len())));
@@ -687,8 +1001,14 @@ pub fn status(json_out: bool, ports: &Ports) -> Outcome {
 
 fn review_scores(rs: &[Review], ports: &Ports) -> Result<Vec<(u32, findings::Scores)>, String> {
     let mut out = Vec::new();
-    for r in rs.iter().filter(|r| matches!(r.state, State::Published | State::Closed)) {
-        if record::dir(&ports.run_dir, r.number).join("sealed.json").exists() {
+    for r in rs
+        .iter()
+        .filter(|r| matches!(r.state, State::Published | State::Closed))
+    {
+        if record::dir(&ports.run_dir, r.number)
+            .join("sealed.json")
+            .exists()
+        {
             out.push((r.number, findings::scores(r, ports)?));
         }
     }
@@ -699,5 +1019,10 @@ fn status_coverage(ports: &Ports) -> Result<Coverage, String> {
     let ix = Index::build(ports.tree.as_ref())?;
     let ledger = ledger::load(ports)?;
     let ledger = ledger.at_tree(ports.tree.as_ref())?;
-    Ok(coverage::coverage(&ix, ports.tree.as_ref(), &ledger, &ports.config))
+    Ok(coverage::coverage(
+        &ix,
+        ports.tree.as_ref(),
+        &ledger,
+        &ports.config,
+    ))
 }

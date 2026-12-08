@@ -41,7 +41,10 @@ pub struct Hit {
 }
 
 fn hit(line: usize, message: impl Into<String>) -> Hit {
-    Hit { line, message: message.into() }
+    Hit {
+        line,
+        message: message.into(),
+    }
 }
 
 fn over(secs: f64) -> String {
@@ -49,7 +52,11 @@ fn over(secs: f64) -> String {
 }
 
 /// Per line, whether a comment on it matches `marker`.
-pub(crate) fn marked_lines(src: &[u8], marker: &Regex, comment: impl Fn(usize) -> bool) -> Vec<bool> {
+pub(crate) fn marked_lines(
+    src: &[u8],
+    marker: &Regex,
+    comment: impl Fn(usize) -> bool,
+) -> Vec<bool> {
     let mut out = vec![false];
     let mut buf: Vec<u8> = Vec::new();
     let flush = |buf: &mut Vec<u8>, out: &mut Vec<bool>| {
@@ -69,7 +76,12 @@ pub(crate) fn marked_lines(src: &[u8], marker: &Regex, comment: impl Fn(usize) -
 }
 
 /// Whether `line` (1-based) is marked: on it, or in the comment/attribute block directly above.
-pub(crate) fn is_marked(lines: &[&[u8]], marked: &[bool], line: usize, skip: impl Fn(&[u8]) -> bool) -> bool {
+pub(crate) fn is_marked(
+    lines: &[&[u8]],
+    marked: &[bool],
+    line: usize,
+    skip: impl Fn(&[u8]) -> bool,
+) -> bool {
     if marked.get(line - 1).copied().unwrap_or(false) {
         return true;
     }
@@ -88,7 +100,10 @@ pub(crate) fn is_marked(lines: &[&[u8]], marked: &[bool], line: usize, skip: imp
 }
 
 pub(crate) fn trimmed(b: &[u8]) -> &[u8] {
-    let s = b.iter().position(|c| !c.is_ascii_whitespace()).unwrap_or(b.len());
+    let s = b
+        .iter()
+        .position(|c| !c.is_ascii_whitespace())
+        .unwrap_or(b.len());
     &b[s..]
 }
 
@@ -133,18 +148,30 @@ pub(crate) fn fn_spans(code: &[u8]) -> Vec<FnSpan> {
             }
             j += 1;
         }
-        out.push(FnSpan { start: m.start(), end: j.min(code.len()) });
+        out.push(FnSpan {
+            start: m.start(),
+            end: j.min(code.len()),
+        });
     }
     out
 }
 
 pub(crate) fn enclosing(spans: &[FnSpan], at: usize) -> Option<&FnSpan> {
-    spans.iter().filter(|s| s.start <= at && at < s.end).min_by_key(|s| s.end - s.start)
+    spans
+        .iter()
+        .filter(|s| s.start <= at && at < s.end)
+        .min_by_key(|s| s.end - s.start)
 }
 
 pub(crate) fn statement(code: &[u8], at: usize) -> &[u8] {
-    let from = code[..at].iter().rposition(|b| matches!(b, b';' | b'{' | b'}')).map_or(0, |p| p + 1);
-    let to = code[at..].iter().position(|b| *b == b';').map_or(code.len(), |p| at + p);
+    let from = code[..at]
+        .iter()
+        .rposition(|b| matches!(b, b';' | b'{' | b'}'))
+        .map_or(0, |p| p + 1);
+    let to = code[at..]
+        .iter()
+        .position(|b| *b == b';')
+        .map_or(code.len(), |p| at + p);
     &code[from..to]
 }
 
@@ -177,7 +204,10 @@ pub fn scan_rust(src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit> {
     let marked = marked_lines(src, marker_re(), |i| cl.class[i] == Class::Comment);
     let skip_above = |t: &[u8]| {
         let t = trimmed(t);
-        t.starts_with(b"//") || t.starts_with(b"/*") || t.starts_with(b"*") || re(&ATTR, r"^#!?\[").is_match(t)
+        t.starts_with(b"//")
+            || t.starts_with(b"/*")
+            || t.starts_with(b"*")
+            || re(&ATTR, r"^#!?\[").is_match(t)
     };
     let covered = Covered::new(&cl, |c| marker_re().is_match(c));
     let exempt = |at: usize, fn_at: Option<&FnSpan>| {
@@ -203,7 +233,12 @@ pub fn scan_rust(src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit> {
         if exempt(at, f) {
             continue;
         }
-        let tail: Vec<u8> = kept[m.end()..].iter().copied().filter(|b| !b.is_ascii_whitespace()).take(240).collect();
+        let tail: Vec<u8> = kept[m.end()..]
+            .iter()
+            .copied()
+            .filter(|b| !b.is_ascii_whitespace())
+            .take(240)
+            .collect();
         if tail.starts_with(b"\"timeout\"") {
             let arg = re(&TIMEOUT_ARG, r#""(\d+(?:\.\d+)?)([smhd]?)""#);
             if let Some(c) = arg.captures(&tail) {
@@ -231,7 +266,10 @@ pub fn scan_rust(src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit> {
         }
     }
 
-    let dur = re(&DUR, r"Duration::(from_secs_f64|from_secs_f32|from_secs|from_millis|from_mins|from_hours)\s*\(\s*([0-9][0-9_]*(?:\.[0-9]+)?)");
+    let dur = re(
+        &DUR,
+        r"Duration::(from_secs_f64|from_secs_f32|from_secs|from_millis|from_mins|from_hours)\s*\(\s*([0-9][0-9_]*(?:\.[0-9]+)?)",
+    );
     let callish = re(
         &CALLISH,
         r"(?i)timeout|deadline|\bCommand\b|\bconnect|\.output\(|\.status\(|\.spawn\(|\b(?:\w*_)?(?:run|exec|spawn|capture|bounded)(?:_\w+)?\s*\(",
@@ -242,10 +280,21 @@ pub fn scan_rust(src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<Hit> {
             continue;
         }
         let name = &c[1];
-        let n: f64 = String::from_utf8_lossy(&c[2]).replace('_', "").parse().unwrap_or(0.0);
-        let unit: &[u8] = if name == b"from_millis" || name == b"from_mins" || name == b"from_hours" { name } else { b"from_secs" };
+        let n: f64 = String::from_utf8_lossy(&c[2])
+            .replace('_', "")
+            .parse()
+            .unwrap_or(0.0);
+        let unit: &[u8] = if name == b"from_millis" || name == b"from_mins" || name == b"from_hours"
+        {
+            name
+        } else {
+            b"from_secs"
+        };
         let secs = secs_of(unit, n);
-        if secs > CAP_SECS && callish.is_match(statement(&code, at)) && !exempt(at, enclosing(&spans, at)) {
+        if secs > CAP_SECS
+            && callish.is_match(statement(&code, at))
+            && !exempt(at, enclosing(&spans, at))
+        {
             out.push(hit(cl.line_of(at), over(secs)));
         }
     }
@@ -264,13 +313,17 @@ fn duration_secs(n: &[u8], unit: &[u8]) -> f64 {
 }
 
 const NET_PROGRAMS: &[&str] = &[
-    "bd", "spira-bd", "dolt", "mysql", "psql", "curl", "wget", "gh", "ssh", "scp", "rsync", "nc", "ncat", "podman", "docker",
+    "bd", "spira-bd", "dolt", "mysql", "psql", "curl", "wget", "gh", "ssh", "scp", "rsync", "nc",
+    "ncat", "podman", "docker",
 ];
 const NET_VARS: &[&str] = &["BD", "DOLT_BIN", "DOLT"];
 const GIT_NET: &[&str] = &["fetch", "pull", "push", "clone", "ls-remote"];
 
 fn parse_duration_word(w: &str) -> Option<f64> {
-    let (digits, unit) = match w.char_indices().find(|(_, c)| !(c.is_ascii_digit() || *c == '.')) {
+    let (digits, unit) = match w
+        .char_indices()
+        .find(|(_, c)| !(c.is_ascii_digit() || *c == '.'))
+    {
         Some((i, _)) => w.split_at(i),
         None => (w, ""),
     };
@@ -287,7 +340,9 @@ fn parse_duration_word(w: &str) -> Option<f64> {
 fn program_of(word: &str) -> String {
     if let Some(v) = word.strip_prefix('$') {
         let v = v.trim_start_matches('{');
-        let end = v.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(v.len());
+        let end = v
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(v.len());
         return format!("${}", &v[..end]);
     }
     word.rsplit('/').next().unwrap_or(word).to_string()
@@ -352,7 +407,10 @@ pub fn scan_shell(src: &[u8]) -> Vec<Hit> {
                 }
                 "env" | "sudo" | "nice" => {
                     i += 1;
-                    while words.get(i).is_some_and(|w| w.starts_with('-') || w.contains('=')) {
+                    while words
+                        .get(i)
+                        .is_some_and(|w| w.starts_with('-') || w.contains('='))
+                    {
                         i += 1;
                     }
                 }
@@ -366,7 +424,11 @@ pub fn scan_shell(src: &[u8]) -> Vec<Hit> {
         let message = if prog == "timeout" {
             let mut k = 0;
             while k < rest.len() && rest[k].starts_with('-') {
-                k += if matches!(rest[k].as_str(), "-k" | "-s") { 2 } else { 1 };
+                k += if matches!(rest[k].as_str(), "-k" | "-s") {
+                    2
+                } else {
+                    1
+                };
             }
             match rest.get(k).and_then(|w| parse_duration_word(w)) {
                 Some(s) if s > CAP_SECS => Some(over(s)),
@@ -374,8 +436,11 @@ pub fn scan_shell(src: &[u8]) -> Vec<Hit> {
             }
         } else if is_net(&prog, rest) {
             match prog.as_str() {
-                "curl" | "wget" => match flag_value(rest, &["--max-time", "-m", "--timeout", "-T"]) {
-                    None => Some("network call without a timeout — pass --max-time / --timeout".to_string()),
+                "curl" | "wget" => match flag_value(rest, &["--max-time", "-m", "--timeout", "-T"])
+                {
+                    None => Some(
+                        "network call without a timeout — pass --max-time / --timeout".to_string(),
+                    ),
                     Some(v) => parse_duration_word(&v).filter(|s| *s > CAP_SECS).map(over),
                 },
                 "ssh" | "scp" if rest.iter().any(|w| w.contains("ConnectTimeout=")) => rest
@@ -384,7 +449,9 @@ pub fn scan_shell(src: &[u8]) -> Vec<Hit> {
                     .and_then(parse_duration_word)
                     .filter(|s| *s > CAP_SECS)
                     .map(over),
-                _ => Some(format!("{prog} call without a timeout — run it under `timeout {CAP_SECS:.0}`")),
+                _ => Some(format!(
+                    "{prog} call without a timeout — run it under `timeout {CAP_SECS:.0}`"
+                )),
             }
         } else {
             None
@@ -404,23 +471,36 @@ fn shell_comment_marked(line: &[u8]) -> bool {
     if t.starts_with(b"#") {
         return marker_re().is_match(t);
     }
-    line.windows(2).position(|w| w[0].is_ascii_whitespace() && w[1] == b'#').is_some_and(|p| marker_re().is_match(&line[p + 1..]))
+    line.windows(2)
+        .position(|w| w[0].is_ascii_whitespace() && w[1] == b'#')
+        .is_some_and(|p| marker_re().is_match(&line[p + 1..]))
 }
 
 fn parse_allow(text: &str) -> Result<BTreeMap<String, (usize, usize)>, LintError> {
     parse_count_allow(ALLOW_FILE, text)
 }
 
-pub(crate) fn parse_count_allow(file: &str, text: &str) -> Result<BTreeMap<String, (usize, usize)>, LintError> {
+pub(crate) fn parse_count_allow(
+    file: &str,
+    text: &str,
+) -> Result<BTreeMap<String, (usize, usize)>, LintError> {
     let mut out = BTreeMap::new();
     for (i, l) in text.lines().enumerate() {
         let t = l.trim();
         if t.is_empty() || t.starts_with('#') {
             continue;
         }
-        let bad = |reason: &str| LintError::BadAllow { file: file.to_string(), line: i + 1, reason: reason.to_string() };
-        let (count, path) = t.split_once(char::is_whitespace).ok_or_else(|| bad("want `<count> <path>`"))?;
-        let n: usize = count.parse().map_err(|_| bad("the count is not a number"))?;
+        let bad = |reason: &str| LintError::BadAllow {
+            file: file.to_string(),
+            line: i + 1,
+            reason: reason.to_string(),
+        };
+        let (count, path) = t
+            .split_once(char::is_whitespace)
+            .ok_or_else(|| bad("want `<count> <path>`"))?;
+        let n: usize = count
+            .parse()
+            .map_err(|_| bad("the count is not a number"))?;
         if n == 0 {
             return Err(bad("a count of 0 is a line to delete"));
         }
@@ -435,14 +515,19 @@ fn in_scope(path: &str) -> bool {
     if path.starts_with("target/") || path.starts_with("testkit/") {
         return false;
     }
-    path.ends_with(".rs") || (path.starts_with("spira/") && (path.ends_with(".sh") || path.starts_with("spira/hooks/")))
+    path.ends_with(".rs")
+        || (path.starts_with("spira/")
+            && (path.ends_with(".sh") || path.starts_with("spira/hooks/")))
 }
 
 /// Every violation in the walk, before the allow list: path and hit, sorted.
 pub fn violations(tree: &Tree) -> Result<Vec<(String, Hit)>, LintError> {
     let files = crate::scope(tree, &CallDeadline)?;
-    let rs: Vec<(&Entry, Shape)> =
-        files.iter().filter(|e| e.path.ends_with(".rs")).filter_map(|e| tree.content(e).map(|c| (*e, shape(c)))).collect();
+    let rs: Vec<(&Entry, Shape)> = files
+        .iter()
+        .filter(|e| e.path.ends_with(".rs"))
+        .filter_map(|e| tree.content(e).map(|c| (*e, shape(c))))
+        .collect();
     let whole = whole_test_files(tree, &rs);
     let mut out = Vec::new();
     for e in &files {
@@ -452,7 +537,9 @@ pub fn violations(tree: &Tree) -> Result<Vec<(String, Hit)>, LintError> {
                 continue;
             }
             let s = rs.iter().find(|(x, _)| x.path == e.path).map(|(_, s)| s);
-            scan_rust(src, &|at| s.is_some_and(|s| s.regions.iter().any(|(a, b)| *a <= at && at < *b)))
+            scan_rust(src, &|at| {
+                s.is_some_and(|s| s.regions.iter().any(|(a, b)| *a <= at && at < *b))
+            })
         } else {
             scan_shell(src)
         };
@@ -510,15 +597,28 @@ impl Rule for CallDeadline {
             if hits.len() <= allowed {
                 continue;
             }
-            let note = if allowed == 0 { String::new() } else { format!(" ({} allowed, {} found)", allowed, hits.len()) };
+            let note = if allowed == 0 {
+                String::new()
+            } else {
+                format!(" ({} allowed, {} found)", allowed, hits.len())
+            };
             for h in hits {
-                out.push(Finding { rule: NAME, path: path.clone(), line: Some(h.line), message: format!("{}{note}", h.message) });
+                out.push(Finding {
+                    rule: NAME,
+                    path: path.clone(),
+                    line: Some(h.line),
+                    message: format!("{}{note}", h.message),
+                });
             }
         }
         for (path, (n, line)) in &allow {
             let now = by_path.get(path).map_or(0, Vec::len);
             if now < *n {
-                let fix = if now == 0 { "remove the line".to_string() } else { format!("lower it to {now}") };
+                let fix = if now == 0 {
+                    "remove the line".to_string()
+                } else {
+                    format!("lower it to {now}")
+                };
                 out.push(Finding {
                     rule: NAME,
                     path: ALLOW_FILE.to_string(),
@@ -541,9 +641,7 @@ are counted in spira-lint/call-deadline-allow, which only shrinks; regenerate wi
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(CallDeadline),
-    ]
+    vec![Box::new(CallDeadline)]
 }
 
 #[cfg(test)]
@@ -552,18 +650,27 @@ mod tests {
     use crate::testutil::TempDir;
 
     fn rs(src: &str) -> Vec<(usize, String)> {
-        scan_rust(src.as_bytes(), &|_| false).into_iter().map(|h| (h.line, h.message)).collect()
+        scan_rust(src.as_bytes(), &|_| false)
+            .into_iter()
+            .map(|h| (h.line, h.message))
+            .collect()
     }
 
     fn sh(src: &str) -> Vec<(usize, String)> {
-        scan_shell(src.as_bytes()).into_iter().map(|h| (h.line, h.message)).collect()
+        scan_shell(src.as_bytes())
+            .into_iter()
+            .map(|h| (h.line, h.message))
+            .collect()
     }
 
     #[test_id(trkhjym)]
     #[test]
     fn a_bare_subprocess_call_is_caught() {
         let got = rs("fn f() {\n    let _ = Command::new(\"bd\").output();\n}\n");
-        assert_eq!(got, vec![(2, "subprocess call without a timeout".to_string())]);
+        assert_eq!(
+            got,
+            vec![(2, "subprocess call without a timeout".to_string())]
+        );
     }
 
     #[test_id(t49qunw)]
@@ -581,7 +688,10 @@ mod tests {
     fn bounded_calls_and_non_call_durations_pass() {
         assert!(rs("fn f() {\n    let t = Duration::from_secs(5);\n    let _ = Command::new(\"bd\").output();\n    wait_timeout(t);\n}\n").is_empty());
         assert!(rs("fn f() {\n    thread::sleep(Duration::from_secs(60));\n}\n").is_empty());
-        assert!(rs("fn f() {\n    let _ = Command::new(\"timeout\").arg(\"3\").arg(\"bd\").output();\n}\n").is_empty());
+        assert!(rs(
+            "fn f() {\n    let _ = Command::new(\"timeout\").arg(\"3\").arg(\"bd\").output();\n}\n"
+        )
+        .is_empty());
         assert!(rs("fn f() -> Command {\n    Command::new(\"bd\")\n}\n").is_empty());
         assert_eq!(rs("fn f() {\n    let _ = Command::new(\"timeout\").arg(\"60\").arg(\"bd\").output();\n}\n").len(), 1);
     }
@@ -589,18 +699,34 @@ mod tests {
     #[test_id(tim8ibl)]
     #[test]
     fn a_socket_without_a_read_timeout_is_caught() {
-        assert_eq!(rs("fn f() {\n    let _s = UnixStream::connect(p);\n}\n").len(), 1);
-        assert!(rs("fn f() {\n    let s = UnixStream::connect(p);\n    s.set_read_timeout(t);\n}\n").is_empty());
+        assert_eq!(
+            rs("fn f() {\n    let _s = UnixStream::connect(p);\n}\n").len(),
+            1
+        );
+        assert!(rs(
+            "fn f() {\n    let s = UnixStream::connect(p);\n    s.set_read_timeout(t);\n}\n"
+        )
+        .is_empty());
     }
 
     #[test_id(t25o6bo)]
     #[test]
     fn a_rust_batch_marker_exempts_the_call_only_when_it_is_a_comment() {
         assert!(rs("fn f() {\n    // batch-job: the suite runs for minutes\n    let _ = Command::new(\"cargo\").status();\n}\n").is_empty());
-        assert!(rs("// batch-job: whole fn\nfn f() {\n    let _ = Command::new(\"cargo\").status();\n}\n").is_empty());
-        assert!(rs("fn f() {\n    let _ = Command::new(\"cargo\").status(); // batch-job: build\n}\n").is_empty());
+        assert!(rs(
+            "// batch-job: whole fn\nfn f() {\n    let _ = Command::new(\"cargo\").status();\n}\n"
+        )
+        .is_empty());
+        assert!(rs(
+            "fn f() {\n    let _ = Command::new(\"cargo\").status(); // batch-job: build\n}\n"
+        )
+        .is_empty());
         assert_eq!(rs("fn f() {\n    let _m = \"// batch-job: nope\";\n    let _ = Command::new(\"cargo\").status();\n}\n").len(), 1);
-        assert_eq!(rs("fn f() {\n    // batch-job:\n    let _ = Command::new(\"cargo\").status();\n}\n").len(), 1);
+        assert_eq!(
+            rs("fn f() {\n    // batch-job:\n    let _ = Command::new(\"cargo\").status();\n}\n")
+                .len(),
+            1
+        );
         assert_eq!(rs("fn f() {\n    // batch-job: x\n\n    let _ = Command::new(\"cargo\").status();\n}\n").len(), 1);
     }
 
@@ -626,8 +752,14 @@ mod tests {
     #[test_id(tkvdf95)]
     #[test]
     fn shell_bounded_and_unrelated_commands_pass() {
-        assert!(sh("timeout 5 bd list\ntimeout -k 1 3 \"$BD\" show a\ntimeout \"$T\" bd list\n").is_empty());
-        assert!(sh("curl -m 3 http://x\ncurl --max-time=2 http://x\nssh -o ConnectTimeout=3 h true\n").is_empty());
+        assert!(
+            sh("timeout 5 bd list\ntimeout -k 1 3 \"$BD\" show a\ntimeout \"$T\" bd list\n")
+                .is_empty()
+        );
+        assert!(sh(
+            "curl -m 3 http://x\ncurl --max-time=2 http://x\nssh -o ConnectTimeout=3 h true\n"
+        )
+        .is_empty());
         assert!(sh("git status\ngit -C d log\ncommand -v bd\necho bd list\n# bd list\ncat <<'E'\nbd list\nE\n").is_empty());
     }
 
@@ -636,14 +768,19 @@ mod tests {
     fn a_shell_batch_marker_exempts_the_call() {
         assert!(sh("# batch-job: gate step\ntimeout 600 bash suite.sh\n").is_empty());
         assert!(sh("timeout 600 bash suite.sh # batch-job: suite\n").is_empty());
-        assert_eq!(sh("echo '# batch-job: no'\ntimeout 600 bash suite.sh\n").len(), 1);
+        assert_eq!(
+            sh("echo '# batch-job: no'\ntimeout 600 bash suite.sh\n").len(),
+            1
+        );
         assert_eq!(sh("# batch-job:\ntimeout 600 bash suite.sh\n").len(), 1);
         assert_eq!(sh("# batch-job: x\n\ntimeout 600 bash suite.sh\n").len(), 1);
     }
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        CallDeadline.check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        CallDeadline
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     const BARE: &str = "fn f() {\n    let _ = Command::new(\"bd\").output();\n}\n";
@@ -654,7 +791,10 @@ mod tests {
         let t = TempDir::new("cd-new");
         t.write("a/src/lib.rs", BARE);
         t.write(ALLOW_FILE, "");
-        assert_eq!(run(&t, &["a/src/lib.rs"]).unwrap(), vec!["call-deadline: a/src/lib.rs:2: subprocess call without a timeout"]);
+        assert_eq!(
+            run(&t, &["a/src/lib.rs"]).unwrap(),
+            vec!["call-deadline: a/src/lib.rs:2: subprocess call without a timeout"]
+        );
         t.write(ALLOW_FILE, "# h\n1 a/src/lib.rs\n");
         assert_eq!(run(&t, &["a/src/lib.rs"]).unwrap(), Vec::<String>::new());
         t.write(ALLOW_FILE, "1 a/src/lib.rs\n");
@@ -684,11 +824,17 @@ mod tests {
     #[test]
     fn a_marked_fixture_passes_and_a_malformed_allow_line_is_refused() {
         let t = TempDir::new("cd-marked");
-        t.write("a/src/lib.rs", "fn f() {\n    // batch-job: build\n    let _ = Command::new(\"cargo\").status();\n}\n");
+        t.write(
+            "a/src/lib.rs",
+            "fn f() {\n    // batch-job: build\n    let _ = Command::new(\"cargo\").status();\n}\n",
+        );
         t.write(ALLOW_FILE, "");
         assert_eq!(run(&t, &["a/src/lib.rs"]).unwrap(), Vec::<String>::new());
         t.write(ALLOW_FILE, "0 a/src/lib.rs\n");
-        assert!(matches!(run(&t, &["a/src/lib.rs"]), Err(LintError::BadAllow { .. })));
+        assert!(matches!(
+            run(&t, &["a/src/lib.rs"]),
+            Err(LintError::BadAllow { .. })
+        ));
     }
 
     #[test_id(tixgw3v)]
@@ -697,11 +843,18 @@ mod tests {
         let t = TempDir::new("cd-render");
         t.write("a/src/lib.rs", BARE);
         t.write("spira/x.sh", "bd list\nbd show a\n");
-        let tree = Tree::from_paths(t.path(), ["a/src/lib.rs", "spira/x.sh"], std::iter::empty::<&str>());
+        let tree = Tree::from_paths(
+            t.path(),
+            ["a/src/lib.rs", "spira/x.sh"],
+            std::iter::empty::<&str>(),
+        );
         let text = render_allow(&tree).unwrap();
         assert!(text.contains("\n1 a/src/lib.rs\n2 spira/x.sh\n"), "{text}");
         t.write(ALLOW_FILE, &text);
-        assert_eq!(run(&t, &["a/src/lib.rs", "spira/x.sh"]).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            run(&t, &["a/src/lib.rs", "spira/x.sh"]).unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     #[test_id(t2lpxae)]

@@ -49,10 +49,9 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use test_plan::{
-    coverage,
-    build_matrix, coverage_gaps, launcher_gaps, launcher_site_violations, load_catalogues, orphan_violations,
-    render_markdown, tier_budget_flags, unknown_uc_violations, LoadedCatalogue,
-    SuiteCoverage,
+    build_matrix, coverage, coverage_gaps, launcher_gaps, launcher_site_violations,
+    load_catalogues, orphan_violations, render_markdown, tier_budget_flags, unknown_uc_violations,
+    LoadedCatalogue, SuiteCoverage,
 };
 
 fn read_text(spec: &str) -> Result<String, String> {
@@ -239,7 +238,9 @@ fn cmd_orphans(rest: &[String]) -> ExitCode {
     let (Some(dir), Some(suites_spec), Some(prev_spec)) =
         (a.catalogue_dir, a.suites, a.prev_suites)
     else {
-        eprintln!("usage: test-plan orphans --catalogue-dir DIR --suites FILE|- --prev-suites FILE|-");
+        eprintln!(
+            "usage: test-plan orphans --catalogue-dir DIR --suites FILE|- --prev-suites FILE|-"
+        );
         return ExitCode::FAILURE;
     };
     let cats = match load_or_report(&dir) {
@@ -459,7 +460,9 @@ fn cmd_coverage_report(rest: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let (Some(dir), Some(suites_spec), Some(out_json), Some(out_txt)) = (a.catalogue_dir, a.suites, a.out_json, a.out_txt) else {
+    let (Some(dir), Some(suites_spec), Some(out_json), Some(out_txt)) =
+        (a.catalogue_dir, a.suites, a.out_json, a.out_txt)
+    else {
         eprintln!("usage: test-plan coverage-report --catalogue-dir DIR --suites FILE|- [--prev FILE] [--round ID] --out-json PATH --out-txt PATH");
         return ExitCode::FAILURE;
     };
@@ -474,9 +477,15 @@ fn cmd_coverage_report(rest: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let report = coverage::build_report(a.round.as_deref(), &build_matrix(&cats, &suites, &BTreeMap::new()));
+    let report = coverage::build_report(
+        a.round.as_deref(),
+        &build_matrix(&cats, &suites, &BTreeMap::new()),
+    );
     let prev: Option<coverage::CoverageReport> = a.prev.as_deref().and_then(|f| {
-        match fs::read_to_string(f).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string())) {
+        match fs::read_to_string(f)
+            .map_err(|e| e.to_string())
+            .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
+        {
             Ok(p) => Some(p),
             Err(e) => {
                 eprintln!("test-plan: no previous report ({f}): {e}");
@@ -510,7 +519,10 @@ fn cmd_coverage_report(rest: &[String]) -> ExitCode {
     }
     let endpoint = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok();
     let sink = spira_otel::metrics::MetricsSink::for_component(endpoint.as_deref(), "test-plan");
-    if let Err(e) = sink.try_push_series(&coverage::metric_series(&report, std::time::SystemTime::now())) {
+    if let Err(e) = sink.try_push_series(&coverage::metric_series(
+        &report,
+        std::time::SystemTime::now(),
+    )) {
         eprintln!("test-plan: coverage metrics not pushed: {e}");
     }
     ExitCode::SUCCESS
@@ -519,7 +531,13 @@ fn cmd_coverage_report(rest: &[String]) -> ExitCode {
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let op = args.first().map(String::as_str).unwrap_or("other");
-    let meter = spira_otel::metrics::Run::begin(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "test-plan", op);
+    let meter = spira_otel::metrics::Run::begin(
+        spira_config::process::cfg("SPIRA_METRICS_ENDPOINT")
+            .ok()
+            .as_deref(),
+        "test-plan",
+        op,
+    );
     let code = match args.first().map(String::as_str) {
         Some("catalogue-ids") => cmd_catalogue_ids(&args[1..]),
         Some("validate") => cmd_validate(&args[1..]),
@@ -542,7 +560,12 @@ mod tests {
     #[test_id(tnzrxze)]
     #[test]
     fn write_matrix_without_out_paths_is_a_usage_error() {
-        let rc = cmd_write_matrix(&["--catalogue-dir".into(), "x".into(), "--suites".into(), "-".into()]);
+        let rc = cmd_write_matrix(&[
+            "--catalogue-dir".into(),
+            "x".into(),
+            "--suites".into(),
+            "-".into(),
+        ]);
         assert_eq!(format!("{rc:?}"), format!("{:?}", ExitCode::FAILURE));
     }
 }

@@ -44,7 +44,10 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
     let rest = args.get(2..).unwrap_or_default();
     let owner = flag(rest, "--owner").unwrap_or_else(|| "heimdall".into());
     if !is_name(&owner) {
-        return (CANNOT_TELL, format!("condition: --owner {owner:?} is not a plain name"));
+        return (
+            CANNOT_TELL,
+            format!("condition: --owner {owner:?} is not a plain name"),
+        );
     }
     let sub = args.get(1).map(String::as_str);
     if sub == Some("list") {
@@ -53,7 +56,11 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
     let Some(key) = rest.first().filter(|k| is_name(k)) else {
         return (CANNOT_TELL, USAGE.into());
     };
-    let req = Request::new(call.request, &owner, &format!("lc.condition-{}", sub.unwrap_or("")));
+    let req = Request::new(
+        call.request,
+        &owner,
+        &format!("lc.condition-{}", sub.unwrap_or("")),
+    );
     let at = call.now;
     let change: Change = match sub {
         Some("set") => {
@@ -63,20 +70,27 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
             let message = flag(rest, "--message").unwrap_or_default();
             let status = flag(rest, "--status").unwrap_or_else(|| "True".into());
             if status != "True" && status != "False" {
-                return (CANNOT_TELL, format!("condition set: --status is True or False, not {status:?}"));
+                return (
+                    CANNOT_TELL,
+                    format!("condition set: --status is True or False, not {status:?}"),
+                );
             }
             Box::new(move |cur| Ok(Some(set(cur, &kind, &reason, &message, &status, at))))
         }
         Some("clear") => {
-            let Some(reason) = flag(rest, "--reason") else { return (CANNOT_TELL, USAGE.into()) };
+            let Some(reason) = flag(rest, "--reason") else {
+                return (CANNOT_TELL, USAGE.into());
+            };
             let message = flag(rest, "--message");
-            Box::new(move |cur| Ok(cur.filter(|c| c.status == "True").map(|c| Condition {
-                status: "False".into(),
-                reason: reason.clone(),
-                message: message.clone().unwrap_or(c.message.clone()),
-                last_transition_rev: None,
-                ..c
-            })))
+            Box::new(move |cur| {
+                Ok(cur.filter(|c| c.status == "True").map(|c| Condition {
+                    status: "False".into(),
+                    reason: reason.clone(),
+                    message: message.clone().unwrap_or(c.message.clone()),
+                    last_transition_rev: None,
+                    ..c
+                }))
+            })
         }
         Some("ack") => Box::new(|cur| match cur {
             None => Err("no such condition".into()),
@@ -86,37 +100,61 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
             let until = match (flag(rest, "--until"), rest.iter().any(|a| a == "--lift")) {
                 (Some(u), false) => match u.parse::<i64>() {
                     Ok(n) => Some(n),
-                    Err(_) => return (CANNOT_TELL, format!("condition silence: --until wants epoch seconds, not {u:?}")),
+                    Err(_) => {
+                        return (
+                            CANNOT_TELL,
+                            format!("condition silence: --until wants epoch seconds, not {u:?}"),
+                        )
+                    }
                 },
                 (None, true) => None,
                 _ => return (CANNOT_TELL, USAGE.into()),
             };
             Box::new(move |cur| match cur {
                 None => Err("no such condition".into()),
-                Some(c) => Ok((c.silent_until != until).then_some(Condition { silent_until: until, ..c })),
+                Some(c) => Ok((c.silent_until != until).then_some(Condition {
+                    silent_until: until,
+                    ..c
+                })),
             })
         }
         _ => return (CANNOT_TELL, USAGE.into()),
     };
     match write(store, &keys::condition(&owner, key), &req, change) {
         Ok(Wrote::Changed | Wrote::Unchanged) => (0, String::new()),
-        Ok(Wrote::Refused(why)) => (REFUSED, format!("condition {}: {key}: {why}", sub.unwrap_or(""))),
+        Ok(Wrote::Refused(why)) => (
+            REFUSED,
+            format!("condition {}: {key}: {why}", sub.unwrap_or("")),
+        ),
         Ok(Wrote::LostRace) => (REFUSED, "refused: lost the race to another writer".into()),
         Err(e) => cannot_tell(e),
     }
 }
 
 fn is_name(s: &str) -> bool {
-    !s.is_empty() && !s.starts_with('-') && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:".contains(c))
+    !s.is_empty()
+        && !s.starts_with('-')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.:".contains(c))
 }
 
 /// The condition after a `set` to `status`: a move to True from absent or False is a new
 /// firing (one more flap, unseen), and the first firing ever fixes `first_seen`.
-fn set(cur: Option<Condition>, kind: &str, reason: &str, message: &str, status: &str, at: i64) -> Condition {
+fn set(
+    cur: Option<Condition>,
+    kind: &str,
+    reason: &str,
+    message: &str,
+    status: &str,
+    at: i64,
+) -> Condition {
     let was = cur.as_ref().map(|c| c.status.clone());
     let was = was.as_deref();
     let raised = status == "True" && was != Some("True");
-    let mut c = cur.unwrap_or(Condition { first_seen: at, ..Condition::default() });
+    let mut c = cur.unwrap_or(Condition {
+        first_seen: at,
+        ..Condition::default()
+    });
     if raised {
         c.flaps += 1;
         c.acked = false;
@@ -124,7 +162,13 @@ fn set(cur: Option<Condition>, kind: &str, reason: &str, message: &str, status: 
     if was != Some(status) {
         c.last_transition_rev = None;
     }
-    Condition { kind: kind.into(), status: status.into(), reason: reason.into(), message: message.into(), ..c }
+    Condition {
+        kind: kind.into(),
+        status: status.into(),
+        reason: reason.into(),
+        message: message.into(),
+        ..c
+    }
 }
 
 /// What a verb makes of the current condition: the next one, `None` for no change, or a refusal.
@@ -165,9 +209,16 @@ fn write<B: Backend>(
         }
     }
     let t = Txn::new()
-        .when(Compare::ModRev(key.into(), item.as_ref().map(|i| i.mod_rev)))
+        .when(Compare::ModRev(
+            key.into(),
+            item.as_ref().map(|i| i.mod_rev),
+        ))
         .put(key, Object::new(encode(&next)?));
-    Ok(if store.contract().txn(&t, req)?.succeeded { Wrote::Changed } else { Wrote::LostRace })
+    Ok(if store.contract().txn(&t, req)?.succeeded {
+        Wrote::Changed
+    } else {
+        Wrote::LostRace
+    })
 }
 
 /// `condition list`: every condition of `owner`, oldest first-seen first, each with its key and
@@ -181,22 +232,35 @@ fn list<B: Backend>(store: &Store<B>, owner: &str, args: &[String]) -> (i32, Str
     let (kind, status) = (flag(args, "--type"), flag(args, "--status"));
     let mut rows = Vec::new();
     for i in &items {
-        let Some(key) = keys::id_of(&prefix, &i.key) else { continue };
+        let Some(key) = keys::id_of(&prefix, &i.key) else {
+            continue;
+        };
         let c: Condition = match decode(&i.key, &i.value) {
             Ok(c) => c,
             Err(e) => return cannot_tell(e),
         };
-        if kind.as_deref().is_some_and(|k| k != c.kind) || status.as_deref().is_some_and(|s| s != c.status) {
+        if kind.as_deref().is_some_and(|k| k != c.kind)
+            || status.as_deref().is_some_and(|s| s != c.status)
+        {
             continue;
         }
         let ltr = transition_rev(&c, i);
         let mut v = json!({ "key": key, "owner": owner });
-        if let (Value::Object(o), Ok(Value::Object(body))) = (&mut v, encode(&Condition { last_transition_rev: Some(ltr), ..c })) {
+        if let (Value::Object(o), Ok(Value::Object(body))) = (
+            &mut v,
+            encode(&Condition {
+                last_transition_rev: Some(ltr),
+                ..c
+            }),
+        ) {
             o.extend(body);
         }
         rows.push(v);
     }
-    rows.sort_by(|a, b| (a["first_seen"].as_i64(), a["key"].as_str()).cmp(&(b["first_seen"].as_i64(), b["key"].as_str())));
+    rows.sort_by(|a, b| {
+        (a["first_seen"].as_i64(), a["key"].as_str())
+            .cmp(&(b["first_seen"].as_i64(), b["key"].as_str()))
+    });
     (0, json!({ "rev": rev, "conditions": rows }).to_string())
 }
 

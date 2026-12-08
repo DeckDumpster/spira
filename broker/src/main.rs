@@ -13,7 +13,14 @@ use spira_otel::exit::ExitCode;
 /// `SPIRA_*` values a bash process this binary spawns must never see pre-set — the same
 /// per-copy-fact / host-policy keys `cockpit-collect`'s `bootstrap_config` names
 /// (wave4-decomposition.md row (b)).
-const NEVER_EXPORTED: &[&str] = &["SPIRA_HOME", "SPIRA_REPO", "SPIRA_REPO_DERIVED", "SPIRA_REPO_MAP", "SPIRA_RUNES", "SPIRA_MAX_DWARVES"];
+const NEVER_EXPORTED: &[&str] = &[
+    "SPIRA_HOME",
+    "SPIRA_REPO",
+    "SPIRA_REPO_DERIVED",
+    "SPIRA_REPO_MAP",
+    "SPIRA_RUNES",
+    "SPIRA_MAX_DWARVES",
+];
 
 /// Wave 4.8 ("retire conf re-import seams in Rust"): every `std::env::var(...)` read across
 /// this crate's submodules (read.rs, repo_map.rs, token.rs) used to
@@ -52,7 +59,9 @@ fn merge_resolved_env() -> Result<(), String> {
 
 fn main() -> std::process::ExitCode {
     let first = std::env::args().nth(1);
-    spira_otel::exit::finish(telemetry::run(&telemetry::sink(), first.as_deref(), || dispatch().code()))
+    spira_otel::exit::finish(telemetry::run(&telemetry::sink(), first.as_deref(), || {
+        dispatch().code()
+    }))
 }
 
 fn dispatch() -> ExitCode {
@@ -64,8 +73,8 @@ fn dispatch() -> ExitCode {
     let sub = args.get(1).map(String::as_str).unwrap_or("");
 
     match sub {
-        "read"    => run_read(&args[2..]),
-        "token"   => run_token(),
+        "read" => run_read(&args[2..]),
+        "token" => run_token(),
         "identity-login-code" => run_login_code(),
         _ => {
             eprintln!("broker: usage: broker read run-jobs <repo>/<id>");
@@ -79,20 +88,35 @@ fn dispatch() -> ExitCode {
 fn run_read(args: &[String]) -> ExitCode {
     match read::run(args) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(e) => { eprintln!("{}", e); ExitCode::FAILURE }
+        Err(e) => {
+            eprintln!("{}", e);
+            ExitCode::FAILURE
+        }
     }
 }
 
 fn run_login_code() -> ExitCode {
     match login::run() {
-        Ok(code) => { println!("{}", code); ExitCode::SUCCESS }
-        Err(e)   => { eprintln!("{}", e); ExitCode::FAILURE }
+        Ok(code) => {
+            println!("{}", code);
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{}", e);
+            ExitCode::FAILURE
+        }
     }
 }
 
 fn run_token() -> ExitCode {
     match token::mint() {
-        Ok(t)  => { println!("{}", t); ExitCode::SUCCESS }
-        Err(e) => { eprintln!("broker token: {}", e); ExitCode::FAILURE }
+        Ok(t) => {
+            println!("{}", t);
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("broker token: {}", e);
+            ExitCode::FAILURE
+        }
     }
 }

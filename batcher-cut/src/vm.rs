@@ -190,10 +190,25 @@ pub struct ProbeFacts {
 
 impl ProbeFacts {
     fn line(&self) -> String {
-        let on = if self.members.is_empty() { "base".to_string() } else { self.members.join(",") };
-        let why = if self.verdict == "cannot-tell" { format!(": {}", self.why) } else { String::new() };
-        let kept = if self.kept.is_empty() { String::new() } else { format!(" output: {}", self.kept) };
-        format!("batcher: probe {} {} scope={} on {on} → {}{why}{kept}", self.job, self.build, self.scope, self.verdict)
+        let on = if self.members.is_empty() {
+            "base".to_string()
+        } else {
+            self.members.join(",")
+        };
+        let why = if self.verdict == "cannot-tell" {
+            format!(": {}", self.why)
+        } else {
+            String::new()
+        };
+        let kept = if self.kept.is_empty() {
+            String::new()
+        } else {
+            format!(" output: {}", self.kept)
+        };
+        format!(
+            "batcher: probe {} {} scope={} on {on} → {}{why}{kept}",
+            self.job, self.build, self.scope, self.verdict
+        )
     }
 }
 
@@ -210,14 +225,19 @@ struct AttributionTrace {
 impl AttributionTrace {
     fn aim(&mut self, target: &str) {
         if self.target != target {
-            *self = AttributionTrace { target: target.to_string(), ..Default::default() };
+            *self = AttributionTrace {
+                target: target.to_string(),
+                ..Default::default()
+            };
         }
     }
 
     fn record(&mut self, facts: ProbeFacts) {
         self.probes += 1;
         self.suspects_before_last = self.suspects.clone();
-        if facts.verdict == "red" && (self.suspects.is_empty() || facts.members.len() < self.suspects.len()) {
+        if facts.verdict == "red"
+            && (self.suspects.is_empty() || facts.members.len() < self.suspects.len())
+        {
             self.suspects = facts.members.clone();
         }
         self.last = Some(facts);
@@ -266,7 +286,10 @@ pub fn unit_probe_result(rc: i32) -> Option<bool> {
 /// `[A-Za-z0-9_-]` and `::` in a test; anything else sends the probe to the whole workspace, never
 /// to a narrower set than failed.
 fn subset_scope(build: &str, scope: &[String]) -> String {
-    if matches!(build, "unit" | INTEGRATION_BUILD) && !scope.is_empty() && scope.iter().all(|t| batcher::unitattr::scope_token_ok(t)) {
+    if matches!(build, "unit" | INTEGRATION_BUILD)
+        && !scope.is_empty()
+        && scope.iter().all(|t| batcher::unitattr::scope_token_ok(t))
+    {
         scope.join(",")
     } else {
         build.to_string()
@@ -301,17 +324,28 @@ impl DenySnapshot {
 
     pub fn digest(&self) -> String {
         use sha2::{Digest, Sha256};
-        let hex: String = Sha256::digest(self.text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        let hex: String = Sha256::digest(self.text.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         hex[..12].to_string()
     }
 
     /// The `test:<id>` rows of the list.
     pub fn test_rows(&self) -> Vec<String> {
-        self.text.lines().filter_map(|l| l.split('\t').nth(1)).filter(|t| t.starts_with("test:")).map(String::from).collect()
+        self.text
+            .lines()
+            .filter_map(|l| l.split('\t').nth(1))
+            .filter(|t| t.starts_with("test:"))
+            .map(String::from)
+            .collect()
     }
 
     pub fn rows(&self) -> usize {
-        self.text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')).count()
+        self.text
+            .lines()
+            .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+            .count()
     }
 
     /// `<at>/<digest>`, how a record names the list it ran with.
@@ -321,21 +355,40 @@ impl DenySnapshot {
 
     /// The `batch-round` row's deny fields.
     pub fn fields(&self) -> Vec<(&'static str, String)> {
-        let mut out = vec![("deny_list", self.label()), ("deny_rows", self.rows().to_string())];
+        let mut out = vec![
+            ("deny_list", self.label()),
+            ("deny_rows", self.rows().to_string()),
+        ];
         if !self.lifted.is_empty() {
             out.push(("deny_lifted", self.lifted.join(",")));
         }
         if !self.claimed.is_empty() {
-            out.push(("deny_claimed", self.claimed.iter().map(|(t, m)| format!("{t}={m}")).collect::<Vec<_>>().join(",")));
+            out.push((
+                "deny_claimed",
+                self.claimed
+                    .iter()
+                    .map(|(t, m)| format!("{t}={m}"))
+                    .collect::<Vec<_>>()
+                    .join(","),
+            ));
         }
         out
     }
 
     fn recounted(header: &str, rows: usize) -> String {
-        match header.split_whitespace().position(|w| w.starts_with("rows=")) {
+        match header
+            .split_whitespace()
+            .position(|w| w.starts_with("rows="))
+        {
             Some(_) => header
                 .split_whitespace()
-                .map(|w| if w.starts_with("rows=") { format!("rows={rows}") } else { w.to_string() })
+                .map(|w| {
+                    if w.starts_with("rows=") {
+                        format!("rows={rows}")
+                    } else {
+                        w.to_string()
+                    }
+                })
                 .collect::<Vec<_>>()
                 .join(" "),
             None => header.to_string(),
@@ -344,27 +397,38 @@ impl DenySnapshot {
 
     /// This list without the rows whose bead is one of `beads` or whose test a member claimed
     /// (`claims` is (test, member)), and those rows. A row both owned and claimed is the owner's.
-    pub fn lifting(&self, beads: &[String], claims: &[(String, String)]) -> (DenySnapshot, Vec<LiftedRow>) {
+    pub fn lifting(
+        &self,
+        beads: &[String],
+        claims: &[(String, String)],
+    ) -> (DenySnapshot, Vec<LiftedRow>) {
         let mut lines = self.text.lines();
         let header = lines.next().unwrap_or_default();
         let (mut kept, mut lifted) = (vec![], vec![]);
         for line in lines {
             let f: Vec<&str> = line.split('\t').collect();
             match f[..] {
-                [state, test, bead, until] if beads.iter().any(|b| b == bead) => lifted.push(LiftedRow {
-                    state: state.into(),
-                    test: test.into(),
-                    bead: bead.into(),
-                    until: until.parse().unwrap_or(-1),
-                    claimed_by: None,
-                }),
-                [state, test, bead, until] if claims.iter().any(|(t, _)| t == test) => lifted.push(LiftedRow {
-                    state: state.into(),
-                    test: test.into(),
-                    bead: bead.into(),
-                    until: until.parse().unwrap_or(-1),
-                    claimed_by: claims.iter().find(|(t, _)| t == test).map(|(_, m)| m.clone()),
-                }),
+                [state, test, bead, until] if beads.iter().any(|b| b == bead) => {
+                    lifted.push(LiftedRow {
+                        state: state.into(),
+                        test: test.into(),
+                        bead: bead.into(),
+                        until: until.parse().unwrap_or(-1),
+                        claimed_by: None,
+                    })
+                }
+                [state, test, bead, until] if claims.iter().any(|(t, _)| t == test) => {
+                    lifted.push(LiftedRow {
+                        state: state.into(),
+                        test: test.into(),
+                        bead: bead.into(),
+                        until: until.parse().unwrap_or(-1),
+                        claimed_by: claims
+                            .iter()
+                            .find(|(t, _)| t == test)
+                            .map(|(_, m)| m.clone()),
+                    })
+                }
                 _ => kept.push(line),
             }
         }
@@ -374,8 +438,19 @@ impl DenySnapshot {
             text.push('\n');
         }
         let ids = lifted.iter().map(|r| r.test.clone()).collect();
-        let claimed = lifted.iter().filter_map(|r| Some((r.test.clone(), r.claimed_by.clone()?))).collect();
-        (DenySnapshot { text, at: self.at, lifted: ids, claimed }, lifted)
+        let claimed = lifted
+            .iter()
+            .filter_map(|r| Some((r.test.clone(), r.claimed_by.clone()?)))
+            .collect();
+        (
+            DenySnapshot {
+                text,
+                at: self.at,
+                lifted: ids,
+                claimed,
+            },
+            lifted,
+        )
     }
 
     /// This list with one more row, in the registry's own row shape; the header's count follows.
@@ -389,16 +464,34 @@ impl DenySnapshot {
             text.push_str(r);
             text.push('\n');
         }
-        let until = if until < 0 { "-".to_string() } else { until.to_string() };
+        let until = if until < 0 {
+            "-".to_string()
+        } else {
+            until.to_string()
+        };
         text.push_str(&format!("{state}\t{test}\t{bead}\t{until}\n"));
-        DenySnapshot { text, at: self.at, lifted: self.lifted.clone(), claimed: self.claimed.clone() }
+        DenySnapshot {
+            text,
+            at: self.at,
+            lifted: self.lifted.clone(),
+            claimed: self.claimed.clone(),
+        }
     }
 
     /// A snapshot an earlier pass of the round wrote at `dir/deny-list`; its instant is the header's `at=`.
     pub fn from_pass(dir: &Path) -> Option<DenySnapshot> {
         let text = fs::read_to_string(dir.join(Self::FILE)).ok()?;
-        let at = text.lines().next()?.split_whitespace().find_map(|w| w.strip_prefix("at=")?.parse().ok())?;
-        Some(DenySnapshot { text, at, lifted: vec![], claimed: vec![] })
+        let at = text
+            .lines()
+            .next()?
+            .split_whitespace()
+            .find_map(|w| w.strip_prefix("at=")?.parse().ok())?;
+        Some(DenySnapshot {
+            text,
+            at,
+            lifted: vec![],
+            claimed: vec![],
+        })
     }
 }
 
@@ -418,7 +511,12 @@ pub fn keep_round_commits(dir: &Path, own: &RoundCommits) -> std::io::Result<()>
 
 pub fn round_commits_of_pass(dir: &Path) -> RoundCommits {
     let text = fs::read_to_string(dir.join(ROUND_COMMITS_FILE)).unwrap_or_default();
-    let shas = text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect();
+    let shas = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect();
     std::rc::Rc::new(std::cell::RefCell::new(shas))
 }
 
@@ -476,7 +574,9 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// A number that changes when anything under `path` is added, grown or touched.
 fn tree_mark(path: &Path) -> u64 {
-    let Ok(meta) = fs::metadata(path) else { return 0 };
+    let Ok(meta) = fs::metadata(path) else {
+        return 0;
+    };
     let stamp = meta
         .modified()
         .ok()
@@ -497,12 +597,26 @@ fn tree_mark(path: &Path) -> u64 {
 pub fn own_commit_paths(repo: &Path, own_commits: &[String]) -> Vec<String> {
     let mut paths = vec![];
     for sha in own_commits {
-        let out = crate::gitport::output(spira_config::bounded::bounded("git")
-            .arg("-C")
-            .arg(repo)
-            .args(["diff-tree", "--no-commit-id", "--name-only", "-r", "-m", "--root", sha]));
+        let out = crate::gitport::output(
+            spira_config::bounded::bounded("git")
+                .arg("-C")
+                .arg(repo)
+                .args([
+                    "diff-tree",
+                    "--no-commit-id",
+                    "--name-only",
+                    "-r",
+                    "-m",
+                    "--root",
+                    sha,
+                ]),
+        );
         if let Some(o) = out.ok().filter(|o| o.status.success()) {
-            paths.extend(String::from_utf8_lossy(&o.stdout).lines().map(str::to_string));
+            paths.extend(
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .map(str::to_string),
+            );
         }
     }
     paths
@@ -514,7 +628,12 @@ pub fn prior_red_suites_in(dir: &Path) -> Vec<String> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".result").map(str::to_string))
+        .filter_map(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .strip_suffix(".result")
+                .map(str::to_string)
+        })
         .filter(|stem| stem != CI_RESULT && io::result_status(dir, stem) == Some(false))
         .collect();
     reds.sort();
@@ -546,9 +665,27 @@ pub fn red_filters(results: &Path) -> Vec<String> {
 
 /// Each low-pass filter that ended the pass red in `results`, with the tests it failed.
 pub fn filter_reds_in(results: &Path) -> Vec<FilterRed> {
-    let failed_of = |stage: &str| batcher::unitattr::failing_lines(&fs::read_to_string(results.join(format!("{stage}.out"))).unwrap_or_default());
-    let mut reds: Vec<FilterRed> = red_filters(results).into_iter().map(|name| FilterRed { name, failed: vec![] }).collect();
-    reds.extend(TEST_PHASES.iter().filter(|(json, _)| phase_red(results, json)).map(|(_, stage)| FilterRed { name: stage.to_string(), failed: failed_of(stage) }));
+    let failed_of = |stage: &str| {
+        batcher::unitattr::failing_lines(
+            &fs::read_to_string(results.join(format!("{stage}.out"))).unwrap_or_default(),
+        )
+    };
+    let mut reds: Vec<FilterRed> = red_filters(results)
+        .into_iter()
+        .map(|name| FilterRed {
+            name,
+            failed: vec![],
+        })
+        .collect();
+    reds.extend(
+        TEST_PHASES
+            .iter()
+            .filter(|(json, _)| phase_red(results, json))
+            .map(|(_, stage)| FilterRed {
+                name: stage.to_string(),
+                failed: failed_of(stage),
+            }),
+    );
     reds.sort_by(|a, b| a.name.cmp(&b.name));
     reds.dedup_by(|b, a| {
         let same = a.name == b.name;
@@ -564,9 +701,14 @@ pub fn filter_reds_in(results: &Path) -> Vec<FilterRed> {
 /// `ci.result`; that red, or a pass recording none at all, is `testenv`.
 pub fn prior_reds_in(results: &Path) -> Vec<FilterRed> {
     let mut reds = filter_reds_in(results);
-    let silent = reds.is_empty() && prior_red_suites_in(results).is_empty() && prior_build_output_in(results).is_none();
+    let silent = reds.is_empty()
+        && prior_red_suites_in(results).is_empty()
+        && prior_build_output_in(results).is_none();
     if silent || io::result_status(results, CI_RESULT) == Some(false) {
-        reds.push(FilterRed { name: REPO_TESTENV.to_string(), failed: vec![] });
+        reds.push(FilterRed {
+            name: REPO_TESTENV.to_string(),
+            failed: vec![],
+        });
     }
     reds
 }
@@ -620,7 +762,10 @@ fn probe_of(filter: &str) -> Option<Probe<'_>> {
         UNIT_TESTS => Some(Probe::Unit),
         INTEGRATION_TESTS => Some(Probe::Integration),
         batcher::drive::WORKSPACE_BUILD => Some(Probe::Build),
-        _ => filter.strip_prefix(FENCE_PREFIX).filter(|f| !f.is_empty()).map(Probe::Fence),
+        _ => filter
+            .strip_prefix(FENCE_PREFIX)
+            .filter(|f| !f.is_empty())
+            .map(Probe::Fence),
     }
 }
 
@@ -690,7 +835,12 @@ impl<'a> VmRunner<'a> {
 
     /// Runs the `build` job on the base plus exactly `subset` and answers its exit code, or why
     /// there is none.
-    fn run_probe(&mut self, subset: &[Member], build: &str, scope: &str) -> (String, Result<i32, String>) {
+    fn run_probe(
+        &mut self,
+        subset: &[Member],
+        build: &str,
+        scope: &str,
+    ) -> (String, Result<i32, String>) {
         self.build_n += 1;
         let job = format!("b{}", self.build_n);
         let removal: Vec<Id> = self
@@ -746,7 +896,15 @@ impl<'a> VmRunner<'a> {
     }
 
     /// Prints what a probe ran and found, and writes it to the round's progress record.
-    fn report_probe(&mut self, job: &str, build: &str, scope: &str, subset: &[Member], found: Option<bool>, why: String) {
+    fn report_probe(
+        &mut self,
+        job: &str,
+        build: &str,
+        scope: &str,
+        subset: &[Member],
+        found: Option<bool>,
+        why: String,
+    ) {
         let facts = ProbeFacts {
             job: job.to_string(),
             build: build.to_string(),
@@ -762,16 +920,27 @@ impl<'a> VmRunner<'a> {
         };
         println!("{}", facts.line());
         if found.is_none() {
-            let on = if facts.members.is_empty() { "base".to_string() } else { facts.members.join(",") };
-            self.probe_faults.push(format!("{} {} [{on}]: {}", facts.job, facts.build, facts.why));
+            let on = if facts.members.is_empty() {
+                "base".to_string()
+            } else {
+                facts.members.join(",")
+            };
+            self.probe_faults.push(format!(
+                "{} {} [{on}]: {}",
+                facts.job, facts.build, facts.why
+            ));
         }
         self.trace.record(facts);
         self.publish_attribution();
     }
 
     fn publish_attribution(&self) {
-        let Some(batch) = self.batch.as_deref() else { return };
-        if let Err(e) = io::batch_progress_merge(self.env, batch, |p| self.trace.merged_into(p, self.members.len() + 2)) {
+        let Some(batch) = self.batch.as_deref() else {
+            return;
+        };
+        if let Err(e) = io::batch_progress_merge(self.env, batch, |p| {
+            self.trace.merged_into(p, self.members.len() + 2)
+        }) {
             eprintln!("batcher: attribution progress not recorded: {e}");
         }
     }
@@ -779,22 +948,36 @@ impl<'a> VmRunner<'a> {
     /// Runs fence `fence` of the tree that is the base plus exactly `subset`, on the host: a fence
     /// takes seconds and needs no build, so it does not wait for a VM. `None` when it could not run.
     fn fence_green(&mut self, fence: &str, subset: &[Member]) -> Option<bool> {
-        let removal: Vec<Id> = self.members.iter().filter(|m| !subset.iter().any(|s| s.id == m.id)).map(|m| m.id.clone()).collect();
+        let removal: Vec<Id> = self
+            .members
+            .iter()
+            .filter(|m| !subset.iter().any(|s| s.id == m.id))
+            .map(|m| m.id.clone())
+            .collect();
         self.build_n += 1;
         let key = format!("b{}", self.build_n);
         let branch = match self.tree_without(self.branch(&key), &key, &removal) {
             Ok(b) => b,
             Err(e) => {
-                self.report_probe(&key, "fence", fence, subset, None, format!("probe tree not built: {e}"));
+                self.report_probe(
+                    &key,
+                    "fence",
+                    fence,
+                    subset,
+                    None,
+                    format!("probe tree not built: {e}"),
+                );
                 return None;
             }
         };
         // FORK-EDGE: machine leg gate (fence-run: one fence of the subset tree, seconds, no build)
-        let out = crate::gitport::output(spira_config::bounded::bounded_for(&self.env.gate_bin, FENCE_PROBE_DEADLINE)
-            .args(["fence-run", fence, "--repo"])
-            .arg(&self.repo.path)
-            .args(["--tip", &branch, "--base", &self.base_sha])
-            .stdin(Stdio::null()));
+        let out = crate::gitport::output(
+            spira_config::bounded::bounded_for(&self.env.gate_bin, FENCE_PROBE_DEADLINE)
+                .args(["fence-run", fence, "--repo"])
+                .arg(&self.repo.path)
+                .args(["--tip", &branch, "--base", &self.base_sha])
+                .stdin(Stdio::null()),
+        );
         let out = match out {
             Ok(o) => o,
             Err(e) => {
@@ -804,7 +987,15 @@ impl<'a> VmRunner<'a> {
         };
         let rc = out.status.code().unwrap_or(-1);
         let green = suite_probe_result(rc);
-        let why = if green.is_none() { format!("{}: {}", rc_why(rc), String::from_utf8_lossy(&out.stderr).trim()) } else { String::new() };
+        let why = if green.is_none() {
+            format!(
+                "{}: {}",
+                rc_why(rc),
+                String::from_utf8_lossy(&out.stderr).trim()
+            )
+        } else {
+            String::new()
+        };
         self.report_probe(&key, "fence", fence, subset, green, why);
         green
     }
@@ -841,11 +1032,13 @@ impl<'a> VmRunner<'a> {
 
     fn deny_args(&self) -> Vec<std::ffi::OsString> {
         match self.deny {
-            Some(_) => vec!["--deny-list".into(), self.results.join(DenySnapshot::FILE).into()],
+            Some(_) => vec![
+                "--deny-list".into(),
+                self.results.join(DenySnapshot::FILE).into(),
+            ],
             None => vec![],
         }
     }
-
 
     pub fn with_round_commits(mut self, own: RoundCommits) -> Self {
         self.own_commits = own;
@@ -873,8 +1066,16 @@ impl<'a> VmRunner<'a> {
         let spool = root.join("spool");
         let results = root.join("corpus");
         let _ = fs::remove_dir_all(&root);
-        let own = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        env.results_retention.prune("batcher", &env.run.join("batch-results"), spira_config::vtime::now_epoch(), &|n| n == own);
+        let own = root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        env.results_retention.prune(
+            "batcher",
+            &env.run.join("batch-results"),
+            spira_config::vtime::now_epoch(),
+            &|n| n == own,
+        );
         for d in [spool.join("req"), spool.join("res"), results.clone()] {
             fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
         }
@@ -977,7 +1178,12 @@ impl<'a> VmRunner<'a> {
             .join(format!(".batcher-attr-{}-{key}", self.repo.name));
         io::worktree_reset(self.repo, &wt, &self.base_sha)?;
         let mut result = Ok(());
-        let kept: Vec<Member> = self.members.iter().filter(|m| !removal.contains(&m.id)).cloned().collect();
+        let kept: Vec<Member> = self
+            .members
+            .iter()
+            .filter(|m| !removal.contains(&m.id))
+            .cloned()
+            .collect();
         for m in &kept {
             if io::merge_member(self.env, &wt, &m.id, &m.tip) == MergeResult::Conflict {
                 result = Err(format!(
@@ -990,19 +1196,27 @@ impl<'a> VmRunner<'a> {
         }
         if result.is_ok() {
             if let Err(e) = io::fold_config_delta(self.env, &wt, &kept) {
-                eprintln!("batcher {}: probe {key}: config delta not folded: {e}", self.repo.name);
+                eprintln!(
+                    "batcher {}: probe {key}: config delta not folded: {e}",
+                    self.repo.name
+                );
             }
             if let Err(e) = io::integration_fix(self.env, &wt, &self.base_sha, &kept) {
-                eprintln!("batcher {}: probe {key}: integration fix not applied: {e}", self.repo.name);
+                eprintln!(
+                    "batcher {}: probe {key}: integration fix not applied: {e}",
+                    self.repo.name
+                );
             }
         }
         let head = io::head_of(&wt);
         // batch-job: git history or network operation, as long as the repository is large
-        let _ = crate::gitport::status(Command::new("git")
-            .arg("-C")
-            .arg(&self.repo.path)
-            .args(["worktree", "remove", "-f"])
-            .arg(&wt));
+        let _ = crate::gitport::status(
+            Command::new("git")
+                .arg("-C")
+                .arg(&self.repo.path)
+                .args(["worktree", "remove", "-f"])
+                .arg(&wt),
+        );
         result?;
         io::set_branch(self.repo, &branch, &head?)?;
         Ok(branch)
@@ -1016,12 +1230,14 @@ impl<'a> VmRunner<'a> {
             return Ok(());
         };
         let want = String::from_utf8_lossy(
-            &crate::gitport::output(spira_config::bounded::bounded("git")
-                .arg("-C")
-                .arg(&self.wt)
-                .args(["rev-parse", "HEAD^{tree}"]))
-                .map_err(|e| e.to_string())?
-                .stdout,
+            &crate::gitport::output(
+                spira_config::bounded::bounded("git")
+                    .arg("-C")
+                    .arg(&self.wt)
+                    .args(["rev-parse", "HEAD^{tree}"]),
+            )
+            .map_err(|e| e.to_string())?
+            .stdout,
         )
         .trim()
         .to_string();
@@ -1085,7 +1301,11 @@ impl VmRunner<'_> {
         a.extend(["--base".into(), self.repo.base.clone().into()]);
         a.extend(self.deny_args());
         // The lint's members only: this runner records the pass on the batch itself.
-        a.extend(self.batch.iter().flat_map(|b| ["--lint-batch".into(), b.into()]));
+        a.extend(
+            self.batch
+                .iter()
+                .flat_map(|b| ["--lint-batch".into(), b.into()]),
+        );
         a
     }
 
@@ -1181,9 +1401,11 @@ impl RoundRunner for VmRunner<'_> {
     }
 
     fn prior_red_suites(&mut self) -> Vec<String> {
-        self.prior.as_deref().map(prior_red_suites_in).unwrap_or_default()
+        self.prior
+            .as_deref()
+            .map(prior_red_suites_in)
+            .unwrap_or_default()
     }
-
 
     fn prior_build_output(&mut self) -> Option<String> {
         prior_build_output_in(self.prior.as_deref()?)
@@ -1201,7 +1423,9 @@ impl RoundRunner for VmRunner<'_> {
             Probe::Build => self.probe_subset(subset, "workspace", &[], build_probe_result),
             Probe::Lint => self.probe_subset(subset, "lint", &[], unit_probe_result),
             Probe::Unit => self.probe_subset(subset, "unit", scope, unit_probe_result),
-            Probe::Integration => self.probe_subset(subset, INTEGRATION_BUILD, scope, unit_probe_result),
+            Probe::Integration => {
+                self.probe_subset(subset, INTEGRATION_BUILD, scope, unit_probe_result)
+            }
             Probe::Fence(fence) => self.fence_green(fence, subset),
         }
     }
@@ -1352,7 +1576,9 @@ impl RoundRunner for VmRunner<'_> {
     fn progress(&mut self) -> u64 {
         [&self.results, &self.spool, &self.stderr_path]
             .into_iter()
-            .fold(0, |mark, p| mark.wrapping_mul(31).wrapping_add(tree_mark(p)))
+            .fold(0, |mark, p| {
+                mark.wrapping_mul(31).wrapping_add(tree_mark(p))
+            })
     }
 
     fn wait(&mut self) {
@@ -1370,7 +1596,10 @@ impl RoundRunner for VmRunner<'_> {
     }
 
     fn pass_ejected(&mut self) -> Vec<String> {
-        self.batch.as_deref().map(|b| spira_config::round_ended::take_pass_ejected(&self.env.run, b)).unwrap_or_default()
+        self.batch
+            .as_deref()
+            .map(|b| spira_config::round_ended::take_pass_ejected(&self.env.run, b))
+            .unwrap_or_default()
     }
 }
 
@@ -1381,10 +1610,17 @@ mod tests {
     fn a_red_unit_phase_carries_its_failing_test_lines_and_a_probe_names_the_packages_it_judges() {
         let d = testkit::TempDir::new("vm-unit-failed");
         fs::write(d.path().join("unit.json"), "{\"verdict\":\"red\"}").unwrap();
-        fs::write(d.path().join("unit-tests.out"), "FAIL loom factory::tests::a\nerror: x\nFAIL loom factory::tests::a\n").unwrap();
+        fs::write(
+            d.path().join("unit-tests.out"),
+            "FAIL loom factory::tests::a\nerror: x\nFAIL loom factory::tests::a\n",
+        )
+        .unwrap();
         let red = filter_reds_in(d.path()).remove(0);
         assert_eq!(red.failed, ["FAIL loom factory::tests::a"]);
-        assert_eq!(subset_scope("unit", &["loom".into(), "bad name;".into()]), "unit");
+        assert_eq!(
+            subset_scope("unit", &["loom".into(), "bad name;".into()]),
+            "unit"
+        );
         assert_eq!(subset_scope("unit", &[]), "unit");
         assert_eq!(subset_scope("workspace", &["loom".into()]), "workspace");
     }
@@ -1403,34 +1639,64 @@ mod tests {
             "INTEGRATION-TESTS-RED: x\nFAIL dir:spira-runtime leg_lost::a\nFAIL dir:spira-runtime leg_lost::b\n",
         )
         .unwrap();
-        let red = filter_reds_in(d.path()).pop().expect("a red integration phase ends the pass");
+        let red = filter_reds_in(d.path())
+            .pop()
+            .expect("a red integration phase ends the pass");
         assert_eq!(red.name, "integration-tests");
-        assert_eq!(red.failed, ["FAIL dir:spira-runtime leg_lost::a", "FAIL dir:spira-runtime leg_lost::b"]);
+        assert_eq!(
+            red.failed,
+            [
+                "FAIL dir:spira-runtime leg_lost::a",
+                "FAIL dir:spira-runtime leg_lost::b"
+            ]
+        );
     }
 
     #[test_id(tvidyfk)]
     #[test]
     fn a_fence_red_is_rerun_as_that_fence_on_a_member_subset() {
-        assert_eq!(super::probe_of("fence-fixture-config"), Some(super::Probe::Fence("fixture-config")));
+        assert_eq!(
+            super::probe_of("fence-fixture-config"),
+            Some(super::Probe::Fence("fixture-config"))
+        );
         assert_eq!(super::probe_of("spira-lint"), Some(super::Probe::Lint));
         assert_eq!(super::probe_of("fence-"), None);
         assert_eq!(super::probe_of("boundary"), None);
-        assert_eq!(super::probe_of("workspace-build"), Some(super::Probe::Build));
+        assert_eq!(
+            super::probe_of("workspace-build"),
+            Some(super::Probe::Build)
+        );
     }
-
 
     #[test_id(teb5q71)]
     #[test]
     fn a_tree_mismatch_after_the_base_moved_says_where_it_moved_and_is_not_a_harness_fault() {
         let stderr = "round-vm run: refusing binaries: tree sha 3033 does not match expected cdc7 — nothing installed";
-        let moved = Some(("375a0f9".to_string(), "80c6b52".to_string(), "9abc12 sp-ixhu8a: landed by hand".to_string()));
+        let moved = Some((
+            "375a0f9".to_string(),
+            "80c6b52".to_string(),
+            "9abc12 sp-ixhu8a: landed by hand".to_string(),
+        ));
         let e = base_moved_error(stderr, moved).unwrap();
-        assert!(e.starts_with("round-vm: base moved from 375a0f9 to 80c6b52 by 9abc12 sp-ixhu8a"), "{e}");
+        assert!(
+            e.starts_with("round-vm: base moved from 375a0f9 to 80c6b52 by 9abc12 sp-ixhu8a"),
+            "{e}"
+        );
         assert!(!crate::attribute::is_round_vm_fault(&e), "{e}");
         let e = corpus_end(2, stderr, 60, 0, 10).unwrap_err();
-        assert!(crate::attribute::is_round_vm_fault(&e), "without a base move it stays the harness fault: {e}");
-        assert!(base_moved_error(stderr, None).is_none(), "the base did not move: the mismatch is something else");
-        assert!(base_moved_error("round-vm: harness fault", Some(("a".into(), "b".into(), "c".into()))).is_none());
+        assert!(
+            crate::attribute::is_round_vm_fault(&e),
+            "without a base move it stays the harness fault: {e}"
+        );
+        assert!(
+            base_moved_error(stderr, None).is_none(),
+            "the base did not move: the mismatch is something else"
+        );
+        assert!(base_moved_error(
+            "round-vm: harness fault",
+            Some(("a".into(), "b".into(), "c".into()))
+        )
+        .is_none());
     }
     use super::*;
 
@@ -1459,14 +1725,28 @@ mod tests {
     fn a_red_probe_names_its_members_as_suspects_and_a_smaller_red_replaces_them() {
         let mut t = AttributionTrace::default();
         t.aim("unit-tests");
-        let probe = |ids: &[&str], verdict| ProbeFacts { job: "b1".into(), build: "unit".into(), scope: "unit".into(), members: ids.iter().map(|s| s.to_string()).collect(), verdict, why: String::new(), kept: String::new() };
+        let probe = |ids: &[&str], verdict| ProbeFacts {
+            job: "b1".into(),
+            build: "unit".into(),
+            scope: "unit".into(),
+            members: ids.iter().map(|s| s.to_string()).collect(),
+            verdict,
+            why: String::new(),
+            kept: String::new(),
+        };
         t.record(probe(&["m1", "m2", "m3"], "red"));
         t.record(probe(&["m1"], "green"));
         t.record(probe(&["m2", "m3"], "red"));
-        assert_eq!((t.probes, t.suspects.clone()), (3, vec!["m2".to_string(), "m3".to_string()]));
+        assert_eq!(
+            (t.probes, t.suspects.clone()),
+            (3, vec!["m2".to_string(), "m3".to_string()])
+        );
         t.aim("other");
         assert_eq!(t.probes, 0, "a new red starts its own count");
-        assert_eq!(probe(&[], "green").line(), "batcher: probe b1 unit scope=unit on base → green");
+        assert_eq!(
+            probe(&[], "green").line(),
+            "batcher: probe b1 unit scope=unit on base → green"
+        );
     }
 
     #[test_id(trpn241)]
@@ -1481,7 +1761,12 @@ mod tests {
     #[test_id(t9g9ez4)]
     #[test]
     fn a_probe_scoped_to_failing_tests_names_them_and_a_name_a_filter_cannot_take_widens_it() {
-        let scope = |t: &[&str]| subset_scope("integration", &t.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let scope = |t: &[&str]| {
+            subset_scope(
+                "integration",
+                &t.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            )
+        };
         assert_eq!(scope(&["testenv=lint_x", "gate"]), "testenv=lint_x,gate");
         assert_eq!(scope(&["a::b=t;rm"]), "integration");
         assert_eq!(scope(&["p=m::t"]), "p=m::t");
@@ -1490,7 +1775,10 @@ mod tests {
     #[test_id(t9rzlyu)]
     #[test]
     fn an_integration_probe_scopes_to_the_failing_packages() {
-        assert_eq!(subset_scope("integration", &["loom".into(), "gate".into()]), "loom,gate");
+        assert_eq!(
+            subset_scope("integration", &["loom".into(), "gate".into()]),
+            "loom,gate"
+        );
         assert_eq!(subset_scope("integration", &[]), "integration");
     }
 
@@ -1500,7 +1788,14 @@ mod tests {
         let err = "tar: spira-install: Cannot write: Disk quota exceeded\nround-vm run: host-disk: filesystem /tmp is full (x); largest: /tmp/k5 6020 MiB\n";
         let e = corpus_end(INSTALL_FAILED_RC, err, 600, 0, 5).unwrap_err();
         assert!(e.contains("host-disk: install failed, /tmp is full"), "{e}");
-        let plain = corpus_end(INSTALL_FAILED_RC, "tar: x: Cannot open: Permission denied", 600, 0, 5).unwrap_err();
+        let plain = corpus_end(
+            INSTALL_FAILED_RC,
+            "tar: x: Cannot open: Permission denied",
+            600,
+            0,
+            5,
+        )
+        .unwrap_err();
         assert!(!plain.contains("host-disk"), "{plain}");
     }
 
@@ -1515,7 +1810,11 @@ mod tests {
         assert_eq!(corpus_end(1, err, 600, 1, 1), Ok(MainEnd::Ran));
         assert_eq!(corpus_end(4, err, 600, 1, 1), Ok(MainEnd::WorkspaceBuild));
         let delta = "round-vm: CONFIG-DELTA: RED — the head's config delta does not apply on the merged tree\n";
-        assert_eq!(corpus_end(4, delta, 600, 0, 3), Ok(MainEnd::ConfigDelta), "an unappliable merged config delta is a red with its own check, not a fault");
+        assert_eq!(
+            corpus_end(4, delta, 600, 0, 3),
+            Ok(MainEnd::ConfigDelta),
+            "an unappliable merged config delta is a red with its own check, not a fault"
+        );
         for rc in [2, 3, 101, 124, 137, -1] {
             let e = corpus_end(rc, err, 600, 3, 5).unwrap_err();
             assert!(e.contains("harness fault"), "rc {rc}: {e}");
@@ -1612,7 +1911,12 @@ pub fn scope_args(quota: Option<&str>, unit: Option<&str>, cpu_weight: u64) -> V
         .iter()
         .map(|s| s.to_string())
         .chain(named)
-        .chain(["-p".to_string(), format!("CPUQuota={q}"), "-p".to_string(), format!("CPUWeight={cpu_weight}")])
+        .chain([
+            "-p".to_string(),
+            format!("CPUQuota={q}"),
+            "-p".to_string(),
+            format!("CPUWeight={cpu_weight}"),
+        ])
         .collect()
 }
 
@@ -1631,7 +1935,11 @@ mod scope_tests {
     #[test]
     fn the_corpus_scope_carries_the_build_cpu_weight() {
         let args = scope_args(None, None, 37);
-        assert!(args.windows(2).any(|w| w[0] == "-p" && w[1] == "CPUWeight=37"), "{args:?}");
+        assert!(
+            args.windows(2)
+                .any(|w| w[0] == "-p" && w[1] == "CPUWeight=37"),
+            "{args:?}"
+        );
     }
 
     #[test_id(tosfo9e)]
@@ -1694,7 +2002,13 @@ mod abandon_tests {
     use crate::io::{lifecycle_tests_env, Land, Repo};
 
     fn repo(d: &std::path::Path) -> Repo {
-        Repo { name: "fx".into(), path: d.join("repo"), base: "main".into(), forge: PathBuf::new(), land: Land::Local }
+        Repo {
+            name: "fx".into(),
+            path: d.join("repo"),
+            base: "main".into(),
+            forge: PathBuf::new(),
+            land: Land::Local,
+        }
     }
 
     #[test_id(tt3bl4e)]
@@ -1715,10 +2029,16 @@ mod abandon_tests {
         let kept = r.probes_dir.join("b1");
         assert_eq!(RoundRunner::probe_kept(&r), kept.display().to_string());
         assert_eq!(r.probe_said, "test x ... FAILED\n");
-        let port = crate::gitport::Fake::install(|c| (c.program == "systemd-run").then(|| Ok(String::new())));
+        let port = crate::gitport::Fake::install(|c| {
+            (c.program == "systemd-run").then(|| Ok(String::new()))
+        });
         r.start_serving().unwrap();
         RoundRunner::stop_main(&mut r).unwrap();
-        assert_eq!(port.children()[0].exit_code(), Some(128 + libc::SIGTERM), "a running round-vm is told to stop");
+        assert_eq!(
+            port.children()[0].exit_code(),
+            Some(128 + libc::SIGTERM),
+            "a running round-vm is told to stop"
+        );
         assert!(kept.join("integration-tests.out").exists() && !r.spool.join("res/b1").exists());
         r.keep_probe_output("b2", "workspace");
         assert!(RoundRunner::probe_kept(&r).is_empty());
@@ -1726,17 +2046,32 @@ mod abandon_tests {
 
     #[test_id(t5h06q1)]
     #[test]
-    fn an_attribution_after_a_red_pass_reads_that_pass_s_red_from_its_results_and_none_without_them() {
+    fn an_attribution_after_a_red_pass_reads_that_pass_s_red_from_its_results_and_none_without_them(
+    ) {
         let d = testkit::TempDir::new("vm-prior-red");
-        fs::write(d.path().join("integration.json"), "{\"stage\":\"integration-tests\",\"verdict\":\"red\"}").unwrap();
-        fs::write(d.path().join("integration-tests.out"), "FAIL dir:testenv lint_x\n").unwrap();
+        fs::write(
+            d.path().join("integration.json"),
+            "{\"stage\":\"integration-tests\",\"verdict\":\"red\"}",
+        )
+        .unwrap();
+        fs::write(
+            d.path().join("integration-tests.out"),
+            "FAIL dir:testenv lint_x\n",
+        )
+        .unwrap();
         let env = lifecycle_tests_env(d.path());
         let repo = repo(d.path());
         let mut r = VmRunner::new(&env, &repo, d.path(), "base", "r1", BTreeMap::new()).unwrap();
         assert!(r.prior_reds().is_empty(), "no prior pass: the corpus runs");
         let mut r = r.after_pass(Some(d.path().to_path_buf()));
         let red = r.prior_reds().pop().expect("the pass's red");
-        assert_eq!((red.name.as_str(), red.failed), ("integration-tests", vec!["FAIL dir:testenv lint_x".to_string()]));
+        assert_eq!(
+            (red.name.as_str(), red.failed),
+            (
+                "integration-tests",
+                vec!["FAIL dir:testenv lint_x".to_string()]
+            )
+        );
     }
 
     #[test_id(t6mzw3v)]
@@ -1746,7 +2081,10 @@ mod abandon_tests {
         let results = d.path().join("batch-results");
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86400);
         fs::create_dir_all(results.join("aa11")).unwrap();
-        fs::File::open(results.join("aa11")).unwrap().set_modified(old).unwrap();
+        fs::File::open(results.join("aa11"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
         fs::create_dir_all(results.join("bb22")).unwrap();
         let env = lifecycle_tests_env(d.path());
         let repo = repo(d.path());
@@ -1766,9 +2104,15 @@ mod abandon_tests {
         let env = lifecycle_tests_env(d.path());
         let repo = repo(d.path());
         let mut r = VmRunner::new(&env, &repo, d.path(), "base", "r1", BTreeMap::new()).unwrap();
-        assert!(r.prior_red_suites().is_empty(), "no prior pass: the corpus runs");
+        assert!(
+            r.prior_red_suites().is_empty(),
+            "no prior pass: the corpus runs"
+        );
         let mut r = r.after_pass(Some(d.path().to_path_buf()));
-        assert_eq!(r.prior_red_suites(), vec!["b.sh".to_string(), "c.sh".to_string()]);
+        assert_eq!(
+            r.prior_red_suites(),
+            vec!["b.sh".to_string(), "c.sh".to_string()]
+        );
     }
 
     #[test_id(tn45jjc)]
@@ -1780,7 +2124,10 @@ mod abandon_tests {
         let mut r = VmRunner::new(&env, &repo, d.path(), "base", "r1", BTreeMap::new()).unwrap();
         assert!(r.prior_build_output().is_none(), "no prior pass");
         let mut r = r.after_pass(Some(d.path().to_path_buf()));
-        assert!(r.prior_build_output().is_none(), "the pass kept no build output");
+        assert!(
+            r.prior_build_output().is_none(),
+            "the pass kept no build output"
+        );
         fs::write(d.path().join("workspace-build.out"), "error[E0004]: x\n").unwrap();
         assert_eq!(r.prior_build_output().as_deref(), Some("error[E0004]: x\n"));
     }
@@ -1798,7 +2145,11 @@ mod abandon_tests {
         let before = r.progress();
         assert_eq!(r.progress(), before, "nothing written, nothing moved");
         fs::write(r.results.join("test-a.sh.out"), "building\n").unwrap();
-        assert_ne!(r.progress(), before, "a file written under the results dir is progress");
+        assert_ne!(
+            r.progress(),
+            before,
+            "a file written under the results dir is progress"
+        );
     }
 
     #[test_id(ttqx8jj)]
@@ -1808,13 +2159,29 @@ mod abandon_tests {
         let env = lifecycle_tests_env(d.path());
         let repo = repo(d.path());
         let r = VmRunner::new(&env, &repo, d.path(), "base", "r1", BTreeMap::new()).unwrap();
-        let words = |a: Vec<std::ffi::OsString>| a.iter().map(|w| w.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        let words = |a: Vec<std::ffi::OsString>| {
+            a.iter()
+                .map(|w| w.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
         let none = words(r.round_vm_run_args(None));
         let spool = r.spool.to_string_lossy().into_owned();
-        assert!(none.contains(&"--no-corpus".to_string()) && !none.contains(&"--suites".to_string()), "{none:?}");
-        assert!(none.windows(2).any(|w| w[0] == "--attr-spool" && w[1] == spool), "{none:?}");
+        assert!(
+            none.contains(&"--no-corpus".to_string()) && !none.contains(&"--suites".to_string()),
+            "{none:?}"
+        );
+        assert!(
+            none.windows(2)
+                .any(|w| w[0] == "--attr-spool" && w[1] == spool),
+            "{none:?}"
+        );
         let some = words(r.round_vm_run_args(Some(&["a.sh".to_string()])));
-        assert!(some.windows(2).any(|w| w[0] == "--suites" && w[1] == "a.sh") && !some.contains(&"--no-corpus".to_string()), "{some:?}");
+        assert!(
+            some.windows(2)
+                .any(|w| w[0] == "--suites" && w[1] == "a.sh")
+                && !some.contains(&"--no-corpus".to_string()),
+            "{some:?}"
+        );
     }
 
     #[test_id(tiwdsps)]
@@ -1823,9 +2190,20 @@ mod abandon_tests {
         let d = testkit::TempDir::new("vm-lint-batch");
         let env = lifecycle_tests_env(d.path());
         let repo = repo(d.path());
-        let r = VmRunner::new(&env, &repo, d.path(), "base", "r1", BTreeMap::new()).unwrap().in_batch(Some("b-1"));
-        let words: Vec<String> = r.round_vm_run_args(Some(&["a.sh".to_string()])).iter().map(|w| w.to_string_lossy().into_owned()).collect();
-        assert!(words.windows(2).any(|w| w[0] == "--lint-batch" && w[1] == "b-1"), "{words:?}");
+        let r = VmRunner::new(&env, &repo, d.path(), "base", "r1", BTreeMap::new())
+            .unwrap()
+            .in_batch(Some("b-1"));
+        let words: Vec<String> = r
+            .round_vm_run_args(Some(&["a.sh".to_string()]))
+            .iter()
+            .map(|w| w.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            words
+                .windows(2)
+                .any(|w| w[0] == "--lint-batch" && w[1] == "b-1"),
+            "{words:?}"
+        );
         assert!(!words.contains(&"--round-batch".to_string()), "{words:?}");
     }
 
@@ -1838,21 +2216,38 @@ mod abandon_tests {
         let d = testkit::TempDir::new("vm-build-rerun");
         let env = lifecycle_tests_env(d.path());
         let repo = repo(d.path());
-        let _port = crate::gitport::Fake::install(|c| matches!(c.program.as_str(), "git" | "systemd-run").then(|| Ok(String::new())));
+        let _port = crate::gitport::Fake::install(|c| {
+            matches!(c.program.as_str(), "git" | "systemd-run").then(|| Ok(String::new()))
+        });
         let mut r = VmRunner::new(&env, &repo, d.path(), "base", "r1", BTreeMap::new()).unwrap();
-        let members: Vec<Member> = ["sp-a", "sp-b"].iter().map(|id| crate::judge::bare_member(id, id)).collect();
+        let members: Vec<Member> = ["sp-a", "sp-b"]
+            .iter()
+            .map(|id| crate::judge::bare_member(id, id))
+            .collect();
         RoundRunner::set_members(&mut r, &members);
         fs::create_dir_all(r.spool.join("res")).unwrap();
         fs::write(r.spool.join("res/b1.done"), "rc=4\n").unwrap();
         let asked = d.path().join("probes");
         fs::create_dir_all(&asked).unwrap();
-        let request = lifecycle::mending::ProbeRequest { batch: "b1".into(), pass: 1, suite: "workspace-build".into(), tests: vec![], without: vec!["sp-a".into()] };
+        let request = lifecycle::mending::ProbeRequest {
+            batch: "b1".into(),
+            pass: 1,
+            suite: "workspace-build".into(),
+            tests: vec![],
+            without: vec!["sp-a".into()],
+        };
         fs::write(asked.join("1.req"), request.to_json()).unwrap();
 
         batcher::drive::serve_probe_requests(&mut r, &asked, &members, None);
 
         let answer = fs::read_to_string(asked.join("1.ans")).unwrap();
-        assert!(matches!(lifecycle::mending::ProbeAnswer::from_json(&answer), Ok(lifecycle::mending::ProbeAnswer::Red { .. })), "{answer}");
+        assert!(
+            matches!(
+                lifecycle::mending::ProbeAnswer::from_json(&answer),
+                Ok(lifecycle::mending::ProbeAnswer::Red { .. })
+            ),
+            "{answer}"
+        );
     }
 
     #[test_id(tbwfi8r)]
@@ -1862,10 +2257,20 @@ mod abandon_tests {
         let env = lifecycle_tests_env(d.path());
         let repo = repo(d.path());
         let mut r = VmRunner::new(&env, &repo, d.path(), "base", "r1", BTreeMap::new()).unwrap();
-        r.report_probe("b1", "unit", "a", &[], None, "round-vm --no-corpus not started: x".into());
+        r.report_probe(
+            "b1",
+            "unit",
+            "a",
+            &[],
+            None,
+            "round-vm --no-corpus not started: x".into(),
+        );
         r.report_probe("b2", "unit", "a", &[], Some(true), String::new());
         let got = RoundRunner::probe_faults(&mut r);
-        assert_eq!(got, vec!["b1 unit [base]: round-vm --no-corpus not started: x".to_string()]);
+        assert_eq!(
+            got,
+            vec!["b1 unit [base]: round-vm --no-corpus not started: x".to_string()]
+        );
         assert!(RoundRunner::probe_faults(&mut r).is_empty());
     }
 
@@ -1876,8 +2281,13 @@ mod abandon_tests {
         let env = lifecycle_tests_env(d.path());
         let repo = repo(d.path());
         let r = VmRunner::new(&env, &repo, d.path(), "base", "r1", BTreeMap::new()).unwrap();
-        let err = r.request("v1", "br", &["test-a.sh".to_string()], "round").unwrap_err();
-        assert!(err.contains("v1.req") && err.contains("test-a.sh") && err.contains("round"), "{err}");
+        let err = r
+            .request("v1", "br", &["test-a.sh".to_string()], "round")
+            .unwrap_err();
+        assert!(
+            err.contains("v1.req") && err.contains("test-a.sh") && err.contains("round"),
+            "{err}"
+        );
         assert!(!r.spool.join("req").join("v1.req").exists());
     }
 
@@ -1892,7 +2302,10 @@ mod abandon_tests {
             .in_batch(Some("b1"));
         assert!(!r.abandoned());
         spira_config::round_ended::mark_abandoned(d.path(), "b2");
-        assert!(!r.abandoned(), "another round's abandon is not this round's");
+        assert!(
+            !r.abandoned(),
+            "another round's abandon is not this round's"
+        );
         spira_config::round_ended::mark_abandoned(d.path(), "b1");
         assert!(r.abandoned());
     }
@@ -1902,21 +2315,29 @@ mod abandon_tests {
     fn a_driver_finding_its_round_ended_calls_queue_for_no_second_abandon() {
         let d = testkit::TempDir::new("vm-no-second-abandon");
         let env = lifecycle_tests_env(d.path());
-        let port = crate::gitport::Fake::install(|c| (c.program == "queue").then(|| Ok(String::new())));
+        let port =
+            crate::gitport::Fake::install(|c| (c.program == "queue").then(|| Ok(String::new())));
         let repo = repo(d.path());
         crate::io::round_abandon(&env, &repo, "b1", "x", "error");
         let open = port.calls().len();
         assert!(open > 0, "an open round is abandoned through queue");
         spira_config::round_ended::mark_abandoned(d.path(), "b1");
         crate::io::round_abandon(&env, &repo, "b1", "x", "error");
-        assert_eq!(port.calls().len(), open, "an ended round is never abandoned again: {:?}", port.calls());
+        assert_eq!(
+            port.calls().len(),
+            open,
+            "an ended round is never abandoned again: {:?}",
+            port.calls()
+        );
     }
     #[test_id(t5g4kfz)]
     #[test]
     fn a_later_corpus_run_of_a_batch_records_its_pass_start() {
         let d = testkit::TempDir::new("vm-pass-start");
         let env = lifecycle_tests_env(d.path());
-        let port = crate::gitport::Fake::install(|c| matches!(c.program.as_str(), "queue" | "systemd-run").then(|| Ok(String::new())));
+        let port = crate::gitport::Fake::install(|c| {
+            matches!(c.program.as_str(), "queue" | "systemd-run").then(|| Ok(String::new()))
+        });
         let repo = repo(d.path());
         let mut r = VmRunner::new(&env, &repo, d.path(), "base", "r1", BTreeMap::new())
             .unwrap()
@@ -1924,7 +2345,13 @@ mod abandon_tests {
         r.corpus_runs = 1;
         let _ = r.start_main(MainKind::Corpus, &["a.sh".to_string()]);
         let seen: Vec<String> = port.calls_to("queue").iter().map(|c| c.line()).collect();
-        assert_eq!(seen, ["round pass-start --resume b1 fx", "round suites-started b1 fx"]);
+        assert_eq!(
+            seen,
+            [
+                "round pass-start --resume b1 fx",
+                "round suites-started b1 fx"
+            ]
+        );
     }
 
     #[test_id(t7995qo)]
@@ -1946,7 +2373,11 @@ mod abandon_tests {
         let (log, spool) = (seen.clone(), r.spool.clone());
         let _port = crate::gitport::Fake::install(move |c| match c.program.as_str() {
             "queue" => {
-                let reqs = fs::read_dir(&spool).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".req")).count();
+                let reqs = fs::read_dir(&spool)
+                    .unwrap()
+                    .flatten()
+                    .filter(|e| e.file_name().to_string_lossy().ends_with(".req"))
+                    .count();
                 log.borrow_mut().push((c.line(), reqs));
                 Some(Ok(String::new()))
             }
@@ -1954,16 +2385,22 @@ mod abandon_tests {
             _ => None,
         });
         let _ = r.start_main(MainKind::Corpus, &["a.sh".to_string()]);
-        r.main = Main::Corpus { suites: vec!["a.sh".into()], seen: BTreeSet::new() };
+        r.main = Main::Corpus {
+            suites: vec!["a.sh".into()],
+            seen: BTreeSet::new(),
+        };
         fs::write(r.spool.join("corpus.done"), "rc=1\n").unwrap();
         let _ = r.poll_main();
         let after_run = seen.borrow().clone();
         let (last, reqs) = after_run.last().cloned().unwrap_or_default();
         assert!(
-            last.starts_with("round pass-verdict --verdict incomplete") && last.ends_with("b1 fx") && reqs == 0,
+            last.starts_with("round pass-verdict --verdict incomplete")
+                && last.ends_with("b1 fx")
+                && reqs == 0,
             "the verdict lands before any probe request is written: {after_run:?}"
         );
-        r.request("p1", "br", &["a.sh".to_string()], "artifacts").unwrap();
+        r.request("p1", "br", &["a.sh".to_string()], "artifacts")
+            .unwrap();
         let _ = r.poll_main();
         assert_eq!(seen.borrow().len(), after_run.len(), "one verdict per run");
     }
@@ -1991,7 +2428,8 @@ mod deny_snapshot_tests {
     use super::*;
     use crate::io::{lifecycle_tests_env, Land, Repo};
 
-    const LIST: &str = "# test-registry deny-list at=2000 rows=1\ndisabled\ttest:t0aaaaa\tsp-x\t-\n";
+    const LIST: &str =
+        "# test-registry deny-list at=2000 rows=1\ndisabled\ttest:t0aaaaa\tsp-x\t-\n";
 
     fn runner<'a>(env: &'a Env, repo: &'a Repo, d: &Path) -> VmRunner<'a> {
         let _ = d;
@@ -1999,7 +2437,13 @@ mod deny_snapshot_tests {
     }
 
     fn repo(d: &Path) -> Repo {
-        Repo { name: "fx".into(), path: d.join("repo"), base: "main".into(), forge: PathBuf::new(), land: Land::Local }
+        Repo {
+            name: "fx".into(),
+            path: d.join("repo"),
+            base: "main".into(),
+            forge: PathBuf::new(),
+            land: Land::Local,
+        }
     }
 
     #[test_id(tqskz1p)]
@@ -2008,11 +2452,24 @@ mod deny_snapshot_tests {
         let d = testkit::TempDir::new("vm-deny-args");
         let (env, repo) = (lifecycle_tests_env(d.path()), repo(d.path()));
         let r = runner(&env, &repo, d.path());
-        assert!(r.deny_args().is_empty(), "a runner given no list passes none");
-        let r = r.with_deny_list(&DenySnapshot { text: LIST.into(), at: 2000, lifted: vec![], claimed: vec![] }).unwrap();
+        assert!(
+            r.deny_args().is_empty(),
+            "a runner given no list passes none"
+        );
+        let r = r
+            .with_deny_list(&DenySnapshot {
+                text: LIST.into(),
+                at: 2000,
+                lifted: vec![],
+                claimed: vec![],
+            })
+            .unwrap();
         let file = r.results.join("deny-list");
         assert_eq!(fs::read_to_string(&file).unwrap(), LIST);
-        assert_eq!(r.deny_args(), vec![std::ffi::OsString::from("--deny-list"), file.clone().into()]);
+        assert_eq!(
+            r.deny_args(),
+            vec![std::ffi::OsString::from("--deny-list"), file.clone().into()]
+        );
         clear_results(&r.results, &["a.sh".to_string()]);
         assert!(file.exists(), "a re-pass keeps the round's list");
     }
@@ -2020,7 +2477,12 @@ mod deny_snapshot_tests {
     #[test_id(ty6aax0)]
     #[test]
     fn a_row_added_to_a_snapshot_keeps_the_registry_shape_counts_itself_and_changes_the_digest() {
-        let s = DenySnapshot { text: LIST.into(), at: 2000, lifted: vec![], claimed: vec![] };
+        let s = DenySnapshot {
+            text: LIST.into(),
+            at: 2000,
+            lifted: vec![],
+            claimed: vec![],
+        };
         let t = s.with_row("disabled", "test:t0flip0", "sp-y", 9000);
         assert_eq!(
             t.text,
@@ -2040,10 +2502,21 @@ mod deny_snapshot_tests {
             claimed: vec![],
         };
         let (rest, rows) = s.lifting(&["sp-m".to_string()], &[]);
-        assert_eq!(rest.text, "# test-registry deny-list at=2000 rows=1\ndisabled\ttest:t0xxxxx\tsp-other\t-\n");
+        assert_eq!(
+            rest.text,
+            "# test-registry deny-list at=2000 rows=1\ndisabled\ttest:t0xxxxx\tsp-other\t-\n"
+        );
         assert_eq!(rest.rows(), 1);
-        assert_eq!(rows.iter().map(|r| (r.test.as_str(), r.until)).collect::<Vec<_>>(), [("suite:a.sh", 9000), ("test:t0yyyyy", -1)]);
-        assert_eq!(rest.fields()[2], ("deny_lifted", "suite:a.sh,test:t0yyyyy".to_string()));
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.test.as_str(), r.until))
+                .collect::<Vec<_>>(),
+            [("suite:a.sh", 9000), ("test:t0yyyyy", -1)]
+        );
+        assert_eq!(
+            rest.fields()[2],
+            ("deny_lifted", "suite:a.sh,test:t0yyyyy".to_string())
+        );
         let (same, none) = s.lifting(&["sp-nobody".to_string()], &[]);
         assert_eq!((same.text.as_str(), none.len()), (s.text.as_str(), 0));
         assert_eq!(same.fields().len(), 2);
@@ -2058,22 +2531,63 @@ mod deny_snapshot_tests {
             lifted: vec![],
             claimed: vec![],
         };
-        let (rest, rows) = s.lifting(&["sp-m".to_string()], &[("test:t0aaaaa".to_string(), "sp-m".to_string())]);
-        assert_eq!(rest.text, "# test-registry deny-list at=2000 rows=1\ndisabled\ttest:t0bbbbb\tsp-other\t-\n");
-        assert_eq!(rows.iter().map(|r| (r.test.as_str(), r.claimed_by.as_deref())).collect::<Vec<_>>(), [("test:t0aaaaa", Some("sp-m"))]);
-        assert_eq!(rest.fields().last().unwrap(), &("deny_claimed", "test:t0aaaaa=sp-m".to_string()));
+        let (rest, rows) = s.lifting(
+            &["sp-m".to_string()],
+            &[("test:t0aaaaa".to_string(), "sp-m".to_string())],
+        );
+        assert_eq!(
+            rest.text,
+            "# test-registry deny-list at=2000 rows=1\ndisabled\ttest:t0bbbbb\tsp-other\t-\n"
+        );
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.test.as_str(), r.claimed_by.as_deref()))
+                .collect::<Vec<_>>(),
+            [("test:t0aaaaa", Some("sp-m"))]
+        );
+        assert_eq!(
+            rest.fields().last().unwrap(),
+            &("deny_claimed", "test:t0aaaaa=sp-m".to_string())
+        );
     }
 
     #[test_id(tcy96pi)]
     #[test]
     fn a_snapshot_names_its_instant_digest_and_rows_and_is_read_back_from_a_pass() {
-        let s = DenySnapshot { text: LIST.into(), at: 2000, lifted: vec![], claimed: vec![] };
+        let s = DenySnapshot {
+            text: LIST.into(),
+            at: 2000,
+            lifted: vec![],
+            claimed: vec![],
+        };
         assert_eq!(s.rows(), 1);
         assert_eq!(s.label(), format!("2000/{}", s.digest()));
         assert_eq!(s.digest().len(), 12);
-        assert_eq!(DenySnapshot { text: "abc".into(), at: 0, lifted: vec![], claimed: vec![] }.digest(), "ba7816bf8f01", "the digest test-registry prints for the same text");
-        assert_eq!(s.fields(), [("deny_list", s.label()), ("deny_rows", "1".to_string())]);
-        assert_eq!(DenySnapshot { text: String::new(), at: 1, lifted: vec![], claimed: vec![] }.rows(), 0);
+        assert_eq!(
+            DenySnapshot {
+                text: "abc".into(),
+                at: 0,
+                lifted: vec![],
+                claimed: vec![]
+            }
+            .digest(),
+            "ba7816bf8f01",
+            "the digest test-registry prints for the same text"
+        );
+        assert_eq!(
+            s.fields(),
+            [("deny_list", s.label()), ("deny_rows", "1".to_string())]
+        );
+        assert_eq!(
+            DenySnapshot {
+                text: String::new(),
+                at: 1,
+                lifted: vec![],
+                claimed: vec![]
+            }
+            .rows(),
+            0
+        );
         let d = testkit::TempDir::new("vm-deny-pass");
         assert!(DenySnapshot::from_pass(d.path()).is_none());
         fs::write(d.path().join("deny-list"), LIST).unwrap();

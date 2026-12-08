@@ -65,7 +65,9 @@ pub fn decision(s: &crate::section::Section) -> Value {
     meta.observed_at = None;
     let mut status = s.status.clone();
     status.fields.retain(|f, _| !READINGS.contains(&f.as_str()));
-    let distance = s.distance_value(&KIND).map(|d| d.map_or_else(|e| json!(e), |v| json!(v)));
+    let distance = s
+        .distance_value(&KIND)
+        .map(|d| d.map_or_else(|e| json!(e), |v| json!(v)));
     json!({ "metadata": meta, "spec": s.spec, "status": status, "flow": s.flow, "distance": s.distance, "distance_value": distance, "actions": s.actions })
 }
 
@@ -119,11 +121,26 @@ pub const KIND: SectionKind = SectionKind {
     owner: OWNER,
     escalation: None,
     conditions: &[
-        ConditionDecl { type_: SCRATCH_SHORT, page_on_raise: false },
-        ConditionDecl { type_: DISK_SHORT, page_on_raise: false },
-        ConditionDecl { type_: IO_PRESSURE, page_on_raise: false },
-        ConditionDecl { type_: HOST_SHEDDING, page_on_raise: false },
-        ConditionDecl { type_: SHED, page_on_raise: false },
+        ConditionDecl {
+            type_: SCRATCH_SHORT,
+            page_on_raise: false,
+        },
+        ConditionDecl {
+            type_: DISK_SHORT,
+            page_on_raise: false,
+        },
+        ConditionDecl {
+            type_: IO_PRESSURE,
+            page_on_raise: false,
+        },
+        ConditionDecl {
+            type_: HOST_SHEDDING,
+            page_on_raise: false,
+        },
+        ConditionDecl {
+            type_: SHED,
+            page_on_raise: false,
+        },
     ],
     fields: &[
         (SCRATCH, FieldShape::Numeric),
@@ -185,7 +202,12 @@ mod tests {
         st[SCRATCH]["value"] = json!(0.9);
         st[IO]["value"] = json!(3.0);
         let s = parse_section(&section(st)).unwrap();
-        assert_eq!(s.distance_value(admit_publish(&s).unwrap()).unwrap().unwrap(), 0.0);
+        assert_eq!(
+            s.distance_value(admit_publish(&s).unwrap())
+                .unwrap()
+                .unwrap(),
+            0.0
+        );
     }
 
     #[test_id(tw7hvru)]
@@ -200,15 +222,26 @@ mod tests {
     #[test_id(to0h4w4)]
     #[test]
     fn the_shipped_spec_seeds_the_three_targets_and_the_distance_follows_them() {
-        let fragment = crate::producer::parse_fragment(include_str!("../../examples/host.toml")).unwrap();
+        let fragment =
+            crate::producer::parse_fragment(include_str!("../../examples/host.toml")).unwrap();
         let composite = crate::compose::compose(&[fragment]).unwrap();
         let specs = crate::compose::section_specs(&composite);
-        let s = specs.iter().find(|s| s["kind"] == NAME).expect("a Host spec is seeded");
+        let s = specs
+            .iter()
+            .find(|s| s["kind"] == NAME)
+            .expect("a Host spec is seeded");
         assert_eq!(s["metadata"]["name"], SECTION);
-        for (key, want) in [(SCRATCH_SPEC, 0.30), (WORKTREES_SPEC, 0.20), (IO_SPEC, 40.0)] {
+        for (key, want) in [
+            (SCRATCH_SPEC, 0.30),
+            (WORKTREES_SPEC, 0.20),
+            (IO_SPEC, 40.0),
+        ] {
             let target = s["spec"][key]["value"].as_f64().unwrap();
             assert_eq!(target, want);
-            assert!(DISTANCE.contains(&target.to_string()), "the distance literal {DISTANCE:?} follows the spec's {target}");
+            assert!(
+                DISTANCE.contains(&target.to_string()),
+                "the distance literal {DISTANCE:?} follows the spec's {target}"
+            );
         }
         assert!(check_spec(&json!({ "scratch_free": { "value": 0.3, "statute": "x" } })).is_err());
     }

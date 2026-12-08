@@ -53,7 +53,9 @@ fn die(msg: &str) -> ! {
 }
 
 fn main() {
-    spira_otel::metrics::process::begin_with("groomer", || spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok());
+    spira_otel::metrics::process::begin_with("groomer", || {
+        spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok()
+    });
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (cmd, rest) = match args.split_first() {
         Some((c, r)) => (c.clone(), r.to_vec()),
@@ -61,9 +63,14 @@ fn main() {
     };
 
     spira_otel::metrics::process::operation(&cmd);
-    let bd = RealBd { lc: spira_store::lc_call::LcClient::configured() };
+    let bd = RealBd {
+        lc: spira_store::lc_call::LcClient::configured(),
+    };
 
-    let home = locate_home(std::env::var("SPIRA_HOME").ok().as_deref(), std::env::var(spira_config::RELEASE_ENV).ok().as_deref());
+    let home = locate_home(
+        std::env::var("SPIRA_HOME").ok().as_deref(),
+        std::env::var(spira_config::RELEASE_ENV).ok().as_deref(),
+    );
 
     match cmd.as_str() {
         "split-piece" => {
@@ -78,7 +85,10 @@ fn main() {
                 Ok(out) => print!("{out}"),
                 Err((code, msg)) => {
                     eprintln!("groomer: {msg}");
-                    { spira_otel::metrics::process::finish(code); std::process::exit(code) };
+                    {
+                        spira_otel::metrics::process::finish(code);
+                        std::process::exit(code)
+                    };
                 }
             }
         }
@@ -88,7 +98,8 @@ fn main() {
             };
             let flags = parse_flags("supersede", tail, &["--with"]).unwrap_or_else(|e| die_str(&e));
             let with = flags.values.get("--with").cloned().unwrap_or_default();
-            let gate = spira_config::process::cfg("SPIRA_GROOM_GATE_LABEL").unwrap_or_else(|e| die(&e));
+            let gate =
+                spira_config::process::cfg("SPIRA_GROOM_GATE_LABEL").unwrap_or_else(|e| die(&e));
             run_cmd(cmds::supersede(&bd, &gate, id, &with));
         }
         "close" => {
@@ -97,14 +108,16 @@ fn main() {
             };
             let flags = parse_flags("close", tail, &["--evidence"]).unwrap_or_else(|e| die_str(&e));
             let evidence = flags.values.get("--evidence").cloned().unwrap_or_default();
-            let gate = spira_config::process::cfg("SPIRA_GROOM_GATE_LABEL").unwrap_or_else(|e| die(&e));
+            let gate =
+                spira_config::process::cfg("SPIRA_GROOM_GATE_LABEL").unwrap_or_else(|e| die(&e));
             run_cmd(cmds::close(&bd, &gate, id, &evidence));
         }
         "correct-lane" => {
             let Some((id, tail)) = rest.split_first() else {
                 die("correct-lane: bead id required");
             };
-            let flags = parse_flags("correct-lane", tail, &["--lane"]).unwrap_or_else(|e| die_str(&e));
+            let flags =
+                parse_flags("correct-lane", tail, &["--lane"]).unwrap_or_else(|e| die_str(&e));
             let lane = flags.values.get("--lane").cloned().unwrap_or_default();
             run_cmd(cmds::correct_lane(&bd, id, &lane));
         }
@@ -112,7 +125,8 @@ fn main() {
             let Some((bug_id, tail)) = rest.split_first() else {
                 die("depends-on-fix: bug id required");
             };
-            let flags = parse_flags("depends-on-fix", tail, &["--fix", "--evidence"]).unwrap_or_else(|e| die_str(&e));
+            let flags = parse_flags("depends-on-fix", tail, &["--fix", "--evidence"])
+                .unwrap_or_else(|e| die_str(&e));
             let fix_id = flags.values.get("--fix").cloned().unwrap_or_default();
             let evidence = flags.values.get("--evidence").cloned().unwrap_or_default();
             run_cmd(cmds::depends_on_fix(&bd, bug_id, &fix_id, &evidence));
@@ -121,17 +135,27 @@ fn main() {
             let Some((id, tail)) = rest.split_first() else {
                 die("unpoison: bead id required");
             };
-            let flags = parse_flags("unpoison", tail, &["--cause", "--evidence"]).unwrap_or_else(|e| die_str(&e));
-            let opts = unpoison::parse(id, flags.values.get("--cause").map(String::as_str), flags.values.get("--evidence").map(String::as_str)).unwrap_or_else(|e| die(&e));
+            let flags = parse_flags("unpoison", tail, &["--cause", "--evidence"])
+                .unwrap_or_else(|e| die_str(&e));
+            let opts = unpoison::parse(
+                id,
+                flags.values.get("--cause").map(String::as_str),
+                flags.values.get("--evidence").map(String::as_str),
+            )
+            .unwrap_or_else(|e| die(&e));
             let (code, out) = unpoison::run("spira-claim", &opts);
             print!("{out}");
-            { spira_otel::metrics::process::finish(code); std::process::exit(code) };
+            {
+                spira_otel::metrics::process::finish(code);
+                std::process::exit(code)
+            };
         }
         "triage-poison" => {
             let Some((id, tail)) = rest.split_first() else {
                 die("triage-poison: bead id required");
             };
-            let flags = parse_flags("triage-poison", tail, &["--verdict", "--evidence"]).unwrap_or_else(|e| die_str(&e));
+            let flags = parse_flags("triage-poison", tail, &["--verdict", "--evidence"])
+                .unwrap_or_else(|e| die_str(&e));
             let verdict = flags.values.get("--verdict").cloned().unwrap_or_default();
             let evidence = flags.values.get("--evidence").cloned().unwrap_or_default();
             let Some(home) = home else {
@@ -142,7 +166,10 @@ fn main() {
                 Ok(out) => print!("{out}"),
                 Err((code, msg)) => {
                     eprintln!("groomer: {msg}");
-                    { spira_otel::metrics::process::finish(code); std::process::exit(code) };
+                    {
+                        spira_otel::metrics::process::finish(code);
+                        std::process::exit(code)
+                    };
                 }
             }
         }
@@ -151,7 +178,11 @@ fn main() {
             for a in &rest {
                 if a != "--apply" {
                     eprintln!("groomer: deadlocked: unknown option: {a}");
-                    { let code = 1; spira_otel::metrics::process::finish(code); std::process::exit(code) };
+                    {
+                        let code = 1;
+                        spira_otel::metrics::process::finish(code);
+                        std::process::exit(code)
+                    };
                 }
             }
             let Some(home) = home else {
@@ -160,12 +191,21 @@ fn main() {
             let seam = LibSeam::new(home.join("lib.sh"));
             let (code, out) = deadlocked::run(&seam, apply, "spira-claim");
             print!("{out}");
-            { spira_otel::metrics::process::finish(code); std::process::exit(code) };
+            {
+                spira_otel::metrics::process::finish(code);
+                std::process::exit(code)
+            };
         }
         "section" => {
-            let interval: u64 = spira_config::process::cfg_parse("SPIRA_RUNTIME_TRIGGER_GROOM_SECS").unwrap_or_else(|e| die(&e));
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            let lc = section::SpiraLc(spira_store::lc_call::LcClient::configured().unwrap_or_else(|e| die(&e)));
+            let interval: u64 =
+                spira_config::process::cfg_parse("SPIRA_RUNTIME_TRIGGER_GROOM_SECS")
+                    .unwrap_or_else(|e| die(&e));
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let lc = section::SpiraLc(
+                spira_store::lc_call::LcClient::configured().unwrap_or_else(|e| die(&e)),
+            );
             match section::publish(&lc, now, interval) {
                 Ok(r) => println!("groomer section: filed {}, landable {}, dropped share {:.3}, claimable READY {}", r.filed, r.landable, r.dropped_share, r.claimable_ready),
                 Err(e) => die(&e),
@@ -174,7 +214,10 @@ fn main() {
         "unwanted" => match cmds::unwanted() {
             Err((code, msg)) => {
                 eprintln!("{msg}");
-                { spira_otel::metrics::process::finish(code); std::process::exit(code) };
+                {
+                    spira_otel::metrics::process::finish(code);
+                    std::process::exit(code)
+                };
             }
             Ok(_) => unreachable!("unwanted always refuses"),
         },

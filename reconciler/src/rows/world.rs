@@ -51,7 +51,17 @@ impl World {
 
     fn remedy(&self, check: &Check) {
         let Ok(cfg) = self.acting() else { return };
-        let steps: Vec<(String, Vec<String>)> = check.remedy.steps().into_iter().map(|(program, args)| (program.to_string(), args.into_iter().map(String::from).collect())).collect();
+        let steps: Vec<(String, Vec<String>)> = check
+            .remedy
+            .steps()
+            .into_iter()
+            .map(|(program, args)| {
+                (
+                    program.to_string(),
+                    args.into_iter().map(String::from).collect(),
+                )
+            })
+            .collect();
         crate::perform_remedy(&cfg, &steps);
     }
 }
@@ -63,7 +73,13 @@ pub fn duties(world: &World, judge_after_ms: u64) -> Result<Vec<Parts>, String> 
         .into_iter()
         .map(|duty| {
             let (looks, acts) = (world.clone(), world.clone());
-            duty_row(duty, &units, move || looks.checks(duty), move |check| acts.remedy(check), judge_after_ms)
+            duty_row(
+                duty,
+                &units,
+                move || looks.checks(duty),
+                move |check| acts.remedy(check),
+                judge_after_ms,
+            )
         })
         .collect();
     let (looks, acts) = (world.clone(), world.clone());

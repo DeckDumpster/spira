@@ -71,8 +71,8 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use spira_world::scheduler::{self, Control};
-use spira_world::sysctl::{self, Plane, PLANES};
 use spira_world::spira_prod_or_home;
+use spira_world::sysctl::{self, Plane, PLANES};
 
 /// sp-ivfu3: `spira.run`/`spira.instance` are resolved in-process through `spira_config`
 /// (`spira_world::spira_run`/`instance`/`instance_suffix`/`halt_stamp`/`drain_stamp`), which
@@ -112,8 +112,24 @@ fn resolved_prod(home: &std::path::Path) -> PathBuf {
     spira_prod_or_home(home, &prod)
 }
 
-fn record_stop(kind: tsd::stop::Kind, reason: tsd::stop::Reason, actor: &str, repo: Option<&str>, bead: Option<&str>, detail: &str) {
-    if let Err(e) = spira_world::stoprec::record(&run_or_die(), now_epoch(), kind, reason, actor, repo, bead, detail) {
+fn record_stop(
+    kind: tsd::stop::Kind,
+    reason: tsd::stop::Reason,
+    actor: &str,
+    repo: Option<&str>,
+    bead: Option<&str>,
+    detail: &str,
+) {
+    if let Err(e) = spira_world::stoprec::record(
+        &run_or_die(),
+        now_epoch(),
+        kind,
+        reason,
+        actor,
+        repo,
+        bead,
+        detail,
+    ) {
         eprintln!("spira: WARNING — this {} is not in the loop-stop family, so goodput cannot charge it: {e}", kind.as_str());
     }
 }
@@ -169,12 +185,18 @@ fn plane_stamp(plane: Plane) -> PathBuf {
 }
 
 fn plane_names(planes: &BTreeSet<Plane>) -> String {
-    planes.iter().map(|p| p.name()).collect::<Vec<_>>().join("+")
+    planes
+        .iter()
+        .map(|p| p.name())
+        .collect::<Vec<_>>()
+        .join("+")
 }
 
 /// `SPIRA_RUNTIME_SOCKET`'s declared value: the door `scheduler status|halt|resume` answers on.
 fn runtime_socket_or_die() -> PathBuf {
-    spira_config::process::cfg("SPIRA_RUNTIME_SOCKET").map(PathBuf::from).unwrap_or_else(|e| die(&e))
+    spira_config::process::cfg("SPIRA_RUNTIME_SOCKET")
+        .map(PathBuf::from)
+        .unwrap_or_else(|e| die(&e))
 }
 
 /// `scheduler halt <why>` on the runtime's control socket, said in one line either way.
@@ -211,13 +233,20 @@ fn work_services(planes: &BTreeSet<Plane>) -> Vec<String> {
     let sfx = sfx_or_die();
     // A oneshot is `activating` for as long as its ExecStart runs; `--state=active` alone
     // skips exactly those. The keep list is never stopped, whatever plane it declares.
-    let listing = sysctl::run_lines(&["list-units", "spira-*.service", "--state=active,activating,reloading", "--no-legend"]);
+    let listing = sysctl::run_lines(&[
+        "list-units",
+        "spira-*.service",
+        "--state=active,activating,reloading",
+        "--no-legend",
+    ]);
     sysctl::stoppable_work_units(&listing, &sfx, planes, sysctl::plane_of)
 }
 
 fn dwarf_pidfiles() -> Vec<PathBuf> {
     let run = run_or_die();
-    let Ok(rd) = std::fs::read_dir(&run) else { return Vec::new() };
+    let Ok(rd) = std::fs::read_dir(&run) else {
+        return Vec::new();
+    };
     let mut v: Vec<PathBuf> = rd
         .flatten()
         .map(|e| e.path())
@@ -237,7 +266,10 @@ fn dwarf_lease_running(pf: &std::path::Path) -> bool {
 }
 
 fn live_dwarf_pidfiles() -> Vec<PathBuf> {
-    dwarf_pidfiles().into_iter().filter(|p| dwarf_lease_running(p)).collect()
+    dwarf_pidfiles()
+        .into_iter()
+        .filter(|p| dwarf_lease_running(p))
+        .collect()
 }
 
 /// `dwarf-<rune>-<bead>.pid` -> `<bead>` (drop the `dwarf-` prefix, then everything up to
@@ -253,7 +285,9 @@ fn bead_of_pidfile(path: &std::path::Path) -> String {
 }
 
 fn mail_root_or_die() -> PathBuf {
-    spira_config::process::cfg("SPIRA_MAIL").map(PathBuf::from).unwrap_or_else(|e| die(&e))
+    spira_config::process::cfg("SPIRA_MAIL")
+        .map(PathBuf::from)
+        .unwrap_or_else(|e| die(&e))
 }
 
 fn live_beads() -> Vec<String> {
@@ -271,7 +305,13 @@ fn deadline_utc(secs_from_now: u64) -> String {
     spira_world::clock::utc_hms(spira_world::clock::now() + secs_from_now as i64)
 }
 
-fn notify_dwarves(notifier: &mut spira_world::notice::Notifier, what: &str, elapsed: u64, limit: u64, live: &[String]) {
+fn notify_dwarves(
+    notifier: &mut spira_world::notice::Notifier,
+    what: &str,
+    elapsed: u64,
+    limit: u64,
+    live: &[String],
+) {
     let mail = mail_root_or_die();
     notifier.tick(elapsed, limit, live, |bead, stage, remaining| {
         let body = spira_world::notice::message(stage, what, remaining, &deadline_utc(remaining));
@@ -301,7 +341,10 @@ fn cmd_stop(args: &[String]) -> i32 {
             }
             "--cause" => i += 2,
             "--grace" => {
-                grace = args.get(i + 1).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+                grace = args
+                    .get(i + 1)
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(0);
                 i += 2;
             }
             "--round-drain" => {
@@ -327,10 +370,16 @@ fn cmd_stop(args: &[String]) -> i32 {
     // (batcher-cut, round-vm run) without ever knowing one existed. Name it before doing
     // anything else, and — with --round-drain — wait for it to clear first, the same shape
     // `drain` already gives live dwarves.
-    if let Some(desc) = spira_world::round::read().filter(|_| halts_work).and_then(|s| spira_world::round::in_flight_description(&s)) {
+    if let Some(desc) = spira_world::round::read()
+        .filter(|_| halts_work)
+        .and_then(|s| spira_world::round::in_flight_description(&s))
+    {
         eprintln!("spira: {desc}");
         if round_drain {
-            eprintln!("spira: --round-drain given — waiting up to {}s for it to clear before halting", round_drain_timeout.as_secs());
+            eprintln!(
+                "spira: --round-drain given — waiting up to {}s for it to clear before halting",
+                round_drain_timeout.as_secs()
+            );
             let cleared = spira_world::round::wait_for_clear(
                 round_drain_timeout,
                 // batch-job: poll interval of the round drain wait
@@ -356,17 +405,36 @@ fn cmd_stop(args: &[String]) -> i32 {
     let run = run_or_die();
     let _ = std::fs::create_dir_all(&run);
     for plane in &planes {
-        let _ = std::fs::write(plane_stamp(*plane), format!("{}\nwhy: {}\n", now_iso(), if why.is_empty() { "unstated" } else { &why }));
+        let _ = std::fs::write(
+            plane_stamp(*plane),
+            format!(
+                "{}\nwhy: {}\n",
+                now_iso(),
+                if why.is_empty() { "unstated" } else { &why }
+            ),
+        );
     }
     if halts_work {
-        record_stop(tsd::stop::Kind::Halt, cause, spira_world::stoprec::ACTOR, None, None, &why);
+        record_stop(
+            tsd::stop::Kind::Halt,
+            cause,
+            spira_world::stoprec::ACTOR,
+            None,
+            None,
+            &why,
+        );
     }
     // The loop is the scheduler's tasks: a work halt is one `scheduler halt`, which holds
     // every task's effects and keeps observing. The scheduler has no per-plane halt.
-    let halt_failed = halts_work && !halt_scheduler(if why.is_empty() { "world stop" } else { &why });
+    let halt_failed =
+        halts_work && !halt_scheduler(if why.is_empty() { "world stop" } else { &why });
     if halts_work {
         match spira_world::cutover::leave(&run) {
-            Ok(Some(rec)) => println!("spira: left cutover mode (store revision {}): lifted its stops on {} repo(s)", rec.rev, rec.stops.len()),
+            Ok(Some(rec)) => println!(
+                "spira: left cutover mode (store revision {}): lifted its stops on {} repo(s)",
+                rec.rev,
+                rec.stops.len()
+            ),
             Ok(None) => {}
             Err(e) => {
                 eprintln!("spira: stop INCOMPLETE — the world is halted but cutover mode could not be left: {e}");
@@ -408,7 +476,10 @@ fn cmd_stop(args: &[String]) -> i32 {
     if halts_work {
         let mut n = 0u32;
         for pf in dwarf_pidfiles() {
-            let pid = std::fs::read_to_string(&pf).unwrap_or_default().trim().to_string();
+            let pid = std::fs::read_to_string(&pf)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
             if !dwarf_lease_running(&pf) {
                 let _ = std::fs::remove_file(&pf);
                 continue;
@@ -418,13 +489,24 @@ fn cmd_stop(args: &[String]) -> i32 {
                 continue;
             }
             println!("  slaying {bead} (pid {pid})");
-            let why_text = if why.is_empty() { "the world was stopped".to_string() } else { why.clone() };
-            let ok = spira_config::release_env::tool("slay").map_err(|e| eprintln!("    {e}")).is_ok_and(|slay| {
-                // FORK-EDGE: sibling binary slay (bin/slay.rs holds its logic, not the library).
-                Command::new(slay).args(["--bead", &bead, "--keep-work", "--why", &why_text]).output().is_ok_and(|o| o.status.success())
-            });
+            let why_text = if why.is_empty() {
+                "the world was stopped".to_string()
+            } else {
+                why.clone()
+            };
+            let ok = spira_config::release_env::tool("slay")
+                .map_err(|e| eprintln!("    {e}"))
+                .is_ok_and(|slay| {
+                    // FORK-EDGE: sibling binary slay (bin/slay.rs holds its logic, not the library).
+                    Command::new(slay)
+                        .args(["--bead", &bead, "--keep-work", "--why", &why_text])
+                        .output()
+                        .is_ok_and(|o| o.status.success())
+                });
             if !ok {
-                println!("    slay.sh could not stop {bead} — left running, say so rather than pretend");
+                println!(
+                    "    slay.sh could not stop {bead} — left running, say so rather than pretend"
+                );
             }
             n += 1;
         }
@@ -448,15 +530,29 @@ fn cmd_stop(args: &[String]) -> i32 {
     }
 
     if svc_failed {
-        eprintln!("spira: stop INCOMPLETE — work service(s) could not be stopped (see warnings above)");
+        eprintln!(
+            "spira: stop INCOMPLETE — work service(s) could not be stopped (see warnings above)"
+        );
         return 1;
     }
     if halt_failed {
         eprintln!("spira: stop INCOMPLETE — the scheduler did not take the halt (see the warning above); the stamp is written, rerun: world.sh stop");
         return 1;
     }
-    let left: Vec<&str> = PLANES.iter().filter(|p| !planes.contains(p)).map(|p| p.name()).collect();
-    println!("spira: STOPPED ({}). Dolt and the cockpit are untouched.{} Restart with: world.sh start", plane_names(&planes), if left.is_empty() { String::new() } else { format!(" Still running: {}.", left.join(", ")) });
+    let left: Vec<&str> = PLANES
+        .iter()
+        .filter(|p| !planes.contains(p))
+        .map(|p| p.name())
+        .collect();
+    println!(
+        "spira: STOPPED ({}). Dolt and the cockpit are untouched.{} Restart with: world.sh start",
+        plane_names(&planes),
+        if left.is_empty() {
+            String::new()
+        } else {
+            format!(" Still running: {}.", left.join(", "))
+        }
+    );
     0
 }
 
@@ -481,7 +577,14 @@ fn cmd_start(args: &[String]) -> i32 {
         let _ = std::fs::remove_file(plane_stamp(*plane));
     }
     if planes.contains(&Plane::Work) {
-        record_stop(tsd::stop::Kind::Release, tsd::stop::Reason::Operator, spira_world::stoprec::ACTOR, None, None, "world start");
+        record_stop(
+            tsd::stop::Kind::Release,
+            tsd::stop::Reason::Operator,
+            spira_world::stoprec::ACTOR,
+            None,
+            None,
+            "world start",
+        );
     }
     let mut degraded = Vec::new();
     if planes.contains(&Plane::Work) && !resume_scheduler() {
@@ -568,7 +671,11 @@ fn cmd_drain(args: &[String]) -> i32 {
     let exe_name = exe.clone();
     let drain = spira_world::drain::Drain {
         owner,
-        until: if until.is_empty() { format!("{exe_name} resume") } else { until },
+        until: if until.is_empty() {
+            format!("{exe_name} resume")
+        } else {
+            until
+        },
         owner_pid,
         owner_unit,
         cap_secs: Some(if dslay || !for_given { dtimeout } else { dfor }),
@@ -586,10 +693,27 @@ fn cmd_drain(args: &[String]) -> i32 {
     );
     if reboot {
         let marker = spira_world::reboot_marker().unwrap_or_else(|e| die(&e));
-        let _ = std::fs::write(&marker, format!("{}\nplanned reboot; lift with: cockpit.sh resume\n", now_iso()));
+        let _ = std::fs::write(
+            &marker,
+            format!(
+                "{}\nplanned reboot; lift with: cockpit.sh resume\n",
+                now_iso()
+            ),
+        );
     }
-    let drain_reason = if reboot { tsd::stop::Reason::Reboot } else { tsd::stop::Reason::Drain };
-    record_stop(tsd::stop::Kind::Halt, drain_reason, &drain.owner, None, None, &drain.until);
+    let drain_reason = if reboot {
+        tsd::stop::Reason::Reboot
+    } else {
+        tsd::stop::Reason::Drain
+    };
+    record_stop(
+        tsd::stop::Kind::Halt,
+        drain_reason,
+        &drain.owner,
+        None,
+        None,
+        &drain.until,
+    );
     println!("spira: draining — no new dwarves; live dwarves finish, the scheduler observes but holds its effects");
     let drain_why = format!("world drain: {}", drain.until);
     if !halt_scheduler(&drain_why) {
@@ -601,7 +725,11 @@ fn cmd_drain(args: &[String]) -> i32 {
     let mut waited: u64 = 0;
     let captured = live_beads();
     if !captured.is_empty() {
-        println!("spira: waiting for {} dwarf(s): {}", captured.len(), captured.join(" "));
+        println!(
+            "spira: waiting for {} dwarf(s): {}",
+            captured.len(),
+            captured.join(" ")
+        );
     }
     let mut ended: BTreeSet<String> = BTreeSet::new();
     loop {
@@ -620,13 +748,20 @@ fn cmd_drain(args: &[String]) -> i32 {
         if n == 0 {
             break;
         }
-        let pending: Vec<String> = captured.iter().filter(|b| now_live.contains(b)).cloned().collect();
+        let pending: Vec<String> = captured
+            .iter()
+            .filter(|b| now_live.contains(b))
+            .cloned()
+            .collect();
         notify_dwarves(&mut notifier, "draining", waited, limit, &pending);
         if waited >= dtimeout {
             if dslay {
                 eprintln!("spira: drain deadline reached — slaying {n} dwarf(s)");
                 for pf in dwarf_pidfiles() {
-                    let pid = std::fs::read_to_string(&pf).unwrap_or_default().trim().to_string();
+                    let pid = std::fs::read_to_string(&pf)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string();
                     if !dwarf_lease_running(&pf) {
                         let _ = std::fs::remove_file(&pf);
                         continue;
@@ -636,10 +771,22 @@ fn cmd_drain(args: &[String]) -> i32 {
                         continue;
                     }
                     println!("  slaying {bead} (pid {pid})");
-                    let ok = spira_config::release_env::tool("slay").map_err(|e| eprintln!("    {e}")).is_ok_and(|slay| {
-                        // FORK-EDGE: sibling binary slay (bin/slay.rs holds its logic, not the library).
-                        Command::new(slay).args(["--bead", &bead, "--keep-work", "--reopen", "--why", "drain deadline reached"]).output().is_ok_and(|o| o.status.success())
-                    });
+                    let ok = spira_config::release_env::tool("slay")
+                        .map_err(|e| eprintln!("    {e}"))
+                        .is_ok_and(|slay| {
+                            // FORK-EDGE: sibling binary slay (bin/slay.rs holds its logic, not the library).
+                            Command::new(slay)
+                                .args([
+                                    "--bead",
+                                    &bead,
+                                    "--keep-work",
+                                    "--reopen",
+                                    "--why",
+                                    "drain deadline reached",
+                                ])
+                                .output()
+                                .is_ok_and(|o| o.status.success())
+                        });
                     if !ok {
                         eprintln!("    slay.sh could not stop {bead} — left running");
                     }
@@ -648,7 +795,10 @@ fn cmd_drain(args: &[String]) -> i32 {
                 println!("spira: resume with: {exe} resume");
                 return 0;
             }
-            eprintln!("spira: NOT DRAINED — {n} dwarf(s) still live after {dtimeout}s: {}", pending.join(" "));
+            eprintln!(
+                "spira: NOT DRAINED — {n} dwarf(s) still live after {dtimeout}s: {}",
+                pending.join(" ")
+            );
             eprintln!("spira: calls REMAIN GATED. Lift with: {exe} resume");
             drain_check_and_page();
             return 1;
@@ -669,16 +819,29 @@ fn owner_alive(d: &spira_world::drain::Drain) -> Option<bool> {
     if let Some(pid) = d.owner_pid {
         return Some(std::path::Path::new(&format!("{}/{pid}", system_paths::PROC)).exists());
     }
-    d.owner_unit.as_deref().map(|u| sysctl::run(&["is-active", u]) == "active")
+    d.owner_unit
+        .as_deref()
+        .map(|u| sysctl::run(&["is-active", u]) == "active")
 }
 
 fn page_concierge(subject: &str, body: &str) -> bool {
-    spira_world::mail_out::send_configured(&spira_world::mail_out::Letter { mailbox: "concierge", subject, kind: "alert", body })
+    spira_world::mail_out::send_configured(&spira_world::mail_out::Letter {
+        mailbox: "concierge",
+        subject,
+        kind: "alert",
+        body,
+    })
 }
 
 fn drain_check_and_page() -> spira_world::drain::Outcome {
     let stragglers = live_beads();
-    spira_world::drain::check(&drain_stamp_or_die(), now_epoch(), owner_alive, &stragglers, page_concierge)
+    spira_world::drain::check(
+        &drain_stamp_or_die(),
+        now_epoch(),
+        owner_alive,
+        &stragglers,
+        page_concierge,
+    )
 }
 
 fn cmd_drain_check() -> i32 {
@@ -710,11 +873,25 @@ fn cmd_resume() -> i32 {
     // A stopped world is lifted by `start`, never by `resume`: the scheduler stays halted
     // while the work plane's stamp is present.
     if halt_stamp_or_die().is_file() {
-        println!("spira: {} — the world is stopped; the scheduler stays halted until: world.sh start", if was_draining { "drain lifted" } else { "was not draining" });
+        println!(
+            "spira: {} — the world is stopped; the scheduler stays halted until: world.sh start",
+            if was_draining {
+                "drain lifted"
+            } else {
+                "was not draining"
+            }
+        );
         return 0;
     }
     if was_draining {
-        record_stop(tsd::stop::Kind::Release, tsd::stop::Reason::Operator, spira_world::stoprec::ACTOR, None, None, "world resume");
+        record_stop(
+            tsd::stop::Kind::Release,
+            tsd::stop::Reason::Operator,
+            spira_world::stoprec::ACTOR,
+            None,
+            None,
+            "world resume",
+        );
     }
     let resumed = resume_scheduler();
     if was_draining {
@@ -730,15 +907,25 @@ fn cmd_resume() -> i32 {
 }
 
 fn now_epoch() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .map(String::as_str)
 }
 
 fn ids_of(csv: &str) -> Vec<String> {
-    csv.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect()
+    csv.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 fn cmd_pause(args: &[String]) -> i32 {
@@ -749,7 +936,9 @@ fn cmd_pause(args: &[String]) -> i32 {
     let now = now_epoch();
     match (flag(args, "--repo"), flag(args, "--reserve")) {
         (Some(repo), None) => {
-            let lanes = match spira_config::scoped_stop::parse_lanes(flag(args, "--lanes").unwrap_or("claims,rounds,publish")) {
+            let lanes = match spira_config::scoped_stop::parse_lanes(
+                flag(args, "--lanes").unwrap_or("claims,rounds,publish"),
+            ) {
                 Ok(l) => l,
                 Err(e) => {
                     eprintln!("spira: world pause: {e}");
@@ -757,7 +946,17 @@ fn cmd_pause(args: &[String]) -> i32 {
                 }
             };
             let cause = cause_or_die(args, tsd::stop::Reason::Operator);
-            match spira_config::scoped_stop::pause_repo_typed(&run, repo, &lanes, owner, reason, until, now, cause, flag(args, "--bead")) {
+            match spira_config::scoped_stop::pause_repo_typed(
+                &run,
+                repo,
+                &lanes,
+                owner,
+                reason,
+                until,
+                now,
+                cause,
+                flag(args, "--bead"),
+            ) {
                 Ok(s) => {
                     println!("spira: paused {} lane(s) of {repo}: now stopped [{}]; lift with: world.sh unpause --repo {repo}", lanes.join(","), s.lanes.join(","));
                     0
@@ -775,7 +974,9 @@ fn cmd_pause(args: &[String]) -> i32 {
                 return 64;
             }
             for id in &ids {
-                if let Err(e) = spira_config::scoped_stop::reserve(&run, id, owner, reason, until, now) {
+                if let Err(e) =
+                    spira_config::scoped_stop::reserve(&run, id, owner, reason, until, now)
+                {
                     eprintln!("spira: world pause: {e}");
                     return 64;
                 }
@@ -865,7 +1066,11 @@ fn cmd_cutover_mode(args: &[String]) -> i32 {
     match spira_world::cutover::enter(&e) {
         Ok(rec) => {
             for o in &rec.stops {
-                println!("  held {} [{}]", o.repo, spira_world::cutover::LANES.join(","));
+                println!(
+                    "  held {} [{}]",
+                    o.repo,
+                    spira_world::cutover::LANES.join(",")
+                );
             }
             println!("spira: CUTOVER MODE (store revision {}) — world.halted lifted; rounds run, nothing else lands, claims or remediates. Leave with: world stop", rec.rev);
             0
@@ -879,13 +1084,20 @@ fn cmd_cutover_mode(args: &[String]) -> i32 {
 
 fn print_scoped_stops() {
     let run = run_or_die();
-    let review = spira_config::process::cfg_parse::<u64>("SPIRA_SCOPED_STOP_REVIEW_SECS").unwrap_or_else(|e| die(&e));
+    let review = spira_config::process::cfg_parse::<u64>("SPIRA_SCOPED_STOP_REVIEW_SECS")
+        .unwrap_or_else(|e| die(&e));
     let now = now_epoch();
     for s in spira_config::scoped_stop::repo_stops(&run) {
-        println!("spira: {}", spira_config::scoped_stop::describe_stop(&s, now, review));
+        println!(
+            "spira: {}",
+            spira_config::scoped_stop::describe_stop(&s, now, review)
+        );
     }
     for r in spira_config::scoped_stop::reservations(&run) {
-        println!("spira: {}", spira_config::scoped_stop::describe_reservation(&r, now, review));
+        println!(
+            "spira: {}",
+            spira_config::scoped_stop::describe_reservation(&r, now, review)
+        );
     }
 }
 
@@ -911,8 +1123,13 @@ fn cmd_status() -> i32 {
         };
         println!("  {}{alive}", d.describe(now_epoch()));
     }
-    if spira_world::reboot_marker().unwrap_or_else(|e| die(&e)).is_file() {
-        println!("spira: REBOOT-DRAIN — drained for a planned reboot; lift with: cockpit.sh resume");
+    if spira_world::reboot_marker()
+        .unwrap_or_else(|e| die(&e))
+        .is_file()
+    {
+        println!(
+            "spira: REBOOT-DRAIN — drained for a planned reboot; lift with: cockpit.sh resume"
+        );
     }
     let halted = halt_stamp_or_die().is_file();
     if halted {
@@ -926,14 +1143,21 @@ fn cmd_status() -> i32 {
         println!("spira: not halted by world.sh");
     }
     for plane in PLANES {
-        let state = if plane_stamp(plane).is_file() { "STOPPED" } else { "RUNNING" };
+        let state = if plane_stamp(plane).is_file() {
+            "STOPPED"
+        } else {
+            "RUNNING"
+        };
         println!("spira: plane {}: {state}", plane.name());
     }
 
     // The loop is the scheduler's tasks: their halt state and per-task last fired, next due
     // and lag come from `scheduler status`, not from a timer list.
     let sock = runtime_socket_or_die();
-    match scheduler::Socket(&sock).call(&["scheduler", "status"]).and_then(|d| scheduler::parse_status(&d)) {
+    match scheduler::Socket(&sock)
+        .call(&["scheduler", "status"])
+        .and_then(|d| scheduler::parse_status(&d))
+    {
         Ok(s) => {
             println!("{}", scheduler::headline(&s));
             if let Some(m) = scheduler::mismatch(halted, &s) {
@@ -950,11 +1174,20 @@ fn cmd_status() -> i32 {
     let sfx = sfx_or_die();
     for u in scheduler::keep_units(&sfx) {
         let state = sysctl::run(&["is-active", &u]);
-        let result = scheduler::timer_service(&u).map(|svc| sysctl::run(&["show", &svc, "-p", "Result", "--value"])).unwrap_or_default();
+        let result = scheduler::timer_service(&u)
+            .map(|svc| sysctl::run(&["show", &svc, "-p", "Result", "--value"]))
+            .unwrap_or_default();
         println!("{}", scheduler::keep_row(&u, &state, &result));
     }
-    for line in sysctl::run_lines(&["list-units", "spira-*.service", "--state=active", "--no-legend"]) {
-        let Some(svc) = sysctl::first_field(&line) else { continue };
+    for line in sysctl::run_lines(&[
+        "list-units",
+        "spira-*.service",
+        "--state=active",
+        "--no-legend",
+    ]) {
+        let Some(svc) = sysctl::first_field(&line) else {
+            continue;
+        };
         if scheduler::is_kept(svc, &sfx) || svc.starts_with("spira-loom") {
             continue;
         }
@@ -966,10 +1199,17 @@ fn cmd_status() -> i32 {
             let prod = resolved_prod(&home);
             let worker_paths = spira_world::live_worker_paths(&home, &prod);
             let worker_refs: Vec<&str> = worker_paths.iter().map(String::as_str).collect();
-            let wcount = spira_world::proc::live_workers(std::path::Path::new(system_paths::PROC), &worker_refs).len();
+            let wcount = spira_world::proc::live_workers(
+                std::path::Path::new(system_paths::PROC),
+                &worker_refs,
+            )
+            .len();
             println!("  {:<26} {}", "live workers (/proc)", wcount);
         }
-        None => println!("  {:<26} ? (neither SPIRA_HOME nor SPIRA_RELEASE names a harness home)", "live workers (/proc)"),
+        None => println!(
+            "  {:<26} ? (neither SPIRA_HOME nor SPIRA_RELEASE names a harness home)",
+            "live workers (/proc)"
+        ),
     }
 
     let a = live_dwarf_pidfiles().len();
@@ -1005,20 +1245,34 @@ fn maintenance_args(rest: &[String]) -> Result<MaintenanceArgs, String> {
         let slot = match f.as_str() {
             "--owner" => &mut owner,
             "--why" => &mut why,
-            other => return Err(format!("{usage}   (unrecognised argument {other:?}; nothing was changed)")),
+            other => {
+                return Err(format!(
+                    "{usage}   (unrecognised argument {other:?}; nothing was changed)"
+                ))
+            }
         };
         *slot = it.next().cloned().filter(|v| !v.is_empty());
         if slot.is_none() {
-            return Err(format!("{usage}   ({f} needs a value; nothing was changed)"));
+            return Err(format!(
+                "{usage}   ({f} needs a value; nothing was changed)"
+            ));
         }
     }
     let (Some(owner), Some(why)) = (owner, why) else {
-        return Err(format!("{usage}   (--owner and --why are both required; nothing was changed)"));
+        return Err(format!(
+            "{usage}   (--owner and --why are both required; nothing was changed)"
+        ));
     };
     if command.is_empty() {
-        return Err(format!("{usage}   (a command after -- is required; nothing was changed)"));
+        return Err(format!(
+            "{usage}   (a command after -- is required; nothing was changed)"
+        ));
     }
-    Ok(MaintenanceArgs { owner, why, command: command.to_vec() })
+    Ok(MaintenanceArgs {
+        owner,
+        why,
+        command: command.to_vec(),
+    })
 }
 
 static SIGNALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1031,8 +1285,14 @@ extern "C" fn note_signal(_: libc::c_int) {
 /// (`catch_signals`) and passed to the child, so an interrupted run still reaches the end steps; death by signal is 128+signal.
 fn catch_signals() {
     unsafe {
-        libc::signal(libc::SIGINT, note_signal as extern "C" fn(libc::c_int) as libc::sighandler_t);
-        libc::signal(libc::SIGTERM, note_signal as extern "C" fn(libc::c_int) as libc::sighandler_t);
+        libc::signal(
+            libc::SIGINT,
+            note_signal as extern "C" fn(libc::c_int) as libc::sighandler_t,
+        );
+        libc::signal(
+            libc::SIGTERM,
+            note_signal as extern "C" fn(libc::c_int) as libc::sighandler_t,
+        );
     }
 }
 
@@ -1079,10 +1339,21 @@ fn cmd_store_maintenance(rest: &[String]) -> i32 {
     }
     let dir = spira_world::freeze::runtime_unit_dir(spira_config::resolve::current_uid());
     let store = spira_world::freeze::Store::new(dir, &instance_or_die());
-    let m = spira_world::freeze::Maintenance { owner: args.owner, why: args.why, since: now_epoch(), pid: std::process::id() };
+    let m = spira_world::freeze::Maintenance {
+        owner: args.owner,
+        why: args.why,
+        since: now_epoch(),
+        pid: std::process::id(),
+    };
     catch_signals();
     let mut work = || run_command(&args.command);
-    match spira_world::freeze::maintain(&store, &mut spira_world::freeze::Systemd, &run_or_die(), &m, &mut work) {
+    match spira_world::freeze::maintain(
+        &store,
+        &mut spira_world::freeze::Systemd,
+        &run_or_die(),
+        &m,
+        &mut work,
+    ) {
         Ok((rc, lines)) => {
             for l in lines {
                 eprintln!("{l}");
@@ -1097,7 +1368,8 @@ fn cmd_store_maintenance(rest: &[String]) -> i32 {
 }
 
 fn store_args_refusal(name: &str, rest: &[String]) -> Option<String> {
-    rest.first().map(|a| format!("usage: world.sh {name}   (takes no arguments; refusing {a:?})"))
+    rest.first()
+        .map(|a| format!("usage: world.sh {name}   (takes no arguments; refusing {a:?})"))
 }
 
 fn cmd_thaw_store(rest: &[String]) -> i32 {
@@ -1127,9 +1399,16 @@ fn cmd_thaw_store(rest: &[String]) -> i32 {
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
-    let cmd = args.first().cloned().unwrap_or_else(|| "status".to_string());
+    let cmd = args
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "status".to_string());
     let rest = if args.is_empty() { &[][..] } else { &args[1..] };
-    spira_otel::metrics::process::begin(spira_config::process::metrics_endpoint().as_deref(), "spira-world", &cmd);
+    spira_otel::metrics::process::begin(
+        spira_config::process::metrics_endpoint().as_deref(),
+        "spira-world",
+        &cmd,
+    );
     let rc = match cmd.as_str() {
         "stop" => cmd_stop(rest),
         "start" => cmd_start(rest),
@@ -1146,7 +1425,9 @@ fn main() {
         // that says running (0), not answering (1) or halted (2).
         "cockpit-age" => {
             let sock = runtime_socket_or_die();
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64);
             match scheduler::cockpit_age(&scheduler::Socket(&sock), now) {
                 Ok(age) => {
                     println!("{age}");
@@ -1198,11 +1479,18 @@ fn main() {
                 std::process::exit(0);
             }
             let args = scheduler::look_args(rest).unwrap_or_else(|why| {
-                eprintln!("spira: scheduler-look refused — {why} (exit {})\n{}", scheduler::RC_USAGE, scheduler::LOOK_HELP);
+                eprintln!(
+                    "spira: scheduler-look refused — {why} (exit {})\n{}",
+                    scheduler::RC_USAGE,
+                    scheduler::LOOK_HELP
+                );
                 std::process::exit(scheduler::RC_USAGE)
             });
             let actor = spira_config::holds::actor().unwrap_or_else(|why| {
-                eprintln!("spira: scheduler-look refused — {why} (exit {})", scheduler::RC_USAGE);
+                eprintln!(
+                    "spira: scheduler-look refused — {why} (exit {})",
+                    scheduler::RC_USAGE
+                );
                 std::process::exit(scheduler::RC_USAGE)
             });
             let sock = runtime_socket_or_die();
@@ -1235,7 +1523,12 @@ fn main() {
             64
         }
     };
-    if rc == 0 && matches!(cmd.as_str(), "stop" | "start" | "drain" | "resume" | "cutover-mode") {
+    if rc == 0
+        && matches!(
+            cmd.as_str(),
+            "stop" | "start" | "drain" | "resume" | "cutover-mode"
+        )
+    {
         spira_otel::metrics::process::count("spira_world_state_changes", 1, &[("to", &cmd)]);
     }
     spira_otel::metrics::process::finish_and_exit(rc);
@@ -1250,11 +1543,15 @@ mod tests {
     fn store_verbs_refuse_help_and_unknown_arguments_without_acting() {
         for arg in ["--help", "-h", "--bogus"] {
             let rest = [arg.to_string()];
-            let usage = store_args_refusal("thaw-store", &rest).expect("an argument must be refused");
+            let usage =
+                store_args_refusal("thaw-store", &rest).expect("an argument must be refused");
             assert!(usage.starts_with("usage: world.sh thaw-store"), "{usage}");
             assert_eq!(cmd_thaw_store(&rest), 2, "{arg}");
         }
-        assert!(store_args_refusal("thaw-store", &[]).is_none(), "the bare verb must proceed");
+        assert!(
+            store_args_refusal("thaw-store", &[]).is_none(),
+            "the bare verb must proceed"
+        );
     }
 
     #[test_id(twaslae)]
@@ -1271,8 +1568,12 @@ mod tests {
             assert!(maintenance_args(&bad).is_err(), "{bad:?}");
             assert_eq!(cmd_store_maintenance(&bad), 2, "{bad:?}");
         }
-        let ok = maintenance_args(&a(&["--owner", "o", "--why", "w", "--", "ls", "--owner"])).unwrap();
-        assert_eq!((ok.owner.as_str(), ok.why.as_str(), ok.command), ("o", "w", a(&["ls", "--owner"])));
+        let ok =
+            maintenance_args(&a(&["--owner", "o", "--why", "w", "--", "ls", "--owner"])).unwrap();
+        assert_eq!(
+            (ok.owner.as_str(), ok.why.as_str(), ok.command),
+            ("o", "w", a(&["ls", "--owner"]))
+        );
     }
 
     #[test_id(te4yok7)]
@@ -1287,7 +1588,8 @@ mod tests {
     #[test]
     fn the_drain_ttl_is_the_declared_value_and_a_missing_key_is_refused_by_name() {
         let dir = testkit::TempDir::new("world-drain-ttl");
-        let missing = spira_config::process::fixture_toml_without(dir.path(), &[], "SPIRA_DRAIN_TTL");
+        let missing =
+            spira_config::process::fixture_toml_without(dir.path(), &[], "SPIRA_DRAIN_TTL");
         {
             let _env = testkit::env(&[("SPIRA_TOML", missing.to_str()), ("SPIRA_DRAIN_TTL", None)]);
             let err = default_drain_timeout().expect_err("a missing key must refuse");
@@ -1295,6 +1597,9 @@ mod tests {
         }
         let set = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_DRAIN_TTL", "7")]);
         let _env = testkit::env(&[("SPIRA_TOML", set.to_str()), ("SPIRA_DRAIN_TTL", None)]);
-        assert_eq!(spira_config::process::with_fresh(default_drain_timeout).unwrap(), Ok(7));
+        assert_eq!(
+            spira_config::process::with_fresh(default_drain_timeout).unwrap(),
+            Ok(7)
+        );
     }
 }

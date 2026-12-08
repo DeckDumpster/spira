@@ -4,7 +4,6 @@
 //! is named in `DIVERGES` with the reason; one named there that matches fails too, so the list
 //! cannot outlive the difference it records.
 
-
 use super::is_verb;
 use crate::callers::{self};
 struct Step {

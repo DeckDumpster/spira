@@ -45,13 +45,26 @@ impl Report {
     }
 
     pub fn render(&self) -> String {
-        let top: Vec<String> = self.others.iter().take(TOP).map(|(c, t)| format!("{c}={}%", self.pct(*t))).collect();
-        let share = if self.vm_found { format!("{}%", self.pct(self.round)) } else { "unknown (round VM scope not seen)".into() };
+        let top: Vec<String> = self
+            .others
+            .iter()
+            .take(TOP)
+            .map(|(c, t)| format!("{c}={}%", self.pct(*t)))
+            .collect();
+        let share = if self.vm_found {
+            format!("{}%", self.pct(self.round))
+        } else {
+            "unknown (round VM scope not seen)".into()
+        };
         format!(
             "{}round held {share} of the host CPU; other work on the host {}%{}",
             if self.contended() { "CONTENDED: " } else { "" },
             self.pct(self.competing()),
-            if top.is_empty() { String::new() } else { format!(" — {}", top.join(" ")) }
+            if top.is_empty() {
+                String::new()
+            } else {
+                format!(" — {}", top.join(" "))
+            }
         )
     }
 }
@@ -59,7 +72,10 @@ impl Report {
 const UNIT_SLICES: [&str; 2] = ["system.slice", "qemu.slice"];
 
 fn clk_tck() -> u64 {
-    u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok().filter(|h| *h > 0).unwrap_or(100)
+    u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) })
+        .ok()
+        .filter(|h| *h > 0)
+        .unwrap_or(100)
 }
 
 fn usage_usec(dir: &Path) -> Option<u64> {
@@ -67,7 +83,9 @@ fn usage_usec(dir: &Path) -> Option<u64> {
 }
 
 fn leaf_units(slice: &Path, out: &mut Vec<(String, PathBuf)>) {
-    let Ok(rd) = std::fs::read_dir(slice) else { return };
+    let Ok(rd) = std::fs::read_dir(slice) else {
+        return;
+    };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         if name.ends_with(".slice") {
@@ -98,7 +116,16 @@ pub struct Sampler {
 
 impl Sampler {
     pub fn new(cgroup_root: &Path, proc_stat: &Path, vm_scope: &str) -> Sampler {
-        Sampler { cgroup_root: cgroup_root.to_path_buf(), proc_stat: proc_stat.to_path_buf(), vm_scope: vm_scope.to_string(), hz: clk_tck(), first_total: None, last_total: 0, vm: None, units: BTreeMap::new() }
+        Sampler {
+            cgroup_root: cgroup_root.to_path_buf(),
+            proc_stat: proc_stat.to_path_buf(),
+            vm_scope: vm_scope.to_string(),
+            hz: clk_tck(),
+            first_total: None,
+            last_total: 0,
+            vm: None,
+            units: BTreeMap::new(),
+        }
     }
 
     fn unit_dirs(&self) -> Vec<(String, PathBuf)> {
@@ -107,9 +134,17 @@ impl Sampler {
             leaf_units(&self.cgroup_root.join(slice), &mut out);
         }
         if let Ok(rd) = std::fs::read_dir(self.cgroup_root.join("user.slice")) {
-            for user in rd.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("user-")) {
-                let Ok(inner) = std::fs::read_dir(user.path()) else { continue };
-                for manager in inner.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("user@")) {
+            for user in rd
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with("user-"))
+            {
+                let Ok(inner) = std::fs::read_dir(user.path()) else {
+                    continue;
+                };
+                for manager in inner
+                    .flatten()
+                    .filter(|e| e.file_name().to_string_lossy().starts_with("user@"))
+                {
                     leaf_units(&manager.path().join("app.slice"), &mut out);
                 }
             }
@@ -118,7 +153,12 @@ impl Sampler {
     }
 
     pub fn sample(&mut self) {
-        let Some(jiffies) = std::fs::read_to_string(&self.proc_stat).ok().and_then(|s| parse_total(&s)) else { return };
+        let Some(jiffies) = std::fs::read_to_string(&self.proc_stat)
+            .ok()
+            .and_then(|s| parse_total(&s))
+        else {
+            return;
+        };
         let total = jiffies.saturating_mul(1_000_000) / self.hz;
         let first = self.first_total.is_none();
         self.first_total.get_or_insert(total);
@@ -129,14 +169,24 @@ impl Sampler {
         }
         let vm_dir = self.cgroup_root.join(&self.vm_scope);
         for (name, dir) in self.unit_dirs().into_iter().filter(|(_, d)| *d != vm_dir) {
-            let Some(now) = usage_usec(&dir) else { continue };
-            let seen = self.units.entry(dir).or_insert((name, if first { now } else { 0 }, now));
+            let Some(now) = usage_usec(&dir) else {
+                continue;
+            };
+            let seen = self
+                .units
+                .entry(dir)
+                .or_insert((name, if first { now } else { 0 }, now));
             seen.2 = now;
         }
     }
 
     pub fn report(&self) -> Report {
-        let mut r = Report { total: self.last_total.saturating_sub(self.first_total.unwrap_or(0)), ..Report::default() };
+        let mut r = Report {
+            total: self
+                .last_total
+                .saturating_sub(self.first_total.unwrap_or(0)),
+            ..Report::default()
+        };
         if let Some((base, now)) = self.vm {
             r.vm_found = true;
             r.round = now.saturating_sub(base);
@@ -145,7 +195,11 @@ impl Sampler {
         for (name, base, last) in self.units.values() {
             *by_name.entry(name).or_default() += last.saturating_sub(*base);
         }
-        r.others = by_name.into_iter().filter(|(_, u)| *u > 0).map(|(n, u)| (n.to_string(), u)).collect();
+        r.others = by_name
+            .into_iter()
+            .filter(|(_, u)| *u > 0)
+            .map(|(n, u)| (n.to_string(), u))
+            .collect();
         r.others.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         r
     }
@@ -163,9 +217,14 @@ impl Watch {
     pub fn start(handle: &str) -> Watch {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
-        let mut s = Sampler::new(Path::new(system_paths::SYS_FS_CGROUP), &Path::new(system_paths::PROC).join("stat"), &vm_scope(handle));
+        let mut s = Sampler::new(
+            Path::new(system_paths::SYS_FS_CGROUP),
+            &Path::new(system_paths::PROC).join("stat"),
+            &vm_scope(handle),
+        );
         let thread = std::thread::spawn(move || {
-            let (mut next_sample, mut next_report) = (Instant::now(), Instant::now() + REPORT_EVERY);
+            let (mut next_sample, mut next_report) =
+                (Instant::now(), Instant::now() + REPORT_EVERY);
             while !flag.load(Ordering::Relaxed) {
                 if Instant::now() >= next_sample {
                     s.sample();
@@ -180,7 +239,10 @@ impl Watch {
             s.sample();
             s.report()
         });
-        Watch { stop, thread: Some(thread) }
+        Watch {
+            stop,
+            thread: Some(thread),
+        }
     }
 
     pub fn finish(mut self) -> Option<Report> {
@@ -215,7 +277,10 @@ mod tests {
         fn new(d: &TempDir) -> Host {
             let cgroup = d.join("cgroup");
             fs::create_dir_all(&cgroup).unwrap();
-            Host { stat: d.join("stat"), cgroup }
+            Host {
+                stat: d.join("stat"),
+                cgroup,
+            }
         }
 
         fn total_usec(&self, usec: u64) {
@@ -226,7 +291,11 @@ mod tests {
         fn unit(&self, rel: &str, usec: u64) {
             let d = self.cgroup.join(rel);
             fs::create_dir_all(&d).unwrap();
-            fs::write(d.join("cpu.stat"), format!("usage_usec {usec}\nuser_usec 1\n")).unwrap();
+            fs::write(
+                d.join("cpu.stat"),
+                format!("usage_usec {usec}\nuser_usec 1\n"),
+            )
+            .unwrap();
         }
 
         fn sampler(&self, scope: &str) -> Sampler {
@@ -266,7 +335,11 @@ mod tests {
         h.unit("system.slice/hunk.service", 900 * SECOND);
         other.sample();
         let r = other.report();
-        assert!(!r.vm_found && !r.contended(), "no VM scope, no verdict: {}", r.render());
+        assert!(
+            !r.vm_found && !r.contended(),
+            "no VM scope, no verdict: {}",
+            r.render()
+        );
         assert!(r.render().contains("unknown"));
     }
 
@@ -302,7 +375,10 @@ mod tests {
         let mut s = h.sampler(VM);
         s.sample();
         h.total_usec(100 * SECOND);
-        h.unit("user.slice/user-1000.slice/user@1000.service/app.slice/app-build.scope", 30 * SECOND);
+        h.unit(
+            "user.slice/user-1000.slice/user@1000.service/app.slice/app-build.scope",
+            30 * SECOND,
+        );
         s.sample();
         let r = s.report();
         assert_eq!(r.others, vec![("app-build.scope".to_string(), 30 * SECOND)]);
@@ -313,7 +389,9 @@ mod tests {
     fn same_named_units_under_two_users_are_added_not_overwritten() {
         let d = TempDir::new("load-twins");
         let h = Host::new(&d);
-        let app = |uid: u32| format!("user.slice/user-{uid}.slice/user@{uid}.service/app.slice/dbus.service");
+        let app = |uid: u32| {
+            format!("user.slice/user-{uid}.slice/user@{uid}.service/app.slice/dbus.service")
+        };
         h.total_usec(0);
         h.unit(&app(1000), 10 * SECOND);
         h.unit(&app(1001), 500 * SECOND);
@@ -323,7 +401,10 @@ mod tests {
         h.unit(&app(1000), 20 * SECOND);
         h.unit(&app(1001), 505 * SECOND);
         s.sample();
-        assert_eq!(s.report().others, vec![("dbus.service".to_string(), 15 * SECOND)]);
+        assert_eq!(
+            s.report().others,
+            vec![("dbus.service".to_string(), 15 * SECOND)]
+        );
     }
 
     #[test_id(tr6w1ph)]
@@ -341,6 +422,10 @@ mod tests {
         s.sample();
         let reads = runtime::ports::read_calls_since(before).unwrap();
         let (files, reads_per_file) = (4, 2);
-        assert_eq!(reads, files * reads_per_file, "proc_stat, the VM scope and two units, each read and then read to EOF");
+        assert_eq!(
+            reads,
+            files * reads_per_file,
+            "proc_stat, the VM scope and two units, each read and then read to EOF"
+        );
     }
 }

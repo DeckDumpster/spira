@@ -23,7 +23,10 @@ pub fn load_rows_or_report(ctx: &Context) -> Result<Vec<Row>, i32> {
     match rows::load(&watchers, &overlay, &ctx.resolver()) {
         Ok(rows) => {
             if rows.is_empty() {
-                eprintln!("watchd: no watchers are defined in {} or {}", ctx.watchers, ctx.watchers_overlay);
+                eprintln!(
+                    "watchd: no watchers are defined in {} or {}",
+                    ctx.watchers, ctx.watchers_overlay
+                );
             }
             Ok(rows)
         }
@@ -35,7 +38,9 @@ pub fn load_rows_or_report(ctx: &Context) -> Result<Vec<Row>, i32> {
             for f in &faults {
                 eprintln!("watchd: {f}");
             }
-            eprintln!("watchd: the watcher manifest is malformed — refusing to answer for any of it");
+            eprintln!(
+                "watchd: the watcher manifest is malformed — refusing to answer for any of it"
+            );
             Err(1)
         }
     }
@@ -60,7 +65,9 @@ fn logpath(run: &str, row: &Row) -> Option<PathBuf> {
 fn mtime_epoch(path: &std::path::Path) -> Option<i64> {
     let m = std::fs::metadata(path).ok()?;
     let t = m.modified().ok()?;
-    t.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs() as i64)
+    t.duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs() as i64)
 }
 
 pub fn cmd_status(rows: &[Row], ops: &dyn Ops, ctx: &Context, world_halted: bool) -> String {
@@ -74,21 +81,34 @@ pub fn cmd_status(rows: &[Row], ops: &dyn Ops, ctx: &Context, world_halted: bool
         }
     }
     let states = ops.is_active(&units);
-    let mut state_by_row: std::collections::HashMap<usize, String> = std::collections::HashMap::new();
+    let mut state_by_row: std::collections::HashMap<usize, String> =
+        std::collections::HashMap::new();
     for (pos, idx) in unit_kind_idx.iter().enumerate() {
-        state_by_row.insert(*idx, states.get(pos).cloned().unwrap_or_else(|| "?".to_string()));
+        state_by_row.insert(
+            *idx,
+            states.get(pos).cloned().unwrap_or_else(|| "?".to_string()),
+        );
     }
 
     let mut out = String::new();
-    out.push_str(&format!("{:<14} {:<10} {:<8} {:>7} {:>10} {:>8}  {}\n", "NAME", "UNIT", "HEALTH", "UNREAD", "LAST-EVENT", "RESTARTS", "LOG"));
+    out.push_str(&format!(
+        "{:<14} {:<10} {:<8} {:>7} {:>10} {:>8}  {}\n",
+        "NAME", "UNIT", "HEALTH", "UNREAD", "LAST-EVENT", "RESTARTS", "LOG"
+    ));
 
     let mut degraded: Vec<(String, String)> = Vec::new();
     let mut not_installed: Vec<(String, String)> = Vec::new();
 
     for (i, r) in rows.iter().enumerate() {
         if r.kind == Kind::Off {
-            out.push_str(&format!("{:<14} {:<10} {:<8} {:>7} {:>10} {:>8}  {}\n", r.name, "off", "-", "-", "-", "-", "-"));
-            not_installed.push((r.name.clone(), format!("{} is not set in {}", r.target, ctx.conf_file)));
+            out.push_str(&format!(
+                "{:<14} {:<10} {:<8} {:>7} {:>10} {:>8}  {}\n",
+                r.name, "off", "-", "-", "-", "-", "-"
+            ));
+            not_installed.push((
+                r.name.clone(),
+                format!("{} is not set in {}", r.target, ctx.conf_file),
+            ));
             continue;
         }
         let lf = logpath(&ctx.run, r);
@@ -96,8 +116,13 @@ pub fn cmd_status(rows: &[Row], ops: &dyn Ops, ctx: &Context, world_halted: bool
         let pos = fs_ops::read_pos(&paths::cursorfile(&ctx.run, &r.name), total);
 
         let (state, restarts) = if r.kind == Kind::Extern {
-            let state = state_by_row.get(&i).cloned().unwrap_or_else(|| "?".to_string());
-            let restarts = fs_ops::read_u64_file(&paths::restartfile(&ctx.run, &r.name)).unwrap_or(0).to_string();
+            let state = state_by_row
+                .get(&i)
+                .cloned()
+                .unwrap_or_else(|| "?".to_string());
+            let restarts = fs_ops::read_u64_file(&paths::restartfile(&ctx.run, &r.name))
+                .unwrap_or(0)
+                .to_string();
             (state, restarts)
         } else {
             ("external".to_string(), "-".to_string())
@@ -134,7 +159,8 @@ pub fn cmd_status(rows: &[Row], ops: &dyn Ops, ctx: &Context, world_halted: bool
             total.saturating_sub(pos),
             age,
             restarts,
-            lf.map(|p| p.display().to_string()).unwrap_or_else(|| "-".to_string())
+            lf.map(|p| p.display().to_string())
+                .unwrap_or_else(|| "-".to_string())
         ));
     }
 
@@ -163,7 +189,12 @@ pub struct DrainArgs<'a> {
 /// `drain`/`peek` — one function for both, because they are one piece of arithmetic and two
 /// policies: `drain` marks what it shows as read, `peek` (and the `--limit` cap, which only
 /// `peek` may use) marks nothing.
-pub fn cmd_drain(rows: &[Row], ctx: &Context, filter: Option<&Filter>, args: &DrainArgs) -> Result<String, i32> {
+pub fn cmd_drain(
+    rows: &[Row],
+    ctx: &Context,
+    filter: Option<&Filter>,
+    args: &DrainArgs,
+) -> Result<String, i32> {
     let mut out = String::new();
     let mut found = false;
     for r in rows {
@@ -175,11 +206,16 @@ pub fn cmd_drain(rows: &[Row], ctx: &Context, filter: Option<&Filter>, args: &Dr
         found = true;
         if r.kind == Kind::Off {
             if args.name.is_some() {
-                eprintln!("watchd: '{}' is optional and {} is not set in {} — it has never run", r.name, r.target, ctx.conf_file);
+                eprintln!(
+                    "watchd: '{}' is optional and {} is not set in {} — it has never run",
+                    r.name, r.target, ctx.conf_file
+                );
             }
             continue;
         }
-        let Some(lf) = logpath(&ctx.run, r) else { continue };
+        let Some(lf) = logpath(&ctx.run, r) else {
+            continue;
+        };
         let total = fs_ops::total_lines(&lf);
         let cf = paths::cursorfile(&ctx.run, &r.name);
         let pos = fs_ops::read_pos(&cf, total);
@@ -195,7 +231,11 @@ pub fn cmd_drain(rows: &[Row], ctx: &Context, filter: Option<&Filter>, args: &Dr
         } else {
             let f = filter.expect("filter required unless --all");
             let shown: Vec<&String> = chunk.iter().filter(|l| f.matches(l)).collect();
-            out.push_str(&format!("=== {} ({} actionable of {new} new) ===\n", r.name, shown.len()));
+            out.push_str(&format!(
+                "=== {} ({} actionable of {new} new) ===\n",
+                r.name,
+                shown.len()
+            ));
             shown
         };
         let k = shown.len() as u64;
@@ -260,7 +300,12 @@ pub fn cmd_tailers(rows: &[Row], run: &str) -> String {
 
 /// `restart` restarts nothing, because no row's unit is watchd's own: naming one row says who
 /// to ask instead.
-pub fn cmd_restart(rows: &[Row], ops: &dyn Ops, ctx: &Context, only: Option<&str>) -> Result<(), i32> {
+pub fn cmd_restart(
+    rows: &[Row],
+    ops: &dyn Ops,
+    ctx: &Context,
+    only: Option<&str>,
+) -> Result<(), i32> {
     let Some(only) = only else { return Ok(()) };
     let Some(r) = rows.iter().find(|r| r.name == only) else {
         eprintln!("watchd: no watcher named '{only}' in the manifest");
@@ -277,7 +322,10 @@ pub fn cmd_restart(rows: &[Row], ops: &dyn Ops, ctx: &Context, only: Option<&str
 pub fn cmd_health_ids(ctx: &Context, file: &str) -> i32 {
     let mut prefix = String::new();
     // The planning store's own prefix, through the store's content door.
-    let asked = spira_store::lc_call::LcClient::configured().and_then(|c| c.call(&["content", "config", "get", "issue_prefix"]).map_err(String::from));
+    let asked = spira_store::lc_call::LcClient::configured().and_then(|c| {
+        c.call(&["content", "config", "get", "issue_prefix"])
+            .map_err(String::from)
+    });
     if let Ok(r) = asked.as_ref() {
         if r.code == 0 {
             prefix = r.out.trim().to_string();
@@ -287,7 +335,10 @@ pub fn cmd_health_ids(ctx: &Context, file: &str) -> i32 {
         prefix = ctx.id_prefix.clone();
     }
     if prefix.is_empty() || !prefix.chars().all(|c| c.is_ascii_alphanumeric()) {
-        eprintln!("watchd: database prefix is '{prefix}' — set SPIRA_DB, or SPIRA_ID_PREFIX in {}", ctx.conf_file);
+        eprintln!(
+            "watchd: database prefix is '{prefix}' — set SPIRA_DB, or SPIRA_ID_PREFIX in {}",
+            ctx.conf_file
+        );
         return 2;
     }
     let path = std::path::Path::new(file);
@@ -299,7 +350,11 @@ pub fn cmd_health_ids(ctx: &Context, file: &str) -> i32 {
         eprintln!("{file} does not exist — this watcher has never written its state");
         return 1;
     };
-    let re = regex::Regex::new(&format!(r"(^|[^A-Za-z0-9_-]){}-[A-Za-z0-9]", regex::escape(&prefix))).unwrap();
+    let re = regex::Regex::new(&format!(
+        r"(^|[^A-Za-z0-9_-]){}-[A-Za-z0-9]",
+        regex::escape(&prefix)
+    ))
+    .unwrap();
     if re.is_match(&text) {
         0
     } else {
@@ -308,14 +363,16 @@ pub fn cmd_health_ids(ctx: &Context, file: &str) -> i32 {
     }
 }
 
-
 /// `prune` — removes lock/cursor/pending files for watchers no longer named by the manifest.
 /// The log itself is never pruned: it is evidence, not state.
 pub fn cmd_prune(rows: &[Row], ctx: &Context) -> String {
     let dir = ctx.watchd_dir();
     let mut out = String::new();
     if !dir.is_dir() {
-        eprintln!("watchd: {} does not exist — nothing to prune", dir.display());
+        eprintln!(
+            "watchd: {} does not exist — nothing to prune",
+            dir.display()
+        );
         return out;
     }
     let known: std::collections::HashSet<&str> = rows.iter().map(|r| r.name.as_str()).collect();
@@ -324,7 +381,9 @@ pub fn cmd_prune(rows: &[Row], ctx: &Context) -> String {
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
-            let owner = ["tail.lock", "cursor", "pending", "sop-runs"].iter().find_map(|suf| name.strip_suffix(&format!(".{suf}")));
+            let owner = ["tail.lock", "cursor", "pending", "sop-runs"]
+                .iter()
+                .find_map(|suf| name.strip_suffix(&format!(".{suf}")));
             let Some(owner) = owner else { continue };
             if known.contains(owner) {
                 continue;
@@ -367,13 +426,22 @@ mod tests {
     }
 
     fn row(name: &str, kind: Kind, target: &str, health: &str) -> Row {
-        Row { name: name.into(), kind, target: target.into(), health: health.into() }
+        Row {
+            name: name.into(),
+            kind,
+            target: target.into(),
+            health: health.into(),
+        }
     }
 
     fn down_pool() -> Fake {
         let mut ops = Fake::default();
-        ops.units.insert(("pool".into(), "service".into()), "spira-pool-prod.service".into());
-        ops.active.insert("spira-pool-prod.service".into(), "inactive".into());
+        ops.units.insert(
+            ("pool".into(), "service".into()),
+            "spira-pool-prod.service".into(),
+        );
+        ops.active
+            .insert("spira-pool-prod.service".into(), "inactive".into());
         ops
     }
 
@@ -424,9 +492,34 @@ mod tests {
         std::fs::create_dir_all(lf.parent().unwrap()).unwrap();
         std::fs::write(&lf, "2026-09-30T00:00:00Z pool: FAIL suite x\n").unwrap();
         let f = Filter::compile(crate::filter::DEFAULT).unwrap();
-        cmd_drain(&rows, &c, Some(&f), &DrainArgs { name: None, all: false, peek: true, limit: 0 }).unwrap();
-        let out2 = cmd_drain(&rows, &c, Some(&f), &DrainArgs { name: None, all: false, peek: false, limit: 0 }).unwrap();
-        assert!(out2.contains("FAIL suite x"), "peek must not have advanced the cursor: {out2}");
+        cmd_drain(
+            &rows,
+            &c,
+            Some(&f),
+            &DrainArgs {
+                name: None,
+                all: false,
+                peek: true,
+                limit: 0,
+            },
+        )
+        .unwrap();
+        let out2 = cmd_drain(
+            &rows,
+            &c,
+            Some(&f),
+            &DrainArgs {
+                name: None,
+                all: false,
+                peek: false,
+                limit: 0,
+            },
+        )
+        .unwrap();
+        assert!(
+            out2.contains("FAIL suite x"),
+            "peek must not have advanced the cursor: {out2}"
+        );
     }
 
     #[test_id(t2ce69f)]
@@ -456,8 +549,14 @@ mod tests {
         std::fs::write(dir.join("gone.log"), "evidence\n").unwrap();
         cmd_prune(&[row("kept", Kind::Log, "kept.log", "")], &c);
         for suffix in mechanism {
-            assert!(!dir.join(format!("gone.{suffix}")).exists(), "gone.{suffix} survived");
-            assert!(dir.join(format!("kept.{suffix}")).exists(), "kept.{suffix} was removed");
+            assert!(
+                !dir.join(format!("gone.{suffix}")).exists(),
+                "gone.{suffix} survived"
+            );
+            assert!(
+                dir.join(format!("kept.{suffix}")).exists(),
+                "kept.{suffix} was removed"
+            );
         }
         assert!(dir.join("gone.log").exists(), "a log is never pruned");
     }

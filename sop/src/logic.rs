@@ -15,7 +15,11 @@ pub struct Report {
 
 impl Report {
     fn ok() -> Self {
-        Report { out: Vec::new(), err: Vec::new(), code: 0 }
+        Report {
+            out: Vec::new(),
+            err: Vec::new(),
+            code: 0,
+        }
     }
     fn fail(mut self, code: i32, msg: impl Into<String>) -> Self {
         self.err.push(format!("sop: {}", msg.into()));
@@ -46,21 +50,38 @@ fn who(rec: &shelf::Retired) -> String {
     format!("by {} at {}: {}", rec.by, rec.at, rec.reason)
 }
 
-pub fn write(bd: &dyn Bd, proc: &dyn Proc, env: &Env, key: &str, text: &str, revive: bool) -> Report {
+pub fn write(
+    bd: &dyn Bd,
+    proc: &dyn Proc,
+    env: &Env,
+    key: &str,
+    text: &str,
+    revive: bool,
+) -> Report {
     let key = shelf::slugify(key);
     let mut r = Report::ok();
     let Ok(record) = retired_record(bd, &key) else {
-        return r.fail(1, format!("cannot read the shelf to check whether {key} was retired; nothing written"));
+        return r.fail(
+            1,
+            format!("cannot read the shelf to check whether {key} was retired; nothing written"),
+        );
     };
     if let (Some(rec), false) = (&record, revive) {
-        return r.fail(1, format!("{key} was retired {}. Pass --revive to put it back on the shelf.", who(rec)));
+        return r.fail(
+            1,
+            format!(
+                "{key} was retired {}. Pass --revive to put it back on the shelf.",
+                who(rec)
+            ),
+        );
     }
     if text.trim().is_empty() {
         return r.fail(1, "refusing — empty SOP");
     }
     let violations = validate(text, env.word_cap);
     if !violations.is_empty() {
-        r.err.push("sop: refusing — the SOP does not validate:".to_string());
+        r.err
+            .push("sop: refusing — the SOP does not validate:".to_string());
         for v in &violations {
             r.err.push(format!("     {}", v.0));
         }
@@ -69,11 +90,15 @@ pub fn write(bd: &dyn Bd, proc: &dyn Proc, env: &Env, key: &str, text: &str, rev
     }
     match proc.inventory_scan(text) {
         Ok(hits) if !hits.is_empty() => {
-            r.err.push("sop: refusing — SOP text names operator infrastructure:".to_string());
+            r.err
+                .push("sop: refusing — SOP text names operator infrastructure:".to_string());
             for h in &hits {
                 r.err.push(format!("     {h}"));
             }
-            r.err.push("     Use env vars ($SPIRA_DB, $SPIRA_HOME, …) instead of absolute paths.".to_string());
+            r.err.push(
+                "     Use env vars ($SPIRA_DB, $SPIRA_HOME, …) instead of absolute paths."
+                    .to_string(),
+            );
             r.code = 1;
             return r;
         }
@@ -87,7 +112,13 @@ pub fn write(bd: &dyn Bd, proc: &dyn Proc, env: &Env, key: &str, text: &str, rev
     r.say(format!("wrote {key} ({words} words)"));
     if let Some(rec) = record {
         if !bd.forget(&shelf::retired_key(&key)) {
-            return r.fail(1, format!("wrote {key} but could not remove its retirement record {}", shelf::retired_key(&key)));
+            return r.fail(
+                1,
+                format!(
+                    "wrote {key} but could not remove its retirement record {}",
+                    shelf::retired_key(&key)
+                ),
+            );
         }
         r.say(format!("revived {key} (retired {})", who(&rec)));
     }
@@ -117,10 +148,19 @@ pub fn show(bd: &dyn Bd, key: &str) -> Report {
                         r.say(text.trim_end().to_string());
                         r
                     }
-                    None => r.fail(1, format!("{key} was renamed to {to}, which is not on the shelf")),
+                    None => r.fail(
+                        1,
+                        format!("{key} was renamed to {to}, which is not on the shelf"),
+                    ),
                 }
             }
-            Some(rec) => r.fail(1, format!("{key} is retired (by {} at {}): {}", rec.by, rec.at, rec.reason)),
+            Some(rec) => r.fail(
+                1,
+                format!(
+                    "{key} is retired (by {} at {}): {}",
+                    rec.by, rec.at, rec.reason
+                ),
+            ),
             None => r.fail(1, format!("no such SOP: {key}")),
         },
     }
@@ -131,11 +171,18 @@ pub fn show(bd: &dyn Bd, key: &str) -> Report {
 pub fn list(bd: &dyn Bd, retired: bool) -> Report {
     let mut r = Report::ok();
     let Some(raw) = bd.memories_json() else {
-        return r.fail(1, "cannot read the shelf (bd unreachable or timed out); refusing to report 0 SOPs".to_string());
+        return r.fail(
+            1,
+            "cannot read the shelf (bd unreachable or timed out); refusing to report 0 SOPs"
+                .to_string(),
+        );
     };
     if retired {
         let Some(records) = shelf::parse_retired(&raw) else {
-            return r.fail(1, "the shelf did not parse cleanly; refusing to report 0 retired SOPs");
+            return r.fail(
+                1,
+                "the shelf did not parse cleanly; refusing to report 0 retired SOPs",
+            );
         };
         for (k, rec) in &records {
             let reason: String = rec.reason.chars().take(60).collect();
@@ -165,8 +212,18 @@ pub fn match_cmd(bd: &dyn Bd, payload: &str) -> Report {
     };
     let map = shelf::parse_or_empty(&raw);
     for hit in crate::match_sop::score(&map, payload) {
-        let runs = if map.get(&hit.key).is_some_and(|v| crate::run_spec::declares_run(v)) { "run" } else { "-" };
-        r.say(format!("{}\t{}\t{}\t{}\t{}", hit.key, hit.how, hit.score, runs, hit.symptom));
+        let runs = if map
+            .get(&hit.key)
+            .is_some_and(|v| crate::run_spec::declares_run(v))
+        {
+            "run"
+        } else {
+            "-"
+        };
+        r.say(format!(
+            "{}\t{}\t{}\t{}\t{}",
+            hit.key, hit.how, hit.score, runs, hit.symptom
+        ));
     }
     r
 }
@@ -206,18 +263,33 @@ pub fn applied(
     match a.held {
         "yes" | "no" | "unknown" => {}
         _ => {
-            r.err.push("sop: applied needs --held yes|no|unknown — did the FIX resolve it?".to_string());
+            r.err.push(
+                "sop: applied needs --held yes|no|unknown — did the FIX resolve it?".to_string(),
+            );
             r.err.push("     yes      it fit, it held, and it taught us nothing new. Say this; it is a real outcome.".to_string());
-            r.err.push("     no       it fit and the fix did NOT hold. The runbook needs amending.".to_string());
-            r.err.push("     unknown  too early to tell, or the CHECK did not confirm so no FIX was run.".to_string());
+            r.err.push(
+                "     no       it fit and the fix did NOT hold. The runbook needs amending."
+                    .to_string(),
+            );
+            r.err.push(
+                "     unknown  too early to tell, or the CHECK did not confirm so no FIX was run."
+                    .to_string(),
+            );
             r.code = 1;
             return r;
         }
     }
     if a.check == "fail" && a.held == "yes" {
-        r.err.push("sop: refusing — --check fail --held yes. A CHECK that did not confirm means the".to_string());
-        r.err.push("     SOP does not apply and its FIX was never run, so nothing of it can have held.".to_string());
-        r.err.push("     Record --held unknown and diagnose instead.".to_string());
+        r.err.push(
+            "sop: refusing — --check fail --held yes. A CHECK that did not confirm means the"
+                .to_string(),
+        );
+        r.err.push(
+            "     SOP does not apply and its FIX was never run, so nothing of it can have held."
+                .to_string(),
+        );
+        r.err
+            .push("     Record --held unknown and diagnose instead.".to_string());
         r.code = 1;
         return r;
     }
@@ -238,7 +310,10 @@ pub fn applied(
             match parsed {
                 Some(v) if v.is_object() => {
                     if !v.as_object().unwrap().contains_key(&key) {
-                        return r.fail(1, format!("refusing — no such SOP: {key}. `sop list` shows the shelf."));
+                        return r.fail(
+                            1,
+                            format!("refusing — no such SOP: {key}. `sop list` shows the shelf."),
+                        );
                     }
                     shelf_state = "ok";
                     shelf_obj = Some(v);
@@ -253,13 +328,24 @@ pub fn applied(
 
     let mut metric_note = String::new();
     if held == "yes" && shelf_state == "ok" {
-        if let Some(sop_text) = shelf_obj.as_ref().and_then(|v| v.get(&key)).and_then(|v| v.as_str()) {
+        if let Some(sop_text) = shelf_obj
+            .as_ref()
+            .and_then(|v| v.get(&key))
+            .and_then(|v| v.as_str())
+        {
             if let Some(spec) = metric_line(sop_text) {
                 let parts: Vec<&str> = spec.split_whitespace().collect();
                 if parts.len() == 2 {
                     let (metric_key, metric_subcmd) = (parts[0], parts[1]);
-                    let cockpit_out = proc.metric_probe(&env.cockpit_bin, env.cockpit_bash_prefix, metric_subcmd, 30);
-                    let metric_raw = cockpit_out.as_deref().and_then(|o| extract_metric_value(o, metric_key));
+                    let cockpit_out = proc.metric_probe(
+                        &env.cockpit_bin,
+                        env.cockpit_bash_prefix,
+                        metric_subcmd,
+                        30,
+                    );
+                    let metric_raw = cockpit_out
+                        .as_deref()
+                        .and_then(|o| extract_metric_value(o, metric_key));
                     let fixed = metric_raw.as_deref().map(is_zero).unwrap_or(false);
                     if fixed {
                         metric_note = format!("METRIC {metric_key}=0: fix confirmed by cockpit-collect probe {metric_subcmd}.");
@@ -290,14 +376,20 @@ unknown — the fix has not cleared the metric that triggered this incident."
     let mut note_state = "n/a".to_string();
     if let Some(bead) = a.bead {
         note_state = "ok".to_string();
-        let mut note = format!("SOP {key} applied — CHECK {}, held={held}.\n\n{verdict}\n", a.check);
+        let mut note = format!(
+            "SOP {key} applied — CHECK {}, held={held}.\n\n{verdict}\n",
+            a.check
+        );
         if !metric_note.is_empty() {
             note.push_str(&format!("\n{metric_note}\n"));
         }
         if !why.trim().is_empty() {
             note.push_str(&format!("\n{why}\n"));
         }
-        note.push_str(&format!("\nRecorded {ts} by {actor}. Ledger: {}\n", ledger_path.display()));
+        note.push_str(&format!(
+            "\nRecorded {ts} by {actor}. Ledger: {}\n",
+            ledger_path.display()
+        ));
         if !bd.note(bead, &note) {
             note_state = "failed".to_string();
         }
@@ -333,15 +425,22 @@ unknown — the fix has not cleared the metric that triggered this incident."
         return r.fail(1, format!("failed to append to {}", ledger_path.display()));
     }
 
-    let target = a.bead.map(String::from).unwrap_or_else(|| format!("pass={}", a.pass.unwrap_or_default()));
-    r.say(format!("recorded {key} on {target} — check={} held={held}", a.check));
+    let target = a
+        .bead
+        .map(String::from)
+        .unwrap_or_else(|| format!("pass={}", a.pass.unwrap_or_default()));
+    r.say(format!(
+        "recorded {key} on {target} — check={} held={held}",
+        a.check
+    ));
     r.say(format!("  {verdict}"));
     if note_state == "failed" {
         r.err.push(format!(
             "sop: the ledger line was written but the note on {} was NOT — the human reading",
             a.bead.unwrap_or_default()
         ));
-        r.err.push("     that incident will not see this. Add it by hand.".to_string());
+        r.err
+            .push("     that incident will not see this. Add it by hand.".to_string());
         r.code = 1;
     }
     r
@@ -350,11 +449,15 @@ unknown — the fix has not cleared the metric that triggered this incident."
 /// `grep "^<key>=" | sed "s/^<key>=//" | head -1` — the first line's value.
 fn extract_metric_value(output: &str, key: &str) -> Option<String> {
     let prefix = format!("{key}=");
-    output.lines().find_map(|l| l.strip_prefix(prefix.as_str()).map(String::from))
+    output
+        .lines()
+        .find_map(|l| l.strip_prefix(prefix.as_str()).map(String::from))
 }
 
 fn is_zero(v: &str) -> bool {
-    !v.is_empty() && v.chars().all(|c| c.is_ascii_digit()) && v.parse::<u64>().map(|n| n == 0).unwrap_or(false)
+    !v.is_empty()
+        && v.chars().all(|c| c.is_ascii_digit())
+        && v.parse::<u64>().map(|n| n == 0).unwrap_or(false)
 }
 
 // ───────────────────────────── log ─────────────────────────────
@@ -362,7 +465,10 @@ fn is_zero(v: &str) -> bool {
 pub fn log(ledger_text: Option<&str>, f: &LogFilter) -> Report {
     let mut r = Report::ok();
     let Some(text) = ledger_text else {
-        return r.fail(2, "no ledger — nothing has ever been recorded, or it is not where this program looks.");
+        return r.fail(
+            2,
+            "no ledger — nothing has ever been recorded, or it is not where this program looks.",
+        );
     };
     match log_lines(text, f) {
         LogOutcome::Found(lines) => {
@@ -372,7 +478,12 @@ pub fn log(ledger_text: Option<&str>, f: &LogFilter) -> Report {
             r
         }
         LogOutcome::Empty => r.fail(1, "no matching record"),
-        LogOutcome::Corrupt(n) => r.fail(2, format!("{n} ledger line(s) and not one parsed as JSON — this ledger is corrupt, not empty")),
+        LogOutcome::Corrupt(n) => r.fail(
+            2,
+            format!(
+                "{n} ledger line(s) and not one parsed as JSON — this ledger is corrupt, not empty"
+            ),
+        ),
     }
 }
 
@@ -396,23 +507,42 @@ pub fn retire(bd: &dyn Bd, clock: &dyn Clock, env: &Env, key: &str, reason: &str
     };
     let Some(text) = live.get(&key) else {
         return match shelf::parse_retired(&raw).and_then(|mut m| m.remove(&key)) {
-            Some(rec) => r.fail(1, format!("no such SOP: {key} (already retired {})", who(&rec))),
+            Some(rec) => r.fail(
+                1,
+                format!("no such SOP: {key} (already retired {})", who(&rec)),
+            ),
             None => r.fail(1, format!("no such SOP: {key}")),
         };
     };
     let (epoch, at) = clock.now();
-    let rec = shelf::Retired { by: env.actor.clone(), at, epoch, reason: reason.to_string(), text: text.clone(), replaced_by: None };
+    let rec = shelf::Retired {
+        by: env.actor.clone(),
+        at,
+        epoch,
+        reason: reason.to_string(),
+        text: text.clone(),
+        replaced_by: None,
+    };
     let record_key = shelf::retired_key(&key);
     if let Err(cause) = bd.remember(&record_key, &rec.to_json()) {
-        return r.fail(1, format!("failed to record the retirement of {key}: {cause}"));
+        return r.fail(
+            1,
+            format!("failed to record the retirement of {key}: {cause}"),
+        );
     }
     if !bd.forget(&key) {
         bd.forget(&record_key);
         return r.fail(1, format!("could not remove {key}; nothing retired"));
     }
-    r.say(format!("retired {key} by {} at {}: {reason}", rec.by, rec.at));
+    r.say(format!(
+        "retired {key} by {} at {}: {reason}",
+        rec.by, rec.at
+    ));
     r.say(String::new());
-    r.say("Retire an SOP the way a statute is retired: remove it. Do not leave it standing".to_string());
+    r.say(
+        "Retire an SOP the way a statute is retired: remove it. Do not leave it standing"
+            .to_string(),
+    );
     r.say("with a correction attached — that is a stale runbook with a warning label.".to_string());
     r
 }
@@ -435,7 +565,10 @@ pub fn synth(bd: &dyn Bd, clock: &dyn Clock, out_path: Option<&str>) -> Report {
     if let Err(e) = std::fs::write(out_path, page) {
         return r.fail(1, format!("failed to write {out_path}: {e}"));
     }
-    r.say(format!("sop-synth: wrote {out_path} — {} SOP(s)", map.len()));
+    r.say(format!(
+        "sop-synth: wrote {out_path} — {} SOP(s)",
+        map.len()
+    ));
     r
 }
 
@@ -445,10 +578,16 @@ pub fn lint(bd: &dyn Bd, word_cap: usize) -> Report {
     let mut r = Report::ok();
     let raw = bd.memories_json();
     let Some(raw) = raw else {
-        return r.fail(1, "lint: could not read the shelf — refusing to report clean");
+        return r.fail(
+            1,
+            "lint: could not read the shelf — refusing to report clean",
+        );
     };
     let Some(map) = shelf::parse(&raw) else {
-        return r.fail(1, "lint: shelf did not parse cleanly — refusing to report clean");
+        return r.fail(
+            1,
+            "lint: shelf did not parse cleanly — refusing to report clean",
+        );
     };
     let total = map.len();
     let mut failed = 0;

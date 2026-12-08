@@ -92,7 +92,9 @@ pub fn backfill_carriers(w: &World, apply: bool) -> i32 {
     let names = match w.lib.repos() {
         Ok(n) => n,
         Err(e) => {
-            w.err(format!("queue backfill-carriers: cannot list repositories: {e}"));
+            w.err(format!(
+                "queue backfill-carriers: cannot list repositories: {e}"
+            ));
             return super::FAIL;
         }
     };
@@ -123,7 +125,10 @@ pub fn backfill_carriers(w: &World, apply: bool) -> i32 {
                 Ok(out) => (0, out),
                 Err(e) => e,
             };
-            let held: BTreeSet<&str> = out.lines().filter_map(|l| l.strip_prefix("kept ")).collect();
+            let held: BTreeSet<&str> = out
+                .lines()
+                .filter_map(|l| l.strip_prefix("kept "))
+                .collect();
             let unwritten: Option<BTreeSet<&str>> = if code == 0 {
                 Some(BTreeSet::new())
             } else {

@@ -109,9 +109,28 @@ pub const SOP_MATCH: &str = "inbox.notify.sop_match";
 pub const SOP_APPLIED: &str = "inbox.notify.sop_applied";
 pub const CONCIERGE_NOTE: &str = "inbox.notify.concierge_note";
 pub const MAIL_HEALTH: &str = "inbox.notify.mail_health";
-pub const EFFECTS: &[&str] = &[OBSERVE, ASK, SOP_MATCH, UNIT_START, SOP_APPLIED, CONCIERGE_NOTE, MAIL_HEALTH];
+pub const EFFECTS: &[&str] = &[
+    OBSERVE,
+    ASK,
+    SOP_MATCH,
+    UNIT_START,
+    SOP_APPLIED,
+    CONCIERGE_NOTE,
+    MAIL_HEALTH,
+];
 /// `SPIRA_SYSTEMCTL` and `SPIRA_SYSTEMD_RUN` are test seams and are dropped.
-pub const KEYS: &[&str] = &["SPIRA_ACTIONABLE", "SPIRA_HEALTH_TIMEOUT", "SPIRA_NOTIFY_AGE", "SPIRA_INSTANCE", "SPIRA_RUN", "SPIRA_WATCHERS", "SPIRA_WATCHERS_OVERLAY", "SPIRA_MAIL_READERS", "SPIRA_MAIL_UNREAD_AGE", "SPIRA_MAIL"];
+pub const KEYS: &[&str] = &[
+    "SPIRA_ACTIONABLE",
+    "SPIRA_HEALTH_TIMEOUT",
+    "SPIRA_NOTIFY_AGE",
+    "SPIRA_INSTANCE",
+    "SPIRA_RUN",
+    "SPIRA_WATCHERS",
+    "SPIRA_WATCHERS_OVERLAY",
+    "SPIRA_MAIL_READERS",
+    "SPIRA_MAIL_UNREAD_AGE",
+    "SPIRA_MAIL",
+];
 /// The timer's 300 s.
 pub const CADENCE_MS: u64 = 300_000;
 const OBSERVE_DEADLINE_MS: u64 = 60_000;
@@ -204,17 +223,38 @@ pub struct MailCheck {
 }
 
 /// The check, when the inputs moved since the last successful one or a due time passed after it.
-fn mail_check(checked: Option<&MailCheck>, mail: Option<&MailInputs>, now: u64) -> Option<EffectSpec> {
+fn mail_check(
+    checked: Option<&MailCheck>,
+    mail: Option<&MailInputs>,
+    now: u64,
+) -> Option<EffectSpec> {
     let Some(mail) = mail else {
         return Some(EffectSpec::probe(MAIL_HEALTH, "", LONG_DEADLINE_MS));
     };
-    let unasked = |c: &MailCheck| c.fingerprint != mail.fingerprint || mail.due.iter().any(|&d| c.at < d && d <= now);
+    let unasked = |c: &MailCheck| {
+        c.fingerprint != mail.fingerprint || mail.due.iter().any(|&d| c.at < d && d <= now)
+    };
     if !checked.is_none_or(unasked) {
         return None;
     }
-    let passed = mail.due.iter().rev().find(|&&d| d <= now).copied().unwrap_or(0);
-    let input = serde_json::to_string(&MailCheck { fingerprint: mail.fingerprint.clone(), at: now }).unwrap_or_default();
-    Some(EffectSpec::keyed(MAIL_HEALTH, format!("inbox.notify:mailhealth:{}:{passed}", mail.fingerprint), input, LONG_DEADLINE_MS))
+    let passed = mail
+        .due
+        .iter()
+        .rev()
+        .find(|&&d| d <= now)
+        .copied()
+        .unwrap_or(0);
+    let input = serde_json::to_string(&MailCheck {
+        fingerprint: mail.fingerprint.clone(),
+        at: now,
+    })
+    .unwrap_or_default();
+    Some(EffectSpec::keyed(
+        MAIL_HEALTH,
+        format!("inbox.notify:mailhealth:{}:{passed}", mail.fingerprint),
+        input,
+        LONG_DEADLINE_MS,
+    ))
 }
 
 /// `{ pending: {row→(pos, at)}, unhealthy: {row→at}, stamp_backlog, stamp_health, sop_runs, mail_checked }`.
@@ -283,13 +323,24 @@ fn stamp_age(lines: &[&String], now: i64) -> Option<i64> {
 }
 
 fn oldest_stamp(lines: &[&String], now: i64) -> Option<i64> {
-    lines.iter().filter_map(|l| l.strip_prefix('[').and_then(|r| r.split_once(']')).map(|(ts, _)| ts)).filter_map(watchd::iso8601::parse_utc).min().filter(|oldest| *oldest <= now)
+    lines
+        .iter()
+        .filter_map(|l| {
+            l.strip_prefix('[')
+                .and_then(|r| r.split_once(']'))
+                .map(|(ts, _)| ts)
+        })
+        .filter_map(watchd::iso8601::parse_utc)
+        .min()
+        .filter(|oldest| *oldest <= now)
 }
 
 /// The unit a row's health is read from, as the snapshot names it: the `spira-<target>` unit of
 /// an extern row.
 fn unit_of<'a>(snap: &'a Snapshot, row: &str) -> Option<(&'a String, &'a (String, u64))> {
-    snap.units.iter().find(|(u, _)| u.starts_with(&format!("spira-{row}-")) || u.as_str() == format!("spira-{row}.service"))
+    snap.units.iter().find(|(u, _)| {
+        u.starts_with(&format!("spira-{row}-")) || u.as_str() == format!("spira-{row}.service")
+    })
 }
 
 /// `cmd_notify` and `notify_health` split pure: the backlog half, the health half, the ask.
@@ -298,17 +349,30 @@ fn unit_of<'a>(snap: &'a Snapshot, row: &str) -> Option<(&'a String, &'a (String
 /// The stale and degraded rows are not asked here; they go to `sop_match` as one offer, and
 /// the asks are composed from its verdicts ([`asks`]). A pass with nothing stale clears that
 /// half's stamp, as removing `notify.escalated` did.
-pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Carry, Vec<EffectSpec>) {
+pub fn decide(
+    carry: &Carry,
+    snap: &Snapshot,
+    now_ms: u64,
+    cfg: &Config,
+) -> (Carry, Vec<EffectSpec>) {
     let now = (now_ms / 1000) as i64;
     let age_limit = cfg.notify_age_s as i64;
     let mut next = carry.clone();
     let mut candidates = vec![];
     let filter = watchd::filter::Filter::compile(&cfg.actionable).ok();
 
-    next.pending.retain(|name, _| snap.rows.iter().any(|r| &r.name == name));
+    next.pending
+        .retain(|name, _| snap.rows.iter().any(|r| &r.name == name));
     for r in snap.rows.iter().filter(|r| r.kind != "off") {
-        let shown: Vec<&String> = r.unread.iter().filter(|l| filter.as_ref().is_some_and(|f| f.matches(l))).collect();
-        let first = r.unread.iter().position(|l| filter.as_ref().is_some_and(|f| f.matches(l)));
+        let shown: Vec<&String> = r
+            .unread
+            .iter()
+            .filter(|l| filter.as_ref().is_some_and(|f| f.matches(l)))
+            .collect();
+        let first = r
+            .unread
+            .iter()
+            .position(|l| filter.as_ref().is_some_and(|f| f.matches(l)));
         let (true, Some(first_idx)) = (r.lines > r.cursor, first) else {
             next.pending.remove(&r.name);
             continue;
@@ -317,26 +381,47 @@ pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Car
         let stamp = stamp_age(&shown, now);
         let prev = carry.pending.get(&r.name).copied();
         if prev.map(|(p, _)| p) != Some(apos) {
-            next.pending.insert(r.name.clone(), (apos, now.max(0) as u64));
+            next.pending
+                .insert(r.name.clone(), (apos, now.max(0) as u64));
             if stamp.is_none() {
                 continue;
             }
         }
-        let age = stamp.unwrap_or_else(|| now - prev.map_or(now, |(_, at)| at as i64)).max(0);
+        let age = stamp
+            .unwrap_or_else(|| now - prev.map_or(now, |(_, at)| at as i64))
+            .max(0);
         if age < age_limit {
             continue;
         }
         let k = shown.len();
-        let mut evidence = format!("\n{} — {k} actionable event(s) with no reader, the oldest for {}\n", r.name, watchd::cursor::format_age(age));
+        let mut evidence = format!(
+            "\n{} — {k} actionable event(s) with no reader, the oldest for {}\n",
+            r.name,
+            watchd::cursor::format_age(age)
+        );
         for l in shown.iter().take(NOTIFY_MAX) {
             evidence.push_str(&format!("    {l}\n"));
         }
         if k > NOTIFY_MAX {
-            evidence.push_str(&format!("    ... and {} more — all of them: watchd drain {}\n", k - NOTIFY_MAX, r.name));
+            evidence.push_str(&format!(
+                "    ... and {} more — all of them: watchd drain {}\n",
+                k - NOTIFY_MAX,
+                r.name
+            ));
         }
         let key = format!("{}|{}|{}\n", r.name, apos, r.unread[first_idx]);
-        let payload = shown.iter().map(|l| l.as_str()).collect::<Vec<_>>().join("\n");
-        candidates.push(Candidate { kind: AskKind::Backlog, row: r.name.clone(), key, payload, evidence });
+        let payload = shown
+            .iter()
+            .map(|l| l.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        candidates.push(Candidate {
+            kind: AskKind::Backlog,
+            row: r.name.clone(),
+            key,
+            payload,
+            evidence,
+        });
     }
 
     if snap.halted {
@@ -355,16 +440,29 @@ pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Car
             if age < age_limit {
                 continue;
             }
-            let mut evidence = format!("\n{row} — DEGRADED for {}: {why}\n", watchd::cursor::format_age(age));
+            let mut evidence = format!(
+                "\n{row} — DEGRADED for {}: {why}\n",
+                watchd::cursor::format_age(age)
+            );
             let unit = unit_of(snap, row);
             if let Some((u, (_, restarts))) = unit {
                 evidence.push_str(&format!("  {u}, restarted {restarts} time(s) by systemd\n"));
             }
             let state = unit.map_or("unknown", |(_, (s, _))| s.as_str());
-            let payload = format!("{row} — DEGRADED: {why}\nunit {} is {state}", unit.map_or("?", |(u, _)| u.as_str()));
-            candidates.push(Candidate { kind: AskKind::Health, row: row.clone(), key: format!("{row}|{why}\n"), payload, evidence });
+            let payload = format!(
+                "{row} — DEGRADED: {why}\nunit {} is {state}",
+                unit.map_or("?", |(u, _)| u.as_str())
+            );
+            candidates.push(Candidate {
+                kind: AskKind::Health,
+                row: row.clone(),
+                key: format!("{row}|{why}\n"),
+                payload,
+                evidence,
+            });
         }
-        next.unhealthy.retain(|row, _| snap.health.contains_key(row));
+        next.unhealthy
+            .retain(|row, _| snap.health.contains_key(row));
     }
 
     if !candidates.iter().any(|c| c.kind == AskKind::Backlog) {
@@ -374,19 +472,40 @@ pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Car
         next.stamp_health = None;
     }
     let mut acts = vec![];
-    let moved = [(AskKind::Backlog, &carry.stamp_backlog), (AskKind::Health, &carry.stamp_health)]
-        .into_iter()
-        .any(|(kind, stamp)| half_fingerprint(candidates.iter(), kind).is_some_and(|f| stamp.as_deref() != Some(f.as_str())));
+    let moved = [
+        (AskKind::Backlog, &carry.stamp_backlog),
+        (AskKind::Health, &carry.stamp_health),
+    ]
+    .into_iter()
+    .any(|(kind, stamp)| {
+        half_fingerprint(candidates.iter(), kind)
+            .is_some_and(|f| stamp.as_deref() != Some(f.as_str()))
+    });
     if moved {
-        acts.push(EffectSpec::keyed(SOP_MATCH, format!("inbox.notify:match:{now}"), serde_json::to_string(&Offer { candidates }).unwrap_or_default(), ACT_DEADLINE_MS));
+        acts.push(EffectSpec::keyed(
+            SOP_MATCH,
+            format!("inbox.notify:match:{now}"),
+            serde_json::to_string(&Offer { candidates }).unwrap_or_default(),
+            ACT_DEADLINE_MS,
+        ));
     }
-    acts.extend(mail_check(carry.mail_checked.as_ref(), snap.mail.as_ref(), now_ms / 1000));
+    acts.extend(mail_check(
+        carry.mail_checked.as_ref(),
+        snap.mail.as_ref(),
+        now_ms / 1000,
+    ));
     (next, acts)
 }
 
 /// The fingerprint of one half: the `key`s of `kind` in order, `None` when there are none.
-fn half_fingerprint<'a>(cands: impl Iterator<Item = &'a Candidate>, kind: AskKind) -> Option<String> {
-    let key: String = cands.filter(|c| c.kind == kind).map(|c| c.key.as_str()).collect();
+fn half_fingerprint<'a>(
+    cands: impl Iterator<Item = &'a Candidate>,
+    kind: AskKind,
+) -> Option<String> {
+    let key: String = cands
+        .filter(|c| c.kind == kind)
+        .map(|c| c.key.as_str())
+        .collect();
     (!key.is_empty()).then(|| watchd::notify::fingerprint(&key))
 }
 
@@ -394,15 +513,51 @@ fn half_fingerprint<'a>(cands: impl Iterator<Item = &'a Candidate>, kind: AskKin
 /// question, unless its fingerprint equals the carried stamp. An answer that is not a verdict
 /// list (no SOP could be asked) escalates every candidate, as `Verdict::Escalate(None)`.
 pub fn asks(carry: &Carry, offer: &Offer, outcome: &str) -> Vec<EffectSpec> {
-    let tried: Vec<Tried> = serde_json::from_str(outcome).ok().filter(|t: &Vec<Tried>| t.len() == offer.candidates.len()).unwrap_or_else(|| offer.candidates.iter().map(|_| Tried { handled: false, note: None }).collect());
+    let tried: Vec<Tried> = serde_json::from_str(outcome)
+        .ok()
+        .filter(|t: &Vec<Tried>| t.len() == offer.candidates.len())
+        .unwrap_or_else(|| {
+            offer
+                .candidates
+                .iter()
+                .map(|_| Tried {
+                    handled: false,
+                    note: None,
+                })
+                .collect()
+        });
     let mut out = vec![];
     for (kind, stamp, subject, default, why) in [
-        (AskKind::Backlog, &carry.stamp_backlog, watchd::notify::BACKLOG_SUBJECT, watchd::notify::BACKLOG_DEFAULT, watchd::notify::BACKLOG_WHY),
-        (AskKind::Health, &carry.stamp_health, watchd::notify::HEALTH_SUBJECT, watchd::notify::HEALTH_DEFAULT, watchd::notify::HEALTH_WHY),
+        (
+            AskKind::Backlog,
+            &carry.stamp_backlog,
+            watchd::notify::BACKLOG_SUBJECT,
+            watchd::notify::BACKLOG_DEFAULT,
+            watchd::notify::BACKLOG_WHY,
+        ),
+        (
+            AskKind::Health,
+            &carry.stamp_health,
+            watchd::notify::HEALTH_SUBJECT,
+            watchd::notify::HEALTH_DEFAULT,
+            watchd::notify::HEALTH_WHY,
+        ),
     ] {
         let mut report = String::new();
-        let unhandled = || offer.candidates.iter().zip(&tried).filter(|(_, t)| !t.handled).map(|(c, _)| c);
-        for (c, t) in offer.candidates.iter().zip(&tried).filter(|(c, t)| c.kind == kind && !t.handled) {
+        let unhandled = || {
+            offer
+                .candidates
+                .iter()
+                .zip(&tried)
+                .filter(|(_, t)| !t.handled)
+                .map(|(c, _)| c)
+        };
+        for (c, t) in offer
+            .candidates
+            .iter()
+            .zip(&tried)
+            .filter(|(c, t)| c.kind == kind && !t.handled)
+        {
             report.push_str(&c.evidence);
             if let Some(n) = &t.note {
                 report.push_str(&format!("  {n}\n"));
@@ -415,9 +570,24 @@ pub fn asks(carry: &Carry, offer: &Offer, outcome: &str) -> Vec<EffectSpec> {
             continue;
         }
         let body = watchd::ops::ask_alert_body(subject, default, why, &report);
-        let akey = format!("inbox.notify:{}:{fingerprint}", format!("{kind:?}").to_lowercase());
-        let ask = Ask { kind, fingerprint, from: watchd::send::FROM.into(), subject: subject.into(), default: default.into(), body };
-        out.push(EffectSpec::keyed(ASK, akey, serde_json::to_string(&ask).unwrap_or_default(), ACT_DEADLINE_MS));
+        let akey = format!(
+            "inbox.notify:{}:{fingerprint}",
+            format!("{kind:?}").to_lowercase()
+        );
+        let ask = Ask {
+            kind,
+            fingerprint,
+            from: watchd::send::FROM.into(),
+            subject: subject.into(),
+            default: default.into(),
+            body,
+        };
+        out.push(EffectSpec::keyed(
+            ASK,
+            akey,
+            serde_json::to_string(&ask).unwrap_or_default(),
+            ACT_DEADLINE_MS,
+        ));
     }
     out
 }
@@ -438,44 +608,84 @@ pub fn due(next: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Option<u
     let now = (now_ms / 1000) as i64;
     let filter = watchd::filter::Filter::compile(&cfg.actionable).ok();
     let mut at: Vec<u64> = vec![];
-    for r in snap.rows.iter().filter(|r| r.kind != "off" && r.lines > r.cursor) {
-        let shown: Vec<&String> = r.unread.iter().filter(|l| filter.as_ref().is_some_and(|f| f.matches(l))).collect();
+    for r in snap
+        .rows
+        .iter()
+        .filter(|r| r.kind != "off" && r.lines > r.cursor)
+    {
+        let shown: Vec<&String> = r
+            .unread
+            .iter()
+            .filter(|l| filter.as_ref().is_some_and(|f| f.matches(l)))
+            .collect();
         if shown.is_empty() {
             continue;
         }
-        let start = oldest_stamp(&shown, now).or_else(|| next.pending.get(&r.name).map(|(_, at)| *at as i64));
+        let start = oldest_stamp(&shown, now)
+            .or_else(|| next.pending.get(&r.name).map(|(_, at)| *at as i64));
         at.extend(start.map(|s| s.max(0) as u64 + cfg.notify_age_s));
     }
     if !snap.halted {
-        at.extend(snap.health.iter().filter(|(_, h)| matches!(h, Health::Degraded(_))).filter_map(|(row, _)| next.unhealthy.get(row)).map(|from| from + cfg.notify_age_s));
+        at.extend(
+            snap.health
+                .iter()
+                .filter(|(_, h)| matches!(h, Health::Degraded(_)))
+                .filter_map(|(row, _)| next.unhealthy.get(row))
+                .map(|from| from + cfg.notify_age_s),
+        );
     }
     at.extend(snap.mail.iter().flat_map(|m| m.due.iter().copied()));
-    at.into_iter().map(|t| t.saturating_mul(1000)).filter(|t| *t > now_ms).min()
+    at.into_iter()
+        .map(|t| t.saturating_mul(1000))
+        .filter(|t| *t > now_ms)
+        .min()
 }
 
 /// The manifest rows, or none when the manifest cannot be read.
 fn manifest_rows(ctx: &watchd::context::Context) -> Vec<watchd::manifest::Row> {
-    watchd::rows::load(std::path::Path::new(&ctx.watchers), std::path::Path::new(&ctx.watchers_overlay), &ctx.resolver()).unwrap_or_default()
+    watchd::rows::load(
+        std::path::Path::new(&ctx.watchers),
+        std::path::Path::new(&ctx.watchers_overlay),
+        &ctx.resolver(),
+    )
+    .unwrap_or_default()
 }
 
 /// The unit an extern row's health is read from.
 fn extern_unit(instance: &str, target: &str) -> String {
-    if instance.is_empty() { format!("spira-{target}.service") } else { format!("spira-{target}-{instance}.service") }
+    if instance.is_empty() {
+        format!("spira-{target}.service")
+    } else {
+        format!("spira-{target}-{instance}.service")
+    }
 }
 
 /// What the observe reads: the manifest, the watchd state directory and each row's log, the halt marker, the mail inputs.
 pub fn files(_: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
     use watchd::manifest::Kind;
-    let Ok(cfg) = Config::pinned() else { return vec![] };
+    let Ok(cfg) = Config::pinned() else {
+        return vec![];
+    };
     let run = std::path::PathBuf::from(&cfg.run);
-    let mut out: Vec<std::path::PathBuf> = vec![cfg.watchers.clone().into(), cfg.watchers_overlay.clone().into(), watchd::paths::watchd_dir(&cfg.run), run.join("world.halted"), run.join("mail-health")];
+    let mut out: Vec<std::path::PathBuf> = vec![
+        cfg.watchers.clone().into(),
+        cfg.watchers_overlay.clone().into(),
+        watchd::paths::watchd_dir(&cfg.run),
+        run.join("world.halted"),
+        run.join("mail-health"),
+    ];
     if let Ok(mail) = watchd::mail_health::Config::load() {
         for reader in &mail.readers {
             out.extend(["new", "cur"].map(|d| mail.mail_root.join(reader).join(d)));
         }
     }
     if let Ok(ctx) = context() {
-        out.extend(manifest_rows(&ctx).iter().filter(|r| r.kind == Kind::Log).map(|r| std::path::PathBuf::from(&r.target)));
+        out.extend(
+            manifest_rows(&ctx)
+                .iter()
+                .filter(|r| r.kind == Kind::Log)
+                .map(|r| std::path::PathBuf::from(&r.target)),
+        );
     }
     out.sort();
     out.dedup();
@@ -486,7 +696,11 @@ pub fn files(_: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
 pub fn units(_: &crate::settings::Settings) -> Vec<String> {
     use watchd::manifest::Kind;
     let Ok(ctx) = context() else { return vec![] };
-    manifest_rows(&ctx).iter().filter(|r| r.kind == Kind::Extern).map(|r| extern_unit(&ctx.instance, &r.target)).collect()
+    manifest_rows(&ctx)
+        .iter()
+        .filter(|r| r.kind == Kind::Extern)
+        .map(|r| extern_unit(&ctx.instance, &r.target))
+        .collect()
 }
 
 fn context() -> Result<watchd::context::Context, String> {
@@ -499,18 +713,28 @@ fn context() -> Result<watchd::context::Context, String> {
 pub fn observe(units: Option<&dyn runtime::units::Units>) -> Result<String, String> {
     use watchd::manifest::Kind;
     let ctx = context()?;
-    let rows = watchd::commands::load_rows_or_report(&ctx).map_err(|code| format!("{OBSERVE}: the manifest could not be read (exit {code})"))?;
-    let mut snap = Snapshot { now: ctx.now.max(0) as u64, halted: std::path::Path::new(&ctx.run).join("world.halted").exists(), ..Snapshot::default() };
+    let rows = watchd::commands::load_rows_or_report(&ctx)
+        .map_err(|code| format!("{OBSERVE}: the manifest could not be read (exit {code})"))?;
+    let mut snap = Snapshot {
+        now: ctx.now.max(0) as u64,
+        halted: std::path::Path::new(&ctx.run).join("world.halted").exists(),
+        ..Snapshot::default()
+    };
     for r in &rows {
         let kind = match r.kind {
             Kind::Log => "log",
             Kind::Extern => "extern",
             Kind::Off => continue,
         };
-        let mut view = RowView { name: r.name.clone(), kind: kind.into(), ..RowView::default() };
+        let mut view = RowView {
+            name: r.name.clone(),
+            kind: kind.into(),
+            ..RowView::default()
+        };
         if let Some(lf) = watchd::paths::logfile(&ctx.run, &r.name, r.kind, &r.target) {
             view.lines = watchd::fs_ops::total_lines(&lf);
-            view.cursor = watchd::fs_ops::read_pos(&watchd::paths::cursorfile(&ctx.run, &r.name), view.lines);
+            view.cursor =
+                watchd::fs_ops::read_pos(&watchd::paths::cursorfile(&ctx.run, &r.name), view.lines);
             if view.lines > view.cursor {
                 view.unread = watchd::fs_ops::read_range(&lf, view.cursor, view.lines);
             }
@@ -521,7 +745,9 @@ pub fn observe(units: Option<&dyn runtime::units::Units>) -> Result<String, Stri
             _ => continue,
         };
         let Some(units) = units else { continue };
-        let facts = units.facts(&runtime::units::UnitHandle::named(&unit)).map_err(|e| e.0)?;
+        let facts = units
+            .facts(&runtime::units::UnitHandle::named(&unit))
+            .map_err(|e| e.0)?;
         if facts.state == runtime::units::UnitState::Absent {
             continue;
         }
@@ -537,7 +763,9 @@ pub fn observe(units: Option<&dyn runtime::units::Units>) -> Result<String, Stri
         snap.units.insert(unit, (state, 0));
         snap.health.insert(r.name.clone(), health);
     }
-    snap.mail = watchd::mail_health::Config::load().ok().map(|c| mail_inputs(&c));
+    snap.mail = watchd::mail_health::Config::load()
+        .ok()
+        .map(|c| mail_inputs(&c));
     serde_json::to_string(&snap).map_err(|e| e.to_string())
 }
 
@@ -550,16 +778,25 @@ pub fn ask(input: &str) -> Result<String, String> {
 
 /// Each candidate offered to a SOP through `sop_run::attempt`: the verdicts in offer order.
 pub fn sop_match(input: &str) -> Result<String, String> {
-    let offer: Offer = serde_json::from_str(input).map_err(|e| format!("{SOP_MATCH}: bad input: {e}"))?;
+    let offer: Offer =
+        serde_json::from_str(input).map_err(|e| format!("{SOP_MATCH}: bad input: {e}"))?;
     let ctx = context()?;
     let ops = watchd::ops::Real::new(ctx.systemctl.clone(), ctx.systemctl_override.as_deref());
     let tried: Vec<Tried> = offer
         .candidates
         .iter()
-        .map(|c| match watchd::sop_run::attempt(&ops, &ctx, &c.row, &c.key, &c.payload) {
-            watchd::sop_run::Verdict::Handled => Tried { handled: true, note: None },
-            watchd::sop_run::Verdict::Escalate(note) => Tried { handled: false, note },
-        })
+        .map(
+            |c| match watchd::sop_run::attempt(&ops, &ctx, &c.row, &c.key, &c.payload) {
+                watchd::sop_run::Verdict::Handled => Tried {
+                    handled: true,
+                    note: None,
+                },
+                watchd::sop_run::Verdict::Escalate(note) => Tried {
+                    handled: false,
+                    note,
+                },
+            },
+        )
         .collect();
     serde_json::to_string(&tried).map_err(|e| e.to_string())
 }
@@ -576,13 +813,15 @@ pub struct Applied {
 
 pub fn sop_applied(input: &str) -> Result<String, String> {
     use watchd::ops::Ops;
-    let a: Applied = serde_json::from_str(input).map_err(|e| format!("{SOP_APPLIED}: bad input: {e}"))?;
+    let a: Applied =
+        serde_json::from_str(input).map_err(|e| format!("{SOP_APPLIED}: bad input: {e}"))?;
     let target = match (a.bead, a.pass) {
         (Some(b), _) => watchd::ops::Target::Bead(b),
         (None, Some(p)) => watchd::ops::Target::Pass(p),
         (None, None) => return Err(format!("{SOP_APPLIED}: refused: no bead or pass named")),
     };
-    watchd::ops::Real::new(context()?.systemctl, None).sop_applied(&a.slug, &target, &a.check, &a.why)?;
+    watchd::ops::Real::new(context()?.systemctl, None)
+        .sop_applied(&a.slug, &target, &a.check, &a.why)?;
     Ok(format!("{} recorded {}", a.slug, a.check))
 }
 
@@ -595,8 +834,15 @@ pub struct Note {
 }
 
 pub fn concierge_note(input: &str) -> Result<String, String> {
-    let n: Note = serde_json::from_str(input).map_err(|e| format!("{CONCIERGE_NOTE}: bad input: {e}"))?;
-    watchd::send::send_configured(&watchd::send::Letter { mailbox: "concierge", subject: &n.subject, kind: &n.kind, default: "", body: &n.body })?;
+    let n: Note =
+        serde_json::from_str(input).map_err(|e| format!("{CONCIERGE_NOTE}: bad input: {e}"))?;
+    watchd::send::send_configured(&watchd::send::Letter {
+        mailbox: "concierge",
+        subject: &n.subject,
+        kind: &n.kind,
+        default: "",
+        body: &n.body,
+    })?;
     Ok(format!("noted {}", n.subject))
 }
 
@@ -619,7 +865,9 @@ impl InboxNotify {
     }
 
     pub fn pinned() -> Self {
-        InboxNotify { config: Config::pinned() }
+        InboxNotify {
+            config: Config::pinned(),
+        }
     }
 
     pub fn boot() -> (&'static str, &'static str, EventKind) {
@@ -628,11 +876,25 @@ impl InboxNotify {
 
     pub fn registration(self) -> Registration {
         let refused = self.config.as_ref().err().cloned();
-        Registration::new(NAME, self).with_refused(refused).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
+        Registration::new(NAME, self)
+            .with_refused(refused)
+            .with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "pending", drop: &[] }, runtime::rows::Part::Map { name: "unhealthy", drop: &[] }, runtime::rows::Part::Field("stamp_backlog"), runtime::rows::Part::Field("stamp_health"), runtime::rows::Part::Field("mail_checked")];
+const ROW_PARTS: &[runtime::rows::Part] = &[
+    runtime::rows::Part::Map {
+        name: "pending",
+        drop: &[],
+    },
+    runtime::rows::Part::Map {
+        name: "unhealthy",
+        drop: &[],
+    },
+    runtime::rows::Part::Field("stamp_backlog"),
+    runtime::rows::Part::Field("stamp_health"),
+    runtime::rows::Part::Field("mail_checked"),
+];
 
 impl Handler for InboxNotify {
     fn interests(&self) -> &[EventKindTag] {
@@ -644,24 +906,51 @@ impl Handler for InboxNotify {
             return vec![];
         }
         if ev.kind.tag == TICK {
-            return pattern::tick(ev, OBSERVE, String::new(), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
+            return pattern::tick(
+                ev,
+                OBSERVE,
+                String::new(),
+                OBSERVE_DEADLINE_MS,
+                ev.at + CADENCE_MS,
+            );
         }
         if ev.kind.tag == EFFECT_SUCCEEDED {
             match answered_spec(view, ev) {
                 Some(s) if s.name == SOP_MATCH => {
-                    let Ok(offer) = serde_json::from_str::<Offer>(&s.input) else { return vec![] };
-                    return asks(&carried::<Carry>(view, &ev.stream, STATE), &offer, &ev.kind.body).into_iter().map(Command::Effect).collect();
+                    let Ok(offer) = serde_json::from_str::<Offer>(&s.input) else {
+                        return vec![];
+                    };
+                    return asks(
+                        &carried::<Carry>(view, &ev.stream, STATE),
+                        &offer,
+                        &ev.kind.body,
+                    )
+                    .into_iter()
+                    .map(Command::Effect)
+                    .collect();
                 }
                 Some(s) if s.name == ASK => {
-                    let Ok(a) = serde_json::from_str::<Ask>(&s.input) else { return vec![] };
+                    let Ok(a) = serde_json::from_str::<Ask>(&s.input) else {
+                        return vec![];
+                    };
                     let carry = carried::<Carry>(view, &ev.stream, STATE);
                     return pattern::commands(STATE, &carry, &stamped(&carry, &a), vec![]);
                 }
                 // A failed check never reaches here, so the next tick asks again.
                 Some(s) if s.name == MAIL_HEALTH => {
-                    let Ok(checked) = serde_json::from_str::<MailCheck>(&s.input) else { return vec![] };
+                    let Ok(checked) = serde_json::from_str::<MailCheck>(&s.input) else {
+                        return vec![];
+                    };
                     let carry = carried::<Carry>(view, &ev.stream, STATE);
-                    return pattern::commands(STATE, &carry, &Carry { mail_checked: Some(checked), ..carry.clone() }, vec![]);
+                    return pattern::commands(
+                        STATE,
+                        &carry,
+                        &Carry {
+                            mail_checked: Some(checked),
+                            ..carry.clone()
+                        },
+                        vec![],
+                    );
                 }
                 _ => {}
             }
@@ -685,26 +974,67 @@ mod tests {
     const NOTIFY_AGE_S: u64 = 900;
 
     fn config() -> Config {
-        Config { actionable: "FAIL".into(), health_timeout_s: 10, notify_age_s: NOTIFY_AGE_S, instance: "prod".into(), run: "r".into(), watchers: "w".into(), watchers_overlay: String::new(), mail_readers: "operator".into(), mail_unread_age_s: 600, mail: "m".into() }
+        Config {
+            actionable: "FAIL".into(),
+            health_timeout_s: 10,
+            notify_age_s: NOTIFY_AGE_S,
+            instance: "prod".into(),
+            run: "r".into(),
+            watchers: "w".into(),
+            watchers_overlay: String::new(),
+            mail_readers: "operator".into(),
+            mail_unread_age_s: 600,
+            mail: "m".into(),
+        }
     }
 
     fn quiet() -> Snapshot {
-        Snapshot { mail: Some(MailInputs { fingerprint: "quiet".into(), ..MailInputs::default() }), ..Snapshot::default() }
+        Snapshot {
+            mail: Some(MailInputs {
+                fingerprint: "quiet".into(),
+                ..MailInputs::default()
+            }),
+            ..Snapshot::default()
+        }
     }
 
     fn backlog(line: &str) -> Snapshot {
-        Snapshot { rows: vec![RowView { name: "gate".into(), kind: "log".into(), lines: 41, cursor: 40, unread: vec![line.into()], ..RowView::default() }], ..quiet() }
+        Snapshot {
+            rows: vec![RowView {
+                name: "gate".into(),
+                kind: "log".into(),
+                lines: 41,
+                cursor: 40,
+                unread: vec![line.into()],
+                ..RowView::default()
+            }],
+            ..quiet()
+        }
     }
 
-    fn booted_over(now_ms: u64, answers: Vec<Snapshot>) -> (&'static crate::tasks::Task, runtime::taskrig::TaskRig) {
-        booted(NAME, InboxNotify::new(config()).registration(), now_ms, answers.iter().map(json).collect())
+    fn booted_over(
+        now_ms: u64,
+        answers: Vec<Snapshot>,
+    ) -> (&'static crate::tasks::Task, runtime::taskrig::TaskRig) {
+        booted(
+            NAME,
+            InboxNotify::new(config()).registration(),
+            now_ms,
+            answers.iter().map(json).collect(),
+        )
     }
 
     #[test_id(t0hif60)]
     #[test]
     fn the_mail_due_the_observe_names_runs_the_observe_then_and_not_before() {
         let due_s = 5_000;
-        let armed = Snapshot { mail: Some(MailInputs { fingerprint: "f".into(), due: vec![due_s] }), ..Snapshot::default() };
+        let armed = Snapshot {
+            mail: Some(MailInputs {
+                fingerprint: "f".into(),
+                due: vec![due_s],
+            }),
+            ..Snapshot::default()
+        };
         let (t, mut rig) = booted_over(1_000_000, vec![armed, quiet()]);
         assert_runs_at(t, &mut rig, due_s * 1000 - 1_000_000);
         assert_quiet_for(t, &mut rig, 3_600_000);
@@ -714,7 +1044,10 @@ mod tests {
     #[test]
     fn a_backlog_with_a_stamp_is_looked_at_again_when_its_oldest_line_reaches_the_notify_age() {
         let stamp = watchd::iso8601::parse_utc("1970-01-01T00:16:40Z").unwrap() as u64;
-        let (t, mut rig) = booted_over((stamp + 100) * 1000, vec![backlog("[1970-01-01T00:16:40Z] gate FAIL x"), quiet()]);
+        let (t, mut rig) = booted_over(
+            (stamp + 100) * 1000,
+            vec![backlog("[1970-01-01T00:16:40Z] gate FAIL x"), quiet()],
+        );
         assert_eq!(asked(&rig, SOP_MATCH), 0, "younger than the notify age");
         assert_runs_at(t, &mut rig, (NOTIFY_AGE_S - 100) * 1000);
         assert_quiet_for(t, &mut rig, 3_600_000);
@@ -722,26 +1055,54 @@ mod tests {
 
     #[test_id(t10c9j0)]
     #[test]
-    fn a_backlog_with_no_stamp_is_judged_from_the_pass_that_first_saw_it_and_asked_when_the_age_is_reached() {
-        let (t, mut rig) = booted_over(1_000_000, vec![backlog("gate FAIL x"), backlog("gate FAIL x")]);
+    fn a_backlog_with_no_stamp_is_judged_from_the_pass_that_first_saw_it_and_asked_when_the_age_is_reached(
+    ) {
+        let (t, mut rig) = booted_over(
+            1_000_000,
+            vec![backlog("gate FAIL x"), backlog("gate FAIL x")],
+        );
         assert_eq!(asked(&rig, SOP_MATCH), 0);
         assert_runs_at(t, &mut rig, NOTIFY_AGE_S * 1000);
-        assert_eq!(asked(&rig, SOP_MATCH), 1, "the row is offered to a SOP once its age is reached");
+        assert_eq!(
+            asked(&rig, SOP_MATCH),
+            1,
+            "the row is offered to a SOP once its age is reached"
+        );
     }
 
     #[test_id(tbq96vt)]
     #[test]
     fn a_degraded_row_is_checked_again_when_it_has_been_degraded_for_the_notify_age() {
-        let degraded = Snapshot { health: [("mail-deliver".to_string(), Health::Degraded("no delivery".into()))].into(), ..quiet() };
+        let degraded = Snapshot {
+            health: [(
+                "mail-deliver".to_string(),
+                Health::Degraded("no delivery".into()),
+            )]
+            .into(),
+            ..quiet()
+        };
         let (t, mut rig) = booted_over(1_000_000, vec![degraded.clone(), degraded]);
         assert_eq!(asked(&rig, SOP_MATCH), 0);
         assert_runs_at(t, &mut rig, NOTIFY_AGE_S * 1000);
-        assert_eq!(asked(&rig, SOP_MATCH), 1, "degraded for the age: offered to a SOP");
+        assert_eq!(
+            asked(&rig, SOP_MATCH),
+            1,
+            "degraded for the age: offered to a SOP"
+        );
     }
 
     #[test_id(t8zhsab)]
     #[test]
     fn an_extern_rows_unit_is_the_instance_unit_and_a_box_with_no_instance_has_the_bare_one() {
-        assert_eq!((extern_unit("prod", "mail-deliver"), extern_unit("", "mail-deliver")), ("spira-mail-deliver-prod.service".to_string(), "spira-mail-deliver.service".to_string()));
+        assert_eq!(
+            (
+                extern_unit("prod", "mail-deliver"),
+                extern_unit("", "mail-deliver")
+            ),
+            (
+                "spira-mail-deliver-prod.service".to_string(),
+                "spira-mail-deliver.service".to_string()
+            )
+        );
     }
 }

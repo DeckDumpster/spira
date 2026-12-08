@@ -21,7 +21,9 @@ enum Open {
     Group,
     Block,
     /// The braces of a closure's or an arm's single expression; `arm` ends a match arm.
-    Inline { arm: bool },
+    Inline {
+        arm: bool,
+    },
 }
 
 #[derive(Default)]
@@ -49,7 +51,10 @@ impl Out {
     fn cut(&mut self) {
         self.drop_trailing_comma();
         if !self.text.is_empty() {
-            self.lines.push(Line { text: std::mem::take(&mut self.text), from: std::mem::take(&mut self.from) });
+            self.lines.push(Line {
+                text: std::mem::take(&mut self.text),
+                from: std::mem::take(&mut self.from),
+            });
         }
     }
 }
@@ -99,7 +104,8 @@ pub(crate) fn lines(code: &str) -> Vec<Line> {
             if let Some(Open::Inline { arm }) = stack.last().copied() {
                 stack.pop();
                 out.drop_trailing_comma();
-                if arm && !next.starts_with(',') && matches!(stack.last(), None | Some(Open::Block)) {
+                if arm && !next.starts_with(',') && matches!(stack.last(), None | Some(Open::Block))
+                {
                     out.cut();
                 }
                 continue;
@@ -112,7 +118,8 @@ pub(crate) fn lines(code: &str) -> Vec<Line> {
             stack.pop();
             out.cut();
         }
-        let tight = matches!(c, '.' | '?' | ',' | ')' | ']' | ';') || out.text.ends_with(['(', '[', '.']);
+        let tight =
+            matches!(c, '.' | '?' | ',' | ')' | ']' | ';') || out.text.ends_with(['(', '[', '.']);
         if space && !tight && !out.text.is_empty() {
             out.push(' ', line);
         }
@@ -128,7 +135,8 @@ pub(crate) fn lines(code: &str) -> Vec<Line> {
                 out.cut();
             }
             '}' => {
-                let continues = next.starts_with(['.', '?', ')', ']', ',', ';']) || next.starts_with("else");
+                let continues =
+                    next.starts_with(['.', '?', ')', ']', ',', ';']) || next.starts_with("else");
                 if !continues {
                     out.cut();
                 }
@@ -143,7 +151,8 @@ pub(crate) fn lines(code: &str) -> Vec<Line> {
 
 /// Whether `line` opens a test module: what follows it in the file decides nothing.
 pub(crate) fn opens_test_module(line: &str) -> bool {
-    line.strip_prefix("#[cfg(test)]").is_some_and(|rest| rest.trim_start().starts_with("mod ") || rest.contains(" mod "))
+    line.strip_prefix("#[cfg(test)]")
+        .is_some_and(|rest| rest.trim_start().starts_with("mod ") || rest.contains(" mod "))
 }
 
 #[cfg(test)]
@@ -160,6 +169,9 @@ mod tests {
         let narrow = "fn f() { let a = b.iter().map(|x| x.status == s).count(); match a { 1 => g(h, i), _ => 0 } }\n";
         let wrapped = "fn f() {\n    let a = b\n        .iter()\n        .map(|x| {\n            x.status == s\n        })\n        .count();\n    match a {\n        1 => {\n            g(\n                h,\n                i,\n            )\n        }\n        _ => 0,\n    }\n}\n";
         assert_eq!(texts(narrow), texts(wrapped));
-        assert_eq!(texts(narrow)[1], "let a = b.iter().map(|x| x.status == s).count();");
+        assert_eq!(
+            texts(narrow)[1],
+            "let a = b.iter().map(|x| x.status == s).count();"
+        );
     }
 }

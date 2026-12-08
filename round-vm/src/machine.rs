@@ -67,9 +67,17 @@ impl PoolState {
         };
         if !ok {
             let from = self.state_of(vm).map_or("unknown", VmState::as_str);
-            return Err(format!("round-vm: VM {vm} is {from}; it cannot become {} ({reason})", to.as_str()));
+            return Err(format!(
+                "round-vm: VM {vm} is {from}; it cannot become {} ({reason})",
+                to.as_str()
+            ));
         }
-        self.events.push(PoolEvent { vm: vm.to_string(), to, reason: reason.to_string(), at: now() });
+        self.events.push(PoolEvent {
+            vm: vm.to_string(),
+            to,
+            reason: reason.to_string(),
+            at: now(),
+        });
         self.trim();
         Ok(())
     }
@@ -91,12 +99,26 @@ impl PoolState {
     /// Gives a VM the pool already holds (state from before events existed) a history.
     pub fn adopt_untracked(&mut self) {
         let mut held: Vec<(String, VmState)> = Vec::new();
-        held.extend(self.leases.iter().map(|l| (l.vm.handle.clone(), VmState::Leased)));
-        held.extend(self.provisioning.iter().filter_map(|p| p.vmid.clone()).map(|h| (h, VmState::Provisioning)));
+        held.extend(
+            self.leases
+                .iter()
+                .map(|l| (l.vm.handle.clone(), VmState::Leased)),
+        );
+        held.extend(
+            self.provisioning
+                .iter()
+                .filter_map(|p| p.vmid.clone())
+                .map(|h| (h, VmState::Provisioning)),
+        );
         held.extend(self.doomed.iter().map(|h| (h.clone(), VmState::Doomed)));
         for (vm, to) in held {
             if self.state_of(&vm).is_none() {
-                self.events.push(PoolEvent { vm, to, reason: "adopted".into(), at: now() });
+                self.events.push(PoolEvent {
+                    vm,
+                    to,
+                    reason: "adopted".into(),
+                    at: now(),
+                });
             }
         }
     }
@@ -137,14 +159,20 @@ mod tests {
     fn a_destroyed_vm_id_provisions_again_as_a_new_vm() {
         let mut p = PoolState::default();
         p.record("109", VmState::Provisioning, "adopted").unwrap();
-        p.record("109", VmState::Doomed, "its provisioner died").unwrap();
-        p.record("109", VmState::Destroyed, "destroy verified").unwrap();
-        p.record("109", VmState::Provisioning, "provision started").expect("a reused id starts over");
+        p.record("109", VmState::Doomed, "its provisioner died")
+            .unwrap();
+        p.record("109", VmState::Destroyed, "destroy verified")
+            .unwrap();
+        p.record("109", VmState::Provisioning, "provision started")
+            .expect("a reused id starts over");
         let mut q = PoolState::default();
         q.record("7", VmState::Provisioning, "x").unwrap();
         q.record("7", VmState::Doomed, "x").unwrap();
         q.record("7", VmState::Destroyed, "x").unwrap();
-        assert!(q.record("7", VmState::Leased, "x").is_err(), "only provisioning follows destroyed");
+        assert!(
+            q.record("7", VmState::Leased, "x").is_err(),
+            "only provisioning follows destroyed"
+        );
     }
 
     use super::*;
@@ -162,7 +190,12 @@ mod tests {
 
     fn at(state: VmState) -> PoolState {
         let mut s = PoolState::default();
-        s.events.push(PoolEvent { vm: "7".into(), to: state, reason: "fixture".into(), at: 0 });
+        s.events.push(PoolEvent {
+            vm: "7".into(),
+            to: state,
+            reason: "fixture".into(),
+            at: 0,
+        });
         s
     }
 
@@ -173,9 +206,13 @@ mod tests {
         legal.extend([(Released, Doomed), (Doomed, Destroyed)]);
         for (from, to) in legal {
             let mut s = at(from);
-            s.record("7", to, "because").unwrap_or_else(|e| panic!("{from:?}->{to:?}: {e}"));
+            s.record("7", to, "because")
+                .unwrap_or_else(|e| panic!("{from:?}->{to:?}: {e}"));
             let last = s.events.last().unwrap();
-            assert_eq!((last.vm.as_str(), last.to, last.reason.as_str()), ("7", to, "because"));
+            assert_eq!(
+                (last.vm.as_str(), last.to, last.reason.as_str()),
+                ("7", to, "because")
+            );
             assert_eq!(s.state_of("7"), Some(to));
         }
     }
@@ -183,7 +220,12 @@ mod tests {
     #[test_id(t8dvzan)]
     #[test]
     fn every_illegal_transition_is_refused_naming_the_state() {
-        let legal = |f, t| LEGAL.contains(&(f, t)) || (f, t) == (Released, Doomed) || (f, t) == (Doomed, Destroyed) || (f, t) == (Destroyed, Provisioning);
+        let legal = |f, t| {
+            LEGAL.contains(&(f, t))
+                || (f, t) == (Released, Doomed)
+                || (f, t) == (Doomed, Destroyed)
+                || (f, t) == (Destroyed, Provisioning)
+        };
         for from in ALL {
             for to in ALL {
                 if legal(from, to) {
@@ -215,7 +257,10 @@ mod tests {
         s.record("2", Destroyed, "gone").unwrap();
         let got = s.vms();
         assert_eq!(got.len(), 1);
-        assert_eq!((got[0].0.as_str(), got[0].1, got[0].3.as_str()), ("1", Leased, "l"));
+        assert_eq!(
+            (got[0].0.as_str(), got[0].1, got[0].3.as_str()),
+            ("1", Leased, "l")
+        );
     }
 
     #[test_id(tmjsbmi)]
@@ -235,10 +280,20 @@ mod tests {
     #[test_id(ttcn3iu)]
     #[test]
     fn untracked_holdings_are_adopted_once() {
-        let mut s = PoolState { provisioning: Some(crate::schema::Provisioning { owner: crate::schema::ProcId::current(), vmid: Some("5".into()), since: 0 }), ..PoolState::default() };
+        let mut s = PoolState {
+            provisioning: Some(crate::schema::Provisioning {
+                owner: crate::schema::ProcId::current(),
+                vmid: Some("5".into()),
+                since: 0,
+            }),
+            ..PoolState::default()
+        };
         s.doomed.push("6".into());
         s.adopt_untracked();
         s.adopt_untracked();
-        assert_eq!((s.state_of("5"), s.state_of("6"), s.events.len()), (Some(Provisioning), Some(Doomed), 2));
+        assert_eq!(
+            (s.state_of("5"), s.state_of("6"), s.events.len()),
+            (Some(Provisioning), Some(Doomed), 2)
+        );
     }
 }

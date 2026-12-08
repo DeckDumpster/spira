@@ -1,9 +1,9 @@
 //! Ports `cr` reads the world through. `Clock` and `Rng` are `runtime::ports`; `SourceTree`
 //! answers for one commit of the home repository.
 
-use spira_config::bounded::Counted as _;
 pub use margin_client::Margin;
 pub use runtime::ports::{Clock, Rng, SeededRng, VirtualClock, WallClock};
+use spira_config::bounded::Counted as _;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -89,24 +89,46 @@ impl Beads for LcBeads {
     }
     fn incidents(&self, ids: &[String]) -> Result<BTreeMap<String, String>, String> {
         if self.incident_label.is_empty() {
-            return Err("SPIRA_INCIDENT_LABEL is empty: cannot tell which beads are incidents".into());
+            return Err(
+                "SPIRA_INCIDENT_LABEL is empty: cannot tell which beads are incidents".into(),
+            );
         }
         Ok(incidents_in(&plan_items(ids)?, &self.incident_label))
     }
 }
 
 fn incidents_in(items: &[serde_json::Value], label: &str) -> BTreeMap<String, String> {
-    let labelled = |i: &&serde_json::Value| i["labels"].as_array().is_some_and(|l| l.iter().any(|x| x == label));
-    items.iter().filter(labelled).filter_map(|i| Some((i["id"].as_str()?.to_string(), i["title"].as_str().unwrap_or("(untitled)").to_string()))).collect()
+    let labelled = |i: &&serde_json::Value| {
+        i["labels"]
+            .as_array()
+            .is_some_and(|l| l.iter().any(|x| x == label))
+    };
+    items
+        .iter()
+        .filter(labelled)
+        .filter_map(|i| {
+            Some((
+                i["id"].as_str()?.to_string(),
+                i["title"].as_str().unwrap_or("(untitled)").to_string(),
+            ))
+        })
+        .collect()
 }
 
 fn plan_items(ids: &[String]) -> Result<Vec<serde_json::Value>, String> {
     let lc = spira_store::lc_call::LcClient::configured()?;
     let mut all = Vec::new();
     for chunk in ids.chunks(BEAD_CHUNK) {
-        let argv = ["plan".to_string(), "items".into(), "--ids".into(), chunk.join(",")];
+        let argv = [
+            "plan".to_string(),
+            "items".into(),
+            "--ids".into(),
+            chunk.join(","),
+        ];
         let reply = lc.call(&argv).map_err(String::from)?;
-        let items = serde_json::from_str::<serde_json::Value>(reply.out.trim()).ok().and_then(|mut v| v.get_mut("items").map(serde_json::Value::take));
+        let items = serde_json::from_str::<serde_json::Value>(reply.out.trim())
+            .ok()
+            .and_then(|mut v| v.get_mut("items").map(serde_json::Value::take));
         let Some(serde_json::Value::Array(items)) = items.filter(|_| reply.code == 0) else {
             return Err(format!("spira-lc plan items: {}", reply.why()));
         };
@@ -142,7 +164,10 @@ pub struct FixtureBeads {
 
 impl Default for FixtureBeads {
     fn default() -> Self {
-        FixtureBeads { types: Ok(BTreeMap::new()), incidents: Ok(BTreeMap::new()) }
+        FixtureBeads {
+            types: Ok(BTreeMap::new()),
+            incidents: Ok(BTreeMap::new()),
+        }
     }
 }
 
@@ -182,7 +207,13 @@ pub struct GitCommitter;
 impl Committer for GitCommitter {
     fn has_history(&self, dir: &Path, path: &str) -> Result<bool, String> {
         // batch-job: local git log in the findings repository, no network
-        let out = Command::new("git").arg("-C").arg(dir).args(["log", "--format=%H", "--", path]).counted().output().map_err(|e| format!("git log: {e}"))?;
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["log", "--format=%H", "--", path])
+            .counted()
+            .output()
+            .map_err(|e| format!("git log: {e}"))?;
         if !out.status.success() {
             let why = String::from_utf8_lossy(&out.stderr);
             if why.contains("does not have any commits yet") {
@@ -200,21 +231,48 @@ impl Committer for GitCommitter {
             c.arg("-C").arg(dir).args(args).arg("--").args(paths);
             c
         };
-        let out = git(&["add"]).counted().output().map_err(|e| format!("git add: {e}"))?;
+        let out = git(&["add"])
+            .counted()
+            .output()
+            .map_err(|e| format!("git add: {e}"))?;
         if !out.status.success() {
-            return Err(format!("git add in {}: {}", dir.display(), String::from_utf8_lossy(&out.stderr).trim()));
+            return Err(format!(
+                "git add in {}: {}",
+                dir.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
         }
-        let staged = git(&["diff", "--cached", "--quiet"]).counted().status().map_err(|e| format!("git diff: {e}"))?;
+        let staged = git(&["diff", "--cached", "--quiet"])
+            .counted()
+            .status()
+            .map_err(|e| format!("git diff: {e}"))?;
         if staged.success() {
             return Ok(());
         }
-        let mut child = git(&["commit", "-F", "-"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).counted().spawn().map_err(|e| format!("git commit: {e}"))?;
-        child.stdin.take().ok_or("git commit: no stdin")?.write_all(message.as_bytes()).map_err(|e| format!("git commit: {e}"))?;
-        let out = child.wait_with_output().map_err(|e| format!("git commit: {e}"))?;
+        let mut child = git(&["commit", "-F", "-"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .counted()
+            .spawn()
+            .map_err(|e| format!("git commit: {e}"))?;
+        child
+            .stdin
+            .take()
+            .ok_or("git commit: no stdin")?
+            .write_all(message.as_bytes())
+            .map_err(|e| format!("git commit: {e}"))?;
+        let out = child
+            .wait_with_output()
+            .map_err(|e| format!("git commit: {e}"))?;
         if out.status.success() {
             Ok(())
         } else {
-            Err(format!("git commit in {}: {}", dir.display(), String::from_utf8_lossy(&out.stderr).trim()))
+            Err(format!(
+                "git commit in {}: {}",
+                dir.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
         }
     }
 }
@@ -252,7 +310,10 @@ pub struct FixtureTree {
 
 impl FixtureTree {
     pub fn new(commit_id: &str) -> Self {
-        FixtureTree { commit_id: commit_id.to_string(), ..Default::default() }
+        FixtureTree {
+            commit_id: commit_id.to_string(),
+            ..Default::default()
+        }
     }
 
     pub fn with_file(mut self, path: &str, text: &str) -> Self {
@@ -271,17 +332,26 @@ impl FixtureTree {
     }
 
     pub fn with_removed_test(mut self, path: &str, name: &str, sha: &str, at_ms: u64) -> Self {
-        self.removed.push(RemovedTest { path: path.to_string(), name: name.to_string(), sha: sha.to_string(), at_ms });
+        self.removed.push(RemovedTest {
+            path: path.to_string(),
+            name: name.to_string(),
+            sha: sha.to_string(),
+            at_ms,
+        });
         self
     }
 
     pub fn with_rename(mut self, commit: &str, old: &str, new: &str) -> Self {
-        self.renames.entry(commit.to_string()).or_default().insert(old.to_string(), new.to_string());
+        self.renames
+            .entry(commit.to_string())
+            .or_default()
+            .insert(old.to_string(), new.to_string());
         self
     }
 
     pub fn with_changed(mut self, path: &str, old_blob: &str, lines: u32) -> Self {
-        self.changed.insert((path.to_string(), old_blob.to_string()), lines);
+        self.changed
+            .insert((path.to_string(), old_blob.to_string()), lines);
         self
     }
 
@@ -315,7 +385,11 @@ impl SourceTree for FixtureTree {
     }
     fn history(&self, path: &str, since_ms: u64) -> History {
         let times = self.commits.get(path).map(Vec::as_slice).unwrap_or(&[]);
-        History { commits: times.iter().filter(|t| **t >= since_ms).count() as u32, newest_ms: times.iter().copied().max(), oldest_ms: times.iter().copied().min() }
+        History {
+            commits: times.iter().filter(|t| **t >= since_ms).count() as u32,
+            newest_ms: times.iter().copied().max(),
+            oldest_ms: times.iter().copied().min(),
+        }
     }
     fn log(&self, path: &str) -> Vec<CommitInfo> {
         self.logs.get(path).cloned().unwrap_or_default()
@@ -324,20 +398,29 @@ impl SourceTree for FixtureTree {
         self.line_ages.get(path).cloned().unwrap_or_default()
     }
     fn removed_tests(&self, paths: &[String]) -> Vec<RemovedTest> {
-        self.removed.iter().filter(|r| paths.contains(&r.path)).cloned().collect()
+        self.removed
+            .iter()
+            .filter(|r| paths.contains(&r.path))
+            .cloned()
+            .collect()
     }
     fn at(&self, commit: &str) -> Result<Box<dyn SourceTree>, String> {
         if commit == self.commit_id {
             Ok(Box::new(self.clone()))
         } else {
-            Err(format!("the fixture tree holds commit {} only, not {commit}", self.commit_id))
+            Err(format!(
+                "the fixture tree holds commit {} only, not {commit}",
+                self.commit_id
+            ))
         }
     }
     fn renamed_since(&self, commit: &str) -> Result<BTreeMap<String, String>, String> {
         Ok(self.renames.get(commit).cloned().unwrap_or_default())
     }
     fn changed_lines(&self, old_blob: &str, path: &str) -> Option<u32> {
-        self.changed.get(&(path.to_string(), old_blob.to_string())).copied()
+        self.changed
+            .get(&(path.to_string(), old_blob.to_string()))
+            .copied()
     }
 }
 
@@ -363,7 +446,15 @@ impl GitTree {
         let spec = format!("{base}^{{commit}}");
         let out = git(&root, &["rev-parse", "--verify", &spec])?;
         let commit = String::from_utf8_lossy(&out).trim().to_string();
-        Ok(GitTree { root, commit, listing: RefCell::new(None), contents: RefCell::new(None), log: RefCell::new(None), full_log: RefCell::new(None), renames: RefCell::new(HashMap::new()) })
+        Ok(GitTree {
+            root,
+            commit,
+            listing: RefCell::new(None),
+            contents: RefCell::new(None),
+            log: RefCell::new(None),
+            full_log: RefCell::new(None),
+            renames: RefCell::new(HashMap::new()),
+        })
     }
 
     fn listing(&self) -> Result<std::cell::Ref<'_, BTreeMap<String, String>>, String> {
@@ -372,7 +463,9 @@ impl GitTree {
             let mut map = BTreeMap::new();
             for rec in out.split(|b| *b == 0).filter(|r| !r.is_empty()) {
                 let text = String::from_utf8_lossy(rec);
-                let Some((meta, path)) = text.split_once('\t') else { continue };
+                let Some((meta, path)) = text.split_once('\t') else {
+                    continue;
+                };
                 let mut parts = meta.split(' ');
                 let (_mode, kind, id) = (parts.next(), parts.next(), parts.next());
                 if kind == Some("blob") {
@@ -381,7 +474,9 @@ impl GitTree {
             }
             *self.listing.borrow_mut() = Some(map);
         }
-        Ok(std::cell::Ref::map(self.listing.borrow(), |l| l.as_ref().expect("listing was just filled")))
+        Ok(std::cell::Ref::map(self.listing.borrow(), |l| {
+            l.as_ref().expect("listing was just filled")
+        }))
     }
 
     fn load_contents(&self) {
@@ -392,15 +487,25 @@ impl GitTree {
         if let Ok(listing) = self.listing() {
             let wanted: Vec<(&String, &String)> = listing
                 .iter()
-                .filter(|(p, _)| p.rsplit('.').next().is_some_and(|e| BATCH_EXTENSIONS.contains(&e)))
+                .filter(|(p, _)| {
+                    p.rsplit('.')
+                        .next()
+                        .is_some_and(|e| BATCH_EXTENSIONS.contains(&e))
+                })
                 .collect();
             let input: String = wanted.iter().map(|(_, id)| format!("{id}\n")).collect();
             if let Ok(out) = git_stdin(&self.root, &["cat-file", "--batch"], input.as_bytes()) {
                 let mut at = 0;
                 for (path, _) in &wanted {
-                    let Some(nl) = out[at..].iter().position(|b| *b == b'\n') else { break };
+                    let Some(nl) = out[at..].iter().position(|b| *b == b'\n') else {
+                        break;
+                    };
                     let header = String::from_utf8_lossy(&out[at..at + nl]).to_string();
-                    let size: usize = header.rsplit(' ').next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                    let size: usize = header
+                        .rsplit(' ')
+                        .next()
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0);
                     let body = at + nl + 1;
                     if body + size > out.len() {
                         break;
@@ -418,9 +523,22 @@ impl GitTree {
             return;
         }
         let mut map: HashMap<String, Vec<u64>> = HashMap::new();
-        if let Ok(out) = git(&self.root, &["-c", "core.quotepath=off", "log", "--name-only", "--format=@%ct", &self.commit]) {
+        if let Ok(out) = git(
+            &self.root,
+            &[
+                "-c",
+                "core.quotepath=off",
+                "log",
+                "--name-only",
+                "--format=@%ct",
+                &self.commit,
+            ],
+        ) {
             let mut stamp = 0u64;
-            for line in String::from_utf8_lossy(&out).lines().filter(|l| !l.is_empty()) {
+            for line in String::from_utf8_lossy(&out)
+                .lines()
+                .filter(|l| !l.is_empty())
+            {
                 if let Some(t) = line.strip_prefix('@') {
                     stamp = t.parse::<u64>().unwrap_or(0).saturating_mul(1000);
                 } else {
@@ -437,7 +555,17 @@ impl GitTree {
         }
         let mut commits = Vec::new();
         let mut by_path: HashMap<String, Vec<usize>> = HashMap::new();
-        if let Ok(out) = git(&self.root, &["-c", "core.quotepath=off", "log", "--format=%H%x00%ct%x00%s%x00%b%x1e", "--name-only", &self.commit]) {
+        if let Ok(out) = git(
+            &self.root,
+            &[
+                "-c",
+                "core.quotepath=off",
+                "log",
+                "--format=%H%x00%ct%x00%s%x00%b%x1e",
+                "--name-only",
+                &self.commit,
+            ],
+        ) {
             let text = String::from_utf8_lossy(&out);
             let mut pending: Option<usize> = None;
             for chunk in text.split('\x1e') {
@@ -452,8 +580,15 @@ impl GitTree {
                 }
                 pending = None;
                 let mut f = chunk[header_at..].splitn(4, '\0');
-                if let (Some(sha), Some(ct), Some(subject), Some(body)) = (f.next(), f.next(), f.next(), f.next()) {
-                    commits.push(CommitInfo { sha: sha.to_string(), at_ms: ct.parse::<u64>().unwrap_or(0).saturating_mul(1000), subject: subject.to_string(), reverts: body.lines().any(|l| l.starts_with("This reverts commit ")) });
+                if let (Some(sha), Some(ct), Some(subject), Some(body)) =
+                    (f.next(), f.next(), f.next(), f.next())
+                {
+                    commits.push(CommitInfo {
+                        sha: sha.to_string(),
+                        at_ms: ct.parse::<u64>().unwrap_or(0).saturating_mul(1000),
+                        subject: subject.to_string(),
+                        reverts: body.lines().any(|l| l.starts_with("This reverts commit ")),
+                    });
                     pending = Some(commits.len() - 1);
                 }
             }
@@ -464,11 +599,21 @@ impl GitTree {
 
 fn git(root: &std::path::Path, args: &[&str]) -> Result<Vec<u8>, String> {
     // batch-job: reads one commit of a local repository; git does not touch the network
-    let out = Command::new("git").arg("-C").arg(root).args(args).counted().output().map_err(|e| format!("git {}: {e}", args.join(" ")))?;
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .counted()
+        .output()
+        .map_err(|e| format!("git {}: {e}", args.join(" ")))?;
     if out.status.success() {
         Ok(out.stdout)
     } else {
-        Err(format!("git {} failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()))
+        Err(format!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
     }
 }
 
@@ -483,7 +628,8 @@ fn git_stdin(root: &std::path::Path, args: &[&str], input: &[u8]) -> Result<Vec<
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .counted().spawn()
+        .counted()
+        .spawn()
         .map_err(|e| format!("git {}: {e}", args.join(" ")))?;
     let mut stdin = child.stdin.take().ok_or("git stdin unavailable")?;
     let payload = input.to_vec();
@@ -514,17 +660,45 @@ impl SourceTree for GitTree {
     fn history(&self, path: &str, since_ms: u64) -> History {
         self.load_log();
         let log = self.log.borrow();
-        let times = log.as_ref().and_then(|l| l.get(path)).map(Vec::as_slice).unwrap_or(&[]);
-        History { commits: times.iter().filter(|t| **t >= since_ms).count() as u32, newest_ms: times.iter().copied().max(), oldest_ms: times.iter().copied().min() }
+        let times = log
+            .as_ref()
+            .and_then(|l| l.get(path))
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        History {
+            commits: times.iter().filter(|t| **t >= since_ms).count() as u32,
+            newest_ms: times.iter().copied().max(),
+            oldest_ms: times.iter().copied().min(),
+        }
     }
     fn log(&self, path: &str) -> Vec<CommitInfo> {
         self.load_full_log();
         let cache = self.full_log.borrow();
-        let Some((commits, by_path)) = cache.as_ref() else { return Vec::new() };
-        by_path.get(path).into_iter().flatten().map(|i| commits[*i].clone()).collect()
+        let Some((commits, by_path)) = cache.as_ref() else {
+            return Vec::new();
+        };
+        by_path
+            .get(path)
+            .into_iter()
+            .flatten()
+            .map(|i| commits[*i].clone())
+            .collect()
     }
     fn line_times(&self, path: &str) -> Vec<u64> {
-        let Ok(out) = git(&self.root, &["-c", "core.quotepath=off", "blame", "--porcelain", &self.commit, "--", path]) else { return Vec::new() };
+        let Ok(out) = git(
+            &self.root,
+            &[
+                "-c",
+                "core.quotepath=off",
+                "blame",
+                "--porcelain",
+                &self.commit,
+                "--",
+                path,
+            ],
+        ) else {
+            return Vec::new();
+        };
         let mut time_of: HashMap<String, u64> = HashMap::new();
         let mut current = String::new();
         let mut times = Vec::new();
@@ -532,8 +706,15 @@ impl SourceTree for GitTree {
             if line.starts_with('\t') {
                 times.push(time_of.get(&current).copied().unwrap_or(0));
             } else if let Some(t) = line.strip_prefix("author-time ") {
-                time_of.insert(current.clone(), t.trim().parse::<u64>().unwrap_or(0).saturating_mul(1000));
-            } else if let Some(sha) = line.split(' ').next().filter(|w| w.len() == 40 && w.bytes().all(|b| b.is_ascii_hexdigit())) {
+                time_of.insert(
+                    current.clone(),
+                    t.trim().parse::<u64>().unwrap_or(0).saturating_mul(1000),
+                );
+            } else if let Some(sha) = line
+                .split(' ')
+                .next()
+                .filter(|w| w.len() == 40 && w.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
                 current = sha.to_string();
             }
         }
@@ -543,10 +724,26 @@ impl SourceTree for GitTree {
         if paths.is_empty() {
             return Vec::new();
         }
-        let mut args = vec!["-c", "core.quotepath=off", "log", "-p", "-U1", "--format=%x01%H %ct", self.commit.as_str(), "--"];
+        let mut args = vec![
+            "-c",
+            "core.quotepath=off",
+            "log",
+            "-p",
+            "-U1",
+            "--format=%x01%H %ct",
+            self.commit.as_str(),
+            "--",
+        ];
         args.extend(paths.iter().map(String::as_str));
-        let Ok(out) = git(&self.root, &args) else { return Vec::new() };
-        let today: String = paths.iter().filter_map(|p| self.read(p)).map(|b| String::from_utf8_lossy(&b).into_owned()).collect::<Vec<_>>().join("\n");
+        let Ok(out) = git(&self.root, &args) else {
+            return Vec::new();
+        };
+        let today: String = paths
+            .iter()
+            .filter_map(|p| self.read(p))
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .collect::<Vec<_>>()
+            .join("\n");
         let (mut sha, mut at_ms, mut file) = (String::new(), 0u64, String::new());
         let mut after_attr = false;
         let mut found: Vec<RemovedTest> = Vec::new();
@@ -554,7 +751,11 @@ impl SourceTree for GitTree {
             if let Some(h) = line.strip_prefix('\x01') {
                 let mut w = h.split(' ');
                 sha = w.next().unwrap_or_default().to_string();
-                at_ms = w.next().and_then(|t| t.parse::<u64>().ok()).unwrap_or(0).saturating_mul(1000);
+                at_ms = w
+                    .next()
+                    .and_then(|t| t.parse::<u64>().ok())
+                    .unwrap_or(0)
+                    .saturating_mul(1000);
                 after_attr = false;
             } else if let Some(p) = line.strip_prefix("--- a/") {
                 file = p.to_string();
@@ -563,10 +764,23 @@ impl SourceTree for GitTree {
                 let t = removed.trim();
                 if after_attr {
                     let decl = t.strip_prefix("pub ").unwrap_or(t);
-                    if let Some(name) = decl.strip_prefix("fn ").map(|r| r.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect::<String>()).filter(|n| !n.is_empty()) {
+                    if let Some(name) = decl
+                        .strip_prefix("fn ")
+                        .map(|r| {
+                            r.chars()
+                                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                                .collect::<String>()
+                        })
+                        .filter(|n| !n.is_empty())
+                    {
                         let held = today.contains(&format!("fn {name}("));
                         if !held && !found.iter().any(|f| f.path == file && f.name == name) {
-                            found.push(RemovedTest { path: file.clone(), name, sha: sha.clone(), at_ms });
+                            found.push(RemovedTest {
+                                path: file.clone(),
+                                name,
+                                sha: sha.clone(),
+                                at_ms,
+                            });
                         }
                     }
                 }
@@ -578,23 +792,38 @@ impl SourceTree for GitTree {
         found
     }
     fn at(&self, commit: &str) -> Result<Box<dyn SourceTree>, String> {
-        Ok(Box::new(GitTree::new(&self.root.to_string_lossy(), commit)?))
+        Ok(Box::new(GitTree::new(
+            &self.root.to_string_lossy(),
+            commit,
+        )?))
     }
     fn renamed_since(&self, commit: &str) -> Result<BTreeMap<String, String>, String> {
         if let Some(m) = self.renames.borrow().get(commit) {
             return Ok(m.clone());
         }
-        let out = git(&self.root, &["diff", "-M", "--name-status", "-z", commit, &self.commit])?;
+        let out = git(
+            &self.root,
+            &["diff", "-M", "--name-status", "-z", commit, &self.commit],
+        )?;
         let mut map = BTreeMap::new();
-        let mut toks = out.split(|b| *b == 0).filter(|t| !t.is_empty()).map(|t| String::from_utf8_lossy(t).into_owned());
+        let mut toks = out
+            .split(|b| *b == 0)
+            .filter(|t| !t.is_empty())
+            .map(|t| String::from_utf8_lossy(t).into_owned());
         while let Some(status) = toks.next() {
-            let paths = if status.starts_with('R') || status.starts_with('C') { 2 } else { 1 };
+            let paths = if status.starts_with('R') || status.starts_with('C') {
+                2
+            } else {
+                1
+            };
             let named: Vec<String> = toks.by_ref().take(paths).collect();
             if status.starts_with('R') && named.len() == 2 {
                 map.insert(named[0].clone(), named[1].clone());
             }
         }
-        self.renames.borrow_mut().insert(commit.to_string(), map.clone());
+        self.renames
+            .borrow_mut()
+            .insert(commit.to_string(), map.clone());
         Ok(map)
     }
     fn changed_lines(&self, old_blob: &str, path: &str) -> Option<u32> {
@@ -617,13 +846,24 @@ mod tests {
         let items: Vec<serde_json::Value> = serde_json::from_str(r#"[{"id":"sp-a","title":"lost write","labels":["incident"]},{"id":"sp-b","title":"x","labels":["other"]},{"id":"sp-c","title":"y"},{"id":"sp-d","labels":["incident"]}]"#).unwrap();
         let got = incidents_in(&items, "incident");
         assert!(incidents_in(&items, "alarm").is_empty());
-        assert_eq!(got.into_iter().collect::<Vec<_>>(), vec![("sp-a".into(), "lost write".into()), ("sp-d".into(), "(untitled)".into())]);
+        assert_eq!(
+            got.into_iter().collect::<Vec<_>>(),
+            vec![
+                ("sp-a".into(), "lost write".into()),
+                ("sp-d".into(), "(untitled)".into())
+            ]
+        );
     }
 
     #[test_id(td7c7z4)]
     #[test]
     fn an_unconfigured_incident_label_is_an_error_not_none_found() {
-        let beads = LcBeads { incident_label: String::new() };
-        assert!(beads.incidents(&["sp-a".to_string()]).unwrap_err().contains("SPIRA_INCIDENT_LABEL"));
+        let beads = LcBeads {
+            incident_label: String::new(),
+        };
+        assert!(beads
+            .incidents(&["sp-a".to_string()])
+            .unwrap_err()
+            .contains("SPIRA_INCIDENT_LABEL"));
     }
 }

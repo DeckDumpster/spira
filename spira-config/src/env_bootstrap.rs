@@ -27,7 +27,11 @@ pub fn path_tail(current: &str, spira_path: &str, home: &str) -> String {
         let needle = format!(":{seg}:");
         let probe = format!(":{path}:");
         if !probe.contains(&needle) {
-            path = if path.is_empty() { seg } else { format!("{path}:{seg}") };
+            path = if path.is_empty() {
+                seg
+            } else {
+                format!("{path}:{seg}")
+            };
         }
     }
     path
@@ -83,14 +87,23 @@ mod tests {
     #[test]
     fn path_tail_collapses_doubled_colons_in_spira_path() {
         let got = path_tail("", "a::b", "h");
-        assert_eq!(got, "a:b:h/.local/bin:h/.cargo/bin:/usr/local/bin:/usr/bin:/bin");
+        assert_eq!(
+            got,
+            "a:b:h/.local/bin:h/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+        );
     }
 
     #[test_id(t3frjny)]
     #[test]
     fn bootstrap_sh_exports_only_the_path() {
         let out = bootstrap_sh("release/bin", "", "fixture-home");
-        assert!(out.starts_with("PATH='release/bin:fixture-home/.local/bin:"), "{out}");
-        assert!(out.ends_with("export PATH\n") && out.lines().count() == 2, "{out}");
+        assert!(
+            out.starts_with("PATH='release/bin:fixture-home/.local/bin:"),
+            "{out}"
+        );
+        assert!(
+            out.ends_with("export PATH\n") && out.lines().count() == 2,
+            "{out}"
+        );
     }
 }

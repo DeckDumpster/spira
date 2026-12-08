@@ -25,7 +25,10 @@ pub enum Reading {
     Standing(Vec<Cond>),
     /// As `Standing`, with the keys of conditions still crossed but accounted for: nothing new
     /// is filed for one and its sustain window restarts, and one already filed is not cleared.
-    Holding { standing: Vec<Cond>, held: Vec<String> },
+    Holding {
+        standing: Vec<Cond>,
+        held: Vec<String>,
+    },
 }
 
 pub struct Ctx<'a> {
@@ -47,15 +50,37 @@ pub struct Ctx<'a> {
 }
 
 impl<'a> Ctx<'a> {
-    pub fn new(run: &'a Path, db: &'a str, home_repo: &'a str, lc: &'a spira_store::lc_call::LcClient, lc_bin: &'a str, max_file: usize) -> Self {
-        Ctx { run, db, home_repo, lc, lc_bin, max_file, alarm: &incident::alarm_outcome, clear: &clear_alarm, filed: Default::default(), deferred: Default::default() }
+    pub fn new(
+        run: &'a Path,
+        db: &'a str,
+        home_repo: &'a str,
+        lc: &'a spira_store::lc_call::LcClient,
+        lc_bin: &'a str,
+        max_file: usize,
+    ) -> Self {
+        Ctx {
+            run,
+            db,
+            home_repo,
+            lc,
+            lc_bin,
+            max_file,
+            alarm: &incident::alarm_outcome,
+            clear: &clear_alarm,
+            filed: Default::default(),
+            deferred: Default::default(),
+        }
     }
 
     /// Names the conditions the cap held back, in one line, once the pass's probes have run.
     pub fn end_pass(&self) {
         let held = std::mem::take(&mut *self.deferred.borrow_mut());
         if !held.is_empty() {
-            log(&format!("watchtower: conditions: {} filed this pass; left for the next: {}", self.max_file, held.join(", ")));
+            log(&format!(
+                "watchtower: conditions: {} filed this pass; left for the next: {}",
+                self.max_file,
+                held.join(", ")
+            ));
         }
     }
 }
@@ -65,7 +90,15 @@ fn clear_alarm(run: &Path, reference: &str) -> bool {
 }
 
 fn safe(key: &str) -> String {
-    key.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect()
+    key.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 fn dir(ctx: &Ctx, kind: &str, probe: &str) -> PathBuf {
@@ -73,13 +106,22 @@ fn dir(ctx: &Ctx, kind: &str, probe: &str) -> PathBuf {
 }
 
 fn names(d: &Path) -> BTreeSet<String> {
-    std::fs::read_dir(d).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default()
+    std::fs::read_dir(d)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Ids of the unfinished beads holding `reference`; Err is the store's own text when it did
 /// not answer. The store names which beads carry the reference (content); whether each is
 /// unfinished is its lifecycle row's (incident beads are work beads).
-pub(crate) fn open_beads_on(lc: &spira_store::lc_call::LcClient, reference: &str) -> Result<Vec<String>, String> {
+pub(crate) fn open_beads_on(
+    lc: &spira_store::lc_call::LcClient,
+    reference: &str,
+) -> Result<Vec<String>, String> {
     let ids = crate::lc::by_ref(lc, reference).map_err(|e| e.to_string())?;
     unfinished(lc, ids)
 }
@@ -88,14 +130,27 @@ pub(crate) fn open_beads_on(lc: &spira_store::lc_call::LcClient, reference: &str
 /// machine has no row for is not live work (it can never be claimed; CHECK-ROWLESS reports
 /// it). Err when the machine did not answer: a control that cannot check must not read as
 /// "nothing holds it".
-pub(crate) fn unfinished(lc: &spira_store::lc_call::LcClient, ids: Vec<String>) -> Result<Vec<String>, String> {
+pub(crate) fn unfinished(
+    lc: &spira_store::lc_call::LcClient,
+    ids: Vec<String>,
+) -> Result<Vec<String>, String> {
     let rows = spira_store::lc_state::list_ids_on(lc, &ids)?;
-    Ok(ids.into_iter().filter(|id| rows.iter().any(|r| &r.bead_id == id && !r.past_builder())).collect())
+    Ok(ids
+        .into_iter()
+        .filter(|id| rows.iter().any(|r| &r.bead_id == id && !r.past_builder()))
+        .collect())
 }
 
 // Through the lifecycle machine (sp-3fue0j), never a raw bd close.
 fn close_bead(ctx: &Ctx, id: &str, why: &str) -> bool {
-    spira_store::lifecycle_row::close_with(ctx.lc_bin, id, &format!("OUTCOME: delivered\n{why}\n"), "watchtower", None).is_ok()
+    spira_store::lifecycle_row::close_with(
+        ctx.lc_bin,
+        id,
+        &format!("OUTCOME: delivered\n{why}\n"),
+        "watchtower",
+        None,
+    )
+    .is_ok()
 }
 
 /// Logs a failed read once per condition and cause: the unread file holds the text last logged.
@@ -104,7 +159,9 @@ fn unreadable(unread: &Path, k: &str, probe: &str, what: &str, err: &str) -> boo
         return false;
     }
     let _ = std::fs::write(unread.join(k), err);
-    log(&format!("watchtower: conditions: {what} — the store did not answer: {err} ({probe})"));
+    log(&format!(
+        "watchtower: conditions: {what} — the store did not answer: {err} ({probe})"
+    ));
     true
 }
 
@@ -113,7 +170,9 @@ pub fn reconcile(now: i64, ctx: &Ctx, probe: &str, reading: Reading) {
         Reading::Standing(conds) => (conds, Vec::new()),
         Reading::Holding { standing, held } => (standing, held),
         Reading::Unknown => {
-            log(&format!("watchtower: conditions: {probe} could not read — nothing filed or cleared"));
+            log(&format!(
+                "watchtower: conditions: {probe} could not read — nothing filed or cleared"
+            ));
             return;
         }
     };
@@ -128,10 +187,13 @@ pub fn reconcile(now: i64, ctx: &Ctx, probe: &str, reading: Reading) {
     for c in &conds {
         let k = safe(&c.key);
         let stamp = pending_dir.join(&k);
-        let since = std::fs::read_to_string(&stamp).ok().and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or_else(|| {
-            let _ = std::fs::write(&stamp, now.to_string());
-            now
-        });
+        let since = std::fs::read_to_string(&stamp)
+            .ok()
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .unwrap_or_else(|| {
+                let _ = std::fs::write(&stamp, now.to_string());
+                now
+            });
         if now - since < c.sustain_secs {
             continue;
         }
@@ -142,12 +204,18 @@ pub fn reconcile(now: i64, ctx: &Ctx, probe: &str, reading: Reading) {
                     ctx.deferred.borrow_mut().push(c.reference.clone());
                     continue;
                 }
-                let f = Finding::new(ctx.db, ctx.home_repo, &c.title, &c.body).priority(c.priority).reference(&c.reference).cause(probe);
+                let f = Finding::new(ctx.db, ctx.home_repo, &c.title, &c.body)
+                    .priority(c.priority)
+                    .reference(&c.reference)
+                    .cause(probe);
                 match (ctx.alarm)(&f) {
                     incident::AlarmOutcome::Noted => {
                         ctx.filed.set(ctx.filed.get() + 1);
                         let _ = std::fs::write(filed_dir.join(&k), &c.reference);
-                        log(&format!("watchtower: conditions: filed {} ({probe})", c.reference));
+                        log(&format!(
+                            "watchtower: conditions: filed {} ({probe})",
+                            c.reference
+                        ));
                     }
                     incident::AlarmOutcome::Deduped => {
                         let _ = std::fs::write(filed_dir.join(&k), &c.reference);
@@ -159,7 +227,16 @@ pub fn reconcile(now: i64, ctx: &Ctx, probe: &str, reading: Reading) {
                 let _ = std::fs::remove_file(unread_dir.join(&k));
             }
             Err(e) => {
-                unreadable(&unread_dir, &k, probe, &format!("{} stands but could not be checked — not filed", c.reference), &e);
+                unreadable(
+                    &unread_dir,
+                    &k,
+                    probe,
+                    &format!(
+                        "{} stands but could not be checked — not filed",
+                        c.reference
+                    ),
+                    &e,
+                );
             }
         }
     }
@@ -168,26 +245,55 @@ pub fn reconcile(now: i64, ctx: &Ctx, probe: &str, reading: Reading) {
         let _ = std::fs::remove_file(pending_dir.join(k));
     }
     let held: BTreeSet<String> = held.iter().map(|k| safe(k)).collect();
-    for k in names(&filed_dir).difference(&standing).filter(|k| !held.contains(*k)) {
+    for k in names(&filed_dir)
+        .difference(&standing)
+        .filter(|k| !held.contains(*k))
+    {
         let marker = filed_dir.join(k);
-        let Ok(reference) = std::fs::read_to_string(&marker) else { continue };
+        let Ok(reference) = std::fs::read_to_string(&marker) else {
+            continue;
+        };
         let cleared = (ctx.clear)(ctx.run, reference.trim());
         let ids = match open_beads_on(ctx.lc, reference.trim()) {
             Ok(ids) => ids,
             Err(e) => {
-                let _ = unreadable(&unread_dir, k, probe, &format!("{} cleared but could not be checked — not closed", reference.trim()), &e);
+                let _ = unreadable(
+                    &unread_dir,
+                    k,
+                    probe,
+                    &format!(
+                        "{} cleared but could not be checked — not closed",
+                        reference.trim()
+                    ),
+                    &e,
+                );
                 continue;
             }
         };
-        let all_closed = ids.iter().all(|id| close_bead(ctx, id, &format!("The condition {} no longer holds; watchtower resolved this incident.", reference.trim())));
+        let all_closed = ids.iter().all(|id| {
+            close_bead(
+                ctx,
+                id,
+                &format!(
+                    "The condition {} no longer holds; watchtower resolved this incident.",
+                    reference.trim()
+                ),
+            )
+        });
         if all_closed && cleared {
             let _ = std::fs::remove_file(&marker);
             let _ = std::fs::remove_file(unread_dir.join(k));
-            log(&format!("watchtower: conditions: cleared {} ({probe})", reference.trim()));
+            log(&format!(
+                "watchtower: conditions: cleared {} ({probe})",
+                reference.trim()
+            ));
         }
     }
     let still_filed = names(&filed_dir);
-    for k in names(&unread_dir).difference(&standing).filter(|k| !still_filed.contains(*k)) {
+    for k in names(&unread_dir)
+        .difference(&standing)
+        .filter(|k| !still_filed.contains(*k))
+    {
         let _ = std::fs::remove_file(unread_dir.join(k));
     }
 }
@@ -198,11 +304,22 @@ mod tests {
     use crate::lc::scripted::{scripted, scripted_by};
 
     fn stand(key: &str) -> Cond {
-        Cond { key: key.into(), reference: format!("incident:{key}"), title: format!("t {key}"), body: "b".into(), priority: 2, sustain_secs: 0 }
+        Cond {
+            key: key.into(),
+            reference: format!("incident:{key}"),
+            title: format!("t {key}"),
+            body: "b".into(),
+            priority: 2,
+            sustain_secs: 0,
+        }
     }
 
     fn raised(d: &Path) -> Vec<String> {
-        std::fs::read_to_string(d.join("raised.txt")).unwrap_or_default().lines().map(String::from).collect()
+        std::fs::read_to_string(d.join("raised.txt"))
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
     }
 
     fn record(d: &Path) -> impl Fn(&Finding) -> incident::AlarmOutcome + '_ {
@@ -217,14 +334,27 @@ mod tests {
     #[test_id(titpuuq)]
     #[test]
     fn beads_by_reference_come_through_content_ref_and_one_row_read() {
-        let (t, lc) = scripted_by(&[("content ref", 0, r#"[{"id":"sp-a"},{"id":"sp-b"}]"#), ("list --ids", 0, r#"[{"bead_id":"sp-a","state":"READY"},{"bead_id":"sp-b","state":"LANDED"}]"#)]);
-        assert_eq!(open_beads_on(&lc, "incident:x"), Ok(vec!["sp-a".to_string()]));
+        let (t, lc) = scripted_by(&[
+            ("content ref", 0, r#"[{"id":"sp-a"},{"id":"sp-b"}]"#),
+            (
+                "list --ids",
+                0,
+                r#"[{"bead_id":"sp-a","state":"READY"},{"bead_id":"sp-b","state":"LANDED"}]"#,
+            ),
+        ]);
+        assert_eq!(
+            open_beads_on(&lc, "incident:x"),
+            Ok(vec!["sp-a".to_string()])
+        );
         let seen = t.seen.lock().unwrap();
         assert_eq!(seen[0], vec!["content", "ref", "incident:x", "--json"]);
         assert_eq!(seen.len(), 2, "one row read for all the ids");
         drop(seen);
         let down = scripted(2, "cannot tell").1;
-        assert!(open_beads_on(&down, "incident:x").is_err(), "no answer is unknown, never no beads");
+        assert!(
+            open_beads_on(&down, "incident:x").is_err(),
+            "no answer is unknown, never no beads"
+        );
         assert!(open_beads_on(&scripted(3, "refused").1, "incident:x").is_err());
     }
 
@@ -235,7 +365,10 @@ mod tests {
         assert!(unreadable(d.path(), "k", "p", "w", "refused"));
         assert!(!unreadable(d.path(), "k", "p", "w", "refused"));
         assert!(unreadable(d.path(), "k", "p", "w", "deadline"));
-        assert!(unreadable(d.path(), "other", "p", "w", "deadline"), "per condition");
+        assert!(
+            unreadable(d.path(), "other", "p", "w", "deadline"),
+            "per condition"
+        );
     }
 
     #[test_id(tvuhx8a)]
@@ -249,10 +382,18 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&marker).unwrap(), "cannot tell");
         let up = scripted(0, "[]").1;
         let rec = record(d.path());
-        let ctx = Ctx { alarm: &rec, ..Ctx::new(d.path(), "db", "spira", &up, "bin", 5) };
+        let ctx = Ctx {
+            alarm: &rec,
+            ..Ctx::new(d.path(), "db", "spira", &up, "bin", 5)
+        };
         reconcile(200, &ctx, "p", Reading::Standing(vec![stand("a")]));
         assert!(!marker.exists(), "a successful read removes it");
-        reconcile(300, &Ctx::new(d.path(), "db", "spira", &down, "bin", 5), "p", Reading::Standing(vec![stand("a")]));
+        reconcile(
+            300,
+            &Ctx::new(d.path(), "db", "spira", &down, "bin", 5),
+            "p",
+            Reading::Standing(vec![stand("a")]),
+        );
         assert!(marker.exists());
         reconcile(400, &ctx, "p", Reading::Standing(vec![]));
         assert!(!marker.exists(), "a cleared condition removes it");
@@ -265,14 +406,23 @@ mod tests {
         let lc = scripted(0, "[]").1;
         let conds: Vec<Cond> = (1..=6).map(|i| stand(&format!("c{i}"))).collect();
         let rec = record(d.path());
-        let ctx = Ctx { alarm: &rec, ..Ctx::new(d.path(), "db", "spira", &lc, "bin", 5) };
+        let ctx = Ctx {
+            alarm: &rec,
+            ..Ctx::new(d.path(), "db", "spira", &lc, "bin", 5)
+        };
         reconcile(100, &ctx, "one", Reading::Standing(conds[..3].to_vec()));
         reconcile(100, &ctx, "two", Reading::Standing(conds[3..].to_vec()));
         assert_eq!(raised(d.path()).len(), 5, "{:?}", raised(d.path()));
         assert_eq!(*ctx.deferred.borrow(), ["incident:c6"]);
-        let next = Ctx { alarm: &rec, ..Ctx::new(d.path(), "db", "spira", &lc, "bin", 5) };
+        let next = Ctx {
+            alarm: &rec,
+            ..Ctx::new(d.path(), "db", "spira", &lc, "bin", 5)
+        };
         reconcile(200, &next, "two", Reading::Standing(conds[3..].to_vec()));
-        assert_eq!(raised(d.path()).last().map(String::as_str), Some("incident:c6"));
+        assert_eq!(
+            raised(d.path()).last().map(String::as_str),
+            Some("incident:c6")
+        );
     }
 
     #[test_id(tgcwb3y)]
@@ -281,7 +431,10 @@ mod tests {
         let d = testkit::TempDir::new("wt-cond-clear-unread");
         let rec = record(d.path());
         let up = scripted(0, "[]").1;
-        let ctx = Ctx { alarm: &rec, ..Ctx::new(d.path(), "db", "spira", &up, "bin", 5) };
+        let ctx = Ctx {
+            alarm: &rec,
+            ..Ctx::new(d.path(), "db", "spira", &up, "bin", 5)
+        };
         reconcile(100, &ctx, "p", Reading::Standing(vec![stand("a")]));
         assert!(d.join("conditions/filed/p/a").exists());
         let down = scripted(2, "cannot tell").1;
@@ -291,7 +444,11 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&unread).unwrap(), "cannot tell");
         let seen = std::fs::metadata(&unread).unwrap().modified().unwrap();
         reconcile(300, &ctx, "p", Reading::Standing(vec![]));
-        assert_eq!(std::fs::metadata(&unread).unwrap().modified().unwrap(), seen, "the same error is not logged, nor rewritten, again");
+        assert_eq!(
+            std::fs::metadata(&unread).unwrap().modified().unwrap(),
+            seen,
+            "the same error is not logged, nor rewritten, again"
+        );
     }
 
     #[test_id(tbw2x7g)]
@@ -300,8 +457,16 @@ mod tests {
         let d = testkit::TempDir::new("wt-cond-deduped");
         let lc = scripted(0, "[]").1;
         let deduped = |_: &Finding| incident::AlarmOutcome::Deduped;
-        let ctx = Ctx { alarm: &deduped, ..Ctx::new(d.path(), "db", "spira", &lc, "bin", 1) };
-        reconcile(100, &ctx, "p", Reading::Standing(vec![stand("a"), stand("b")]));
+        let ctx = Ctx {
+            alarm: &deduped,
+            ..Ctx::new(d.path(), "db", "spira", &lc, "bin", 1)
+        };
+        reconcile(
+            100,
+            &ctx,
+            "p",
+            Reading::Standing(vec![stand("a"), stand("b")]),
+        );
         assert!(d.join("conditions/filed/p/a").exists() && d.join("conditions/filed/p/b").exists());
         assert_eq!(ctx.filed.get(), 0);
         assert!(ctx.deferred.borrow().is_empty());
@@ -331,14 +496,25 @@ mod tests {
             taken.get()
         };
         let (_, lc) = scripted_by(&[("content ref", 0, "[]"), ("list --ids", 0, "[]")]);
-        let ctx = || Ctx { alarm: &rec, clear: &clear, ..Ctx::new(d.path(), "db", "spira", &lc, "bin", 5) };
+        let ctx = || Ctx {
+            alarm: &rec,
+            clear: &clear,
+            ..Ctx::new(d.path(), "db", "spira", &lc, "bin", 5)
+        };
         reconcile(100, &ctx(), "p", Reading::Standing(vec![stand("a")]));
         reconcile(200, &ctx(), "p", Reading::Unknown);
-        assert!(asked.borrow().is_empty(), "a standing or unread condition clears nothing");
+        assert!(
+            asked.borrow().is_empty(),
+            "a standing or unread condition clears nothing"
+        );
         reconcile(300, &ctx(), "p", Reading::Standing(vec![]));
         taken.set(true);
         reconcile(400, &ctx(), "p", Reading::Standing(vec![]));
         reconcile(500, &ctx(), "p", Reading::Standing(vec![]));
-        assert_eq!(*asked.borrow(), ["incident:a", "incident:a"], "asked again only while it was not taken");
+        assert_eq!(
+            *asked.borrow(),
+            ["incident:a", "incident:a"],
+            "asked again only while it was not taken"
+        );
     }
 }

@@ -45,7 +45,13 @@ fn latest_published(ledger: &Ledger, path: &str) -> Option<(String, String)> {
         .folded()
         .into_iter()
         .filter(|r| r.closed_as == Some(ClosedAs::Published))
-        .filter_map(|r| Some((r.closed_at?, r.review.clone(), r.files.iter().find(|f| f.path == path)?.blob.clone())))
+        .filter_map(|r| {
+            Some((
+                r.closed_at?,
+                r.review.clone(),
+                r.files.iter().find(|f| f.path == path)?.blob.clone(),
+            ))
+        })
         .max_by_key(|(at, _, _)| *at)
         .map(|(_, review, blob)| (blob, review))
 }
@@ -53,18 +59,35 @@ fn latest_published(ledger: &Ledger, path: &str) -> Option<(String, String)> {
 /// `ledger` carries today's paths (`Ledger::at_tree`).
 pub fn coverage(ix: &Index, tree: &dyn SourceTree, ledger: &Ledger, cfg: &Config) -> Coverage {
     let units = units::all(ix);
-    let universe: BTreeSet<&str> = units.iter().flat_map(|u| u.files.iter().map(|f| f.path.as_str())).filter(|p| !glob::any(&cfg.exclude, p)).collect();
-    let mut files = Tally { reviewed: 0, current: 0, total: 0 };
+    let universe: BTreeSet<&str> = units
+        .iter()
+        .flat_map(|u| u.files.iter().map(|f| f.path.as_str()))
+        .filter(|p| !glob::any(&cfg.exclude, p))
+        .collect();
+    let mut files = Tally {
+        reviewed: 0,
+        current: 0,
+        total: 0,
+    };
     let mut areas: BTreeMap<String, Tally> = BTreeMap::new();
     let mut never_reviewed = Vec::new();
     let mut changed = Vec::new();
     let mut reviewed_paths = BTreeSet::new();
     for path in universe {
-        let area = areas.entry(crate::ledger::area_of(path).to_string()).or_insert(Tally { reviewed: 0, current: 0, total: 0 });
+        let area = areas
+            .entry(crate::ledger::area_of(path).to_string())
+            .or_insert(Tally {
+                reviewed: 0,
+                current: 0,
+                total: 0,
+            });
         files.total += 1;
         area.total += 1;
         match latest_published(ledger, path) {
-            None => never_reviewed.push(Never { path: path.to_string(), first_commit_ms: tree.history(path, 0).oldest_ms }),
+            None => never_reviewed.push(Never {
+                path: path.to_string(),
+                first_commit_ms: tree.history(path, 0).oldest_ms,
+            }),
             Some((blob, review)) => {
                 files.reviewed += 1;
                 area.reviewed += 1;
@@ -74,21 +97,49 @@ pub fn coverage(ix: &Index, tree: &dyn SourceTree, ledger: &Ledger, cfg: &Config
                     area.current += 1;
                 } else {
                     // A blob the tree cannot diff counts as wholly changed.
-                    let changed_lines = tree.changed_lines(&blob, path).unwrap_or_else(|| ix.lines(path));
-                    changed.push(Changed { path: path.to_string(), review, changed_lines });
+                    let changed_lines = tree
+                        .changed_lines(&blob, path)
+                        .unwrap_or_else(|| ix.lines(path));
+                    changed.push(Changed {
+                        path: path.to_string(),
+                        review,
+                        changed_lines,
+                    });
                 }
             }
         }
     }
-    never_reviewed.sort_by(|a, b| a.first_commit_ms.unwrap_or(u64::MAX).cmp(&b.first_commit_ms.unwrap_or(u64::MAX)).then_with(|| a.path.cmp(&b.path)));
-    changed.sort_by(|a, b| b.changed_lines.cmp(&a.changed_lines).then_with(|| a.path.cmp(&b.path)));
+    never_reviewed.sort_by(|a, b| {
+        a.first_commit_ms
+            .unwrap_or(u64::MAX)
+            .cmp(&b.first_commit_ms.unwrap_or(u64::MAX))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    changed.sort_by(|a, b| {
+        b.changed_lines
+            .cmp(&a.changed_lines)
+            .then_with(|| a.path.cmp(&b.path))
+    });
     let kinds = KINDS
         .iter()
         .map(|k| {
-            let of_kind: Vec<_> = units.iter().filter(|u| u.kind == *k && !glob::any(&cfg.exclude, &u.files[0].path)).collect();
-            let reviewed = of_kind.iter().filter(|u| reviewed_paths.contains(u.files[0].path.as_str())).count() as u32;
+            let of_kind: Vec<_> = units
+                .iter()
+                .filter(|u| u.kind == *k && !glob::any(&cfg.exclude, &u.files[0].path))
+                .collect();
+            let reviewed = of_kind
+                .iter()
+                .filter(|u| reviewed_paths.contains(u.files[0].path.as_str()))
+                .count() as u32;
             (k.as_str(), reviewed, of_kind.len() as u32)
         })
         .collect();
-    Coverage { commit: ix.commit.clone(), files, areas: areas.into_iter().collect(), kinds, never_reviewed, changed }
+    Coverage {
+        commit: ix.commit.clone(),
+        files,
+        areas: areas.into_iter().collect(),
+        kinds,
+        never_reviewed,
+        changed,
+    }
 }

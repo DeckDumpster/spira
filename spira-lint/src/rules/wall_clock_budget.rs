@@ -39,7 +39,10 @@ impl Rule for WallClockBudget {
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         static RS: OnceLock<Regex> = OnceLock::new();
         let files = crate::scope(tree, self)?;
-        let rs = re(&RS, r"(?:elapsed\w*|took\w*|latency\w*|\w+_ms|\w+_secs?|as_(?:millis|micros|secs|secs_f64|secs_f32))\b[^;{]*?<=?\s*(?:[0-9]|(?:[a-z_]+::)*Duration::|[A-Z][A-Z0-9_]{2,}\b)");
+        let rs = re(
+            &RS,
+            r"(?:elapsed\w*|took\w*|latency\w*|\w+_ms|\w+_secs?|as_(?:millis|micros|secs|secs_f64|secs_f32))\b[^;{]*?<=?\s*(?:[0-9]|(?:[a-z_]+::)*Duration::|[A-Z][A-Z0-9_]{2,}\b)",
+        );
 
         let allow: Vec<(usize, String)> = tree
             .read_text(ALLOW_FILE)
@@ -52,8 +55,11 @@ impl Rule for WallClockBudget {
             .map(|(i, l)| (i + 1, l.trim().to_string()))
             .collect();
 
-        let shapes: Vec<(&Entry, Shape)> =
-            files.iter().filter(|e| e.path.ends_with(".rs")).filter_map(|e| tree.content(e).map(|c| (*e, shape(c)))).collect();
+        let shapes: Vec<(&Entry, Shape)> = files
+            .iter()
+            .filter(|e| e.path.ends_with(".rs"))
+            .filter_map(|e| tree.content(e).map(|c| (*e, shape(c))))
+            .collect();
         let whole = whole_test_files(tree, &shapes);
 
         let mut hits: Vec<(String, usize, &'static str)> = Vec::new();
@@ -69,14 +75,27 @@ impl Rule for WallClockBudget {
                     if !(file_is_test || s.regions.iter().any(|(a, b)| *a <= at && at < *b)) {
                         continue;
                     }
-                    let ls = code[..at].iter().rposition(|b| *b == b'\n').map_or(0, |p| p + 1);
-                    let stmt_start = code[..at].iter().rposition(|b| *b == b';' || *b == b'{').map_or(0, |p| p + 1).max(ls.saturating_sub(200));
-                    if !code[stmt_start..at].windows(6).any(|w| w == b"assert") && !code[ls..at].windows(6).any(|w| w == b"assert") {
+                    let ls = code[..at]
+                        .iter()
+                        .rposition(|b| *b == b'\n')
+                        .map_or(0, |p| p + 1);
+                    let stmt_start = code[..at]
+                        .iter()
+                        .rposition(|b| *b == b';' || *b == b'{')
+                        .map_or(0, |p| p + 1)
+                        .max(ls.saturating_sub(200));
+                    if !code[stmt_start..at].windows(6).any(|w| w == b"assert")
+                        && !code[ls..at].windows(6).any(|w| w == b"assert")
+                    {
                         continue;
                     }
                     let line = cl.line_of(at);
                     if seen.insert(line) {
-                        hits.push((e.path.clone(), line, "test asserts a measured duration against a constant"));
+                        hits.push((
+                            e.path.clone(),
+                            line,
+                            "test asserts a measured duration against a constant",
+                        ));
                     }
                 }
             }
@@ -86,7 +105,12 @@ impl Rule for WallClockBudget {
         let mut out: Vec<Finding> = hits
             .iter()
             .filter(|(p, _, _)| !allow.iter().any(|(_, a)| a == p))
-            .map(|(p, l, m)| Finding { rule: NAME, path: p.clone(), line: Some(*l), message: (*m).into() })
+            .map(|(p, l, m)| Finding {
+                rule: NAME,
+                path: p.clone(),
+                line: Some(*l),
+                message: (*m).into(),
+            })
             .collect();
         for (line, p) in &allow {
             if !offenders.contains(p.as_str()) {
@@ -109,9 +133,7 @@ latency check belongs in a perf-checks/ path outside the corpus. spira-lint/wall
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(WallClockBudget),
-    ]
+    vec![Box::new(WallClockBudget)]
 }
 
 #[cfg(test)]
@@ -121,7 +143,9 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        WallClockBudget.check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        WallClockBudget
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     const RS_MSG: &str = "test asserts a measured duration against a constant";
@@ -136,7 +160,10 @@ mod tests {
             "pub fn f() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        let t0 = std::time::Instant::now();\n        assert!(t0.elapsed() < std::time::Duration::from_millis(50));\n    }\n}\n",
         );
         let got = run(&t, &["a/src/lib.rs"]).unwrap();
-        assert_eq!(got, vec![format!("wall-clock-budget: a/src/lib.rs:7: {RS_MSG}")]);
+        assert_eq!(
+            got,
+            vec![format!("wall-clock-budget: a/src/lib.rs:7: {RS_MSG}")]
+        );
     }
 
     #[test_id(t1gy5yt)]
@@ -148,7 +175,10 @@ mod tests {
             "a/src/lib.rs",
             "pub fn g(t0: std::time::Instant) -> bool { t0.elapsed() < std::time::Duration::from_secs(1) }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { assert_eq!(rows_examined, 3); assert!(calls < 4); }\n}\n",
         );
-        t.write("a/perf-checks/p.rs", "fn t() { assert!(t0.elapsed() < D); }\n");
+        t.write(
+            "a/perf-checks/p.rs",
+            "fn t() { assert!(t0.elapsed() < D); }\n",
+        );
         assert_eq!(
             run(&t, &["a/src/lib.rs", "a/perf-checks/p.rs"]).unwrap(),
             Vec::<String>::new()

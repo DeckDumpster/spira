@@ -4,7 +4,9 @@
 use regex::bytes::{Regex, RegexBuilder};
 
 use crate::lex::shell::{self, Command, Word};
-use crate::{allow_lines, lines, pathspec_match, scope, trim_lead, Entry, Finding, LintError, Rule, Tree};
+use crate::{
+    allow_lines, lines, pathspec_match, scope, trim_lead, Entry, Finding, LintError, Rule, Tree,
+};
 
 pub struct PayloadArgv;
 
@@ -26,11 +28,14 @@ impl PayloadAllow {
                 continue;
             }
             n += 1;
-            let re = RegexBuilder::new(raw).case_insensitive(true).build().map_err(|e| LintError::BadAllow {
-                file: ALLOW_FILE.to_string(),
-                line: i + 1,
-                reason: format!("not a regex: {e}"),
-            })?;
+            let re = RegexBuilder::new(raw)
+                .case_insensitive(true)
+                .build()
+                .map_err(|e| LintError::BadAllow {
+                    file: ALLOW_FILE.to_string(),
+                    line: i + 1,
+                    reason: format!("not a regex: {e}"),
+                })?;
             v.push(re);
         }
         debug_assert_eq!(n, allow_lines(text).len());
@@ -46,7 +51,11 @@ fn json_named(name: &str) -> bool {
 }
 
 fn json_vars(w: &Word) -> Vec<&str> {
-    w.vars.iter().map(String::as_str).filter(|v| json_named(v)).collect()
+    w.vars
+        .iter()
+        .map(String::as_str)
+        .filter(|v| json_named(v))
+        .collect()
 }
 
 /// One offending command: (kind, line of its first offending word, the json vars, the
@@ -100,7 +109,9 @@ pub(crate) fn resolve(cmd: &Command) -> (Vec<&Word>, Vec<&Word>) {
 
 pub fn check_command(cmd: &Command) -> Vec<Hit> {
     let (env, argv) = resolve(cmd);
-    let Some(head) = argv.first() else { return Vec::new() };
+    let Some(head) = argv.first() else {
+        return Vec::new();
+    };
     let name = head.unquoted();
     let base = name.rsplit('/').next().unwrap_or("");
     if !TARGETS.contains(&base) {
@@ -122,7 +133,12 @@ pub fn check_command(cmd: &Command) -> Vec<Hit> {
             }
         }
         if let Some(line) = line {
-            hits.push(Hit { kind, line, vars, cmd: base.to_string() });
+            hits.push(Hit {
+                kind,
+                line,
+                vars,
+                cmd: base.to_string(),
+            });
         }
     };
     collect(
@@ -142,7 +158,10 @@ pub fn check_command(cmd: &Command) -> Vec<Hit> {
 
 /// Every hit in one shell source, in line order.
 pub fn scan(content: &[u8]) -> Vec<Hit> {
-    let mut hits: Vec<Hit> = shell::parse(content).iter().flat_map(check_command).collect();
+    let mut hits: Vec<Hit> = shell::parse(content)
+        .iter()
+        .flat_map(check_command)
+        .collect();
     hits.sort_by_key(|h| h.line);
     hits
 }
@@ -165,10 +184,15 @@ impl Rule for PayloadArgv {
         let allow = PayloadAllow::parse(&tree.read_text(ALLOW_FILE))?;
         let mut out = Vec::new();
         for e in files {
-            let Some(content) = tree.content(e) else { continue };
+            let Some(content) = tree.content(e) else {
+                continue;
+            };
             let src_lines = lines(content);
             for h in scan(content) {
-                let text = src_lines.get(h.line - 1).map(|l| trim_lead(l)).unwrap_or_default();
+                let text = src_lines
+                    .get(h.line - 1)
+                    .map(|l| trim_lead(l))
+                    .unwrap_or_default();
                 if allow.covers(format!("{}:{}: {}", e.path, h.line, text).as_bytes()) {
                     continue;
                 }
@@ -193,9 +217,7 @@ temp file and pass the PATH. A genuine exception belongs in spira/payload-argv-l
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(PayloadArgv),
-    ]
+    vec![Box::new(PayloadArgv)]
 }
 
 #[cfg(test)]
@@ -204,7 +226,10 @@ mod tests {
     use crate::testutil::TempDir;
 
     fn kinds(src: &str) -> Vec<(&'static str, usize, Vec<String>)> {
-        scan(src.as_bytes()).into_iter().map(|h| (h.kind, h.line, h.vars)).collect()
+        scan(src.as_bytes())
+            .into_iter()
+            .map(|h| (h.kind, h.line, h.vars))
+            .collect()
     }
 
     fn s(v: &[&str]) -> Vec<String> {
@@ -234,7 +259,10 @@ print(os.environ["LABELED_JSON"])
 "#;
         assert_eq!(
             kinds(src),
-            vec![("argv", 8, s(&["ready_json", "lookup_json"])), ("env", 11, s(&["LABELED_JSON", "labeled_json"]))]
+            vec![
+                ("argv", 8, s(&["ready_json", "lookup_json"])),
+                ("env", 11, s(&["LABELED_JSON", "labeled_json"]))
+            ]
         );
     }
 
@@ -278,25 +306,73 @@ report() {
     #[test_id(tjyaekh)]
     #[test]
     fn misses_of_the_bash_regex_are_caught() {
-        assert_eq!(kinds("X_JSON=\"$(bd list)\" python3 -c 'p'\n"), vec![("env", 1, s(&["X_JSON"]))]);
-        assert_eq!(kinds("DATA=\"$x_json\" python3 -c 'p'\n"), vec![("env", 1, s(&["x_json"]))]);
-        assert_eq!(kinds("env -u HOME X_JSON=1 jq -n .\n"), vec![("env", 1, s(&["X_JSON"]))]);
-        assert_eq!(kinds("jq --argjson x \"$y_json\" '.'\n"), vec![("argv", 1, s(&["y_json"]))]);
-        assert_eq!(kinds("awk -v x=\"$y_json\" '{print x}' f\n"), vec![("argv", 1, s(&["y_json"]))]);
-        assert_eq!(kinds("jq . $bare_json\n"), vec![("argv", 1, s(&["bare_json"]))]);
-        assert_eq!(kinds("out=\"$(jq -r .a \"${rows_json}\")\"\n"), vec![("argv", 1, s(&["rows_json"]))]);
-        assert_eq!(kinds("command /usr/bin/python3 - \"$x_json\" <f\n"), vec![("argv", 1, s(&["x_json"]))]);
+        assert_eq!(
+            kinds("X_JSON=\"$(bd list)\" python3 -c 'p'\n"),
+            vec![("env", 1, s(&["X_JSON"]))]
+        );
+        assert_eq!(
+            kinds("DATA=\"$x_json\" python3 -c 'p'\n"),
+            vec![("env", 1, s(&["x_json"]))]
+        );
+        assert_eq!(
+            kinds("env -u HOME X_JSON=1 jq -n .\n"),
+            vec![("env", 1, s(&["X_JSON"]))]
+        );
+        assert_eq!(
+            kinds("jq --argjson x \"$y_json\" '.'\n"),
+            vec![("argv", 1, s(&["y_json"]))]
+        );
+        assert_eq!(
+            kinds("awk -v x=\"$y_json\" '{print x}' f\n"),
+            vec![("argv", 1, s(&["y_json"]))]
+        );
+        assert_eq!(
+            kinds("jq . $bare_json\n"),
+            vec![("argv", 1, s(&["bare_json"]))]
+        );
+        assert_eq!(
+            kinds("out=\"$(jq -r .a \"${rows_json}\")\"\n"),
+            vec![("argv", 1, s(&["rows_json"]))]
+        );
+        assert_eq!(
+            kinds("command /usr/bin/python3 - \"$x_json\" <f\n"),
+            vec![("argv", 1, s(&["x_json"]))]
+        );
     }
 
     #[test_id(tyw698b)]
     #[test]
     fn false_positives_of_the_bash_regex_are_silent() {
-        assert_eq!(kinds("local a_json=\"$1\"; python3 -c 'print(1)'\n"), vec![], "not python3's environment");
-        assert_eq!(kinds("A_JSON=\"x\" some_cmd | jq .\n"), vec![], "the prefix belongs to some_cmd");
-        assert_eq!(kinds("ready_json=\"$(SPIRA_SCOPE_LABEL=x python3 -c 'p')\"\n"), vec![], "an outer capture");
-        assert_eq!(kinds("jq . <<< \"$x_json\"\n"), vec![], "a here-string is stdin");
-        assert_eq!(kinds("python3 - \"$(printf '%s' \"$x_json\" | wc -c)\"\n"), vec![], "nested, and not python3's");
-        assert_eq!(kinds("cat <<EOF\nX_JSON=\"$a\" python3 -c 'p'\nEOF\n"), vec![], "a heredoc body is data");
+        assert_eq!(
+            kinds("local a_json=\"$1\"; python3 -c 'print(1)'\n"),
+            vec![],
+            "not python3's environment"
+        );
+        assert_eq!(
+            kinds("A_JSON=\"x\" some_cmd | jq .\n"),
+            vec![],
+            "the prefix belongs to some_cmd"
+        );
+        assert_eq!(
+            kinds("ready_json=\"$(SPIRA_SCOPE_LABEL=x python3 -c 'p')\"\n"),
+            vec![],
+            "an outer capture"
+        );
+        assert_eq!(
+            kinds("jq . <<< \"$x_json\"\n"),
+            vec![],
+            "a here-string is stdin"
+        );
+        assert_eq!(
+            kinds("python3 - \"$(printf '%s' \"$x_json\" | wc -c)\"\n"),
+            vec![],
+            "nested, and not python3's"
+        );
+        assert_eq!(
+            kinds("cat <<EOF\nX_JSON=\"$a\" python3 -c 'p'\nEOF\n"),
+            vec![],
+            "a heredoc body is data"
+        );
         assert_eq!(kinds("# python3 -c 'p' \"$a_json\"\n"), vec![], "a comment");
     }
 
@@ -312,7 +388,9 @@ report() {
         let tracked = ["spira/a.sh", "spira/sub/b.sh", "other/c.sh"];
         let check = || {
             let tree = Tree::from_paths(t.path(), tracked, ["spira/untracked.sh"]);
-            PayloadArgv.check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect::<Vec<_>>())
+            PayloadArgv
+                .check(&tree)
+                .map(|v| v.iter().map(|f| f.to_string()).collect::<Vec<_>>())
         };
         assert_eq!(
             check().unwrap(),
@@ -322,7 +400,11 @@ report() {
             ]
         );
         t.write(ALLOW_FILE, "# comment\nSPIRA/A\\.SH:2: jq\n");
-        assert_eq!(check().unwrap().len(), 1, "allow regex is case-insensitive over path:line: text");
+        assert_eq!(
+            check().unwrap().len(),
+            1,
+            "allow regex is case-insensitive over path:line: text"
+        );
         t.write(ALLOW_FILE, "(unclosed\n");
         assert!(matches!(check(), Err(LintError::BadAllow { line: 1, .. })));
 

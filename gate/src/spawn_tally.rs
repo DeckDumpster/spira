@@ -41,37 +41,63 @@ pub struct Verdict {
 /// Reads `cargo metadata --format-version 1`.
 pub fn workspace(metadata: &str) -> Result<Workspace, String> {
     let members = compose::parse_metadata(metadata)?;
-    let doc: Value = serde_json::from_str(metadata).map_err(|e| format!("cargo metadata is not JSON: {e}"))?;
+    let doc: Value =
+        serde_json::from_str(metadata).map_err(|e| format!("cargo metadata is not JSON: {e}"))?;
     let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
     let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
     let ids: BTreeSet<String> = list(&doc["workspace_members"]).iter().map(text).collect();
-    let names: BTreeMap<String, String> = list(&doc["packages"]).iter().map(|p| (text(&p["id"]), text(&p["name"]))).filter(|(id, _)| ids.contains(id)).collect();
-    let start = names.iter().find(|(_, n)| *n == ROOT).map(|(id, _)| id.clone());
-    let start = start.ok_or_else(|| format!("cargo metadata names no workspace member {ROOT}, so there is no closure to judge"))?;
+    let names: BTreeMap<String, String> = list(&doc["packages"])
+        .iter()
+        .map(|p| (text(&p["id"]), text(&p["name"])))
+        .filter(|(id, _)| ids.contains(id))
+        .collect();
+    let start = names
+        .iter()
+        .find(|(_, n)| *n == ROOT)
+        .map(|(id, _)| id.clone());
+    let start = start.ok_or_else(|| {
+        format!("cargo metadata names no workspace member {ROOT}, so there is no closure to judge")
+    })?;
     let links: BTreeMap<String, Vec<String>> = list(&doc["resolve"]["nodes"])
         .iter()
         .map(|n| {
-            let normal = list(&n["deps"]).iter().filter(|d| list(&d["dep_kinds"]).iter().any(|k| k["kind"].is_null())).map(|d| text(&d["pkg"])).collect();
+            let normal = list(&n["deps"])
+                .iter()
+                .filter(|d| list(&d["dep_kinds"]).iter().any(|k| k["kind"].is_null()))
+                .map(|d| text(&d["pkg"]))
+                .collect();
             (text(&n["id"]), normal)
         })
         .collect();
     let (mut seen, mut next) = (BTreeSet::new(), vec![start]);
     while let Some(id) = next.pop() {
-        let deps = links.get(&id).ok_or_else(|| format!("cargo metadata resolves no dependencies for {id}"))?;
+        let deps = links
+            .get(&id)
+            .ok_or_else(|| format!("cargo metadata resolves no dependencies for {id}"))?;
         if seen.insert(id) {
             next.extend(deps.iter().cloned());
         }
     }
-    let closure = seen.iter().filter_map(|id| names.get(id).cloned()).collect();
+    let closure = seen
+        .iter()
+        .filter_map(|id| names.get(id).cloned())
+        .collect();
     Ok(Workspace { members, closure })
 }
 
 pub fn plan(ws: &Workspace, changed: &[String]) -> Plan {
     // A newly linked crate is new library code, and only a manifest or the lockfile links one.
-    let relinked = changed.iter().any(|p| matches!(p.rsplit('/').next(), Some("Cargo.toml" | "Cargo.lock")));
+    let relinked = changed
+        .iter()
+        .any(|p| matches!(p.rsplit('/').next(), Some("Cargo.toml" | "Cargo.lock")));
     let scope: BTreeSet<&str> = match relinked {
         true => ws.closure.iter().map(String::as_str).collect(),
-        false => changed.iter().filter_map(|p| compose::owner(p, &ws.members)).map(|m| m.name.as_str()).filter(|n| ws.closure.contains(*n)).collect(),
+        false => changed
+            .iter()
+            .filter_map(|p| compose::owner(p, &ws.members))
+            .map(|m| m.name.as_str())
+            .filter(|n| ws.closure.contains(*n))
+            .collect(),
     };
     match (scope.is_empty(), changed.len()) {
         (false, _) => Plan::Check(scope.into_iter().map(String::from).collect()),
@@ -86,37 +112,71 @@ pub fn judge(rc: Option<i32>, stdout: &str, stderr: &str, crates: usize) -> Verd
     let mut findings = BTreeSet::new();
     let mut errors = Vec::new();
     let mut artifacts = 0;
-    for m in stdout.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+    for m in stdout
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+    {
         match m["reason"].as_str() {
             Some("compiler-artifact") => artifacts += 1,
             Some("compiler-message") => {
                 let m = &m["message"];
                 if m["code"]["code"].as_str() == Some(LINT) {
-                    let span = m["spans"].as_array().and_then(|s| s.iter().find(|s| s["is_primary"] == true));
+                    let span = m["spans"]
+                        .as_array()
+                        .and_then(|s| s.iter().find(|s| s["is_primary"] == true));
                     match span {
-                        Some(s) => findings.insert((s["file_name"].as_str().unwrap_or("?").to_string(), s["line_start"].as_u64().unwrap_or(0))),
+                        Some(s) => findings.insert((
+                            s["file_name"].as_str().unwrap_or("?").to_string(),
+                            s["line_start"].as_u64().unwrap_or(0),
+                        )),
                         None => findings.insert(("?".to_string(), 0)),
                     };
                 } else if m["level"].as_str().is_some_and(|l| l.starts_with("error")) {
-                    errors.push(m["rendered"].as_str().or(m["message"].as_str()).unwrap_or_default().trim_end().to_string());
+                    errors.push(
+                        m["rendered"]
+                            .as_str()
+                            .or(m["message"].as_str())
+                            .unwrap_or_default()
+                            .trim_end()
+                            .to_string(),
+                    );
                 }
             }
             _ => {}
         }
     }
     if !findings.is_empty() {
-        return Verdict { rc: 1, lines: findings.iter().map(|(file, line)| format!("{file}:{line}: {EXITS}")).collect() };
+        return Verdict {
+            rc: 1,
+            lines: findings
+                .iter()
+                .map(|(file, line)| format!("{file}:{line}: {EXITS}"))
+                .collect(),
+        };
     }
     if rc == Some(0) {
-        return Verdict { rc: 0, lines: vec![format!("fence: {FENCE} checked {crates} crates")] };
+        return Verdict {
+            rc: 0,
+            lines: vec![format!("fence: {FENCE} checked {crates} crates")],
+        };
     }
     // The same split as spira/build-fence.sh: a failure after crates compiled, with no compiler
     // error at all, did not judge the tree.
     let unjudged = errors.is_empty() && artifacts > 0;
-    let mut lines = vec![format!("gate {FENCE}: cargo clippy failed ({})", rc.map_or("killed".to_string(), |c| format!("rc={c}")))];
+    let mut lines = vec![format!(
+        "gate {FENCE}: cargo clippy failed ({})",
+        rc.map_or("killed".to_string(), |c| format!("rc={c}"))
+    )];
     lines.append(&mut errors);
     lines.extend(stderr.lines().map(String::from));
-    Verdict { rc: if unjudged { crate::engine::NOVERDICT } else { 1 }, lines }
+    Verdict {
+        rc: if unjudged {
+            crate::engine::NOVERDICT
+        } else {
+            1
+        },
+        lines,
+    }
 }
 
 /// The paths `<base>...HEAD` changes; a move names both its ends.
@@ -126,21 +186,41 @@ fn changed(tree: &Path, base: &str) -> Result<Vec<String>, String> {
     let out = spira_config::bounded::bounded_for("git", "60")
         .arg("-C")
         .arg(tree)
-        .args(["diff", "--name-only", "--no-renames", "--relative", "-z", range.as_str(), "--"])
+        .args([
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--relative",
+            "-z",
+            range.as_str(),
+            "--",
+        ])
         .output()
         .map_err(|e| format!("git diff {range}: {e}"))?;
     if !out.status.success() {
-        return Err(format!("git diff {range}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!(
+            "git diff {range}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).split('\0').filter(|p| !p.is_empty()).map(String::from).collect())
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(String::from)
+        .collect())
 }
 
 /// With no file here clippy walks up to the workspace's own, which bans no start: a pass that
 /// checked nothing.
 fn conf_dir(tree: &Path) -> Result<PathBuf, String> {
-    let conf = tree.join(CONF_DIR).canonicalize().map_err(|e| format!("{CONF_DIR}: {e}"))?;
+    let conf = tree
+        .join(CONF_DIR)
+        .canonicalize()
+        .map_err(|e| format!("{CONF_DIR}: {e}"))?;
     if !conf.join("clippy.toml").is_file() {
-        return Err(format!("{CONF_DIR}/clippy.toml is missing, so no start would be refused"));
+        return Err(format!(
+            "{CONF_DIR}/clippy.toml is missing, so no start would be refused"
+        ));
     }
     Ok(conf)
 }
@@ -149,7 +229,14 @@ fn clippy(tree: &Path, conf: &Path, scope: &[String]) -> Command {
     let mut cmd = Command::new("cargo");
     cmd.args(["clippy", "--locked", "--no-deps", "--lib"])
         .args(scope.iter().flat_map(|c| ["-p", c.as_str()]))
-        .args(["--message-format=json", "--", "-A", "clippy::all", "-W", LINT])
+        .args([
+            "--message-format=json",
+            "--",
+            "-A",
+            "clippy::all",
+            "-W",
+            LINT,
+        ])
         .env("CLIPPY_CONF_DIR", conf)
         .current_dir(tree);
     cmd
@@ -164,29 +251,56 @@ fn check(tree: &Path, base: &str) -> Result<Verdict, String> {
         .output()
         .map_err(|e| format!("cargo metadata: {e}"))?;
     if !meta.status.success() {
-        return Err(format!("cargo metadata --locked: {}", String::from_utf8_lossy(&meta.stderr).trim()));
+        return Err(format!(
+            "cargo metadata --locked: {}",
+            String::from_utf8_lossy(&meta.stderr).trim()
+        ));
     }
     let ws = workspace(&String::from_utf8_lossy(&meta.stdout))?;
     let scope = match plan(&ws, &changed(tree, base)?) {
-        Plan::Skip(line) => return Ok(Verdict { rc: 0, lines: vec![line] }),
+        Plan::Skip(line) => {
+            return Ok(Verdict {
+                rc: 0,
+                lines: vec![line],
+            })
+        }
         Plan::Check(scope) => scope,
     };
     let conf = conf_dir(tree)?;
     // batch-job: cargo answering for its own subcommand
-    let present = Command::new("cargo").args(["clippy", "--version"]).current_dir(tree).counted().output().map_err(|e| format!("cargo clippy --version: {e}"))?;
+    let present = Command::new("cargo")
+        .args(["clippy", "--version"])
+        .current_dir(tree)
+        .counted()
+        .output()
+        .map_err(|e| format!("cargo clippy --version: {e}"))?;
     if !present.status.success() {
         return Ok(no_clippy(&String::from_utf8_lossy(&present.stderr)));
     }
-    eprintln!("gate {FENCE}: cargo clippy --lib over {} crates", scope.len());
+    eprintln!(
+        "gate {FENCE}: cargo clippy --lib over {} crates",
+        scope.len()
+    );
     // batch-job: a compile of the scoped crates
-    let run = clippy(tree, &conf, &scope).counted().output().map_err(|e| format!("cargo clippy: {e}"))?;
-    Ok(judge(run.status.code(), &String::from_utf8_lossy(&run.stdout), &String::from_utf8_lossy(&run.stderr), scope.len()))
+    let run = clippy(tree, &conf, &scope)
+        .counted()
+        .output()
+        .map_err(|e| format!("cargo clippy: {e}"))?;
+    Ok(judge(
+        run.status.code(),
+        &String::from_utf8_lossy(&run.stdout),
+        &String::from_utf8_lossy(&run.stderr),
+        scope.len(),
+    ))
 }
 
 /// A toolchain with no clippy judged nothing, and the branch is not what is at fault.
 fn no_clippy(stderr: &str) -> Verdict {
     let said = format!("gate {FENCE}: cargo clippy does not run here — `rustup component add clippy` for this toolchain: {}", stderr.trim());
-    Verdict { rc: crate::engine::NOVERDICT, lines: vec![said] }
+    Verdict {
+        rc: crate::engine::NOVERDICT,
+        lines: vec![said],
+    }
 }
 
 pub fn main(args: &[String]) -> i32 {
@@ -197,7 +311,10 @@ pub fn main(args: &[String]) -> i32 {
             return 2;
         }
     };
-    let verdict = check(Path::new(tree), base).unwrap_or_else(|e| Verdict { rc: 1, lines: vec![format!("gate {FENCE}: {e}")] });
+    let verdict = check(Path::new(tree), base).unwrap_or_else(|e| Verdict {
+        rc: 1,
+        lines: vec![format!("gate {FENCE}: {e}")],
+    });
     for line in &verdict.lines {
         match verdict.rc {
             0 => println!("{line}"),
@@ -232,7 +349,10 @@ mod tests {
     }
 
     fn changed(paths: &[&str]) -> Plan {
-        plan(&workspace(&metadata()).unwrap(), &paths.iter().map(|p| p.to_string()).collect::<Vec<_>>())
+        plan(
+            &workspace(&metadata()).unwrap(),
+            &paths.iter().map(|p| p.to_string()).collect::<Vec<_>>(),
+        )
     }
 
     fn check(names: &[&str]) -> Plan {
@@ -243,7 +363,10 @@ mod tests {
     #[test]
     fn the_closure_is_the_runtime_and_what_it_links_without_dev_dependencies() {
         let ws = workspace(&metadata()).unwrap();
-        assert_eq!(ws.closure.iter().map(String::as_str).collect::<Vec<_>>(), ["a", "b", "spira-runtime"]);
+        assert_eq!(
+            ws.closure.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["a", "b", "spira-runtime"]
+        );
     }
 
     #[test_id(t7pvsfc)]
@@ -255,15 +378,25 @@ mod tests {
     #[test_id(t1aa4xh)]
     #[test]
     fn a_change_in_an_unlinked_crate_checks_nothing_and_still_proves_it_looked() {
-        assert_eq!(changed(&["d/src/x.rs", "c/src/y.rs", "README.md"]), Plan::Skip("fence: spawn-tally checked 3 changed-files".into()));
-        assert_eq!(changed(&[]), Plan::Skip("fence: spawn-tally checked 1 tree".into()));
+        assert_eq!(
+            changed(&["d/src/x.rs", "c/src/y.rs", "README.md"]),
+            Plan::Skip("fence: spawn-tally checked 3 changed-files".into())
+        );
+        assert_eq!(
+            changed(&[]),
+            Plan::Skip("fence: spawn-tally checked 1 tree".into())
+        );
     }
 
     #[test_id(tt62sa2)]
     #[test]
     fn a_changed_manifest_or_lockfile_checks_the_whole_closure() {
         for path in ["a/Cargo.toml", "d/Cargo.toml", "Cargo.lock", "Cargo.toml"] {
-            assert_eq!(changed(&[path]), check(&["a", "b", "spira-runtime"]), "{path}");
+            assert_eq!(
+                changed(&[path]),
+                check(&["a", "b", "spira-runtime"]),
+                "{path}"
+            );
         }
     }
 
@@ -291,7 +424,10 @@ mod tests {
         let v = no_clippy("error: no such command: `clippy`\n");
         assert_eq!(v.rc, crate::engine::NOVERDICT);
         let said = v.lines.join("\n");
-        assert!(said.contains("no such command") && said.contains("rustup component add clippy"), "{said}");
+        assert!(
+            said.contains("no such command") && said.contains("rustup component add clippy"),
+            "{said}"
+        );
     }
 
     #[test_id(tfymmva)]
@@ -300,8 +436,20 @@ mod tests {
         let root = testkit::manifest_dir().join("..");
         let text = std::fs::read_to_string(conf_dir(&root).unwrap().join("clippy.toml")).unwrap();
         let conf: toml::Table = text.parse().unwrap();
-        let banned: BTreeSet<&str> = conf["disallowed-methods"].as_array().unwrap().iter().filter_map(|m| m["path"].as_str()).collect();
-        assert_eq!(banned, BTreeSet::from(["std::process::Command::output", "std::process::Command::spawn", "std::process::Command::status"]));
+        let banned: BTreeSet<&str> = conf["disallowed-methods"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["path"].as_str())
+            .collect();
+        assert_eq!(
+            banned,
+            BTreeSet::from([
+                "std::process::Command::output",
+                "std::process::Command::spawn",
+                "std::process::Command::status"
+            ])
+        );
     }
 
     #[test_id(trprb0e)]
@@ -310,13 +458,19 @@ mod tests {
         let t = testkit::TempDir::new("spawn-tally-conf");
         assert!(conf_dir(t.path()).unwrap_err().contains(CONF_DIR));
         std::fs::create_dir_all(t.path().join(CONF_DIR)).unwrap();
-        assert!(conf_dir(t.path()).unwrap_err().contains("no start would be refused"));
+        assert!(conf_dir(t.path())
+            .unwrap_err()
+            .contains("no start would be refused"));
     }
 
     #[test_id(tucx5p4)]
     #[test]
     fn clippy_judges_only_the_scoped_libraries_under_the_fences_own_config() {
-        let cmd = clippy(Path::new("tree"), Path::new("conf"), &["a".into(), "b".into()]);
+        let cmd = clippy(
+            Path::new("tree"),
+            Path::new("conf"),
+            &["a".into(), "b".into()],
+        );
         let args: Vec<&str> = cmd.get_args().filter_map(|a| a.to_str()).collect();
         assert_eq!(args.join(" "), "clippy --locked --no-deps --lib -p a -p b --message-format=json -- -A clippy::all -W clippy::disallowed_methods");
         let env: Vec<_> = cmd.get_envs().collect();
@@ -329,10 +483,30 @@ mod tests {
     #[test_id(tgqqqnb)]
     #[test]
     fn an_uncounted_start_is_refused_naming_its_line_and_the_ways_out() {
-        let stream = format!("{ARTIFACT}\n{}\n", message("warning", Some(LINT), "watchtower/src/lib.rs", 41, "use of a disallowed method"));
+        let stream = format!(
+            "{ARTIFACT}\n{}\n",
+            message(
+                "warning",
+                Some(LINT),
+                "watchtower/src/lib.rs",
+                41,
+                "use of a disallowed method"
+            )
+        );
         let v = judge(Some(0), &stream, "", 1);
-        assert_eq!(v, Verdict { rc: 1, lines: vec![format!("watchtower/src/lib.rs:41: {EXITS}")] });
-        for exit in [".counted()", "ports::SysProc", "spira_config::bounded", "#[allow(clippy::disallowed_methods)]"] {
+        assert_eq!(
+            v,
+            Verdict {
+                rc: 1,
+                lines: vec![format!("watchtower/src/lib.rs:41: {EXITS}")]
+            }
+        );
+        for exit in [
+            ".counted()",
+            "ports::SysProc",
+            "spira_config::bounded",
+            "#[allow(clippy::disallowed_methods)]",
+        ] {
             assert!(v.lines[0].contains(exit), "{exit}");
         }
     }
@@ -340,18 +514,48 @@ mod tests {
     #[test_id(t2cvwhr)]
     #[test]
     fn a_message_with_any_other_code_is_ignored_and_the_pass_counts_the_crates() {
-        let stream = format!("{}\n{}\n", message("warning", Some("unused_variables"), "a/src/lib.rs", 3, "unused"), message("warning", None, "a/src/lib.rs", 4, "note"));
-        assert_eq!(judge(Some(0), &stream, "", 4), Verdict { rc: 0, lines: vec!["fence: spawn-tally checked 4 crates".into()] });
+        let stream = format!(
+            "{}\n{}\n",
+            message(
+                "warning",
+                Some("unused_variables"),
+                "a/src/lib.rs",
+                3,
+                "unused"
+            ),
+            message("warning", None, "a/src/lib.rs", 4, "note")
+        );
+        assert_eq!(
+            judge(Some(0), &stream, "", 4),
+            Verdict {
+                rc: 0,
+                lines: vec!["fence: spawn-tally checked 4 crates".into()]
+            }
+        );
     }
 
     #[test_id(tz4kpis)]
     #[test]
     fn a_compile_error_with_no_finding_is_red_with_the_compilers_message() {
-        let stream = format!("{ARTIFACT}\n{}\n", message("error", Some("E0425"), "a/src/lib.rs", 9, "cannot find value `x`"));
+        let stream = format!(
+            "{ARTIFACT}\n{}\n",
+            message(
+                "error",
+                Some("E0425"),
+                "a/src/lib.rs",
+                9,
+                "cannot find value `x`"
+            )
+        );
         let v = judge(Some(101), &stream, "error: could not compile `a`", 1);
         assert_eq!(v.rc, 1);
         let said = v.lines.join("\n");
-        assert!(said.contains("cannot find value `x`") && said.contains("could not compile") && !said.contains("is not counted"), "{said}");
+        assert!(
+            said.contains("cannot find value `x`")
+                && said.contains("could not compile")
+                && !said.contains("is not counted"),
+            "{said}"
+        );
     }
 
     #[test_id(tnfw8x6)]
@@ -360,7 +564,11 @@ mod tests {
         let refused = judge(Some(101), "", "error: there are multiple `x` packages", 1);
         assert_eq!(refused.rc, 1, "{refused:?}");
         assert!(refused.lines.join("\n").contains("multiple `x` packages"));
-        assert_eq!(judge(Some(101), ARTIFACT, "sccache: died", 1).rc, 75, "compiled, no compiler error: could not run");
+        assert_eq!(
+            judge(Some(101), ARTIFACT, "sccache: died", 1).rc,
+            75,
+            "compiled, no compiler error: could not run"
+        );
         assert_eq!(judge(None, "", "", 1).rc, 1, "killed before judging");
     }
 }

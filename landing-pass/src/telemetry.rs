@@ -3,10 +3,26 @@
 use spira_otel::metrics::{self, MetricsSink};
 
 pub const COMPONENT: &str = "landing-pass";
-pub const OPERATIONS: &[&str] = &["pass", "land", "halt", "noverdict", "ask-rebase-loop", "land-subject", "pr-merged", "conflict-note", "other-beads", "is-work-type"];
+pub const OPERATIONS: &[&str] = &[
+    "pass",
+    "land",
+    "halt",
+    "noverdict",
+    "ask-rebase-loop",
+    "land-subject",
+    "pr-merged",
+    "conflict-note",
+    "other-beads",
+    "is-work-type",
+];
 
 pub fn sink() -> MetricsSink {
-    metrics::sink_for(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), COMPONENT)
+    metrics::sink_for(
+        spira_config::process::cfg("SPIRA_METRICS_ENDPOINT")
+            .ok()
+            .as_deref(),
+        COMPONENT,
+    )
 }
 
 pub fn operation(first_arg: Option<&str>) -> &'static str {
@@ -20,7 +36,13 @@ pub fn run(sink: &MetricsSink, first_arg: Option<&str>, f: impl FnOnce() -> i32)
 
 /// Beads a landing pass moved onto the landing ref.
 pub fn moved(sink: &MetricsSink, n: u64) {
-    sink.push(&[metrics::Point::Count { name: "spira_landing_moved", value: n }], &[]);
+    sink.push(
+        &[metrics::Point::Count {
+            name: "spira_landing_moved",
+            value: n,
+        }],
+        &[],
+    );
 }
 
 #[cfg(test)]
@@ -33,9 +55,22 @@ mod tests {
     fn a_run_pushes_its_count_and_seconds_labelled_by_component_operation_and_outcome() {
         let (code, got) = fixture::capture(|s| run(s, Some("pass"), || 1));
         assert_eq!(code, 1);
-        let runs = got.iter().find(|c| c.name == metrics::RUNS).expect("run count pushed");
-        assert_eq!((runs.label("component"), runs.label("operation"), runs.label("outcome")), (Some("landing-pass"), Some("pass"), Some("error")));
-        assert!(got.iter().any(|c| c.name == metrics::RUN_DURATION), "run seconds pushed");
+        let runs = got
+            .iter()
+            .find(|c| c.name == metrics::RUNS)
+            .expect("run count pushed");
+        assert_eq!(
+            (
+                runs.label("component"),
+                runs.label("operation"),
+                runs.label("outcome")
+            ),
+            (Some("landing-pass"), Some("pass"), Some("error"))
+        );
+        assert!(
+            got.iter().any(|c| c.name == metrics::RUN_DURATION),
+            "run seconds pushed"
+        );
     }
 
     #[test_id(tmi05hp)]
@@ -55,7 +90,10 @@ mod tests {
     #[test]
     fn landing_movements_are_counted_by_the_beads_moved() {
         let (_, got) = fixture::capture(|s| moved(s, 3));
-        let m = got.iter().find(|c| c.name == "spira_landing_moved").expect("movements pushed");
+        let m = got
+            .iter()
+            .find(|c| c.name == "spira_landing_moved")
+            .expect("movements pushed");
         assert_eq!(m.value, 3.0);
     }
 }

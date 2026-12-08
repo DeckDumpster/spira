@@ -24,7 +24,9 @@ impl Question {
         }
     }
     fn parse(word: &str) -> Option<Question> {
-        [Question::Ancestor, Question::Content].into_iter().find(|q| q.word() == word)
+        [Question::Ancestor, Question::Content]
+            .into_iter()
+            .find(|q| q.word() == word)
     }
 }
 
@@ -45,14 +47,21 @@ impl RepoGraph {
         if lines.next() == Some(base) {
             for l in lines {
                 let mut f = l.split(' ');
-                let (Some(tip), Some(q), Some(a @ ("0" | "1")), None) = (f.next(), f.next().and_then(Question::parse), f.next(), f.next())
-                else {
+                let (Some(tip), Some(q), Some(a @ ("0" | "1")), None) = (
+                    f.next(),
+                    f.next().and_then(Question::parse),
+                    f.next(),
+                    f.next(),
+                ) else {
                     continue;
                 };
                 known.insert((tip.to_string(), q), (a == "1", false));
             }
         }
-        RepoGraph { base: base.to_string(), known }
+        RepoGraph {
+            base: base.to_string(),
+            known,
+        }
     }
 
     fn render(&self) -> String {
@@ -93,30 +102,48 @@ impl Graphs {
     /// Run `f` on the repository's answers for `base`; a base that moved mid-pass starts empty.
     fn with<T>(&self, at: Against, base: &str, f: impl FnOnce(&mut RepoGraph) -> T) -> T {
         let mut all = self.0.borrow_mut();
-        let g = all.entry(at.name.to_string()).or_insert_with(|| RepoGraph::load(&Graphs::file(at.files, at.name), base));
+        let g = all
+            .entry(at.name.to_string())
+            .or_insert_with(|| RepoGraph::load(&Graphs::file(at.files, at.name), base));
         if g.base != base {
-            *g = RepoGraph { base: base.to_string(), known: BTreeMap::new() };
+            *g = RepoGraph {
+                base: base.to_string(),
+                known: BTreeMap::new(),
+            };
         }
         f(g)
     }
 
     fn get(&self, at: Against, base: &str, tip: &str, q: Question) -> Option<bool> {
         self.with(at, base, |g| {
-            g.known.get_mut(&(tip.to_string(), q)).map(|(a, consulted)| {
-                *consulted = true;
-                *a
-            })
+            g.known
+                .get_mut(&(tip.to_string(), q))
+                .map(|(a, consulted)| {
+                    *consulted = true;
+                    *a
+                })
         })
     }
 
     fn put(&self, at: Against, base: &str, tip: &str, q: Question, answer: bool) {
-        self.with(at, base, |g| g.known.insert((tip.to_string(), q), (answer, true)));
+        self.with(at, base, |g| {
+            g.known.insert((tip.to_string(), q), (answer, true))
+        });
     }
 
     /// The remembered answer for `tip`, else `ask`'s. It is kept only if git answered and the
     /// base and, per `still`, the thing asked about did not move meanwhile.
-    pub fn answer(&self, at: Against, tip: &str, q: Question, still: impl FnOnce() -> bool, ask: impl FnOnce() -> bool) -> bool {
-        let Some(base) = at.base_sha() else { return ask() };
+    pub fn answer(
+        &self,
+        at: Against,
+        tip: &str,
+        q: Question,
+        still: impl FnOnce() -> bool,
+        ask: impl FnOnce() -> bool,
+    ) -> bool {
+        let Some(base) = at.base_sha() else {
+            return ask();
+        };
         if let Some(a) = self.get(at, &base, tip, q) {
             return a;
         }
@@ -131,7 +158,9 @@ impl Graphs {
     /// `br`'s content answer, remembered under `tip` only while `br` is still at it.
     pub fn content_on_base(&self, at: Against, br: &str, tip: &str) -> bool {
         let still = || at.git.rev_parse(at.path, br).as_deref() == Some(tip);
-        self.answer(at, tip, Question::Content, still, || at.git.content_on_base(at.path, br, at.base_fq))
+        self.answer(at, tip, Question::Content, still, || {
+            at.git.content_on_base(at.path, br, at.base_fq)
+        })
     }
 
     /// The branches of `refs` merged into the base: from memory when it answers for every
@@ -140,10 +169,20 @@ impl Graphs {
         if refs.is_empty() {
             return HashSet::new();
         }
-        let Some(base) = at.base_sha() else { return at.git.merged_spira_refs(at.path, at.base_fq) };
-        let known: Vec<Option<bool>> = refs.iter().map(|(_, tip)| self.get(at, &base, tip, Question::Ancestor)).collect();
+        let Some(base) = at.base_sha() else {
+            return at.git.merged_spira_refs(at.path, at.base_fq);
+        };
+        let known: Vec<Option<bool>> = refs
+            .iter()
+            .map(|(_, tip)| self.get(at, &base, tip, Question::Ancestor))
+            .collect();
         if known.iter().all(Option::is_some) {
-            return refs.iter().zip(known).filter(|(_, a)| *a == Some(true)).map(|((br, _), _)| br.clone()).collect();
+            return refs
+                .iter()
+                .zip(known)
+                .filter(|(_, a)| *a == Some(true))
+                .map(|((br, _), _)| br.clone())
+                .collect();
         }
         let faults = at.git.unanswered();
         let merged = at.git.merged_spira_refs(at.path, at.base_fq);
@@ -185,7 +224,13 @@ impl DeferredRecord {
 
     /// A bare-number file (the pre-record counter) reads as a count with no branch.
     pub fn parse(t: &str) -> Option<DeferredRecord> {
-        let mut r = DeferredRecord { branch: String::new(), repo: String::new(), count: 0, since: 0, last: 0 };
+        let mut r = DeferredRecord {
+            branch: String::new(),
+            repo: String::new(),
+            count: 0,
+            since: 0,
+            last: 0,
+        };
         if let Ok(n) = t.trim().parse::<u32>() {
             r.count = n;
             return Some(r);
@@ -215,14 +260,19 @@ impl Files {
         Files::with_release(run, &crate::gateq::release_id())
     }
     pub fn with_release(run: &Path, release: &str) -> Files {
-        Files { run: run.to_path_buf(), release: release.to_string() }
+        Files {
+            run: run.to_path_buf(),
+            release: release.to_string(),
+        }
     }
     pub fn graph_dir(&self) -> PathBuf {
         self.run.join("landing-graph")
     }
     /// Remove the graph file of every repository not in `keep`.
     pub fn prune_graphs(&self, keep: &[&str]) {
-        let Ok(rd) = fs::read_dir(self.graph_dir()) else { return };
+        let Ok(rd) = fs::read_dir(self.graph_dir()) else {
+            return;
+        };
         for e in rd.flatten() {
             if !e.file_name().to_str().is_some_and(|n| keep.contains(&n)) {
                 let _ = fs::remove_file(e.path());
@@ -277,7 +327,10 @@ impl Files {
     /// Seconds `branch` has been seen in no round: the first sighting is stamped, later ones age from it.
     pub fn unrounded_age(&self, branch: &str, now: u64) -> u64 {
         let file = self.unrounded_file(branch);
-        if let Some(at) = fs::read_to_string(&file).ok().and_then(|t| t.trim().parse::<u64>().ok()) {
+        if let Some(at) = fs::read_to_string(&file)
+            .ok()
+            .and_then(|t| t.trim().parse::<u64>().ok())
+        {
             return now.saturating_sub(at);
         }
         let _ = fs::create_dir_all(self.run.join("unrounded-since"));
@@ -293,13 +346,22 @@ impl Files {
     /// Note that the gate could not judge `branch` at `tip` for want of the host's room.
     pub fn back_off(&self, branch: &str, tip: &str, until: u64) {
         let _ = fs::create_dir_all(self.run.join("gate-backoff"));
-        let _ = atomic_write(&self.backoff_file(branch), &format!("{tip}\n{until}\nrelease={}\n", self.release));
+        let _ = atomic_write(
+            &self.backoff_file(branch),
+            &format!("{tip}\n{until}\nrelease={}\n", self.release),
+        );
     }
 
     /// A back-off that holds `tip` only while the landing ref stays at `base_sha`.
     pub fn hold_for_base(&self, branch: &str, tip: &str, base_sha: &str, until: u64) {
         let _ = fs::create_dir_all(self.run.join("gate-backoff"));
-        let _ = atomic_write(&self.backoff_file(branch), &format!("{tip}\n{until}\nrelease={}\nbase={base_sha}\n", self.release));
+        let _ = atomic_write(
+            &self.backoff_file(branch),
+            &format!(
+                "{tip}\n{until}\nrelease={}\nbase={base_sha}\n",
+                self.release
+            ),
+        );
     }
 
     fn marked_file(&self, branch: &str) -> PathBuf {
@@ -313,7 +375,9 @@ impl Files {
     }
 
     pub fn marked(&self, branch: &str, tip: &str) -> bool {
-        fs::read_to_string(self.marked_file(branch)).map(|t| t.trim() == tip).unwrap_or(false)
+        fs::read_to_string(self.marked_file(branch))
+            .map(|t| t.trim() == tip)
+            .unwrap_or(false)
     }
 
     pub fn forget_marked(&self, branch: &str) {
@@ -332,7 +396,9 @@ impl Files {
     }
 
     pub fn pass_refused(&self, branch: &str, tip: &str) -> bool {
-        fs::read_to_string(self.pass_refused_file(branch)).map(|t| t.trim() == tip).unwrap_or(false)
+        fs::read_to_string(self.pass_refused_file(branch))
+            .map(|t| t.trim() == tip)
+            .unwrap_or(false)
     }
 
     fn content_settled_file(&self, branch: &str) -> PathBuf {
@@ -358,7 +424,9 @@ impl Files {
     }
 
     pub fn content_settled(&self, branch: &str, tip: &str) -> bool {
-        fs::read_to_string(self.content_settled_file(branch)).map(|t| t.trim() == tip).unwrap_or(false)
+        fs::read_to_string(self.content_settled_file(branch))
+            .map(|t| t.trim() == tip)
+            .unwrap_or(false)
     }
 
     fn gated_file(&self, branch: &str) -> PathBuf {
@@ -372,7 +440,9 @@ impl Files {
     }
 
     pub fn gated(&self, branch: &str, tip: &str) -> bool {
-        fs::read_to_string(self.gated_file(branch)).map(|t| t.trim() == tip).unwrap_or(false)
+        fs::read_to_string(self.gated_file(branch))
+            .map(|t| t.trim() == tip)
+            .unwrap_or(false)
     }
 
     /// Forget the unjudged-run record: the tip gets a fresh count.
@@ -407,10 +477,16 @@ impl Files {
     /// branch's gate has died since: a death in between makes the fault the host's, so it restarts at 1.
     pub fn note_dead(&self, branch: &str) -> u32 {
         let read = |p: PathBuf| fs::read_to_string(p).unwrap_or_default();
-        let seq = read(self.dead_seq_file()).trim().parse::<u64>().unwrap_or(0);
+        let seq = read(self.dead_seq_file())
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(0);
         let prior = read(self.dead_file(branch));
         let mut l = prior.lines();
-        let held = match (l.next().and_then(|n| n.parse::<u32>().ok()), l.next().and_then(|n| n.parse::<u64>().ok())) {
+        let held = match (
+            l.next().and_then(|n| n.parse::<u32>().ok()),
+            l.next().and_then(|n| n.parse::<u64>().ok()),
+        ) {
             (Some(n), Some(at)) if at == seq => n,
             _ => 0,
         };
@@ -429,13 +505,25 @@ impl Files {
     /// of a run of deaths starts the list again.
     pub fn note_death(&self, branch: &str, count: u32, death: &spira_config::gate_death::Death) {
         let file = self.death_file(branch);
-        let mut lines: Vec<String> = if count <= 1 { Vec::new() } else { fs::read_to_string(&file).unwrap_or_default().lines().map(str::to_string).collect() };
+        let mut lines: Vec<String> = if count <= 1 {
+            Vec::new()
+        } else {
+            fs::read_to_string(&file)
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect()
+        };
         lines.push(serde_json::to_string(death).unwrap_or_default());
         let _ = atomic_write(&file, &format!("{}\n", lines.join("\n")));
     }
 
     pub fn deaths(&self, branch: &str) -> Vec<spira_config::gate_death::Death> {
-        fs::read_to_string(self.death_file(branch)).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+        fs::read_to_string(self.death_file(branch))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect()
     }
 
     fn unjudged_incident_file(&self, repo: &str) -> PathBuf {
@@ -444,7 +532,11 @@ impl Files {
 
     pub fn unjudged_incidents(&self, repo: &str) -> Vec<String> {
         let t = fs::read_to_string(self.unjudged_incident_file(repo)).unwrap_or_default();
-        t.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()
+        t.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(String::from)
+            .collect()
     }
 
     pub fn note_unjudged_incident(&self, repo: &str, id: &str) {
@@ -457,7 +549,11 @@ impl Files {
     }
 
     pub fn forget_unjudged_incident(&self, repo: &str, id: &str) {
-        let ids: Vec<String> = self.unjudged_incidents(repo).into_iter().filter(|i| i != id).collect();
+        let ids: Vec<String> = self
+            .unjudged_incidents(repo)
+            .into_iter()
+            .filter(|i| i != id)
+            .collect();
         if ids.is_empty() {
             let _ = fs::remove_file(self.unjudged_incident_file(repo));
         } else {
@@ -467,7 +563,10 @@ impl Files {
 
     fn write_unjudged_incidents(&self, repo: &str, ids: &[String]) {
         let _ = fs::create_dir_all(self.run.join("gate-unjudged-incident"));
-        let _ = atomic_write(&self.unjudged_incident_file(repo), &format!("{}\n", ids.join("\n")));
+        let _ = atomic_write(
+            &self.unjudged_incident_file(repo),
+            &format!("{}\n", ids.join("\n")),
+        );
     }
 
     fn unjudged_branch_file(&self, repo: &str) -> PathBuf {
@@ -476,7 +575,11 @@ impl Files {
 
     pub fn unjudged_branches(&self, repo: &str) -> Vec<String> {
         let t = fs::read_to_string(self.unjudged_branch_file(repo)).unwrap_or_default();
-        t.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()
+        t.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(String::from)
+            .collect()
     }
 
     pub fn note_unjudged_branch(&self, repo: &str, branch: &str) {
@@ -486,7 +589,10 @@ impl Files {
         }
         brs.push(branch.to_string());
         let _ = fs::create_dir_all(self.run.join("gate-unjudged-branch"));
-        let _ = atomic_write(&self.unjudged_branch_file(repo), &format!("{}\n", brs.join("\n")));
+        let _ = atomic_write(
+            &self.unjudged_branch_file(repo),
+            &format!("{}\n", brs.join("\n")),
+        );
     }
 
     pub fn forget_unjudged_branches(&self, repo: &str) {
@@ -510,12 +616,15 @@ impl Files {
     /// True while `now` is before the `until` that [`Files::back_off`] recorded for this very tip,
     /// and this release wrote it: another release's verdict does not bind this one.
     pub fn backing_off(&self, branch: &str, tip: &str, base_sha: &str, now: u64) -> bool {
-        self.unexpired_backoff(branch, tip, now).is_some_and(|t| self.wrote(&t) && held_base(&t).is_none_or(|b| b == base_sha))
+        self.unexpired_backoff(branch, tip, now)
+            .is_some_and(|t| self.wrote(&t) && held_base(&t).is_none_or(|b| b == base_sha))
     }
 
     /// Removes a back-off that only its release keeps [`Files::backing_off`] from honouring; true if one was there.
     pub fn take_foreign_backoff(&self, branch: &str, tip: &str, now: u64) -> bool {
-        let foreign = self.unexpired_backoff(branch, tip, now).is_some_and(|t| !self.wrote(&t));
+        let foreign = self
+            .unexpired_backoff(branch, tip, now)
+            .is_some_and(|t| !self.wrote(&t));
         if foreign {
             self.clear_backoff(branch);
         }
@@ -524,11 +633,17 @@ impl Files {
 
     fn unexpired_backoff(&self, branch: &str, tip: &str, now: u64) -> Option<String> {
         let t = fs::read_to_string(self.backoff_file(branch)).ok()?;
-        parse_backoff(&t).is_some_and(|(was, until)| was == tip && now < until).then_some(t)
+        parse_backoff(&t)
+            .is_some_and(|(was, until)| was == tip && now < until)
+            .then_some(t)
     }
 
     fn wrote(&self, backoff: &str) -> bool {
-        backoff.lines().nth(2).and_then(|l| l.strip_prefix("release=")) == Some(self.release.as_str())
+        backoff
+            .lines()
+            .nth(2)
+            .and_then(|l| l.strip_prefix("release="))
+            == Some(self.release.as_str())
     }
 
     pub fn write_status(&self, st: &StatusFile) {
@@ -540,7 +655,9 @@ impl Files {
     }
 
     pub fn read_run(&self) -> Option<RunRecord> {
-        fs::read_to_string(self.run_record()).ok().map(|t| RunRecord::parse(&t))
+        fs::read_to_string(self.run_record())
+            .ok()
+            .map(|t| RunRecord::parse(&t))
     }
 
     pub fn clear_run(&self) {
@@ -549,7 +666,10 @@ impl Files {
     }
 
     pub fn cursor_repo(&self) -> Option<String> {
-        fs::read_to_string(self.cursor()).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+        fs::read_to_string(self.cursor())
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
     }
 
     pub fn set_cursor(&self, repo: &str) {
@@ -564,18 +684,30 @@ impl Files {
     /// epoch, `key=value` per line so a watcher reads it without this crate. Returns the count.
     pub fn bump_deferred(&self, branch: &str, repo: &str, now: u64) -> u32 {
         let f = self.deferred_file(branch);
-        let prev = fs::read_to_string(&f).ok().and_then(|t| DeferredRecord::parse(&t));
+        let prev = fs::read_to_string(&f)
+            .ok()
+            .and_then(|t| DeferredRecord::parse(&t));
         let (n, since) = prev.map(|r| (r.count + 1, r.since)).unwrap_or((1, now));
-        let rec = DeferredRecord { branch: branch.to_string(), repo: repo.to_string(), count: n, since, last: now };
+        let rec = DeferredRecord {
+            branch: branch.to_string(),
+            repo: repo.to_string(),
+            count: n,
+            since,
+            last: now,
+        };
         let _ = atomic_write(&f, &rec.render());
         n
     }
 
     /// Every branch currently carrying a deferral record, oldest first.
     pub fn deferred_records(&self) -> Vec<DeferredRecord> {
-        let Ok(rd) = fs::read_dir(self.deferred_dir()) else { return Vec::new() };
-        let mut v: Vec<DeferredRecord> =
-            rd.flatten().filter_map(|e| DeferredRecord::parse(&fs::read_to_string(e.path()).ok()?)).collect();
+        let Ok(rd) = fs::read_dir(self.deferred_dir()) else {
+            return Vec::new();
+        };
+        let mut v: Vec<DeferredRecord> = rd
+            .flatten()
+            .filter_map(|e| DeferredRecord::parse(&fs::read_to_string(e.path()).ok()?))
+            .collect();
         v.sort_by_key(|r| (r.since, r.branch.clone()));
         v
     }
@@ -596,11 +728,25 @@ impl Files {
                 continue;
             }
             let stamped = fs::read_to_string(e.path()).ok().and_then(|t| {
-                let at = t.lines().filter_map(|l| l.strip_prefix("at=")).next_back()?;
-                at.bytes().all(|b| b.is_ascii_digit()).then(|| at.parse::<u64>().ok()).flatten()
+                let at = t
+                    .lines()
+                    .filter_map(|l| l.strip_prefix("at="))
+                    .next_back()?;
+                at.bytes()
+                    .all(|b| b.is_ascii_digit())
+                    .then(|| at.parse::<u64>().ok())
+                    .flatten()
             });
-            let mtime = || md.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs());
-            let Some(at) = stamped.or_else(mtime) else { continue };
+            let mtime = || {
+                md.modified()
+                    .ok()?
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()
+                    .map(|d| d.as_secs())
+            };
+            let Some(at) = stamped.or_else(mtime) else {
+                continue;
+            };
             let age_min_ceil = now.saturating_sub(at).div_ceil(60);
             if age_min_ceil > mins {
                 let _ = fs::remove_file(e.path());
@@ -624,7 +770,13 @@ mod deferred_tests {
         let recs = f.deferred_records();
         assert_eq!(
             recs,
-            vec![DeferredRecord { branch: "spira/sp-a".into(), repo: "spira".into(), count: 2, since: 100, last: 160 }]
+            vec![DeferredRecord {
+                branch: "spira/sp-a".into(),
+                repo: "spira".into(),
+                count: 2,
+                since: 100,
+                last: 160
+            }]
         );
         f.clear_deferred("spira/sp-a");
         assert!(f.deferred_records().is_empty());
@@ -652,8 +804,12 @@ fn parse_backoff(text: &str) -> Option<(String, u64)> {
 
 /// Every (tip, until) a [`Files::back_off`] left under `run`; an unparseable file is skipped.
 pub fn gate_backoffs(run: &Path) -> Vec<(String, u64)> {
-    let Ok(dir) = fs::read_dir(run.join("gate-backoff")) else { return vec![] };
-    dir.flatten().filter_map(|e| parse_backoff(&fs::read_to_string(e.path()).ok()?)).collect()
+    let Ok(dir) = fs::read_dir(run.join("gate-backoff")) else {
+        return vec![];
+    };
+    dir.flatten()
+        .filter_map(|e| parse_backoff(&fs::read_to_string(e.path()).ok()?))
+        .collect()
 }
 
 #[cfg(test)]
@@ -698,8 +854,15 @@ mod tests {
         a.back_off("spira/sp-a", "t1", 400);
         assert!(a.backing_off("spira/sp-a", "t1", "b0", 100));
         assert!(!b.backing_off("spira/sp-a", "t1", "b0", 100));
-        fs::write(d.join("gate-backoff").join(branch_key("spira/sp-a")), "t1\n400\n").unwrap();
-        assert!(!a.backing_off("spira/sp-a", "t1", "b0", 100), "a back-off naming no release is nobody's");
+        fs::write(
+            d.join("gate-backoff").join(branch_key("spira/sp-a")),
+            "t1\n400\n",
+        )
+        .unwrap();
+        assert!(
+            !a.backing_off("spira/sp-a", "t1", "b0", 100),
+            "a back-off naming no release is nobody's"
+        );
     }
 
     #[test_id(t253qz3)]
@@ -725,7 +888,14 @@ mod tests {
         fs::write(d.join("gate-backoff").join("junk"), "no-until\n").unwrap();
         let mut got = gate_backoffs(&d);
         got.sort();
-        assert_eq!(got, vec![("t1".to_string(), 400), ("t2".to_string(), 500), ("t3".to_string(), 600)]);
+        assert_eq!(
+            got,
+            vec![
+                ("t1".to_string(), 400),
+                ("t2".to_string(), 500),
+                ("t3".to_string(), 600)
+            ]
+        );
     }
 
     #[test_id(t7v3pmh)]
@@ -749,8 +919,17 @@ mod tests {
         let now = 1_800_000_000;
         let write = |name: &str, at: u64, mtime: std::time::SystemTime| {
             let p = d.join(name);
-            fs::write(&p, format!("when=w\nat={at}\nby=b\nrepo=r\nbranch=spira/sp-a\nsuites=-\n")).unwrap();
-            fs::File::options().write(true).open(&p).unwrap().set_modified(mtime).unwrap();
+            fs::write(
+                &p,
+                format!("when=w\nat={at}\nby=b\nrepo=r\nbranch=spira/sp-a\nsuites=-\n"),
+            )
+            .unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_modified(mtime)
+                .unwrap();
         };
         let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
         write("young", now - 60, long_ago);
@@ -758,14 +937,31 @@ mod tests {
         let unstamped = |name: &str, mtime: u64| {
             let p = d.join(name);
             fs::write(&p, "when=w\nat=soon\n").unwrap();
-            fs::File::options().write(true).open(&p).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime)).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime))
+                .unwrap();
         };
         unstamped("unstamped-young", now - 60);
         unstamped("unstamped-old", now - 7_200);
         Files::prune_verdicts(&d, 3_600, now);
-        assert!(d.join("young").is_file(), "a verdict stamped a minute ago was pruned by its mtime");
-        assert!(!d.join("old").exists(), "a verdict stamped two hours ago outlived a one-hour TTL");
-        assert!(d.join("unstamped-young").is_file(), "an entry with no numeric at= is aged by its mtime");
-        assert!(!d.join("unstamped-old").exists(), "an entry with no numeric at= is aged by its mtime");
+        assert!(
+            d.join("young").is_file(),
+            "a verdict stamped a minute ago was pruned by its mtime"
+        );
+        assert!(
+            !d.join("old").exists(),
+            "a verdict stamped two hours ago outlived a one-hour TTL"
+        );
+        assert!(
+            d.join("unstamped-young").is_file(),
+            "an entry with no numeric at= is aged by its mtime"
+        );
+        assert!(
+            !d.join("unstamped-old").exists(),
+            "an entry with no numeric at= is aged by its mtime"
+        );
     }
 }

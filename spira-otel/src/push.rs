@@ -27,7 +27,10 @@ pub struct Lost {
 
 impl Lost {
     pub const fn new() -> Lost {
-        Lost { refused: AtomicU64::new(0), failed: AtomicU64::new(0) }
+        Lost {
+            refused: AtomicU64::new(0),
+            failed: AtomicU64::new(0),
+        }
     }
 
     /// Items the queue could not take: full, closed, or the writer never started.
@@ -78,10 +81,17 @@ impl<T> Shared<T> {
     }
 
     /// Waits until nothing is queued or in flight, or `bound` passes.
-    fn drain<'a>(&self, mut s: MutexGuard<'a, State<T>>, bound: Duration) -> MutexGuard<'a, State<T>> {
+    fn drain<'a>(
+        &self,
+        mut s: MutexGuard<'a, State<T>>,
+        bound: Duration,
+    ) -> MutexGuard<'a, State<T>> {
         s.flushers += 1;
         self.wake.notify_one();
-        let (mut s, _) = self.done.wait_timeout_while(s, bound, |s| !s.items.is_empty() || s.busy).unwrap_or_else(|e| e.into_inner());
+        let (mut s, _) = self
+            .done
+            .wait_timeout_while(s, bound, |s| !s.items.is_empty() || s.busy)
+            .unwrap_or_else(|e| e.into_inner());
         s.flushers -= 1;
         s
     }
@@ -95,9 +105,19 @@ impl<T> Shared<T> {
                 }
                 s = self.wake.wait(s).unwrap_or_else(|e| e.into_inner());
             }
-            let n = self.bounds.batch.map_or(s.items.len(), |most| most.clamp(1, s.items.len()));
+            let n = self
+                .bounds
+                .batch
+                .map_or(s.items.len(), |most| most.clamp(1, s.items.len()));
             let mut sizes = 0;
-            let batch = s.items.drain(..n).map(|(item, size)| { sizes += size; item }).collect();
+            let batch = s
+                .items
+                .drain(..n)
+                .map(|(item, size)| {
+                    sizes += size;
+                    item
+                })
+                .collect();
             s.bytes -= sizes;
             s.busy = true;
             drop(s);
@@ -112,7 +132,11 @@ impl<T> Shared<T> {
             }
             self.done.notify_all();
             if let Some(tick) = self.bounds.tick {
-                s = self.wake.wait_timeout_while(s, tick, |s| s.flushers == 0 && !s.closed).unwrap_or_else(|e| e.into_inner()).0;
+                s = self
+                    .wake
+                    .wait_timeout_while(s, tick, |s| s.flushers == 0 && !s.closed)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
             }
         }
     }
@@ -128,11 +152,34 @@ pub struct Push<T> {
 impl<T: Send + 'static> Push<T> {
     /// `send` gets one batch and says whether the whole of it was delivered. Losses also add to
     /// `process`.
-    pub fn new(thread: &str, bounds: Bounds, process: Option<&'static Lost>, send: impl Fn(Vec<T>) -> bool + Send + 'static) -> Push<T> {
-        let state = State { items: VecDeque::new(), bytes: 0, busy: false, flushers: 0, closed: false, offered: 0, delivered: 0 };
-        let shared = Arc::new(Shared { bounds, state: Mutex::new(state), wake: Condvar::new(), done: Condvar::new(), lost: Lost::new(), process });
+    pub fn new(
+        thread: &str,
+        bounds: Bounds,
+        process: Option<&'static Lost>,
+        send: impl Fn(Vec<T>) -> bool + Send + 'static,
+    ) -> Push<T> {
+        let state = State {
+            items: VecDeque::new(),
+            bytes: 0,
+            busy: false,
+            flushers: 0,
+            closed: false,
+            offered: 0,
+            delivered: 0,
+        };
+        let shared = Arc::new(Shared {
+            bounds,
+            state: Mutex::new(state),
+            wake: Condvar::new(),
+            done: Condvar::new(),
+            lost: Lost::new(),
+            process,
+        });
         let writer = shared.clone();
-        let started = std::thread::Builder::new().name(thread.into()).spawn(move || writer.write(send)).is_ok();
+        let started = std::thread::Builder::new()
+            .name(thread.into())
+            .spawn(move || writer.write(send))
+            .is_ok();
         if !started {
             shared.lock().closed = true;
         }
@@ -150,7 +197,8 @@ impl<T> Push<T> {
         let mut s = self.shared.lock();
         s.offered += 1;
         let bounds = self.shared.bounds;
-        let full = bounds.items.is_some_and(|most| s.items.len() >= most) || bounds.bytes.is_some_and(|most| s.bytes + size > most);
+        let full = bounds.items.is_some_and(|most| s.items.len() >= most)
+            || bounds.bytes.is_some_and(|most| s.bytes + size > most);
         if s.closed || full {
             drop(s);
             return self.shared.count(|l| &l.refused, 1);
@@ -207,7 +255,12 @@ mod tests {
 
     /// A cap on a wait for the closure's own signal.
     const CAP: Duration = Duration::from_secs(30);
-    const ANY: Bounds = Bounds { items: None, bytes: None, batch: None, tick: None };
+    const ANY: Bounds = Bounds {
+        items: None,
+        bytes: None,
+        batch: None,
+        tick: None,
+    };
 
     /// A send closure that reports each batch as it arrives and answers only when told to.
     struct Script {
@@ -228,7 +281,9 @@ mod tests {
 
     impl Script {
         fn batch(&self) -> Vec<u32> {
-            self.arrived.recv_timeout(CAP).expect("a batch reaches the closure")
+            self.arrived
+                .recv_timeout(CAP)
+                .expect("a batch reaches the closure")
         }
 
         /// Queues item 0 and returns once the writer holds it, so later items stay queued.
@@ -241,11 +296,21 @@ mod tests {
     #[test_id(th53m90)]
     #[test]
     fn a_byte_bound_refuses_the_item_that_would_pass_it() {
-        let (push, script) = scripted(Bounds { bytes: Some(10), ..ANY }, None);
+        let (push, script) = scripted(
+            Bounds {
+                bytes: Some(10),
+                ..ANY
+            },
+            None,
+        );
         script.occupy(&push);
         push.emit(1, 6);
         push.emit(2, 4);
-        assert_eq!(push.lost().refused(), 0, "an item that reaches the bound is taken");
+        assert_eq!(
+            push.lost().refused(),
+            0,
+            "an item that reaches the bound is taken"
+        );
         push.emit(3, 1);
         assert_eq!((push.lost().refused(), push.queued()), (1, (2, 10)));
         script.answer.send(true).unwrap();
@@ -255,7 +320,13 @@ mod tests {
     #[test_id(t6gr7pi)]
     #[test]
     fn an_item_bound_refuses_the_item_that_would_pass_it() {
-        let (push, script) = scripted(Bounds { items: Some(2), ..ANY }, None);
+        let (push, script) = scripted(
+            Bounds {
+                items: Some(2),
+                ..ANY
+            },
+            None,
+        );
         script.occupy(&push);
         for n in 1..=3 {
             push.emit(n, 1);
@@ -268,7 +339,13 @@ mod tests {
     #[test_id(tnz4cll)]
     #[test]
     fn items_past_the_batch_bound_leave_in_the_next_batch() {
-        let (push, script) = scripted(Bounds { batch: Some(512), ..ANY }, None);
+        let (push, script) = scripted(
+            Bounds {
+                batch: Some(512),
+                ..ANY
+            },
+            None,
+        );
         script.occupy(&push);
         for n in 1..=700 {
             push.emit(n, 1);
@@ -278,7 +355,10 @@ mod tests {
         }
         let (first, second) = (script.batch(), script.batch());
         assert_eq!((first.len(), second.len()), (512, 188));
-        assert_eq!(first.into_iter().chain(second).collect::<Vec<_>>(), (1..=700).collect::<Vec<_>>());
+        assert_eq!(
+            first.into_iter().chain(second).collect::<Vec<_>>(),
+            (1..=700).collect::<Vec<_>>()
+        );
         assert_eq!(push.close(CAP), 0);
     }
 
@@ -296,13 +376,25 @@ mod tests {
         assert_eq!(push.close(CAP), 3);
         assert_eq!((push.lost().failed(), push.lost().refused()), (3, 0));
         drop(push);
-        assert!(script.arrived.recv_timeout(CAP).is_err_and(|e| e == std::sync::mpsc::RecvTimeoutError::Disconnected), "the writer ends without sending again");
+        assert!(
+            script
+                .arrived
+                .recv_timeout(CAP)
+                .is_err_and(|e| e == std::sync::mpsc::RecvTimeoutError::Disconnected),
+            "the writer ends without sending again"
+        );
     }
 
     #[test_id(ta56okz)]
     #[test]
     fn a_tick_holds_the_next_send_until_a_drain_waits() {
-        let (push, script) = scripted(Bounds { tick: Some(Duration::from_secs(3600)), ..ANY }, None);
+        let (push, script) = scripted(
+            Bounds {
+                tick: Some(Duration::from_secs(3600)),
+                ..ANY
+            },
+            None,
+        );
         script.occupy(&push);
         script.answer.send(true).unwrap();
         while push.delivered() < 1 {
@@ -310,7 +402,11 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         push.emit(1, 1);
-        assert_eq!((push.queued(), script.arrived.try_recv()), ((1, 1), Err(std::sync::mpsc::TryRecvError::Empty)), "the tick holds it");
+        assert_eq!(
+            (push.queued(), script.arrived.try_recv()),
+            ((1, 1), Err(std::sync::mpsc::TryRecvError::Empty)),
+            "the tick holds it"
+        );
         script.answer.send(true).unwrap();
         push.flush(CAP);
         assert_eq!(script.arrived.try_recv(), Ok(vec![1]));
@@ -319,12 +415,22 @@ mod tests {
     #[test_id(tfijxy1)]
     #[test]
     fn close_returns_within_its_bound_while_a_send_never_returns() {
-        let (push, script) = scripted(Bounds { items: Some(2), ..ANY }, None);
+        let (push, script) = scripted(
+            Bounds {
+                items: Some(2),
+                ..ANY
+            },
+            None,
+        );
         script.occupy(&push);
         for n in 1..=3 {
             push.emit(n, 1);
         }
-        assert_eq!(push.close(Duration::from_millis(10)), 4, "one in flight, two queued, one refused");
+        assert_eq!(
+            push.close(Duration::from_millis(10)),
+            4,
+            "one in flight, two queued, one refused"
+        );
         push.emit(4, 1);
         assert_eq!(push.lost().refused(), 2, "a closed queue refuses");
     }
@@ -333,7 +439,13 @@ mod tests {
     #[test]
     fn a_loss_counts_on_the_instance_and_on_the_process_wide_counter() {
         static SHARED: Lost = Lost::new();
-        let (a, a_script) = scripted(Bounds { items: Some(1), ..ANY }, Some(&SHARED));
+        let (a, a_script) = scripted(
+            Bounds {
+                items: Some(1),
+                ..ANY
+            },
+            Some(&SHARED),
+        );
         let (b, b_script) = scripted(ANY, Some(&SHARED));
         a_script.occupy(&a);
         a.emit(1, 1);
@@ -343,6 +455,9 @@ mod tests {
         b.flush(CAP);
         assert_eq!((a.lost().refused(), a.lost().failed()), (1, 0));
         assert_eq!((b.lost().refused(), b.lost().failed()), (0, 1));
-        assert_eq!((SHARED.refused(), SHARED.failed(), SHARED.total()), (1, 1, 2));
+        assert_eq!(
+            (SHARED.refused(), SHARED.failed(), SHARED.total()),
+            (1, 1, 2)
+        );
     }
 }

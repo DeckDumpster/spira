@@ -34,7 +34,12 @@ pub trait EffectRunner: Send + Sync {
 
     /// [`run`](Self::run) for the effect `task` asked for; a runner that names its store calls
     /// by task overrides this.
-    fn run_for_task(&self, _task: &str, key: &str, spec: &EffectSpec) -> std::result::Result<String, String> {
+    fn run_for_task(
+        &self,
+        _task: &str,
+        key: &str,
+        spec: &EffectSpec,
+    ) -> std::result::Result<String, String> {
         self.run(key, spec)
     }
 
@@ -56,19 +61,39 @@ pub struct Submit {
 
 impl Submit {
     pub fn new(id: &str, stream: &str, kind: EventKind) -> Self {
-        Submit { id: id.into(), stream: stream.into(), kind, reply: None }
+        Submit {
+            id: id.into(),
+            stream: stream.into(),
+            kind,
+            reply: None,
+        }
     }
 
     /// The submission and the receiver that hears whether it was accepted.
-    pub fn with_reply(id: &str, stream: &str, kind: EventKind) -> (Self, oneshot::Receiver<std::result::Result<(), String>>) {
+    pub fn with_reply(
+        id: &str,
+        stream: &str,
+        kind: EventKind,
+    ) -> (Self, oneshot::Receiver<std::result::Result<(), String>>) {
         let (tx, rx) = oneshot::channel();
-        (Submit { reply: Some(tx), ..Submit::new(id, stream, kind) }, rx)
+        (
+            Submit {
+                reply: Some(tx),
+                ..Submit::new(id, stream, kind)
+            },
+            rx,
+        )
     }
 }
 
 impl std::fmt::Debug for Submit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Submit").field("id", &self.id).field("stream", &self.stream).field("kind", &self.kind).field("reply", &self.reply.is_some()).finish()
+        f.debug_struct("Submit")
+            .field("id", &self.id)
+            .field("stream", &self.stream)
+            .field("kind", &self.kind)
+            .field("reply", &self.reply.is_some())
+            .finish()
     }
 }
 
@@ -144,9 +169,16 @@ struct TurnOut {
 fn apply(t: &mut Turn) -> Result<()> {
     let mut subs = std::mem::take(&mut t.subs).into_iter();
     while let Some(s) = subs.next() {
-        let again = s.reply.is_none().then(|| Submit::new(&s.id, &s.stream, s.kind.clone()));
+        let again = s
+            .reply
+            .is_none()
+            .then(|| Submit::new(&s.id, &s.stream, s.kind.clone()));
         if let Err(e) = accept(&mut t.engine, s) {
-            t.subs = again.filter(|_| e.is_cannot_tell()).into_iter().chain(subs).collect();
+            t.subs = again
+                .filter(|_| e.is_cannot_tell())
+                .into_iter()
+                .chain(subs)
+                .collect();
             return Err(e);
         }
     }
@@ -156,8 +188,11 @@ fn apply(t: &mut Turn) -> Result<()> {
             Done::Started(key) => t.engine.note_attempt(&key),
             Done::Outcome(key, o, spent) => {
                 t.engine.note_spent(&key, spent.clone());
-                if let Err(e) = t.engine.complete(&key, o.clone()) { // loop-safe: runs on the offload pool
-                    t.done = std::iter::once(Done::Outcome(key, o, spent)).chain(done).collect();
+                if let Err(e) = t.engine.complete(&key, o.clone()) {
+                    // loop-safe: runs on the offload pool
+                    t.done = std::iter::once(Done::Outcome(key, o, spent))
+                        .chain(done)
+                        .collect();
                     return Err(e);
                 }
             }
@@ -179,18 +214,45 @@ fn run_turn(mut t: Turn) -> TurnOut {
         more = t.engine.run_slice(TURN_SLICE.as_millis() as u64)?; // loop-safe: runs on the offload pool
         Ok(())
     });
-    let launch: Vec<PendingEffect> = t.engine.pending_effects().into_iter().filter(|p| !t.in_flight.contains(&p.key)).collect();
+    let launch: Vec<PendingEffect> = t
+        .engine
+        .pending_effects()
+        .into_iter()
+        .filter(|p| !t.in_flight.contains(&p.key))
+        .collect();
     // The host now owns each of these until it starts: its deadline waits for the runner.
     for p in &launch {
         t.engine.note_queued(&p.key);
     }
     let next_timer_at = t.engine.next_timer_at();
-    TurnOut { engine: t.engine, result, subs: t.subs, done: t.done, launch, next_timer_at, more }
+    TurnOut {
+        engine: t.engine,
+        result,
+        subs: t.subs,
+        done: t.done,
+        launch,
+        next_timer_at,
+        more,
+    }
 }
 
 /// Runs until `submissions` closes and no effect is in flight.
-pub async fn serve(engine: Engine, clock: Arc<dyn Clock>, runner: Arc<dyn EffectRunner>, caps: impl Into<PoolCaps>, submissions: mpsc::Receiver<Submit>) -> Result<()> {
-    serve_with(engine, clock, runner, caps, submissions, ServeOpts::default()).await
+pub async fn serve(
+    engine: Engine,
+    clock: Arc<dyn Clock>,
+    runner: Arc<dyn EffectRunner>,
+    caps: impl Into<PoolCaps>,
+    submissions: mpsc::Receiver<Submit>,
+) -> Result<()> {
+    serve_with(
+        engine,
+        clock,
+        runner,
+        caps,
+        submissions,
+        ServeOpts::default(),
+    )
+    .await
 }
 
 fn spill_record(s: &Spill) -> Fields {
@@ -199,7 +261,10 @@ fn spill_record(s: &Spill) -> Fields {
     f.insert("what".into(), s.what.into());
     f.insert("offload.depth".into(), s.depth.into());
     f.insert("offload.cap".into(), s.cap.into());
-    f.insert("offload.spilled_total".into(), offload::spilled_total(s.what).into());
+    f.insert(
+        "offload.spilled_total".into(),
+        offload::spilled_total(s.what).into(),
+    );
     f
 }
 
@@ -218,7 +283,8 @@ impl SpentLedger {
         for what in offload::pool_spent_names() {
             let (reads, cpu) = offload::pool_spent(what);
             let (r0, c0, at) = self.raised.get(what).copied().unwrap_or((0, 0, 0));
-            let waited = self.raised.contains_key(what) && now_ms.saturating_sub(at) < SPENT_EVERY_MS;
+            let waited =
+                self.raised.contains_key(what) && now_ms.saturating_sub(at) < SPENT_EVERY_MS;
             if waited || (reads, cpu) == (r0, c0) {
                 continue;
             }
@@ -291,34 +357,72 @@ pub async fn serve_with(
         if running.is_none() && next_timer.is_some_and(|t| t <= clock.now_ms()) {
             dirty = true;
         }
-        let wakes = |done: &[Done]| done.iter().any(|d| !matches!(d, Done::Deferred(..) | Done::Started(_)));
-        if let Some(e) = engine.take_if(|_| running.is_none() && (dirty || !subs.is_empty() || wakes(&done)) && Instant::now() >= retry_at) {
+        let wakes = |done: &[Done]| {
+            done.iter()
+                .any(|d| !matches!(d, Done::Deferred(..) | Done::Started(_)))
+        };
+        if let Some(e) = engine.take_if(|_| {
+            running.is_none()
+                && (dirty || !subs.is_empty() || wakes(&done))
+                && Instant::now() >= retry_at
+        }) {
             while let Ok(d) = done_rx.try_recv() {
                 absorb(&d, &mut in_flight, &mut backoff, &mut retry_at, &spilled);
                 done.push(d);
             }
-            let turn = Turn { engine: e, subs: std::mem::take(&mut subs), done: std::mem::take(&mut done), in_flight: in_flight.keys().cloned().collect(), before: opts.before_turn.clone() };
+            let turn = Turn {
+                engine: e,
+                subs: std::mem::take(&mut subs),
+                done: std::mem::take(&mut done),
+                in_flight: in_flight.keys().cloned().collect(),
+                before: opts.before_turn.clone(),
+            };
             let slot = Arc::new(Mutex::new(Some(turn)));
             let s = slot.clone();
-            let job = move || run_turn(s.lock().unwrap_or_else(|e| e.into_inner()).take().expect("the turn is put in the slot before it is offered")); // loop-safe: the slot is uncontended; the pool takes it after the offer
+            let job = move || {
+                run_turn(
+                    s.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take()
+                        .expect("the turn is put in the slot before it is offered"),
+                )
+            }; // loop-safe: the slot is uncontended; the pool takes it after the offer
             match turns.offload("engine.turn", None, job) {
                 Ok(handle) => {
                     backoff = BACKOFF_FIRST;
                     dirty = false;
-                    running = Some(Running { handle, began: Instant::now(), overrun: false });
+                    running = Some(Running {
+                        handle,
+                        began: Instant::now(),
+                        overrun: false,
+                    });
                 }
                 Err(sp) => {
-                    let t = slot.lock().unwrap_or_else(|e| e.into_inner()).take().expect("a refused turn never ran"); // loop-safe: the job never ran, so nothing holds the slot
+                    let t = slot
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take()
+                        .expect("a refused turn never ran"); // loop-safe: the job never ran, so nothing holds the slot
                     (engine, subs, done) = (Some(t.engine), t.subs, t.done);
                     spilled(&sp, &mut backoff, &mut retry_at);
                 }
             }
         }
-        if !open && in_flight.is_empty() && running.is_none() && subs.is_empty() && !wakes(&done) && !dirty {
+        if !open
+            && in_flight.is_empty()
+            && running.is_none()
+            && subs.is_empty()
+            && !wakes(&done)
+            && !dirty
+        {
             return Ok(());
         }
         let now = Instant::now();
-        let mut wait = next_timer.filter(|_| running.is_none()).map_or(Duration::from_secs(3600), |t| Duration::from_millis(t.saturating_sub(clock.now_ms())));
+        let mut wait = next_timer
+            .filter(|_| running.is_none())
+            .map_or(Duration::from_secs(3600), |t| {
+                Duration::from_millis(t.saturating_sub(clock.now_ms()))
+            });
         if let Some(m) = max_sleep {
             wait = wait.min(m);
         }
@@ -425,7 +529,13 @@ pub async fn serve_with(
     }
 }
 
-fn absorb(d: &Done, in_flight: &mut BTreeMap<String, String>, backoff: &mut Duration, retry_at: &mut Instant, spilled: &impl Fn(&Spill, &mut Duration, &mut Instant)) {
+fn absorb(
+    d: &Done,
+    in_flight: &mut BTreeMap<String, String>,
+    backoff: &mut Duration,
+    retry_at: &mut Instant,
+    spilled: &impl Fn(&Spill, &mut Duration, &mut Instant),
+) {
     match d {
         Done::Started(_) => *backoff = BACKOFF_FIRST,
         Done::Deferred(..) | Done::Late(..) => {}
@@ -450,7 +560,9 @@ pub fn task_fan_out(cap: usize) -> usize {
 /// The engine reports each effect under the class the runner gives it.
 fn classified(engine: Engine, runner: &Arc<dyn EffectRunner>) -> Engine {
     let r = runner.clone();
-    engine.with_classifier(Arc::new(move |spec: &EffectSpec| r.class(spec).name().to_string()))
+    engine.with_classifier(Arc::new(move |spec: &EffectSpec| {
+        r.class(spec).name().to_string()
+    }))
 }
 
 /// A class at its cap refused `p`. It stays pending and is offered again when a slot frees: any outcome starts a turn.
@@ -463,7 +575,10 @@ fn deferred_record(p: &PendingEffect, d: &Deferred, total: u64) -> Fields {
     f.insert("class.in_use".into(), d.in_use.into());
     f.insert("class.cap".into(), d.cap.into());
     f.insert("class.deferred_total".into(), total.into());
-    f.insert("waits_for".into(), format!("{}.slot", d.class.name()).into());
+    f.insert(
+        "waits_for".into(),
+        format!("{}.slot", d.class.name()).into(),
+    );
     f
 }
 
@@ -471,7 +586,13 @@ fn deferred_record(p: &PendingEffect, d: &Deferred, total: u64) -> Fields {
 /// runner, so time spent queued for a worker is not charged to it. The permit is given back when
 /// the runner returns or when the deadline writes it off, whichever is first: a runner still
 /// stuck past its deadline no longer holds its class's capacity.
-fn launch_effect(workers: &Arc<Pool>, permit: OwnedSemaphorePermit, runner: &Arc<dyn EffectRunner>, tx: &mpsc::UnboundedSender<Done>, p: PendingEffect) {
+fn launch_effect(
+    workers: &Arc<Pool>,
+    permit: OwnedSemaphorePermit,
+    runner: &Arc<dyn EffectRunner>,
+    tx: &mpsc::UnboundedSender<Done>,
+    p: PendingEffect,
+) {
     let (workers, runner, tx) = (workers.clone(), runner.clone(), tx.clone());
     let deadline = Duration::from_millis(p.spec.deadline_ms);
     let permit = Arc::new(Mutex::new(Some(permit)));
@@ -480,15 +601,26 @@ fn launch_effect(workers: &Arc<Pool>, permit: OwnedSemaphorePermit, runner: &Arc
     let read_calls = Arc::new(OnceLock::new());
     tokio::spawn(async move {
         let outcome = async {
-            let (r, k, spec, held, task) = (runner, p.key.clone(), p.spec.clone(), permit.clone(), p.task.clone());
+            let (r, k, spec, held, task) = (
+                runner,
+                p.key.clone(),
+                p.spec.clone(),
+                permit.clone(),
+                p.task.clone(),
+            );
             let (began_tx, began) = oneshot::channel::<()>();
-            let (job_tally, job_cpu, job_reads) = (started.clone(), cpu.clone(), read_calls.clone());
+            let (job_tally, job_cpu, job_reads) =
+                (started.clone(), cpu.clone(), read_calls.clone());
             let carried = Charge::default();
             let job = move || {
                 let _ = began_tx.send(());
                 let reads_before = thread_read_calls();
                 let before = thread_cpu_us();
-                let out = charging(carried.clone(), || spira_config::bounded::in_tally(Some(job_tally), || r.run_for_task(&task, &k, &spec)));
+                let out = charging(carried.clone(), || {
+                    spira_config::bounded::in_tally(Some(job_tally), || {
+                        r.run_for_task(&task, &k, &spec)
+                    })
+                });
                 if let (Some(before), Some(after)) = (before, thread_cpu_us()) {
                     let _ = job_cpu.set(after.saturating_sub(before) + carried.take());
                 }
@@ -522,11 +654,35 @@ fn launch_effect(workers: &Arc<Pool>, permit: OwnedSemaphorePermit, runner: &Arc
         .await;
         if let Some((outcome, overrunning)) = outcome {
             let children = started.close(); // loop-safe: its lock is held only to take or add a count
-            let late = overrunning.map(|h| (h, LateReturn { key: p.key.clone(), task: p.task.clone(), effect: p.spec.name.clone(), effect_key: p.spec.key.clone(), cpu_us: None, read_calls: None }));
-            let _ = tx.send(Done::Outcome(p.key, outcome, Spent { children, cpu_us: cpu.get().copied(), read_calls: read_calls.get().copied() }));
+            let late = overrunning.map(|h| {
+                (
+                    h,
+                    LateReturn {
+                        key: p.key.clone(),
+                        task: p.task.clone(),
+                        effect: p.spec.name.clone(),
+                        effect_key: p.spec.key.clone(),
+                        cpu_us: None,
+                        read_calls: None,
+                    },
+                )
+            });
+            let _ = tx.send(Done::Outcome(
+                p.key,
+                outcome,
+                Spent {
+                    children,
+                    cpu_us: cpu.get().copied(),
+                    read_calls: read_calls.get().copied(),
+                },
+            ));
             if let Some((h, late)) = late {
                 let _ = h.await;
-                let _ = tx.send(Done::Late(LateReturn { cpu_us: cpu.get().copied(), read_calls: read_calls.get().copied(), ..late }));
+                let _ = tx.send(Done::Late(LateReturn {
+                    cpu_us: cpu.get().copied(),
+                    read_calls: read_calls.get().copied(),
+                    ..late
+                }));
             }
         }
     });
@@ -544,7 +700,15 @@ pub enum Driver {
 /// submit beside `submissions`; it returns once both are closed and nothing is in flight.
 /// Under `Virtual` it returns at `until_ms`, having taken whatever `submissions` held at each
 /// step: virtual time does not wait for the wall.
-pub async fn drive(driver: Driver, engine: Engine, runner: Arc<dyn EffectRunner>, caps: impl Into<PoolCaps>, mut submissions: mpsc::Receiver<Submit>, sources: Sources, opts: ServeOpts) -> Result<()> {
+pub async fn drive(
+    driver: Driver,
+    engine: Engine,
+    runner: Arc<dyn EffectRunner>,
+    caps: impl Into<PoolCaps>,
+    mut submissions: mpsc::Receiver<Submit>,
+    sources: Sources,
+    opts: ServeOpts,
+) -> Result<()> {
     match driver {
         Driver::Wall(clock) => {
             if sources.is_empty() {
@@ -599,7 +763,17 @@ pub struct VirtualDriver {
 impl VirtualDriver {
     pub fn new(engine: Engine, clock: VirtualClock, runner: Arc<dyn EffectRunner>) -> Self {
         let engine = classified(engine, &runner);
-        VirtualDriver { engine, clock, runner, sources: Vec::new(), held: BTreeSet::new(), effects_run: 0, instants: 0, sink: None, spent: SpentLedger::default() }
+        VirtualDriver {
+            engine,
+            clock,
+            runner,
+            sources: Vec::new(),
+            held: BTreeSet::new(),
+            effects_run: 0,
+            instants: 0,
+            sink: None,
+            spent: SpentLedger::default(),
+        }
     }
 
     /// Refuses a set holding any source that reads the real world.
@@ -665,7 +839,12 @@ impl VirtualDriver {
         for _ in 0..SETTLE_LIMIT {
             // loop-safe: VirtualDriver runs under virtual time (sim and tests); it has no event loop
             self.engine.run_until_idle()?;
-            let pending: Vec<PendingEffect> = self.engine.pending_effects().into_iter().filter(|p| !self.held.contains(&p.spec.name)).collect();
+            let pending: Vec<PendingEffect> = self
+                .engine
+                .pending_effects()
+                .into_iter()
+                .filter(|p| !self.held.contains(&p.spec.name))
+                .collect();
             if pending.is_empty() {
                 return Ok(());
             }
@@ -680,7 +859,10 @@ impl VirtualDriver {
                 self.engine.complete(&p.key, outcome)?;
             }
         }
-        Err(RuntimeError::new(format!("virtual time {} did not settle within {SETTLE_LIMIT} effect rounds", self.clock.now_ms())))
+        Err(RuntimeError::new(format!(
+            "virtual time {} did not settle within {SETTLE_LIMIT} effect rounds",
+            self.clock.now_ms()
+        )))
     }
 
     fn deliver_due(&mut self) -> Result<()> {
@@ -703,7 +885,13 @@ impl VirtualDriver {
         self.deliver_due()?;
         self.settle()?;
         let now = self.clock.now_ms();
-        let next = [self.engine.next_timer_at(), sources::next_at(&mut self.sources)].into_iter().flatten().min();
+        let next = [
+            self.engine.next_timer_at(),
+            sources::next_at(&mut self.sources),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         let more = matches!(next, Some(t) if t <= limit_ms && now < limit_ms);
         self.instants += u64::from(more);
         self.clock.advance_to(match next {
@@ -739,7 +927,10 @@ mod store_changed_tests {
     use super::*;
     use crate::changes::{Changes, ScriptedChanges};
     use crate::sources::ScriptedStoreChanges;
-    use crate::{Command, Ctx, Event, EventKindTag, Handler, MemJournal, Projection, Registration, StoreChanged, STORE_CHANGED, STORE_STREAM};
+    use crate::{
+        Command, Ctx, Event, EventKindTag, Handler, MemJournal, Projection, Registration,
+        StoreChanged, STORE_CHANGED, STORE_STREAM,
+    };
 
     struct Watcher(Arc<std::sync::Mutex<Vec<StoreChanged>>>);
     impl Handler for Watcher {
@@ -747,7 +938,10 @@ mod store_changed_tests {
             &[STORE_CHANGED]
         }
         fn handle(&self, _: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
-            self.0.lock().unwrap().extend(StoreChanged::parse(&ev.kind.body));
+            self.0
+                .lock()
+                .unwrap()
+                .extend(StoreChanged::parse(&ev.kind.body));
             vec![]
         }
     }
@@ -764,18 +958,46 @@ mod store_changed_tests {
     fn a_swallowed_store_change_advances_the_table_and_reaches_no_handler_and_no_journal() {
         let (journal, clock) = (MemJournal::new(), VirtualClock::new(0));
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let engine = Engine::open(journal.clone(), Arc::new(clock.clone()), vec![Registration::new("watcher", Watcher(seen.clone()))], 1).unwrap();
+        let engine = Engine::open(
+            journal.clone(),
+            Arc::new(clock.clone()),
+            vec![Registration::new("watcher", Watcher(seen.clone()))],
+            1,
+        )
+        .unwrap();
         let changes = Arc::new(ScriptedChanges::default());
-        let entry = |rev| StoreChanged { rev, keys: vec![format!("lifecycle/sp-{rev}")], reload: false, ..Default::default() };
+        let entry = |rev| StoreChanged {
+            rev,
+            keys: vec![format!("lifecycle/sp-{rev}")],
+            reload: false,
+            ..Default::default()
+        };
         let script = vec![(1_000, entry(5)), (2_000, entry(7))];
         let mut sources = Sources::default();
-        sources.register(Box::new(ScriptedStoreChanges::new(Arc::new(clock.clone()), changes.clone(), script).swallowing(1))).unwrap();
-        let mut v = VirtualDriver::new(engine, clock.clone(), Arc::new(NoEffects)).with_sources(sources).unwrap();
+        sources
+            .register(Box::new(
+                ScriptedStoreChanges::new(Arc::new(clock.clone()), changes.clone(), script)
+                    .swallowing(1),
+            ))
+            .unwrap();
+        let mut v = VirtualDriver::new(engine, clock.clone(), Arc::new(NoEffects))
+            .with_sources(sources)
+            .unwrap();
         assert_eq!(changes.rev(), None);
         v.run_until(2_000).unwrap();
-        assert_eq!(seen.lock().unwrap().iter().map(|c| c.rev).collect::<Vec<_>>(), [5]);
+        assert_eq!(
+            seen.lock()
+                .unwrap()
+                .iter()
+                .map(|c| c.rev)
+                .collect::<Vec<_>>(),
+            [5]
+        );
         assert_eq!(changes.rev(), Some(7));
-        assert!(journal.log().iter().all(|e| e.stream.0 != STORE_STREAM), "a store change is never journaled");
+        assert!(
+            journal.log().iter().all(|e| e.stream.0 != STORE_STREAM),
+            "a store change is never journaled"
+        );
     }
 }
 
@@ -801,7 +1023,13 @@ mod spent_tests {
 
     fn spent_for(r: &Records, what: &str) -> Vec<Fields> {
         let all = r.0.lock().unwrap();
-        all.iter().filter(|f| f.get("unit") == Some(&"offload.spent".into()) && f.get("what") == Some(&what.into())).cloned().collect()
+        all.iter()
+            .filter(|f| {
+                f.get("unit") == Some(&"offload.spent".into())
+                    && f.get("what") == Some(&what.into())
+            })
+            .cloned()
+            .collect()
     }
 
     #[test_id(tsp3nt1)]
@@ -811,9 +1039,16 @@ mod spent_tests {
         let file = d.path().join("f");
         std::fs::write(&file, "x").unwrap();
         let clock = VirtualClock::new(0);
-        let engine = Engine::open(MemJournal::new(), Arc::new(clock.clone()), Vec::<Registration>::new(), 1).unwrap();
+        let engine = Engine::open(
+            MemJournal::new(),
+            Arc::new(clock.clone()),
+            Vec::<Registration>::new(),
+            1,
+        )
+        .unwrap();
         let records = Arc::new(Records::default());
-        let mut v = VirtualDriver::new(engine, clock.clone(), Arc::new(NoEffects)).with_sink(records.clone());
+        let mut v = VirtualDriver::new(engine, clock.clone(), Arc::new(NoEffects))
+            .with_sink(records.clone());
         v.step(1_000).unwrap();
         let before = offload::pool_spent("t.host_reader").0;
         let pool = Pool::new(1, 4);
@@ -830,11 +1065,18 @@ mod spent_tests {
         v.step(2_000).unwrap();
         let got = spent_for(&records, "t.host_reader");
         assert_eq!(got.len(), 1, "{got:?}");
-        assert_eq!(got[0].get("offload.read_calls"), Some(&Value::Int(gained as i64)));
+        assert_eq!(
+            got[0].get("offload.read_calls"),
+            Some(&Value::Int(gained as i64))
+        );
         assert!(gained >= 50);
         clock.advance_to(70_000);
         v.step(80_000).unwrap();
-        assert_eq!(spent_for(&records, "t.host_reader").len(), 1, "no new pool work, no new event");
+        assert_eq!(
+            spent_for(&records, "t.host_reader").len(),
+            1,
+            "no new pool work, no new event"
+        );
     }
 
     #[test_id(tsp5erv)]
@@ -849,12 +1091,30 @@ mod spent_tests {
             }
         };
         block_pool_job("t.serve_reader", job);
-        let engine = Engine::open(MemJournal::new(), Arc::new(VirtualClock::new(0)), Vec::<Registration>::new(), 1).unwrap();
+        let engine = Engine::open(
+            MemJournal::new(),
+            Arc::new(VirtualClock::new(0)),
+            Vec::<Registration>::new(),
+            1,
+        )
+        .unwrap();
         let records = Arc::new(Records::default());
         let (tx, rx) = mpsc::channel(1);
         drop(tx);
-        let opts = ServeOpts { sink: Some(records.clone()), ..ServeOpts::default() };
-        serve_with(engine, Arc::new(VirtualClock::new(0)), Arc::new(NoEffects), PoolCaps::default(), rx, opts).await.unwrap();
+        let opts = ServeOpts {
+            sink: Some(records.clone()),
+            ..ServeOpts::default()
+        };
+        serve_with(
+            engine,
+            Arc::new(VirtualClock::new(0)),
+            Arc::new(NoEffects),
+            PoolCaps::default(),
+            rx,
+            opts,
+        )
+        .await
+        .unwrap();
         let got = spent_for(&records, "t.serve_reader");
         assert_eq!(got.len(), 1, "{got:?}");
     }

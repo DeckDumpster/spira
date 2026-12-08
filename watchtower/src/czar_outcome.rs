@@ -7,12 +7,12 @@
 //! caller itself moved to Rust. The logic is unchanged line-for-line from the python.
 
 use crate::incident::{self, Finding};
-use spira_store::lc_call::LcClient;
 use crate::log::{log, parse_iso_utc};
 use serde::Deserialize;
-use std::path::Path;
+use spira_store::lc_call::LcClient;
 use spira_store::lc_state;
 use std::collections::HashMap;
+use std::path::Path;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct TriggerBead {
@@ -126,15 +126,24 @@ impl Default for Cfg {
 
 /// The label's open beads and those closed within `lookback_hours`, joined to their lifecycle
 /// states. A read that fails is an `Err` carrying the store's text, never an empty list.
-pub fn query_beads(lc: &LcClient, label: &str, now: i64, lookback_hours: i64) -> Result<Vec<TriggerBead>, String> {
+pub fn query_beads(
+    lc: &LcClient,
+    label: &str,
+    now: i64,
+    lookback_hours: i64,
+) -> Result<Vec<TriggerBead>, String> {
     let beads = query_bd(lc, label, now, lookback_hours)?;
     let ids: Vec<String> = beads.iter().map(|b| b.id.clone()).collect();
-    let rows = lc_state::list_ids_on(lc, &ids).map_err(|e| format!("cannot read lifecycle state ({e})"))?;
+    let rows = lc_state::list_ids_on(lc, &ids)
+        .map_err(|e| format!("cannot read lifecycle state ({e})"))?;
     Ok(join_states(beads, &lc_state::index(rows)))
 }
 
 /// Each bead's lifecycle state, by id.
-pub fn join_states(mut beads: Vec<TriggerBead>, lc: &HashMap<String, lc_state::Row>) -> Vec<TriggerBead> {
+pub fn join_states(
+    mut beads: Vec<TriggerBead>,
+    lc: &HashMap<String, lc_state::Row>,
+) -> Vec<TriggerBead> {
     for b in &mut beads {
         b.state = lc.get(&b.id).map(|r| r.state.clone()).unwrap_or_default();
     }
@@ -143,16 +152,32 @@ pub fn join_states(mut beads: Vec<TriggerBead>, lc: &HashMap<String, lc_state::R
 
 /// The label's open beads, and its beads closed since `now − lookback`, merged by id. The store
 /// refuses a label as a bound on the whole history, so the closed read carries a time window.
-fn query_bd(lc: &LcClient, label: &str, now: i64, lookback_hours: i64) -> Result<Vec<TriggerBead>, String> {
+fn query_bd(
+    lc: &LcClient,
+    label: &str,
+    now: i64,
+    lookback_hours: i64,
+) -> Result<Vec<TriggerBead>, String> {
     let since = crate::log::fmt_iso(crate::lc::held_bound(now - lookback_hours * 3600));
     let reads: [&[&str]; 2] = [
         &["--label", label, "--limit", "0", "--json", "--brief"],
-        &["--label", label, "--all", "--limit", "0", "--closed-after", &since, "--json", "--brief"],
+        &[
+            "--label",
+            label,
+            "--all",
+            "--limit",
+            "0",
+            "--closed-after",
+            &since,
+            "--json",
+            "--brief",
+        ],
     ];
     let mut merged: Vec<TriggerBead> = Vec::new();
     for args in reads {
         let text = crate::lc::content_list_read(lc, args)?;
-        let rows: Vec<TriggerBead> = serde_json::from_str(&text).map_err(|e| format!("unreadable rows ({e})"))?;
+        let rows: Vec<TriggerBead> =
+            serde_json::from_str(&text).map_err(|e| format!("unreadable rows ({e})"))?;
         for r in rows {
             if !merged.iter().any(|m| m.id == r.id) {
                 merged.push(r);
@@ -168,19 +193,30 @@ pub fn run(now: i64, lc: &LcClient, run_dir: &Path, db: &str, home_repo: &str, c
     });
     if let Some(standing) = standing {
         incident::clear_ended(run_dir, |r| {
-            (r.starts_with("incident:czar-unclaimed-") || r.starts_with("incident:czar-not-cleared-")) && !standing.iter().any(|s| s == r)
+            (r.starts_with("incident:czar-unclaimed-")
+                || r.starts_with("incident:czar-not-cleared-"))
+                && !standing.iter().any(|s| s == r)
         });
     }
 }
 
 /// The check with its raise handed in: each finding the classifier returns, as the alarm it
 /// files. The references raised are what stands; `None` when the beads could not be read.
-fn check(now: i64, lc: &LcClient, db: &str, home_repo: &str, cfg: &Cfg, raise: &mut dyn FnMut(&Finding)) -> Option<Vec<String>> {
+fn check(
+    now: i64,
+    lc: &LcClient,
+    db: &str,
+    home_repo: &str,
+    cfg: &Cfg,
+    raise: &mut dyn FnMut(&Finding),
+) -> Option<Vec<String>> {
     let mut standing = Vec::new();
     let beads = match query_beads(lc, &cfg.label, now, cfg.lookback_hours) {
         Ok(b) => b,
         Err(e) => {
-            log(&format!("watchtower: czar-outcome-check cannot read the trigger beads ({e}) — skipped"));
+            log(&format!(
+                "watchtower: czar-outcome-check cannot read the trigger beads ({e}) — skipped"
+            ));
             return None;
         }
     };
@@ -242,28 +278,89 @@ mod tests {
     #[test_id(txrh30f)]
     #[test]
     fn trigger_beads_are_read_as_an_open_read_and_a_bounded_closed_read_merged_by_id() {
-        let (t, lc) = crate::lc::scripted::scripted(0, r#"[{"id":"sp-a","external_ref":"czar:deadlock"}]"#);
+        let (t, lc) =
+            crate::lc::scripted::scripted(0, r#"[{"id":"sp-a","external_ref":"czar:deadlock"}]"#);
         let beads = query_bd(&lc, "czar-trigger", NOW, 24).unwrap();
-        assert_eq!(beads.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), vec!["sp-a"], "one bead read twice is one bead");
+        assert_eq!(
+            beads.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(),
+            vec!["sp-a"],
+            "one bead read twice is one bead"
+        );
         let seen = t.seen.lock().unwrap();
-        assert_eq!(seen[0], vec!["content", "list", "--label", "czar-trigger", "--limit", "0", "--json", "--brief"]);
+        assert_eq!(
+            seen[0],
+            vec![
+                "content",
+                "list",
+                "--label",
+                "czar-trigger",
+                "--limit",
+                "0",
+                "--json",
+                "--brief"
+            ]
+        );
         let since = crate::log::fmt_iso(crate::lc::held_bound(NOW - 24 * 3600));
-        assert_eq!(seen[1], vec!["content", "list", "--label", "czar-trigger", "--all", "--limit", "0", "--closed-after", &since, "--json", "--brief"]);
-        assert!(query_bd(&crate::lc::scripted::scripted(2, "cannot tell").1, "x", NOW, 24).is_err());
+        assert_eq!(
+            seen[1],
+            vec![
+                "content",
+                "list",
+                "--label",
+                "czar-trigger",
+                "--all",
+                "--limit",
+                "0",
+                "--closed-after",
+                &since,
+                "--json",
+                "--brief"
+            ]
+        );
+        assert!(query_bd(
+            &crate::lc::scripted::scripted(2, "cannot tell").1,
+            "x",
+            NOW,
+            24
+        )
+        .is_err());
     }
 
     #[test_id(t1pvfx1)]
     #[test]
     fn the_check_logs_only_when_a_trigger_is_overdue() {
         let (_, lc) = crate::lc::scripted::scripted(0, "[]");
-        let cfg = Cfg { outcome_mins: 30, unclaimed_mins: 10, label: "czar-trigger".into(), lookback_hours: 24 };
+        let cfg = Cfg {
+            outcome_mins: 30,
+            unclaimed_mins: 10,
+            label: "czar-trigger".into(),
+            lookback_hours: 24,
+        };
         crate::log::capture::start();
-        assert_eq!(check(NOW, &lc, "db", "spira", &cfg, &mut |f| panic!("{f:?}")), Some(vec![]));
+        assert_eq!(
+            check(NOW, &lc, "db", "spira", &cfg, &mut |f| panic!("{f:?}")),
+            Some(vec![])
+        );
         assert_eq!(crate::log::capture::take(), Vec::<String>::new());
-        let rows = format!(r#"[{{"id":"sp-a","external_ref":"incident:queue-x","created_at":"{}"}}]"#, minsago(60));
-        let (_, lc) = crate::lc::scripted::scripted_by(&[("content list", 0, &rows), ("list", 0, r#"[{"bead_id":"sp-a","state":"READY"}]"#)]);
-        assert_eq!(check(NOW, &lc, "db", "spira", &cfg, &mut |_| {}).map(|s| s.len()), Some(1));
-        assert_eq!(crate::log::capture::take(), ["watchtower: czar-outcome-check filed unclaimed escalation for sp-a", "watchtower: czar-outcome-check complete"]);
+        let rows = format!(
+            r#"[{{"id":"sp-a","external_ref":"incident:queue-x","created_at":"{}"}}]"#,
+            minsago(60)
+        );
+        let (_, lc) = crate::lc::scripted::scripted_by(&[
+            ("content list", 0, &rows),
+            ("list", 0, r#"[{"bead_id":"sp-a","state":"READY"}]"#),
+        ]);
+        assert_eq!(
+            check(NOW, &lc, "db", "spira", &cfg, &mut |_| {}).map(|s| s.len()),
+            Some(1)
+        );
+        assert_eq!(
+            crate::log::capture::take(),
+            [
+                "watchtower: czar-outcome-check filed unclaimed escalation for sp-a",
+                "watchtower: czar-outcome-check complete"
+            ]
+        );
     }
 
     /// The fixtures name the old bd words; each stands for the lifecycle state it meant.
@@ -299,14 +396,24 @@ mod tests {
             minsago(60)
         ))
         .unwrap();
-        let lc: HashMap<String, lc_state::Row> =
-            [("sp-a".to_string(), lc_state::Row { bead_id: "sp-a".into(), state: "WORKING".into(), ..Default::default() })].into();
+        let lc: HashMap<String, lc_state::Row> = [(
+            "sp-a".to_string(),
+            lc_state::Row {
+                bead_id: "sp-a".into(),
+                state: "WORKING".into(),
+                ..Default::default()
+            },
+        )]
+        .into();
         let beads = join_states(raw, &lc);
         assert_eq!(beads[0].state, "WORKING");
         assert_eq!(beads[1].state, "");
         assert_eq!(
             classify(NOW, 30, 10, &beads),
-            vec![Outcome::Unclaimed { id: "sp-a".into(), external_ref: "incident:queue-x".into() }]
+            vec![Outcome::Unclaimed {
+                id: "sp-a".into(),
+                external_ref: "incident:queue-x".into()
+            }]
         );
     }
     fn minsago(m: i64) -> String {
@@ -438,14 +545,25 @@ mod tests {
         assert!(classify(NOW, 30, 10, &beads2).is_empty());
     }
 
-    fn world(trigger_rows: &str, states: &str) -> (std::sync::Arc<crate::lc::scripted::Scripted>, LcClient) {
-        crate::lc::scripted::scripted_by(&[("content list", 0, trigger_rows), ("list --ids", 0, states)])
+    fn world(
+        trigger_rows: &str,
+        states: &str,
+    ) -> (std::sync::Arc<crate::lc::scripted::Scripted>, LcClient) {
+        crate::lc::scripted::scripted_by(&[
+            ("content list", 0, trigger_rows),
+            ("list --ids", 0, states),
+        ])
     }
 
     fn checked(lc: &LcClient, unclaimed_mins: i64) -> Vec<Finding> {
-        let cfg = Cfg { unclaimed_mins, ..Cfg::default() };
+        let cfg = Cfg {
+            unclaimed_mins,
+            ..Cfg::default()
+        };
         let mut raised = Vec::new();
-        check(NOW, lc, "db", "spira", &cfg, &mut |f| raised.push(f.clone()));
+        check(NOW, lc, "db", "spira", &cfg, &mut |f| {
+            raised.push(f.clone())
+        });
         raised
     }
 
@@ -453,26 +571,49 @@ mod tests {
     #[test_id(tc1soq0)]
     #[test]
     fn an_unclaimed_trigger_is_raised_under_a_per_bead_ref_that_is_the_same_every_pass() {
-        let rows = format!(r#"[{{"id":"sp-czoc1","external_ref":"incident:queue-deadlock-batch-open","created_at":"{}"}}]"#, minsago(15));
+        let rows = format!(
+            r#"[{{"id":"sp-czoc1","external_ref":"incident:queue-deadlock-batch-open","created_at":"{}"}}]"#,
+            minsago(15)
+        );
         let (t, lc) = world(&rows, r#"[{"bead_id":"sp-czoc1","state":"READY"}]"#);
         let first = checked(&lc, 10);
         let second = checked(&lc, 10);
         assert_eq!(first.len(), 1);
-        assert_eq!(first[0].reference.as_deref(), Some("incident:czar-unclaimed-sp-czoc1"));
-        assert_eq!(first[0].reference, second[0].reference, "a recurrence must dedup, not file a second");
+        assert_eq!(
+            first[0].reference.as_deref(),
+            Some("incident:czar-unclaimed-sp-czoc1")
+        );
+        assert_eq!(
+            first[0].reference, second[0].reference,
+            "a recurrence must dedup, not file a second"
+        );
         assert_eq!(first[0].cause.as_deref(), Some("czar-unclaimed"));
         assert!(first[0].title.contains("sp-czoc1"));
-        assert_eq!(t.seen.lock().unwrap()[0][..4], ["content", "list", "--label", "czar-trigger"], "only czar-trigger beads are asked for");
+        assert_eq!(
+            t.seen.lock().unwrap()[0][..4],
+            ["content", "list", "--label", "czar-trigger"],
+            "only czar-trigger beads are asked for"
+        );
     }
 
     // covers: UC-ops-detection-remediation-25
     #[test_id(t5tmcvx)]
     #[test]
     fn a_trigger_younger_than_the_configured_threshold_is_not_raised() {
-        let rows = format!(r#"[{{"id":"sp-czoc1","external_ref":"incident:queue-deadlock-batch-open","created_at":"{}"}}]"#, minsago(15));
+        let rows = format!(
+            r#"[{{"id":"sp-czoc1","external_ref":"incident:queue-deadlock-batch-open","created_at":"{}"}}]"#,
+            minsago(15)
+        );
         let (_, lc) = world(&rows, r#"[{"bead_id":"sp-czoc1","state":"READY"}]"#);
-        assert!(checked(&lc, 20).is_empty(), "15 minutes old is inside a 20 minute threshold");
-        assert_eq!(checked(&lc, 14).len(), 1, "and outside a 14 minute one: the threshold is the configured one");
+        assert!(
+            checked(&lc, 20).is_empty(),
+            "15 minutes old is inside a 20 minute threshold"
+        );
+        assert_eq!(
+            checked(&lc, 14).len(),
+            1,
+            "and outside a 14 minute one: the threshold is the configured one"
+        );
     }
 
     // covers: UC-ops-detection-remediation-25
@@ -487,10 +628,16 @@ mod tests {
             minsago(35),
             minsago(15)
         );
-        let (_, lc) = world(&rows, r#"[{"bead_id":"sp-czoc2a","state":"DONE"},{"bead_id":"sp-czoc2b","state":"DONE"}]"#);
+        let (_, lc) = world(
+            &rows,
+            r#"[{"bead_id":"sp-czoc2a","state":"DONE"},{"bead_id":"sp-czoc2b","state":"DONE"}]"#,
+        );
         let raised = checked(&lc, 10);
         assert_eq!(raised.len(), 1);
-        assert_eq!(raised[0].reference.as_deref(), Some("incident:czar-not-cleared-sp-czoc2a"));
+        assert_eq!(
+            raised[0].reference.as_deref(),
+            Some("incident:czar-not-cleared-sp-czoc2a")
+        );
         assert_eq!(raised[0].cause.as_deref(), Some("czar-not-cleared"));
     }
 
@@ -498,8 +645,14 @@ mod tests {
     #[test_id(ts80tzf)]
     #[test]
     fn an_unreadable_lifecycle_state_raises_nothing() {
-        let rows = format!(r#"[{{"id":"sp-czoc1","external_ref":"incident:queue-x","created_at":"{}"}}]"#, minsago(15));
-        let (_, lc) = crate::lc::scripted::scripted_by(&[("content list", 0, &rows), ("list --ids", 2, "cannot tell")]);
+        let rows = format!(
+            r#"[{{"id":"sp-czoc1","external_ref":"incident:queue-x","created_at":"{}"}}]"#,
+            minsago(15)
+        );
+        let (_, lc) = crate::lc::scripted::scripted_by(&[
+            ("content list", 0, &rows),
+            ("list --ids", 2, "cannot tell"),
+        ]);
         assert!(checked(&lc, 10).is_empty());
     }
 
@@ -511,20 +664,40 @@ mod tests {
     }
 
     impl spira_store::lc_call::Transport for Store {
-        fn exchange(&self, argv: &[String], stdin: Option<&str>, d: std::time::Duration) -> Result<spira_store::lc_call::Reply, String> {
-            if argv.get(..2) == Some(&["list".to_string(), "--ids".to_string()][..]) { // BDQ_READ_CONSIDERED="the lifecycle door, not a bd read"
-                return Ok(spira_store::lc_call::Reply { code: 0, out: self.states.clone(), err: String::new(), read_ended: false });
+        fn exchange(
+            &self,
+            argv: &[String],
+            stdin: Option<&str>,
+            d: std::time::Duration,
+        ) -> Result<spira_store::lc_call::Reply, String> {
+            if argv.get(..2) == Some(&["list".to_string(), "--ids".to_string()][..]) {
+                // BDQ_READ_CONSIDERED="the lifecycle door, not a bd read"
+                return Ok(spira_store::lc_call::Reply {
+                    code: 0,
+                    out: self.states.clone(),
+                    err: String::new(),
+                    read_ended: false,
+                });
             }
             self.content.exchange(argv, stdin, d)
         }
     }
 
     fn store(rows: Vec<serde_json::Value>, states: &str) -> (std::sync::Arc<Store>, LcClient) {
-        let s = std::sync::Arc::new(Store { content: spira_store::lc_call::fake::Content::new(rows), states: states.to_string() });
+        let s = std::sync::Arc::new(Store {
+            content: spira_store::lc_call::fake::Content::new(rows),
+            states: states.to_string(),
+        });
         (s.clone(), LcClient::over(s, true))
     }
 
-    fn trigger(id: &str, status: &str, reference: &str, created: &str, closed: &str) -> serde_json::Value {
+    fn trigger(
+        id: &str,
+        status: &str,
+        reference: &str,
+        created: &str,
+        closed: &str,
+    ) -> serde_json::Value {
         serde_json::json!({"id": id, "status": status, "labels": ["czar-trigger"], "external_ref": reference, "created_at": created, "closed_at": closed})
     }
 
@@ -534,24 +707,59 @@ mod tests {
     fn against_a_store_that_refuses_the_whole_history_both_alarms_are_raised() {
         let rows = vec![
             trigger("sp-open", "open", "incident:queue-a", &minsago(15), ""),
-            trigger("sp-old", "closed", "incident:queue-b", &minsago(50), &minsago(45)),
-            trigger("sp-new", "closed", "incident:queue-b", &minsago(35), &minsago(15)),
+            trigger(
+                "sp-old",
+                "closed",
+                "incident:queue-b",
+                &minsago(50),
+                &minsago(45),
+            ),
+            trigger(
+                "sp-new",
+                "closed",
+                "incident:queue-b",
+                &minsago(35),
+                &minsago(15),
+            ),
             serde_json::json!({"id": "sp-other", "status": "open", "labels": ["other"], "external_ref": "incident:queue-c", "created_at": minsago(90)}),
-            trigger("sp-ancient", "closed", "incident:queue-d", "2020-01-01T00:00:00Z", "2020-01-02T00:00:00Z"),
+            trigger(
+                "sp-ancient",
+                "closed",
+                "incident:queue-d",
+                "2020-01-01T00:00:00Z",
+                "2020-01-02T00:00:00Z",
+            ),
         ];
         let states = r#"[{"bead_id":"sp-open","state":"READY"},{"bead_id":"sp-old","state":"DONE"},{"bead_id":"sp-new","state":"DONE"}]"#;
         let (s, lc) = store(rows, states);
         let raised = checked(&lc, 10);
-        let refs: Vec<_> = raised.iter().map(|f| f.reference.clone().unwrap()).collect();
-        assert_eq!(refs, vec!["incident:czar-unclaimed-sp-open", "incident:czar-not-cleared-sp-old"]);
-        assert!(s.content.requests().iter().all(|r| !spira_store::lc_call::reads_whole_history(r)), "{:?}", s.content.requests());
+        let refs: Vec<_> = raised
+            .iter()
+            .map(|f| f.reference.clone().unwrap())
+            .collect();
+        assert_eq!(
+            refs,
+            vec![
+                "incident:czar-unclaimed-sp-open",
+                "incident:czar-not-cleared-sp-old"
+            ]
+        );
+        assert!(
+            s.content
+                .requests()
+                .iter()
+                .all(|r| !spira_store::lc_call::reads_whole_history(r)),
+            "{:?}",
+            s.content.requests()
+        );
     }
 
     // covers: UC-ops-detection-remediation-25
     #[test_id(tpw3n8c)]
     #[test]
     fn a_refused_read_is_logged_as_unread_and_raises_nothing() {
-        let (_, lc) = crate::lc::scripted::scripted_by(&[("content list", 3, "refused: whole bead history")]);
+        let (_, lc) =
+            crate::lc::scripted::scripted_by(&[("content list", 3, "refused: whole bead history")]);
         assert!(checked(&lc, 10).is_empty());
         let err = query_beads(&lc, "czar-trigger", NOW, 24).unwrap_err();
         assert!(err.contains("refused"), "the store's text is kept: {err}");

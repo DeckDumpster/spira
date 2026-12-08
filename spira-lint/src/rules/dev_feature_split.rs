@@ -27,17 +27,33 @@ struct Dep<'a> {
 
 fn entries<'a>(manifest: &'a toml::Table, kind: &str) -> Vec<Dep<'a>> {
     let mut tables = vec![(None, manifest)];
-    let targets = manifest.get("target").and_then(|t| t.as_table()).into_iter().flatten();
+    let targets = manifest
+        .get("target")
+        .and_then(|t| t.as_table())
+        .into_iter()
+        .flatten();
     tables.extend(targets.filter_map(|(cfg, t)| Some((Some(cfg.as_str()), t.as_table()?))));
     let mut out = Vec::new();
     for (target, table) in tables {
-        for (key, d) in table.get(kind).and_then(|d| d.as_table()).into_iter().flatten() {
+        for (key, d) in table
+            .get(kind)
+            .and_then(|d| d.as_table())
+            .into_iter()
+            .flatten()
+        {
             out.push(Dep {
                 target,
                 key,
                 package: d.get("package").and_then(|p| p.as_str()).unwrap_or(key),
-                features: d.get("features").and_then(|f| f.as_array()).into_iter().flatten().filter_map(|f| f.as_str()).collect(),
-                default_features: d.get("default-features").and_then(|f| f.as_bool()) != Some(false),
+                features: d
+                    .get("features")
+                    .and_then(|f| f.as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|f| f.as_str())
+                    .collect(),
+                default_features: d.get("default-features").and_then(|f| f.as_bool())
+                    != Some(false),
             });
         }
     }
@@ -55,12 +71,20 @@ fn dev_line(text: &str, dep: &Dep) -> Option<usize> {
         let line = line.trim();
         if line.starts_with('[') {
             let header = header_path(line);
-            if header.split_last().is_some_and(|(last, rest)| rest == path && last == dep.key) {
+            if header
+                .split_last()
+                .is_some_and(|(last, rest)| rest == path && last == dep.key)
+            {
                 return Some(i + 1);
             }
             inside = header == path;
         } else if inside {
-            let key = line.split(['=', '.']).next().unwrap_or("").trim().trim_matches(['"', '\'']);
+            let key = line
+                .split(['=', '.'])
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_matches(['"', '\'']);
             if key == dep.key {
                 return Some(i + 1);
             }
@@ -84,7 +108,12 @@ fn header_path(line: &str) -> Vec<String> {
 }
 
 fn judge(path: &str, text: &str) -> Vec<Finding> {
-    let finding = |line, message| Finding { rule: NAME, path: path.into(), line, message };
+    let finding = |line, message| Finding {
+        rule: NAME,
+        path: path.into(),
+        line,
+        message,
+    };
     let manifest: toml::Table = match text.parse() {
         Ok(m) => m,
         Err(e) => return vec![finding(None, format!("does not parse: {e}"))],
@@ -135,7 +164,9 @@ impl Rule for DevFeatureSplit {
             out.extend(judge(&e.path, &String::from_utf8_lossy(c)));
         }
         if manifests == 0 {
-            return Err(LintError::Refused("no manifest could be read — nothing to lint".into()));
+            return Err(LintError::Refused(
+                "no manifest could be read — nothing to lint".into(),
+            ));
         }
         if out.is_empty() {
             self.checked.set(Some(manifests));
@@ -163,7 +194,10 @@ mod tests {
     const NORMAL_TOKIO: &str = "[package]\nname = \"a\"\n\n[dependencies]\ntokio = { version = \"1\", features = [\"rt\", \"time\"] }\n\n";
 
     fn found(manifest: &str) -> Vec<String> {
-        judge("a/Cargo.toml", manifest).iter().map(|f| f.to_string()).collect()
+        judge("a/Cargo.toml", manifest)
+            .iter()
+            .map(|f| f.to_string())
+            .collect()
     }
 
     #[test_id(th69ni4)]
@@ -171,11 +205,20 @@ mod tests {
     fn the_real_tree_has_no_dev_dependency_that_widens_a_normal_one() {
         let manifest = testkit::manifest_dir();
         let root = manifest.parent().unwrap();
-        let manifests = crate::testutil::files_under(root, "", |p| p == "Cargo.toml" || p.ends_with("/Cargo.toml"));
+        let manifests = crate::testutil::files_under(root, "", |p| {
+            p == "Cargo.toml" || p.ends_with("/Cargo.toml")
+        });
         let tree = Tree::from_paths(root, manifests, std::iter::empty::<String>());
-        assert!(tree.entry("spira-runtime/Cargo.toml").is_some(), "the walk must reach the crates for its silence to mean anything");
+        assert!(
+            tree.entry("spira-runtime/Cargo.toml").is_some(),
+            "the walk must reach the crates for its silence to mean anything"
+        );
         let found = DevFeatureSplit::default().check(&tree).unwrap();
-        assert!(found.is_empty(), "{:?}", found.iter().map(|f| f.to_string()).collect::<Vec<_>>());
+        assert!(
+            found.is_empty(),
+            "{:?}",
+            found.iter().map(|f| f.to_string()).collect::<Vec<_>>()
+        );
     }
 
     #[test_id(tyr0v3n)]
@@ -183,8 +226,15 @@ mod tests {
     fn a_dev_entry_adding_a_feature_is_refused_at_its_line() {
         let got = found(&format!("{NORMAL_TOKIO}[dev-dependencies]\nother = \"1\"\ntokio = {{ version = \"1\", features = [\"test-util\"] }}\n"));
         assert_eq!(got.len(), 1, "{got:?}");
-        assert!(got[0].starts_with("dev-feature-split: a/Cargo.toml:9: "), "{got:?}");
-        assert!(got[0].contains("\"test-util\"") && got[0].ends_with("put the feature on the normal entry"), "{got:?}");
+        assert!(
+            got[0].starts_with("dev-feature-split: a/Cargo.toml:9: "),
+            "{got:?}"
+        );
+        assert!(
+            got[0].contains("\"test-util\"")
+                && got[0].ends_with("put the feature on the normal entry"),
+            "{got:?}"
+        );
     }
 
     #[test_id(tbmjpy0)]
@@ -204,7 +254,10 @@ mod tests {
     #[test_id(t23ze7t)]
     #[test]
     fn a_dev_entry_restoring_default_features_is_refused() {
-        let off = NORMAL_TOKIO.replace("version = \"1\",", "version = \"1\", default-features = false,");
+        let off = NORMAL_TOKIO.replace(
+            "version = \"1\",",
+            "version = \"1\", default-features = false,",
+        );
         let got = found(&format!("{off}[dev-dependencies]\ntokio = \"1\"\n"));
         assert_eq!(got.len(), 1, "{got:?}");
         assert!(got[0].contains("default features"), "{got:?}");
@@ -217,13 +270,20 @@ mod tests {
         let m = "[target.'cfg(unix)'.dependencies]\nn = \"1\"\n\n[target.'cfg(target_os = \"linux\")'.dev-dependencies.n]\nversion = \"1\"\nfeatures = [\"x\"]\n";
         let got = found(m);
         assert_eq!(got.len(), 1, "{got:?}");
-        assert!(got[0].starts_with("dev-feature-split: a/Cargo.toml:4: "), "{got:?}");
+        assert!(
+            got[0].starts_with("dev-feature-split: a/Cargo.toml:4: "),
+            "{got:?}"
+        );
     }
 
     #[test_id(tkzp1d1)]
     #[test]
     fn a_tree_with_no_manifest_refuses_rather_than_pass() {
-        let tree = Tree::from_paths(std::path::Path::new("nowhere"), ["a/lib.rs"], std::iter::empty::<&str>());
+        let tree = Tree::from_paths(
+            std::path::Path::new("nowhere"),
+            ["a/lib.rs"],
+            std::iter::empty::<&str>(),
+        );
         assert!(DevFeatureSplit::default().check(&tree).is_err());
     }
 }

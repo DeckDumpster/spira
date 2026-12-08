@@ -39,7 +39,13 @@ pub trait Proc {
     /// `real.rs`.
     /// Returns raw stdout, or `None` on any failure (missing binary, non-zero exit,
     /// timeout) — `applied` treats `None` exactly like an unreadable metric.
-    fn metric_probe(&self, bin: &str, bash_prefix: bool, subcmd: &str, timeout_secs: u64) -> Option<String>;
+    fn metric_probe(
+        &self,
+        bin: &str,
+        bash_prefix: bool,
+        subcmd: &str,
+        timeout_secs: u64,
+    ) -> Option<String>;
 }
 
 /// One clock read for `applied`'s timestamp, and `synth`'s "as of" date — both a single read

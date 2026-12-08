@@ -19,18 +19,22 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use lifecycle::bead::{BeadEvent, BeadEventKind, LifecycleRow, BeadState, HoldKind};
+use crate::registryworld::{self, Registry};
+use lifecycle::bead::{BeadEvent, BeadEventKind, BeadState, HoldKind, LifecycleRow};
 use lifecycle::reason::{GateRedReason, HoldCause};
 use runtime::host::{EffectRunner, VirtualDriver};
 use runtime::journal::Journal;
 use runtime::ports::{Clock, CountingProc, Proc, ProcSpec, VirtualClock};
 use runtime::sources::Sources;
-use runtime::units::{self, Exit, ScopeSpec, ScriptedUnits, StartSpec, UnitSpec, UNIT_RUN_SCOPE, UNIT_START};
-use runtime::{Engine, EffectSpec, MemJournal};
+use runtime::units::{
+    self, Exit, ScopeSpec, ScriptedUnits, StartSpec, UnitSpec, UNIT_RUN_SCOPE, UNIT_START,
+};
+use runtime::{EffectSpec, Engine, MemJournal};
 use serde::Deserialize;
 use sim::doubles::Doubles;
-use crate::registryworld::{self, Registry};
-use spira_runtime::tasks::a::{batcher_local as bl, publish as pb, queue_step as qs, sentinel_call as sc, sift};
+use spira_runtime::tasks::a::{
+    batcher_local as bl, publish as pb, queue_step as qs, sentinel_call as sc, sift,
+};
 use spira_runtime::{registrations, tasks, Settings};
 
 pub const REPO: &str = "spira";
@@ -84,7 +88,14 @@ pub struct Bead {
 
 impl Bead {
     pub fn new(id: &str, at: u64) -> Bead {
-        Bead { id: id.into(), at, priority: default_priority(), file: String::new(), submits: default_submits(), blocks: Vec::new() }
+        Bead {
+            id: id.into(),
+            at,
+            priority: default_priority(),
+            file: String::new(),
+            submits: default_submits(),
+            blocks: Vec::new(),
+        }
     }
 
     pub fn file(&self) -> &str {
@@ -205,7 +216,10 @@ pub struct Script {
 pub fn parse(text: &str) -> Result<Script, String> {
     let s: Script = spira_config::parse_foreign(text).map_err(|e| format!("loop scenario: {e}"))?;
     if s.driver != DRIVER {
-        return Err(format!("loop scenario: driver is {:?}, not {DRIVER:?}", s.driver));
+        return Err(format!(
+            "loop scenario: driver is {:?}, not {DRIVER:?}",
+            s.driver
+        ));
     }
     if s.until == 0 {
         return Err("loop scenario: until must be a positive virtual time".into());
@@ -213,27 +227,47 @@ pub fn parse(text: &str) -> Result<Script, String> {
     if let Some(g) = &s.goal {
         let (b, _) = crate::rundir::parse_bead_state(g)?;
         if !s.beads.iter().any(|x| x.id == b) && !s.flips.iter().any(|f| f.follow_on == b) {
-            return Err(format!("loop scenario: goal {g:?} names no bead the scenario files or a flip files"));
+            return Err(format!(
+                "loop scenario: goal {g:?} names no bead the scenario files or a flip files"
+            ));
         }
     }
     let mut seen: Vec<&str> = vec![];
     for b in &s.beads {
-        if seen.contains(&b.id.as_str()) || b.submits.is_empty() || b.submits.iter().any(|o| *o >= DWARF_MS) {
-            return Err(format!("loop scenario: bead {} repeats, or submits outside its {DWARF_MS} ms session", b.id));
+        if seen.contains(&b.id.as_str())
+            || b.submits.is_empty()
+            || b.submits.iter().any(|o| *o >= DWARF_MS)
+        {
+            return Err(format!(
+                "loop scenario: bead {} repeats, or submits outside its {DWARF_MS} ms session",
+                b.id
+            ));
         }
         seen.push(&b.id);
     }
     if let Some(v) = s.verdicts.iter().find(|v| !seen.contains(&v.bead.as_str())) {
-        return Err(format!("loop scenario: a verdict names {}, which the scenario does not file", v.bead));
+        return Err(format!(
+            "loop scenario: a verdict names {}, which the scenario does not file",
+            v.bead
+        ));
     }
     for f in &s.flips {
-        if f.members.iter().any(|m| !seen.contains(&m.as_str())) || seen.contains(&f.follow_on.as_str()) {
+        if f.members.iter().any(|m| !seen.contains(&m.as_str()))
+            || seen.contains(&f.follow_on.as_str())
+        {
             return Err(format!("loop scenario: flip {} names a member the scenario does not file, or a follow-on it files itself", f.test));
         }
     }
     for l in &s.lifts {
-        if !seen.contains(&l.owner.as_str()) || l.claimed_by.as_ref().is_some_and(|c| !seen.contains(&c.as_str())) {
-            return Err(format!("loop scenario: lift {} names a bead the scenario does not file", l.test));
+        if !seen.contains(&l.owner.as_str())
+            || l.claimed_by
+                .as_ref()
+                .is_some_and(|c| !seen.contains(&c.as_str()))
+        {
+            return Err(format!(
+                "loop scenario: lift {} names a bead the scenario does not file",
+                l.test
+            ));
         }
     }
     Ok(s)
@@ -251,8 +285,15 @@ pub fn is_loop(text: &str) -> bool {
 
 pub enum Due {
     File(String),
-    Submit { bead: String, actor: String, n: usize },
-    Verdict { bead: String, verdict: Verdict },
+    Submit {
+        bead: String,
+        actor: String,
+        n: usize,
+    },
+    Verdict {
+        bead: String,
+        verdict: Verdict,
+    },
     Look(usize),
 }
 
@@ -338,27 +379,60 @@ impl Lc {
     /// A bead filed READY at `now`, with no session of its own until a dwarf claims it.
     pub fn file(&mut self, now: u64, id: &str) {
         self.rows.insert(id.into(), LifecycleRow::filed(id));
-        self.items.insert(id.into(), format!("{id}: the scenario's work\n"));
-        self.history.push((now, id.into(), "-".into(), BeadState::Ready.as_str().into()));
+        self.items
+            .insert(id.into(), format!("{id}: the scenario's work\n"));
+        self.history
+            .push((now, id.into(), "-".into(), BeadState::Ready.as_str().into()));
     }
 
-    pub fn event(&mut self, now: u64, id: &str, actor: &str, kind: BeadEventKind) -> Result<(), String> {
-        let row = self.rows.get(id).cloned().ok_or_else(|| format!("no row {id}"))?;
-        let ev = BeadEvent { expect: row.state, version: row.version, kind, actor: actor.into(), at: Some((now / 1000) as i64) };
+    pub fn event(
+        &mut self,
+        now: u64,
+        id: &str,
+        actor: &str,
+        kind: BeadEventKind,
+    ) -> Result<(), String> {
+        let row = self
+            .rows
+            .get(id)
+            .cloned()
+            .ok_or_else(|| format!("no row {id}"))?;
+        let ev = BeadEvent {
+            expect: row.state,
+            version: row.version,
+            kind,
+            actor: actor.into(),
+            at: Some((now / 1000) as i64),
+        };
         let out = lifecycle::bead::apply(&row, &ev);
         if !out.applied {
-            return Err(format!("{id} {:?} refused {:?}: {:?}", row.state, ev.kind, out.refusal));
+            return Err(format!(
+                "{id} {:?} refused {:?}: {:?}",
+                row.state, ev.kind, out.refusal
+            ));
         }
         if out.row.state != row.state {
-            self.history.push((now, id.into(), row.state.as_str().into(), out.row.state.as_str().into()));
+            self.history.push((
+                now,
+                id.into(),
+                row.state.as_str().into(),
+                out.row.state.as_str().into(),
+            ));
         }
         self.rows.insert(id.into(), out.row);
         Ok(())
     }
 
     /// One event of the loop through the store's machine; a refusal is recorded and returned.
-    pub fn apply(&mut self, now: u64, id: &str, actor: &str, kind: BeadEventKind) -> Result<(), String> {
-        self.event(now, id, actor, kind).inspect_err(|why| self.refused.push(why.clone()))
+    pub fn apply(
+        &mut self,
+        now: u64,
+        id: &str,
+        actor: &str,
+        kind: BeadEventKind,
+    ) -> Result<(), String> {
+        self.event(now, id, actor, kind)
+            .inspect_err(|why| self.refused.push(why.clone()))
     }
 
     fn landings_of(&self, file: &str) -> usize {
@@ -366,7 +440,9 @@ impl Lc {
     }
 
     fn settle(&mut self, now: u64, script: &Script) {
-        let (ready, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.due).into_iter().partition(|(at, _)| *at <= now);
+        let (ready, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.due)
+            .into_iter()
+            .partition(|(at, _)| *at <= now);
         self.due = later;
         let mut ready = ready;
         ready.sort_by_key(|(at, _)| *at);
@@ -375,10 +451,27 @@ impl Lc {
                 Due::File(id) => self.file(at, &id),
                 Due::Submit { bead, actor, n } => {
                     let session = self.sessions.get(&bead).copied().unwrap_or(1) - 1;
-                    let per = script.beads.iter().find(|b| b.id == bead).map_or(1, |b| b.submits.len());
+                    let per = script
+                        .beads
+                        .iter()
+                        .find(|b| b.id == bead)
+                        .map_or(1, |b| b.submits.len());
                     let tip = tip_of(&bead, session * per + n);
-                    let file = script.beads.iter().find(|b| b.id == bead).map_or(bead.as_str(), |b| b.file()).to_string();
-                    if self.apply(at, &bead, &actor, BeadEventKind::Submit { tip: tip.clone() }).is_ok() {
+                    let file = script
+                        .beads
+                        .iter()
+                        .find(|b| b.id == bead)
+                        .map_or(bead.as_str(), |b| b.file())
+                        .to_string();
+                    if self
+                        .apply(
+                            at,
+                            &bead,
+                            &actor,
+                            BeadEventKind::Submit { tip: tip.clone() },
+                        )
+                        .is_ok()
+                    {
                         let landings = self.landings_of(&file);
                         self.built_on.insert(tip.clone(), landings);
                         self.submitted.entry(bead).or_default().push(tip);
@@ -386,26 +479,66 @@ impl Lc {
                 }
                 Due::Look(i) => {
                     if let Some(reg) = &self.reg {
-                        self.looks.push((i, Looked { at, held: reg.held(at) }));
+                        self.looks.push((
+                            i,
+                            Looked {
+                                at,
+                                held: reg.held(at),
+                            },
+                        ));
                     }
                 }
                 Due::Verdict { bead, verdict } => {
-                    let Some(row) = self.rows.get(&bead).cloned() else { continue };
+                    let Some(row) = self.rows.get(&bead).cloned() else {
+                        continue;
+                    };
                     let tip = row.tip.clone().unwrap_or_default();
                     // `spira-lc certify <bead> <tip> pass`: a row already CERTIFIED at that tip
                     // answers APPLIED with no event (spira-lc's own `certify_voids_a_stale_
                     // certification_first_and_leaves_a_current_one_alone`).
-                    let in_round = self.round.as_ref().is_some_and(|(_, m)| m.iter().any(|(id, t)| *id == bead && *t == tip));
+                    let in_round = self
+                        .round
+                        .as_ref()
+                        .is_some_and(|(_, m)| m.iter().any(|(id, t)| *id == bead && *t == tip));
                     let applied = match verdict {
                         Verdict::Red if in_round => {
-                            self.gate_red.insert(bead.clone(), (tip, GateRedReason::SuitesFailed.as_str().to_string()));
+                            self.gate_red.insert(
+                                bead.clone(),
+                                (tip, GateRedReason::SuitesFailed.as_str().to_string()),
+                            );
                             true
                         }
                         Verdict::Pass if row.state == BeadState::Certified => true,
-                        Verdict::Pass => self.event(at, &bead, "gate", BeadEventKind::GatePass { tip, gate_key: format!("gate:{bead}") }).is_ok(),
-                        Verdict::Red => self.event(at, &bead, "gate", BeadEventKind::GateRed { tip, reason: GateRedReason::SuitesFailed, step: None, message: None, deny: None }).is_ok(),
+                        Verdict::Pass => self
+                            .event(
+                                at,
+                                &bead,
+                                "gate",
+                                BeadEventKind::GatePass {
+                                    tip,
+                                    gate_key: format!("gate:{bead}"),
+                                },
+                            )
+                            .is_ok(),
+                        Verdict::Red => self
+                            .event(
+                                at,
+                                &bead,
+                                "gate",
+                                BeadEventKind::GateRed {
+                                    tip,
+                                    reason: GateRedReason::SuitesFailed,
+                                    step: None,
+                                    message: None,
+                                    deny: None,
+                                },
+                            )
+                            .is_ok(),
                     };
-                    self.outside.push(Outside { state_before: row.state, applied });
+                    self.outside.push(Outside {
+                        state_before: row.state,
+                        applied,
+                    });
                 }
             }
         }
@@ -413,19 +546,33 @@ impl Lc {
 
     /// The rows `spira-claim` would offer a dwarf: READY or REWORK and under no hold.
     fn open_rows(&self) -> impl Iterator<Item = &LifecycleRow> {
-        self.rows.values().filter(|r| r.holds.is_empty() && matches!(r.state, BeadState::Ready | BeadState::Rework))
+        self.rows.values().filter(|r| {
+            r.holds.is_empty() && matches!(r.state, BeadState::Ready | BeadState::Rework)
+        })
     }
 
     /// The stack a claim of `id` would carry, or `None` while a blocker is neither finished nor
     /// stackable (certified or in a round, and not known red).
     fn stack_for(&self, script: &Script, id: &str) -> Option<lifecycle::bead::Stack> {
         let mut stack = lifecycle::bead::Stack::new();
-        for blocker in script.beads.iter().find(|b| b.id == id).map(|b| b.blocks.as_slice()).unwrap_or_default() {
+        for blocker in script
+            .beads
+            .iter()
+            .find(|b| b.id == id)
+            .map(|b| b.blocks.as_slice())
+            .unwrap_or_default()
+        {
             let row = self.rows.get(blocker)?;
-            let gate = spira_config::edges::gate(row.state, row.tip.as_deref(), lifecycle::bead::known_red(row));
+            let gate = spira_config::edges::gate(
+                row.state,
+                row.tip.as_deref(),
+                lifecycle::bead::known_red(row),
+            );
             match gate.class {
                 spira_config::edges::GateClass::Finished => {}
-                spira_config::edges::GateClass::Stackable if !lifecycle::bead::provisional(row.state, row.reason.as_deref()) => {
+                spira_config::edges::GateClass::Stackable
+                    if !lifecycle::bead::provisional(row.state, row.reason.as_deref()) =>
+                {
                     stack.insert(blocker.clone(), gate.tip?);
                 }
                 _ => return None,
@@ -436,9 +583,24 @@ impl Lc {
 
     /// The bead a dwarf claims and the stack it builds on: REWORK before READY, then by priority.
     fn claimable(&self, script: &Script) -> Option<(String, lifecycle::bead::Stack)> {
-        let prio = |id: &str| script.beads.iter().find(|b| b.id == id).map_or(u8::MAX, |b| b.priority);
-        let mut open: Vec<&LifecycleRow> = self.open_rows().filter(|r| self.stack_for(script, &r.bead_id).is_some()).collect();
-        open.sort_by_key(|r| (r.state != BeadState::Rework, prio(&r.bead_id), r.bead_id.clone()));
+        let prio = |id: &str| {
+            script
+                .beads
+                .iter()
+                .find(|b| b.id == id)
+                .map_or(u8::MAX, |b| b.priority)
+        };
+        let mut open: Vec<&LifecycleRow> = self
+            .open_rows()
+            .filter(|r| self.stack_for(script, &r.bead_id).is_some())
+            .collect();
+        open.sort_by_key(|r| {
+            (
+                r.state != BeadState::Rework,
+                prio(&r.bead_id),
+                r.bead_id.clone(),
+            )
+        });
         let id = open.first()?.bead_id.clone();
         let stack = self.stack_for(script, &id)?;
         Some((id, stack))
@@ -459,7 +621,13 @@ impl World {
     /// The batches whose pass scope is still alive now.
     pub fn live_pass_scopes(&self) -> Vec<String> {
         let now = self.now();
-        self.pass_scopes.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|(_, until)| *until > now).map(|(n, _)| n.clone()).collect()
+        self.pass_scopes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(_, until)| *until > now)
+            .map(|(n, _)| n.clone())
+            .collect()
     }
 
     pub fn now(&self) -> u64 {
@@ -490,17 +658,42 @@ fn parse_json<T: serde::de::DeserializeOwned>(what: &str, s: &str) -> Result<T, 
 fn sentinel_observe(w: &World) -> Result<String, String> {
     let now = w.now();
     let lc = w.lc();
-    let live: Vec<String> = lc.dwarves.iter().filter(|(_, end)| **end > now).map(|(u, _)| u.clone()).collect();
-    let ready = lc.open_rows().filter(|r| lc.stack_for(&w.script, &r.bead_id).is_some()).count() as u32;
+    let live: Vec<String> = lc
+        .dwarves
+        .iter()
+        .filter(|(_, end)| **end > now)
+        .map(|(u, _)| u.clone())
+        .collect();
+    let ready = lc
+        .open_rows()
+        .filter(|r| lc.stack_for(&w.script, &r.bead_id).is_some())
+        .count() as u32;
     let snap = sc::Snapshot {
         live_by_rune: [(RUNE.to_string(), live.len() as u32)].into(),
-        ready_by_rune: [(RUNE.to_string(), Some(if w.script.max_concurrent == 0 { 0 } else { ready }))].into(),
+        ready_by_rune: [(
+            RUNE.to_string(),
+            Some(if w.script.max_concurrent == 0 {
+                0
+            } else {
+                ready
+            }),
+        )]
+        .into(),
         urgent: Some(vec![]),
         express_ready: Some(0),
         max_live: Some(4),
         max_dwarves: Some(4),
         roster: vec![RUNE.into()],
-        runes: [(RUNE.to_string(), sc::RuneCfg { single_flight: w.script.max_concurrent == 1, elastic: false, uses: vec![], reactive: false })].into(),
+        runes: [(
+            RUNE.to_string(),
+            sc::RuneCfg {
+                single_flight: w.script.max_concurrent == 1,
+                elastic: false,
+                uses: vec![],
+                reactive: false,
+            },
+        )]
+        .into(),
         live_units: live,
         now_ms: now,
         ..sc::Snapshot::default()
@@ -515,26 +708,77 @@ fn sentinel_unit_start(w: &World, input: &str) -> Result<String, String> {
     let now = w.now();
     let unit = units::unit_name(sc::NAME, &start.key).map_err(|e| e.0)?;
     let mut lc = w.lc();
-    let (bead, stack) = lc.claimable(&w.script).ok_or("the dwarf found nothing ready")?;
+    let (bead, stack) = lc
+        .claimable(&w.script)
+        .ok_or("the dwarf found nothing ready")?;
     let (stack_depth, stack_max_depth) = if stack.is_empty() { (0, 0) } else { (1, 4) };
-    lc.apply(now, &bead, &unit, BeadEventKind::Claim { holder: unit.clone(), lease_until: ((now + DWARF_MS) / 1000) as i64 + 600, stack: stack.clone(), stack_depth, stack_max_depth, persona: None, directed: None, account: None })?;
+    lc.apply(
+        now,
+        &bead,
+        &unit,
+        BeadEventKind::Claim {
+            holder: unit.clone(),
+            lease_until: ((now + DWARF_MS) / 1000) as i64 + 600,
+            stack: stack.clone(),
+            stack_depth,
+            stack_max_depth,
+            persona: None,
+            directed: None,
+            account: None,
+        },
+    )?;
     lc.claims.push((bead.clone(), stack));
     *lc.sessions.entry(bead.clone()).or_default() += 1;
-    let submits = w.bead(&bead).map_or(vec![DWARF_MS - 1], |b| b.submits.clone());
+    let submits = w
+        .bead(&bead)
+        .map_or(vec![DWARF_MS - 1], |b| b.submits.clone());
     for (n, off) in submits.iter().enumerate() {
-        lc.due.push((now + off, Due::Submit { bead: bead.clone(), actor: unit.clone(), n }));
+        lc.due.push((
+            now + off,
+            Due::Submit {
+                bead: bead.clone(),
+                actor: unit.clone(),
+                n,
+            },
+        ));
     }
     lc.dwarves.insert(unit, now + DWARF_MS);
     drop(lc);
     w.units.script(sc::NAME, DWARF_MS, Exit::Code(0));
-    let spec = UnitSpec { task: sc::NAME.into(), key: start.key, argv: vec!["dwarf".into(), "--home".into(), "sim/home".into(), start.rune], env: vec![], cwd: None };
-    units::effect(&*w.units, UNIT_START, &json(&StartSpec { unit: spec, props: units::dwarf_props("3600", 20)? })?)
+    let spec = UnitSpec {
+        task: sc::NAME.into(),
+        key: start.key,
+        argv: vec![
+            "dwarf".into(),
+            "--home".into(),
+            "sim/home".into(),
+            start.rune,
+        ],
+        env: vec![],
+        cwd: None,
+    };
+    units::effect(
+        &*w.units,
+        UNIT_START,
+        &json(&StartSpec {
+            unit: spec,
+            props: units::dwarf_props("3600", 20)?,
+        })?,
+    )
 }
 
 // --- sift ---------------------------------------------------------------------------------------
 
 fn pool_row(r: &LifecycleRow) -> sift::PoolRow {
-    sift::PoolRow { id: r.bead_id.clone(), state: r.state.as_str().into(), version: r.version, tip: r.tip.clone().unwrap_or_default(), holds: vec![], ejected_red_tip: r.ejected_red_tip.clone(), sifted_tip: r.sifted_tip.clone() }
+    sift::PoolRow {
+        id: r.bead_id.clone(),
+        state: r.state.as_str().into(),
+        version: r.version,
+        tip: r.tip.clone().unwrap_or_default(),
+        holds: vec![],
+        ejected_red_tip: r.ejected_red_tip.clone(),
+        sifted_tip: r.sifted_tip.clone(),
+    }
 }
 
 /// A candidate conflicts with the base when a bead touching its file landed after its tip was
@@ -542,28 +786,65 @@ fn pool_row(r: &LifecycleRow) -> sift::PoolRow {
 fn sift_observe(w: &World) -> Result<String, String> {
     let now = w.now();
     let lc = w.lc();
-    let rows: Vec<&LifecycleRow> = lc.rows.values().filter(|r| matches!(r.state, BeadState::Submitted | BeadState::Certified)).collect();
-    let mut repo = sift::Repo { rows: rows.iter().map(|r| pool_row(r)).collect(), fetched: true, read_at_ms: now, identity_pages: Some(vec![]), ..sift::Repo::default() };
+    let rows: Vec<&LifecycleRow> = lc
+        .rows
+        .values()
+        .filter(|r| matches!(r.state, BeadState::Submitted | BeadState::Certified))
+        .collect();
+    let mut repo = sift::Repo {
+        rows: rows.iter().map(|r| pool_row(r)).collect(),
+        fetched: true,
+        read_at_ms: now,
+        identity_pages: Some(vec![]),
+        ..sift::Repo::default()
+    };
     for r in &rows {
         let tip = r.tip.clone().unwrap_or_default();
         let file = w.bead(&r.bead_id).map_or(r.bead_id.as_str(), |b| b.file());
-        let stale = lc.built_on.get(&tip).is_some_and(|n| lc.landings_of(file) > *n);
-        let conflicts = if stale { vec![format!("out/{file}.txt")] } else { vec![] };
+        let stale = lc
+            .built_on
+            .get(&tip)
+            .is_some_and(|n| lc.landings_of(file) > *n);
+        let conflicts = if stale {
+            vec![format!("out/{file}.txt")]
+        } else {
+            vec![]
+        };
         repo.branch_tips.insert(r.bead_id.clone(), tip.clone());
-        repo.items.insert(r.bead_id.clone(), lc.items.get(&r.bead_id).cloned().unwrap_or_default());
-        repo.candidates.insert(r.bead_id.clone(), sift::Candidate { base: BASE.into(), patch_id: Some(format!("patch-{tip}")), conflicts, ..sift::Candidate::default() });
+        repo.items.insert(
+            r.bead_id.clone(),
+            lc.items.get(&r.bead_id).cloned().unwrap_or_default(),
+        );
+        repo.candidates.insert(
+            r.bead_id.clone(),
+            sift::Candidate {
+                base: BASE.into(),
+                patch_id: Some(format!("patch-{tip}")),
+                conflicts,
+                ..sift::Candidate::default()
+            },
+        );
     }
     if let Some((_, members)) = &lc.round {
         repo.open_round = members.iter().map(|(i, t)| format!("{i}:{t}")).collect();
     }
-    json(&sift::Snapshot { repos: [(REPO.to_string(), repo)].into() })
+    json(&sift::Snapshot {
+        repos: [(REPO.to_string(), repo)].into(),
+    })
 }
 
 fn sift_record_pass(w: &World, input: &str) -> Result<String, String> {
     let wr: sift::Write = parse_json(sift::RECORD_PASS, input)?;
     let now = w.now();
     let mut lc = w.lc();
-    lc.apply(now, &wr.id, sift::NAME, BeadEventKind::Sifted { tip: wr.tip.clone() })?;
+    lc.apply(
+        now,
+        &wr.id,
+        sift::NAME,
+        BeadEventKind::Sifted {
+            tip: wr.tip.clone(),
+        },
+    )?;
     lc.sifted.push((wr.id, wr.tip));
     Ok("{}".into())
 }
@@ -572,7 +853,18 @@ fn sift_record_pass(w: &World, input: &str) -> Result<String, String> {
 fn sift_send_back(w: &World, input: &str) -> Result<String, String> {
     let wr: sift::Write = parse_json(sift::SEND_BACK, input)?;
     let now = w.now();
-    w.lc().apply(now, &wr.id, sift::NAME, BeadEventKind::GateRed { tip: wr.tip, reason: GateRedReason::SuitesFailed, step: None, message: None, deny: None })?;
+    w.lc().apply(
+        now,
+        &wr.id,
+        sift::NAME,
+        BeadEventKind::GateRed {
+            tip: wr.tip,
+            reason: GateRedReason::SuitesFailed,
+            step: None,
+            message: None,
+            deny: None,
+        },
+    )?;
     Ok("{}".into())
 }
 
@@ -586,15 +878,53 @@ fn batcher_observe(w: &World, input: &str) -> Result<String, String> {
         .rows
         .values()
         .filter(|r| matches!(r.state, BeadState::Submitted | BeadState::Certified))
-        .map(|r| bl::Member { id: r.bead_id.clone(), state: r.state.as_str().into(), version: r.version, tip: r.tip.clone().unwrap_or_default(), sifted_tip: r.sifted_tip.clone(), title: r.bead_id.clone(), priority: w.bead(&r.bead_id).map_or(2, |b| b.priority), ..bl::Member::default() })
+        .map(|r| bl::Member {
+            id: r.bead_id.clone(),
+            state: r.state.as_str().into(),
+            version: r.version,
+            tip: r.tip.clone().unwrap_or_default(),
+            sifted_tip: r.sifted_tip.clone(),
+            title: r.bead_id.clone(),
+            priority: w.bead(&r.bead_id).map_or(2, |b| b.priority),
+            ..bl::Member::default()
+        })
         .collect();
     let open_round = lc.round.as_ref().map(|(id, m)| {
-        let gate_red = m.iter().filter_map(|(i, _)| lc.gate_red.get(i).map(|(tip, mark)| (i.clone(), tip.clone(), mark.clone()))).collect();
-        bl::Round { id: id.clone(), members: m.iter().map(|(i, _)| i.clone()).collect(), head: BASE.into(), worktree: lc.round_wt.clone(), driven: held.as_ref() == Some(id), gate_red, ..bl::Round::default() }
+        let gate_red = m
+            .iter()
+            .filter_map(|(i, _)| {
+                lc.gate_red
+                    .get(i)
+                    .map(|(tip, mark)| (i.clone(), tip.clone(), mark.clone()))
+            })
+            .collect();
+        bl::Round {
+            id: id.clone(),
+            members: m.iter().map(|(i, _)| i.clone()).collect(),
+            head: BASE.into(),
+            worktree: lc.round_wt.clone(),
+            driven: held.as_ref() == Some(id),
+            gate_red,
+            ..bl::Round::default()
+        }
     });
-    let live_legs = units::Units::list(&*w.units, &units::task_glob(bl::NAME)).ok().map(|all| bl::running_legs(&all));
-    let repo = bl::Repo { pool, open_round, base_sha: BASE.into(), stopped: w.now() < w.script.stopped_until, live_legs, scoped_batches: Some(w.live_pass_scopes()), ..bl::Repo::default() };
-    json(&bl::Snapshot { repos: [(REPO.to_string(), repo)].into(), now_ms: w.now(), ..Default::default() })
+    let live_legs = units::Units::list(&*w.units, &units::task_glob(bl::NAME))
+        .ok()
+        .map(|all| bl::running_legs(&all));
+    let repo = bl::Repo {
+        pool,
+        open_round,
+        base_sha: BASE.into(),
+        stopped: w.now() < w.script.stopped_until,
+        live_legs,
+        scoped_batches: Some(w.live_pass_scopes()),
+        ..bl::Repo::default()
+    };
+    json(&bl::Snapshot {
+        repos: [(REPO.to_string(), repo)].into(),
+        now_ms: w.now(),
+        ..Default::default()
+    })
 }
 
 /// The merge of each member on the base in the order the batcher gave: a member whose file a
@@ -602,7 +932,12 @@ fn batcher_observe(w: &World, input: &str) -> Result<String, String> {
 /// the round (every conflict in this world is mechanical), so every member is merged.
 fn batcher_assemble(_w: &World, input: &str) -> Result<String, String> {
     let leg: bl::Leg = parse_json(bl::ASSEMBLE, input)?;
-    json(&bl::Assembled { merged: leg.members.clone(), wt: format!("sim/wt/{}", bl::digest(&leg.round_key)), base: leg.base, ..bl::Assembled::default() })
+    json(&bl::Assembled {
+        merged: leg.members.clone(),
+        wt: format!("sim/wt/{}", bl::digest(&leg.round_key)),
+        base: leg.base,
+        ..bl::Assembled::default()
+    })
 }
 
 pub fn batcher_round_open(w: &World, input: &str) -> Result<String, String> {
@@ -616,32 +951,79 @@ pub fn batcher_round_open(w: &World, input: &str) -> Result<String, String> {
     lc.opened.push(leg.members.clone());
     lc.round_wt = leg.wt;
     lc.round = Some((batch.clone(), leg.members));
-    json(&bl::Opened { batch, ..bl::Opened::default() })
+    json(&bl::Opened {
+        batch,
+        ..bl::Opened::default()
+    })
 }
 
 /// The flips of `script` the round of `leg` carries that the registry does not hold out of the
 /// run at `now`: red on the combined tree.
 fn undenied(w: &World, leg: &bl::Leg) -> Result<Vec<Flip>, String> {
-    let Some(reg) = w.lc().reg.clone() else { return Ok(vec![]) };
+    let Some(reg) = w.lc().reg.clone() else {
+        return Ok(vec![]);
+    };
     let denied = reg.denied(w.now())?;
-    Ok(w.script.flips.iter().filter(|f| f.members.iter().any(|m| leg.members.iter().any(|(id, _)| id == m)) && !denied.iter().map(String::as_str).any(|d| d == f.test)).cloned().collect())
+    Ok(w.script
+        .flips
+        .iter()
+        .filter(|f| {
+            f.members
+                .iter()
+                .any(|m| leg.members.iter().any(|(id, _)| id == m))
+                && !denied.iter().map(String::as_str).any(|d| d == f.test)
+        })
+        .cloned()
+        .collect())
 }
 
 fn note_reds(w: &World, leg: &bl::Leg, red: &[Flip]) {
     let now = w.now();
-    w.lc().reds.extend(red.iter().map(|f| (now, leg.batch.clone(), f.test.clone())));
+    w.lc()
+        .reds
+        .extend(red.iter().map(|f| (now, leg.batch.clone(), f.test.clone())));
 }
 
-fn run_leg(w: &World, leg: &bl::Leg, argv: Vec<String>, code: i32, ms: u64, said: &str, scoped: bool) -> Result<String, String> {
-    let spec = UnitSpec { task: bl::NAME.into(), key: leg.unit.clone(), argv, env: vec![], cwd: None };
+fn run_leg(
+    w: &World,
+    leg: &bl::Leg,
+    argv: Vec<String>,
+    code: i32,
+    ms: u64,
+    said: &str,
+    scoped: bool,
+) -> Result<String, String> {
+    let spec = UnitSpec {
+        task: bl::NAME.into(),
+        key: leg.unit.clone(),
+        argv,
+        env: vec![],
+        cwd: None,
+    };
     w.units.script(bl::NAME, ms, Exit::Code(code));
     if !said.is_empty() {
         w.units.script_output(bl::NAME, said.as_bytes(), b"");
     }
     if scoped {
-        units::effect(&*w.units, UNIT_RUN_SCOPE, &json(&ScopeSpec { unit: spec, cpu_quota_pct: None, cpu_weight: None, memory_max_bytes: None })?)
+        units::effect(
+            &*w.units,
+            UNIT_RUN_SCOPE,
+            &json(&ScopeSpec {
+                unit: spec,
+                cpu_quota_pct: None,
+                cpu_weight: None,
+                memory_max_bytes: None,
+            })?,
+        )
     } else {
-        units::effect(&*w.units, UNIT_START, &json(&StartSpec { unit: spec, props: Default::default() })?)
+        units::effect(
+            &*w.units,
+            UNIT_START,
+            &json(&StartSpec {
+                unit: spec,
+                props: Default::default(),
+            })?,
+        )
     }
 }
 
@@ -652,29 +1034,85 @@ fn attribute_flips(w: &World, leg: &bl::Leg, flips: &[Flip]) -> Result<String, S
     let reg = w.lc().reg.clone().ok_or("flips without a registry")?;
     for f in flips {
         if reg.ever_disabled(&f.test)? {
-            let why = format!("{} reproduces on the rerun: red on the round tree and on the base", f.test);
-            let said = format!("attribution\t{}\n", serde_json::json!({ "end": "blocked", "why": why }));
-            return run_leg(w, leg, vec!["batcher".into(), "attribute".into()], 0, CORPUS_MS, &said, true);
+            let why = format!(
+                "{} reproduces on the rerun: red on the round tree and on the base",
+                f.test
+            );
+            let said = format!(
+                "attribution\t{}\n",
+                serde_json::json!({ "end": "blocked", "why": why })
+            );
+            return run_leg(
+                w,
+                leg,
+                vec!["batcher".into(), "attribute".into()],
+                0,
+                CORPUS_MS,
+                &said,
+                true,
+            );
         }
     }
     let pass = reg.pass_dir(now, &format!("pass-{}", leg.batch))?;
-    let tests: Vec<(String, String)> = flips.iter().map(|f| (f.test.clone(), "the scenario's mender answered flaky".to_string())).collect();
+    let tests: Vec<(String, String)> = flips
+        .iter()
+        .map(|f| {
+            (
+                f.test.clone(),
+                "the scenario's mender answered flaky".to_string(),
+            )
+        })
+        .collect();
     let rows = {
         let mut lc = w.lc();
         let mut file_bead = |test: &str| {
-            let f = flips.iter().find(|f| f.test == test).ok_or_else(|| format!("{test} is no flip"))?;
+            let f = flips
+                .iter()
+                .find(|f| f.test == test)
+                .ok_or_else(|| format!("{test} is no flip"))?;
             lc.file(now, &f.follow_on);
             if !f.follow_on_lands {
-                lc.apply(now, &f.follow_on, bl::NAME, BeadEventKind::Hold { kind: HoldKind::Manual, cause: HoldCause::ManualHold, detail: Some("a follow-on the scenario never lands".into()) })?;
+                lc.apply(
+                    now,
+                    &f.follow_on,
+                    bl::NAME,
+                    BeadEventKind::Hold {
+                        kind: HoldKind::Manual,
+                        cause: HoldCause::ManualHold,
+                        detail: Some("a follow-on the scenario never lands".into()),
+                    },
+                )?;
             }
             Ok(f.follow_on.clone())
         };
-        batcher_cut::io::disable_flips_with(&mut file_bead, &mut |t, b, r| reg.disable(now, t, b, r), &pass, &leg.batch, &tests)?
+        batcher_cut::io::disable_flips_with(
+            &mut file_bead,
+            &mut |t, b, r| reg.disable(now, t, b, r),
+            &pass,
+            &leg.batch,
+            &tests,
+        )?
     };
     let since = registryworld::epoch_at(now);
-    w.lc().disabled.extend(rows.iter().map(|r| Disabled { test: r.test.clone(), bead: r.bead.clone(), since, until: r.until }));
-    let said = format!("attribution\t{}\n", serde_json::json!({ "end": "land", "members": leg.members, "attribution_secs": 60, "mended": false }));
-    run_leg(w, leg, vec!["batcher".into(), "attribute".into()], 0, CORPUS_MS, &said, true)
+    w.lc().disabled.extend(rows.iter().map(|r| Disabled {
+        test: r.test.clone(),
+        bead: r.bead.clone(),
+        since,
+        until: r.until,
+    }));
+    let said = format!(
+        "attribution\t{}\n",
+        serde_json::json!({ "end": "land", "members": leg.members, "attribution_secs": 60, "mended": false })
+    );
+    run_leg(
+        w,
+        leg,
+        vec!["batcher".into(), "attribute".into()],
+        0,
+        CORPUS_MS,
+        &said,
+        true,
+    )
 }
 
 /// The corpus is green unless the scenario's flips make it red: these ports turn on the store and
@@ -686,21 +1124,56 @@ fn batcher_corpus(w: &World, input: &str) -> Result<String, String> {
         return attribute_flips(w, &leg, &red);
     }
     note_reds(w, &leg, &red);
-    run_leg(w, &leg, vec!["round-vm".into(), "run".into(), leg.wt.clone()], i32::from(!red.is_empty()), CORPUS_MS, "", false)
+    run_leg(
+        w,
+        &leg,
+        vec!["round-vm".into(), "run".into(), leg.wt.clone()],
+        i32::from(!red.is_empty()),
+        CORPUS_MS,
+        "",
+        false,
+    )
 }
 
 /// (test, member) of each scripted claim whose member is among `ids`.
 fn claims_among(w: &World, ids: &[String]) -> Vec<(String, String)> {
-    w.script.lifts.iter().filter_map(|l| Some((l.test.clone(), l.claimed_by.clone().filter(|c| ids.contains(c))?))).collect()
+    w.script
+        .lifts
+        .iter()
+        .filter_map(|l| {
+            Some((
+                l.test.clone(),
+                l.claimed_by.clone().filter(|c| ids.contains(c))?,
+            ))
+        })
+        .collect()
 }
 
 fn batcher_certify(w: &World, input: &str) -> Result<String, String> {
     let leg: bl::Leg = parse_json(bl::CERTIFY, input)?;
     let red = undenied(w, &leg)?;
     note_reds(w, &leg, &red);
-    let said = if red.is_empty() { "certified\n".to_string() } else { format!("red={}\n", red[0].test.replace(' ', "_")) };
-    let argv = vec!["queue".into(), "round".into(), "certify".into(), leg.batch.clone(), REPO.into()];
-    run_leg(w, &leg, argv, i32::from(!red.is_empty()), CERTIFY_MS, &said, true)
+    let said = if red.is_empty() {
+        "certified\n".to_string()
+    } else {
+        format!("red={}\n", red[0].test.replace(' ', "_"))
+    };
+    let argv = vec![
+        "queue".into(),
+        "round".into(),
+        "certify".into(),
+        leg.batch.clone(),
+        REPO.into(),
+    ];
+    run_leg(
+        w,
+        &leg,
+        argv,
+        i32::from(!red.is_empty()),
+        CERTIFY_MS,
+        &said,
+        true,
+    )
 }
 
 /// `round certify`'s store half (`lc_certify_round`): every SUBMITTED member to CERTIFIED at its
@@ -710,8 +1183,20 @@ fn batcher_lc_certify(w: &World, input: &str) -> Result<String, String> {
     let now = w.now();
     let mut lc = w.lc();
     for (id, tip) in &leg.members {
-        if lc.rows.get(id).is_some_and(|r| r.state == BeadState::Submitted) {
-            lc.apply(now, id, bl::NAME, BeadEventKind::GatePass { tip: tip.clone(), gate_key: format!("round:{}", leg.round_key) })?;
+        if lc
+            .rows
+            .get(id)
+            .is_some_and(|r| r.state == BeadState::Submitted)
+        {
+            lc.apply(
+                now,
+                id,
+                bl::NAME,
+                BeadEventKind::GatePass {
+                    tip: tip.clone(),
+                    gate_key: format!("round:{}", leg.round_key),
+                },
+            )?;
         }
     }
     Ok("{}".into())
@@ -728,7 +1213,15 @@ fn batcher_land(w: &World, input: &str) -> Result<String, String> {
     for (id, _) in &leg.members {
         lc.apply(now, id, bl::NAME, BeadEventKind::Deliver)?;
         let merge_sha = main_after(lc.lands.len() + 1);
-        lc.apply(now, id, bl::NAME, BeadEventKind::Delivered { merge_sha, proof: format!("round {}", leg.batch) })?;
+        lc.apply(
+            now,
+            id,
+            bl::NAME,
+            BeadEventKind::Delivered {
+                merge_sha,
+                proof: format!("round {}", leg.batch),
+            },
+        )?;
         let file = w.bead(id).map_or(id.as_str(), |b| b.file()).to_string();
         lc.landed.push((id.clone(), file));
     }
@@ -757,7 +1250,11 @@ fn batcher_land(w: &World, input: &str) -> Result<String, String> {
     }
     lc.lands.push(leg.members.clone());
     lc.round = None;
-    json(&bl::Landed { staged: None, base_moved: None, release_refused: None })
+    json(&bl::Landed {
+        staged: None,
+        base_moved: None,
+        release_refused: None,
+    })
 }
 
 /// `queue round eject` for a gate-red member: it leaves the open round and goes back to its dwarf.
@@ -767,13 +1264,22 @@ fn batcher_eject_gate_red(w: &World, input: &str) -> Result<String, String> {
     let mut lc = w.lc();
     let ids: Vec<&str> = leg.bead.split(',').filter(|s| !s.is_empty()).collect();
     match &mut lc.round {
-        Some((batch, members)) if *batch == leg.batch => members.retain(|(id, _)| !ids.iter().any(|i| i == id)),
+        Some((batch, members)) if *batch == leg.batch => {
+            members.retain(|(id, _)| !ids.iter().any(|i| i == id))
+        }
         other => return Err(format!("eject {}: the open round is {other:?}", leg.batch)),
     }
     for id in ids {
         lc.gate_red.remove(id);
         lc.apply(now, id, bl::NAME, BeadEventKind::Deliver)?;
-        lc.apply(now, id, bl::NAME, BeadEventKind::Returned { reason: lifecycle::reason::ReturnedReason::BatchEjectedRed })?;
+        lc.apply(
+            now,
+            id,
+            bl::NAME,
+            BeadEventKind::Returned {
+                reason: lifecycle::reason::ReturnedReason::BatchEjectedRed,
+            },
+        )?;
     }
     Ok("{}".into())
 }
@@ -789,16 +1295,37 @@ fn batcher_withdraw(w: &World, input: &str) -> Result<String, String> {
     let leg: bl::Leg = parse_json(bl::WITHDRAW, input)?;
     let now = w.now();
     let mut lc = w.lc();
-    if lc.rows.get(&leg.bead).is_some_and(|r| r.state == BeadState::Certified) {
+    if lc
+        .rows
+        .get(&leg.bead)
+        .is_some_and(|r| r.state == BeadState::Certified)
+    {
         lc.apply(now, &leg.bead, bl::NAME, BeadEventKind::Deliver)?;
-        lc.apply(now, &leg.bead, bl::NAME, BeadEventKind::Returned { reason: lifecycle::reason::ReturnedReason::BatchEjected })?;
+        lc.apply(
+            now,
+            &leg.bead,
+            bl::NAME,
+            BeadEventKind::Returned {
+                reason: lifecycle::reason::ReturnedReason::BatchEjected,
+            },
+        )?;
     }
     Ok("{}".into())
 }
 
 fn queue_step_observe(w: &World) -> Result<String, String> {
-    let repo = qs::Repo { mode: "queue.local".into(), lc_ok: true, open_batch: None, base_sha: w.lc().main(), ..qs::Repo::default() };
-    json(&qs::Snapshot { repos: [(REPO.to_string(), repo)].into(), world_running: true, ..qs::Snapshot::default() })
+    let repo = qs::Repo {
+        mode: "queue.local".into(),
+        lc_ok: true,
+        open_batch: None,
+        base_sha: w.lc().main(),
+        ..qs::Repo::default()
+    };
+    json(&qs::Snapshot {
+        repos: [(REPO.to_string(), repo)].into(),
+        world_running: true,
+        ..qs::Snapshot::default()
+    })
 }
 
 // --- publish ------------------------------------------------------------------------------------
@@ -808,9 +1335,21 @@ fn queue_step_observe(w: &World) -> Result<String, String> {
 fn publish_observe(w: &World) -> Result<String, String> {
     let lc = w.lc();
     let head = lc.main();
-    let rec = lc.published.last().map(|(pr, h)| pb::PublishRec { pr: *pr, head: h.clone(), branch: format!("publish/{}", &h[..12]), rerun: false, alarmed: false, ..Default::default() });
+    let rec = lc.published.last().map(|(pr, h)| pb::PublishRec {
+        pr: *pr,
+        head: h.clone(),
+        branch: format!("publish/{}", &h[..12]),
+        rerun: false,
+        alarmed: false,
+        ..Default::default()
+    });
     let pr = match lc.prs.last() {
-        Some(_) => pb::Pr::Open { ci: "pending".into(), behind: lc.prs.last().is_some_and(|(_, h)| *h != head), tries: 0, fail: String::new() },
+        Some(_) => pb::Pr::Open {
+            ci: "pending".into(),
+            behind: lc.prs.last().is_some_and(|(_, h)| *h != head),
+            tries: 0,
+            fail: String::new(),
+        },
         None => pb::Pr::Gone,
     };
     let repo = pb::Repo {
@@ -825,12 +1364,18 @@ fn publish_observe(w: &World) -> Result<String, String> {
         diverged: Some(false),
         ..pb::Repo::default()
     };
-    json(&pb::Snapshot { repos: [(REPO.to_string(), repo)].into(), world_running: true })
+    json(&pb::Snapshot {
+        repos: [(REPO.to_string(), repo)].into(),
+        world_running: true,
+    })
 }
 
 fn publish_push_branch(_: &World, input: &str) -> Result<String, String> {
     let p: pb::Pub = parse_json(pb::PUSH_BRANCH, input)?;
-    json(&pb::Pub { branch: format!("publish/{}", &p.head[..12.min(p.head.len())]), ..p })
+    json(&pb::Pub {
+        branch: format!("publish/{}", &p.head[..12.min(p.head.len())]),
+        ..p
+    })
 }
 
 fn publish_pr_create(w: &World, input: &str) -> Result<String, String> {
@@ -845,8 +1390,13 @@ fn publish_pr_create(w: &World, input: &str) -> Result<String, String> {
 /// act carries the PR, its branch, its head and the base its members are read from.
 fn publish_record(w: &World, input: &str) -> Result<String, String> {
     let p: pb::Pub = parse_json(pb::RECORD, input)?;
-    if p.record.is_empty() && (p.pr == 0 || p.branch.is_empty() || p.head.is_empty() || p.base.is_empty()) {
-        return Err(format!("{}: a new publish record without its PR, branch, head or base: {p:?}", pb::RECORD));
+    if p.record.is_empty()
+        && (p.pr == 0 || p.branch.is_empty() || p.head.is_empty() || p.base.is_empty())
+    {
+        return Err(format!(
+            "{}: a new publish record without its PR, branch, head or base: {p:?}",
+            pb::RECORD
+        ));
     }
     w.lc().published.push((p.pr, p.head));
     Ok("{}".into())
@@ -863,10 +1413,18 @@ pub fn on(d: Doubles, w: &Arc<World>, name: &str, f: WorldDouble) -> Doubles {
 
 fn doubles(w: &Arc<World>) -> Doubles {
     let forks = w.proc.clone();
-    let d = sim::units::with_units(sim::doubles::service(), w.units.clone()).double("fork", move |_| {
-        let spec = ProcSpec { prog: "planted".into(), args: vec![], stdin: vec![], deadline: std::time::Duration::from_secs(1) };
-        forks.run(&spec).map(|_| String::new())
-    });
+    let d = sim::units::with_units(sim::doubles::service(), w.units.clone()).double(
+        "fork",
+        move |_| {
+            let spec = ProcSpec {
+                prog: "planted".into(),
+                args: vec![],
+                stdin: vec![],
+                deadline: std::time::Duration::from_secs(1),
+            };
+            forks.run(&spec).map(|_| String::new())
+        },
+    );
     let d = on(d, w, sc::OBSERVE, |w, _| sentinel_observe(w));
     let d = on(d, w, sc::UNIT_START, sentinel_unit_start);
     let d = on(d, w, sift::OBSERVE, |w, _| sift_observe(w));
@@ -900,8 +1458,17 @@ impl EffectRunner for Timed {
     fn run(&self, key: &str, spec: &EffectSpec) -> Result<String, String> {
         let t = std::time::Instant::now();
         let out = self.inner.run(key, spec);
-        let line = format!("=== t={} {} exit status: {} in {}ms", self.clock.now_ms(), spec.name, i32::from(out.is_err()), t.elapsed().as_millis());
-        self.log.lock().unwrap_or_else(|e| e.into_inner()).push(line);
+        let line = format!(
+            "=== t={} {} exit status: {} in {}ms",
+            self.clock.now_ms(),
+            spec.name,
+            i32::from(out.is_err()),
+            t.elapsed().as_millis()
+        );
+        self.log
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(line);
         out
     }
 }
@@ -909,14 +1476,18 @@ impl EffectRunner for Timed {
 /// The complete fixture (`testlib/complete.toml`) under the harness home: the sim is a binary,
 /// and the tree it was compiled in is not where it runs.
 fn complete_fixture_text() -> Option<String> {
-    let path = spira_config::resolve::locate_home_for_process().ok().map(|h| h.join("testlib/complete.toml"))?;
+    let path = spira_config::resolve::locate_home_for_process()
+        .ok()
+        .map(|h| h.join("testlib/complete.toml"))?;
     std::fs::read_to_string(path).ok()
 }
 
 /// `key`'s value under `[spira]` in the complete fixture (`spira/testlib/complete.toml`).
 fn complete_fixture(key: &str) -> Option<String> {
     let doc: toml::Value = spira_config::parse_foreign(&complete_fixture_text()?).ok()?;
-    let v = doc.get("spira")?.get(spira_config::registry::field_of(key))?;
+    let v = doc
+        .get("spira")?
+        .get(spira_config::registry::field_of(key))?;
     Some(v.as_str().map_or_else(|| v.to_string(), str::to_string))
 }
 
@@ -933,7 +1504,8 @@ pub fn settings_with(set: &[(&str, &str)]) -> Result<Settings, String> {
             "SPIRA_TASK_MODES" => modes.join(","),
             "SPIRA_POOL_CAP_CONTAINER" => "2".into(),
             "SPIRA_LC_LIFECYCLE_ON_STORE" => "0".into(),
-            k if k.ends_with("_CALENDAR") => complete_fixture(k).ok_or_else(|| format!("{k} has no value in the complete fixture"))?,
+            k if k.ends_with("_CALENDAR") => complete_fixture(k)
+                .ok_or_else(|| format!("{k} has no value in the complete fixture"))?,
             _ => "300".into(),
         })
     })
@@ -968,7 +1540,12 @@ pub struct Run {
 /// The settings [`run_with`] boots the service with: the loop's batcher wall, then the script's own.
 pub fn settings_for(script: &Script) -> Result<Settings, String> {
     let mut set = vec![("SPIRA_BATCHER_WALL_SECS", "3600")];
-    set.extend(script.settings.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    set.extend(
+        script
+            .settings
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str())),
+    );
     settings_with(&set)
 }
 
@@ -979,7 +1556,12 @@ struct StoreRev(Arc<World>);
 impl runtime::changes::Changes for StoreRev {
     fn rev(&self) -> Option<u64> {
         let lc = self.0.lc();
-        let moved = lc.rows.values().map(|r| r.version as usize + 1).sum::<usize>() + lc.history.len();
+        let moved = lc
+            .rows
+            .values()
+            .map(|r| r.version as usize + 1)
+            .sum::<usize>()
+            + lc.history.len();
         Some(moved as u64)
     }
 }
@@ -990,7 +1572,11 @@ pub fn run(seed: u64, script: Script) -> Result<Run, String> {
 }
 
 /// One run, with `extra` laying the scenario's own doubles over the loop's.
-pub fn run_with(seed: u64, script: Script, extra: impl FnOnce(Doubles, &Arc<World>) -> Doubles) -> Result<Run, String> {
+pub fn run_with(
+    seed: u64,
+    script: Script,
+    extra: impl FnOnce(Doubles, &Arc<World>) -> Doubles,
+) -> Result<Run, String> {
     let began = std::time::Instant::now();
     let until = script.until;
     let clock = VirtualClock::new(0);
@@ -1001,31 +1587,66 @@ pub fn run_with(seed: u64, script: Script, extra: impl FnOnce(Doubles, &Arc<Worl
         lc.due.push((b.at, Due::File(b.id.clone())));
     }
     for v in &script.verdicts {
-        lc.due.push((v.at, Due::Verdict { bead: v.bead.clone(), verdict: v.verdict }));
+        lc.due.push((
+            v.at,
+            Due::Verdict {
+                bead: v.bead.clone(),
+                verdict: v.verdict,
+            },
+        ));
     }
     for (i, l) in script.looks.iter().enumerate() {
         lc.due.push((l.at, Due::Look(i)));
     }
     if !script.flips.is_empty() || !script.looks.is_empty() || !script.lifts.is_empty() {
-        let hold = script.settings.get(test_registry::cli::HOLD_KEY).cloned().unwrap_or_else(|| registryworld::DEFAULT_HOLD_SECS.to_string());
+        let hold = script
+            .settings
+            .get(test_registry::cli::HOLD_KEY)
+            .cloned()
+            .unwrap_or_else(|| registryworld::DEFAULT_HOLD_SECS.to_string());
         let reg = Arc::new(Registry::new(&hold)?);
         for l in &script.lifts {
-            reg.disable(0, &l.test, &l.owner, "the owner's flip, disabled until its fix lands")?;
+            reg.disable(
+                0,
+                &l.test,
+                &l.owner,
+                "the owner's flip, disabled until its fix lands",
+            )?;
         }
         lc.reg = Some(reg);
     }
     let settings = settings_for(&script)?;
-    let world = Arc::new(World { clock: clock.clone(), units: units.clone(), lc: Mutex::new(lc), script, proc: CountingProc::refusing(), pass_scopes: Mutex::default() });
+    let world = Arc::new(World {
+        clock: clock.clone(),
+        units: units.clone(),
+        lc: Mutex::new(lc),
+        script,
+        proc: CountingProc::refusing(),
+        pass_scopes: Mutex::default(),
+    });
     let inner = Arc::new(extra(doubles(&world), &world));
-    let runner = Arc::new(Timed { inner: inner.clone(), clock: clock.clone(), log: Mutex::new(vec![]) });
+    let runner = Arc::new(Timed {
+        inner: inner.clone(),
+        clock: clock.clone(),
+        log: Mutex::new(vec![]),
+    });
     let journal: Arc<dyn Journal> = MemJournal::new();
-    let mut engine = Engine::open(journal.clone(), c.clone(), registrations(&settings), seed).map_err(|e| format!("the service's registrations: {e:?}"))?.with_sweep(MIN, Arc::new(StoreRev(world.clone())));
+    let mut engine = Engine::open(journal.clone(), c.clone(), registrations(&settings), seed)
+        .map_err(|e| format!("the service's registrations: {e:?}"))?
+        .with_sweep(MIN, Arc::new(StoreRev(world.clone())));
     for (_, stream, kind) in tasks::boots() {
         engine.start(stream, kind);
     }
     let mut sources = Sources::default();
-    sources.register(Box::new(spira_runtime::sources::units::scripted(units.clone(), c.clone()))).map_err(|e| format!("the unit.ran source: {e:?}"))?;
-    let mut driver = VirtualDriver::new(engine, clock, runner.clone() as Arc<dyn EffectRunner>).with_sources(sources).map_err(|e| format!("the driver: {e:?}"))?;
+    sources
+        .register(Box::new(spira_runtime::sources::units::scripted(
+            units.clone(),
+            c.clone(),
+        )))
+        .map_err(|e| format!("the unit.ran source: {e:?}"))?;
+    let mut driver = VirtualDriver::new(engine, clock, runner.clone() as Arc<dyn EffectRunner>)
+        .with_sources(sources)
+        .map_err(|e| format!("the driver: {e:?}"))?;
     loop {
         let more = driver.step(until).map_err(|e| format!("the loop: {e:?}"))?;
         for t in spira_runtime::tasks::a::TASKS {
@@ -1054,7 +1675,12 @@ pub fn run_with(seed: u64, script: Script, extra: impl FnOnce(Doubles, &Arc<Worl
         looks: lc.looks.clone(),
         reds: lc.reds.clone(),
         cleared: lc.cleared.clone(),
-        hold_secs: world.script.settings.get(test_registry::cli::HOLD_KEY).and_then(|v| v.parse().ok()).unwrap_or(registryworld::DEFAULT_HOLD_SECS),
+        hold_secs: world
+            .script
+            .settings
+            .get(test_registry::cli::HOLD_KEY)
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(registryworld::DEFAULT_HOLD_SECS),
         asked: inner.asked(),
         exec_log,
         spawned: world.proc.spawned(),
@@ -1065,48 +1691,108 @@ pub fn run_with(seed: u64, script: Script, extra: impl FnOnce(Doubles, &Arc<Worl
 impl Run {
     /// `bead`'s lifecycle, as the store recorded it.
     pub fn lifecycle_of(&self, bead: &str) -> Vec<String> {
-        self.history.iter().filter(|(_, id, _, _)| id == bead).map(|(_, _, _, to)| to.clone()).collect()
+        self.history
+            .iter()
+            .filter(|(_, id, _, _)| id == bead)
+            .map(|(_, _, _, to)| to.clone())
+            .collect()
     }
 
     pub fn landed_at(&self, bead: &str) -> Option<u64> {
-        self.history.iter().find(|(_, id, _, to)| id == bead && to == "LANDED").map(|(at, ..)| *at)
+        self.history
+            .iter()
+            .find(|(_, id, _, to)| id == bead && to == "LANDED")
+            .map(|(at, ..)| *at)
     }
 
     /// Effects some task asked for that no double answers.
     pub fn unanswered(&self) -> Vec<String> {
-        self.trace.iter().filter(|e| e.2 == runtime::EFFECT_FAILED && e.3.contains("no runner for effect")).map(|e| e.3.clone()).collect()
+        self.trace
+            .iter()
+            .filter(|e| e.2 == runtime::EFFECT_FAILED && e.3.contains("no runner for effect"))
+            .map(|e| e.3.clone())
+            .collect()
     }
 
     /// The store's history, its refusals and the loop's own streams, for a failure message.
     pub fn dump(&self) -> String {
         let streams = [sc::STREAM, sift::STREAM, bl::STREAM, pb::STREAM];
-        let interesting: Vec<String> = self.trace.iter().filter(|e| streams.contains(&e.1.as_str()) && e.2 != "effect.succeeded").map(|e| format!("{:>8} {} {} {}", e.4, e.1, e.2, e.3.chars().take(160).collect::<String>())).collect();
+        let interesting: Vec<String> = self
+            .trace
+            .iter()
+            .filter(|e| streams.contains(&e.1.as_str()) && e.2 != "effect.succeeded")
+            .map(|e| {
+                format!(
+                    "{:>8} {} {} {}",
+                    e.4,
+                    e.1,
+                    e.2,
+                    e.3.chars().take(160).collect::<String>()
+                )
+            })
+            .collect();
         format!("history {:?}\nrefused {:?}\noutside {:?}\nopened {:?}\nlands {:?}\nsifted {:?}\nprs {:?}\n{}", self.history, self.refused, self.outside, self.opened, self.lands, self.sifted, self.prs, interesting.join("\n"))
     }
 
     /// Why the registry's walk missed what `script` expects of it, or `None`.
     fn registry_missed(&self, script: &Script) -> Option<String> {
         for f in &script.flips {
-            if !self.disabled.iter().any(|d| d.test == f.test && d.bead == f.follow_on) {
-                return Some(format!("flip {} was never disabled with follow-on {}: disabled {:?}, reds {:?}", f.test, f.follow_on, self.disabled, self.reds));
+            if !self
+                .disabled
+                .iter()
+                .any(|d| d.test == f.test && d.bead == f.follow_on)
+            {
+                return Some(format!(
+                    "flip {} was never disabled with follow-on {}: disabled {:?}, reds {:?}",
+                    f.test, f.follow_on, self.disabled, self.reds
+                ));
             }
             if let Some(after) = f.blocks_again_after {
-                if !self.reds.iter().any(|(at, _, t)| *t == f.test && *at >= after) {
-                    return Some(format!("{} did not block a round again after {after} ms: reds {:?}", f.test, self.reds));
+                if !self
+                    .reds
+                    .iter()
+                    .any(|(at, _, t)| *t == f.test && *at >= after)
+                {
+                    return Some(format!(
+                        "{} did not block a round again after {after} ms: reds {:?}",
+                        f.test, self.reds
+                    ));
                 }
             }
         }
-        if let Some(d) = self.disabled.iter().find(|d| d.until - d.since != self.hold_secs) {
-            return Some(format!("{} was disabled for {} s, not the registry's hold of {} s", d.test, d.until - d.since, self.hold_secs));
+        if let Some(d) = self
+            .disabled
+            .iter()
+            .find(|d| d.until - d.since != self.hold_secs)
+        {
+            return Some(format!(
+                "{} was disabled for {} s, not the registry's hold of {} s",
+                d.test,
+                d.until - d.since,
+                self.hold_secs
+            ));
         }
         for (i, look) in script.looks.iter().enumerate() {
-            let Some((_, got)) = self.looks.iter().find(|(n, _)| *n == i) else { return Some(format!("the look at {} ms was never taken", look.at)) };
-            let mut want: Vec<(String, String)> = look.rows.iter().map(|r| (r.test.clone(), r.bead.clone())).collect();
-            let mut shown: Vec<(String, String)> = got.held.iter().map(|(t, b, _)| (t.clone(), b.clone())).collect();
+            let Some((_, got)) = self.looks.iter().find(|(n, _)| *n == i) else {
+                return Some(format!("the look at {} ms was never taken", look.at));
+            };
+            let mut want: Vec<(String, String)> = look
+                .rows
+                .iter()
+                .map(|r| (r.test.clone(), r.bead.clone()))
+                .collect();
+            let mut shown: Vec<(String, String)> = got
+                .held
+                .iter()
+                .map(|(t, b, _)| (t.clone(), b.clone()))
+                .collect();
             want.sort();
             shown.sort();
             if want != shown {
-                return Some(format!("the registry at {} ms held {shown:?}, not {want:?}", look.at));
+                return Some(format!(
+                    "the registry at {} ms held {shown:?}, not {want:?}",
+                    look.at
+                ));
             }
         }
         None
@@ -1115,7 +1801,10 @@ impl Run {
     /// Why this run missed `script`'s goal and publish expectation, or `None` when it met both.
     pub fn missed(&self, script: &Script) -> Option<String> {
         if self.spawned != 0 {
-            return Some(format!("{} process(es) spawned: every effect must be a double", self.spawned));
+            return Some(format!(
+                "{} process(es) spawned: every effect must be a double",
+                self.spawned
+            ));
         }
         if let Some(e) = self.unanswered().first() {
             return Some(format!("an effect had no double: {e}"));

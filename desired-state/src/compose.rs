@@ -45,25 +45,64 @@ impl Composite {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ComposeError {
-    UnknownKind { producer: String, kind: String, name: String },
-    UnsupportedApiVersion { producer: String, kind: String, name: String, got: String },
-    InvalidSpec { producer: String, kind: String, name: String, message: String },
-    Conflict { kind: String, name: String, producers: Vec<String> },
+    UnknownKind {
+        producer: String,
+        kind: String,
+        name: String,
+    },
+    UnsupportedApiVersion {
+        producer: String,
+        kind: String,
+        name: String,
+        got: String,
+    },
+    InvalidSpec {
+        producer: String,
+        kind: String,
+        name: String,
+        message: String,
+    },
+    Conflict {
+        kind: String,
+        name: String,
+        producers: Vec<String>,
+    },
 }
 
 impl fmt::Display for ComposeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ComposeError::UnknownKind { producer, kind, name } => {
+            ComposeError::UnknownKind {
+                producer,
+                kind,
+                name,
+            } => {
                 write!(f, "{producer}: {name}: unknown kind {kind:?}")
             }
-            ComposeError::UnsupportedApiVersion { producer, kind, name, got } => {
-                write!(f, "{producer}: {kind}/{name}: unsupported apiVersion {got:?}")
+            ComposeError::UnsupportedApiVersion {
+                producer,
+                kind,
+                name,
+                got,
+            } => {
+                write!(
+                    f,
+                    "{producer}: {kind}/{name}: unsupported apiVersion {got:?}"
+                )
             }
-            ComposeError::InvalidSpec { producer, kind, name, message } => {
+            ComposeError::InvalidSpec {
+                producer,
+                kind,
+                name,
+                message,
+            } => {
                 write!(f, "{producer}: {kind}/{name}: {message}")
             }
-            ComposeError::Conflict { kind, name, producers } => {
+            ComposeError::Conflict {
+                kind,
+                name,
+                producers,
+            } => {
                 write!(
                     f,
                     "{kind}/{name}: claimed by more than one producer: {}",
@@ -76,13 +115,29 @@ impl fmt::Display for ComposeError {
 
 fn from_resource_error(producer: String, e: ResourceError) -> ComposeError {
     match e {
-        ResourceError::UnknownKind { kind, name } => ComposeError::UnknownKind { producer, kind, name },
+        ResourceError::UnknownKind { kind, name } => ComposeError::UnknownKind {
+            producer,
+            kind,
+            name,
+        },
         ResourceError::UnsupportedApiVersion { kind, name, got } => {
-            ComposeError::UnsupportedApiVersion { producer, kind, name, got }
+            ComposeError::UnsupportedApiVersion {
+                producer,
+                kind,
+                name,
+                got,
+            }
         }
-        ResourceError::InvalidSpec { kind, name, message } => {
-            ComposeError::InvalidSpec { producer, kind, name, message }
-        }
+        ResourceError::InvalidSpec {
+            kind,
+            name,
+            message,
+        } => ComposeError::InvalidSpec {
+            producer,
+            kind,
+            name,
+            message,
+        },
     }
 }
 
@@ -180,7 +235,9 @@ mod tests {
         RawResource {
             api_version: crate::resource::API_VERSION.to_string(),
             kind: "Fleet".to_string(),
-            metadata: Metadata { name: name.to_string() },
+            metadata: Metadata {
+                name: name.to_string(),
+            },
             spec: toml::Value::Table(spec),
         }
     }
@@ -200,7 +257,10 @@ mod tests {
         let a = fragment("operator", vec![fleet("fleet", 8)]);
         let b = fragment("intruder", vec![fleet("fleet", 3)]);
         let errors = compose(&[a, b]).expect_err("conflict");
-        assert!(matches!(errors[0], ComposeError::Conflict { .. }), "{errors:?}");
+        assert!(
+            matches!(errors[0], ComposeError::Conflict { .. }),
+            "{errors:?}"
+        );
     }
 
     #[test_id(to7ykq9)]
@@ -210,6 +270,9 @@ mod tests {
         bogus.kind = "Warp".to_string();
         let a = fragment("operator", vec![bogus]);
         let errors = compose(&[a]).expect_err("refused");
-        assert!(matches!(errors[0], ComposeError::UnknownKind { .. }), "{errors:?}");
+        assert!(
+            matches!(errors[0], ComposeError::UnknownKind { .. }),
+            "{errors:?}"
+        );
     }
 }

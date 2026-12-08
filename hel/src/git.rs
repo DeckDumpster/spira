@@ -5,8 +5,8 @@
 //! worktree-prune/repair pair. Each answers what the lib.sh function of the same name
 //! answered.
 
-use std::path::{Path, PathBuf};
 use spira_config::bounded::{bounded_for, Bounded};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 pub struct Git<'a>(pub &'a Path);
@@ -14,55 +14,102 @@ pub struct Git<'a>(pub &'a Path);
 impl Git<'_> {
     fn cmd(&self, args: &[&str]) -> Bounded {
         let mut c = bounded_for("git", "0");
-        c.arg("-C").arg(self.0).args(args).stdin(Stdio::null()).stderr(Stdio::null());
+        c.arg("-C")
+            .arg(self.0)
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null());
         c
     }
     /// stdout on success.
     pub fn out(&self, args: &[&str]) -> Option<String> {
         let o = self.cmd(args).output().ok()?;
-        o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+        o.status
+            .success()
+            .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
     }
     pub fn ok(&self, args: &[&str]) -> bool {
-        self.cmd(args).stdout(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+        self.cmd(args)
+            .stdout(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
     }
 
     /// `refs/heads/spira/*`, short names, in git's own order.
     pub fn spira_branches(&self) -> Vec<String> {
-        self.out(&["for-each-ref", "--format=%(refname:short)", "refs/heads/spira/*"])
-            .map(|s| s.lines().filter(|l| !l.is_empty()).map(String::from).collect())
-            .unwrap_or_default()
+        self.out(&[
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "refs/heads/spira/*",
+        ])
+        .map(|s| {
+            s.lines()
+                .filter(|l| !l.is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
     }
     /// `rev-list --count base..br`; None is the shell's `?`.
     pub fn ahead(&self, base: &str, br: &str) -> Option<u64> {
-        self.out(&["rev-list", "--count", &format!("{base}..{br}")]).and_then(|s| s.trim().parse().ok())
+        self.out(&["rev-list", "--count", &format!("{base}..{br}")])
+            .and_then(|s| s.trim().parse().ok())
     }
     pub fn is_ancestor(&self, a: &str, b: &str) -> bool {
         self.ok(&["merge-base", "--is-ancestor", a, b])
     }
     pub fn rev_parse(&self, r: &str) -> Option<String> {
-        self.out(&["rev-parse", r]).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+        self.out(&["rev-parse", r])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
     }
     pub fn verify(&self, r: &str) -> Option<String> {
-        self.out(&["rev-parse", "-q", "--verify", r]).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+        self.out(&["rev-parse", "-q", "--verify", r])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
     }
     pub fn branch_exists(&self, br: &str) -> bool {
         self.ok(&["show-ref", "--verify", "-q", &format!("refs/heads/{br}")])
     }
     /// merge-tree --write-tree exits 0: the merge is clean (no conflict).
     pub fn merges_clean(&self, base: &str, br: &str) -> bool {
-        self.ok(&["-c", &format!("attr.tree={base}"), "merge-tree", "--write-tree", base, br])
+        self.ok(&[
+            "-c",
+            &format!("attr.tree={base}"),
+            "merge-tree",
+            "--write-tree",
+            base,
+            br,
+        ])
     }
 
     /// `read`, held under [`spira_config::git_refs::repository_key`] so it starts no git until a
     /// ref or a worktree registration moves. `None` is a read git did not answer, and is not held.
-    pub fn held<T: Clone + Send + 'static>(&self, question: &str, read: impl FnOnce() -> Option<T>) -> Option<T> {
-        self.held_under(spira_config::git_refs::repository_key(self.0).as_deref(), question, read)
+    pub fn held<T: Clone + Send + 'static>(
+        &self,
+        question: &str,
+        read: impl FnOnce() -> Option<T>,
+    ) -> Option<T> {
+        self.held_under(
+            spira_config::git_refs::repository_key(self.0).as_deref(),
+            question,
+            read,
+        )
     }
 
     /// [`Git::held`] under a repository key the caller read once for all its questions.
-    pub fn held_under<T: Clone + Send + 'static>(&self, key: Option<&str>, question: &str, read: impl FnOnce() -> Option<T>) -> Option<T> {
+    pub fn held_under<T: Clone + Send + 'static>(
+        &self,
+        key: Option<&str>,
+        question: &str,
+        read: impl FnOnce() -> Option<T>,
+    ) -> Option<T> {
         match key {
-            Some(key) => spira_config::git_refs::held(self.0, question, key, || read().ok_or_else(String::new)).ok(),
+            Some(key) => spira_config::git_refs::held(self.0, question, key, || {
+                read().ok_or_else(String::new)
+            })
+            .ok(),
             None => read(),
         }
     }
@@ -73,13 +120,25 @@ impl Git<'_> {
     }
 
     pub fn try_spira_branch_tips(&self) -> Option<Vec<(String, String)>> {
-        self.out(&["for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads/spira/*"])
-            .map(|s| s.lines().filter_map(|l| l.split_once(' ')).map(|(b, t)| (b.to_string(), t.to_string())).collect())
+        self.out(&[
+            "for-each-ref",
+            "--format=%(refname:short) %(objectname)",
+            "refs/heads/spira/*",
+        ])
+        .map(|s| {
+            s.lines()
+                .filter_map(|l| l.split_once(' '))
+                .map(|(b, t)| (b.to_string(), t.to_string()))
+                .collect()
+        })
     }
 
     /// [`Git::branch_exists`], telling a branch that is absent (show-ref's exit 1) from no answer.
     pub fn try_branch_exists(&self, br: &str) -> Option<bool> {
-        let o = self.cmd(&["show-ref", "--verify", "-q", &format!("refs/heads/{br}")]).output().ok()?;
+        let o = self
+            .cmd(&["show-ref", "--verify", "-q", &format!("refs/heads/{br}")])
+            .output()
+            .ok()?;
         match o.status.code()? {
             0 => Some(true),
             1 => Some(false),
@@ -90,18 +149,34 @@ impl Git<'_> {
     /// The `spira/*` branches whose tip is an ancestor of <base>, in one call. A failed read is
     /// the empty set, never "all of them": nothing is then judged landed without proof.
     pub fn spira_merged_into(&self, base: &str) -> std::collections::BTreeSet<String> {
-        self.try_merged_under(base, "refs/heads/spira/*").unwrap_or_default()
+        self.try_merged_under(base, "refs/heads/spira/*")
+            .unwrap_or_default()
     }
 
     /// [`Git::spira_merged_into`] over every local branch.
     pub fn branches_merged_into(&self, base: &str) -> std::collections::BTreeSet<String> {
-        self.try_merged_under(base, "refs/heads").unwrap_or_default()
+        self.try_merged_under(base, "refs/heads")
+            .unwrap_or_default()
     }
 
-    pub fn try_merged_under(&self, base: &str, pattern: &str) -> Option<std::collections::BTreeSet<String>> {
+    pub fn try_merged_under(
+        &self,
+        base: &str,
+        pattern: &str,
+    ) -> Option<std::collections::BTreeSet<String>> {
         let merged = format!("--merged={base}");
-        self.out(&["for-each-ref", merged.as_str(), "--format=%(refname:short)", pattern])
-            .map(|s| s.lines().filter(|l| !l.is_empty()).map(String::from).collect())
+        self.out(&[
+            "for-each-ref",
+            merged.as_str(),
+            "--format=%(refname:short)",
+            pattern,
+        ])
+        .map(|s| {
+            s.lines()
+                .filter(|l| !l.is_empty())
+                .map(String::from)
+                .collect()
+        })
     }
 
     /// The tree `merge-tree` writes for merging <br> into <base>; None when the merge conflicts or fails.
@@ -111,9 +186,25 @@ impl Git<'_> {
 
     /// [`Git::merged_tree`] telling a conflict (`Some(None)`, exit 1) from git not answering (`None`).
     pub fn try_merged_tree(&self, base: &str, br: &str) -> Option<Option<String>> {
-        let o = self.cmd(&["-c", &format!("attr.tree={base}"), "merge-tree", "--write-tree", base, br]).output().ok()?;
+        let o = self
+            .cmd(&[
+                "-c",
+                &format!("attr.tree={base}"),
+                "merge-tree",
+                "--write-tree",
+                base,
+                br,
+            ])
+            .output()
+            .ok()?;
         match o.status.code()? {
-            0 => Some(Some(String::from_utf8_lossy(&o.stdout).lines().next().unwrap_or("").to_string())),
+            0 => Some(Some(
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string(),
+            )),
             1 => Some(None),
             _ => None,
         }
@@ -122,15 +213,22 @@ impl Git<'_> {
     /// <base> already holds every change <br> makes: an ancestor, or a merge whose tree is the
     /// base's own (the proof that survives a squash). Same answer as `spira-lc content-landed`.
     pub fn content_on_base(&self, br: &str, base: &str) -> bool {
-        let Some(ahead) = self.ahead(base, br) else { return false };
+        let Some(ahead) = self.ahead(base, br) else {
+            return false;
+        };
         if self.is_ancestor(br, base) {
             return true;
         }
         if ahead == 0 {
             return false;
         }
-        let Some(merged) = self.merged_tree(base, br) else { return false };
-        !merged.is_empty() && self.rev_parse(&format!("{base}^{{tree}}")).is_some_and(|t| t == merged)
+        let Some(merged) = self.merged_tree(base, br) else {
+            return false;
+        };
+        !merged.is_empty()
+            && self
+                .rev_parse(&format!("{base}^{{tree}}"))
+                .is_some_and(|t| t == merged)
     }
 
     /// [`Git::content_on_base`] that also asks whether the change is still in `base`'s tree: a
@@ -140,15 +238,32 @@ impl Git<'_> {
         if !self.content_on_base(br, base) {
             return false;
         }
-        let fork = if self.is_ancestor(br, base) { self.fork_of_merged(br, base) } else { self.out(&["merge-base", br, base]).map(|s| s.trim().to_string()) };
-        let Some(fork) = fork.filter(|f| !f.is_empty()) else { return false };
-        let Some(patch) = self.out(&["diff", "--binary", &fork, br]) else { return false };
+        let fork = if self.is_ancestor(br, base) {
+            self.fork_of_merged(br, base)
+        } else {
+            self.out(&["merge-base", br, base])
+                .map(|s| s.trim().to_string())
+        };
+        let Some(fork) = fork.filter(|f| !f.is_empty()) else {
+            return false;
+        };
+        let Some(patch) = self.out(&["diff", "--binary", &fork, br]) else {
+            return false;
+        };
         if patch.trim().is_empty() {
             return true;
         }
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let index = std::env::temp_dir().join(format!("hel-in-force-{}-{}", std::process::id(), SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-        let ok = self.cmd(&["read-tree", base]).env("GIT_INDEX_FILE", &index).status().is_ok_and(|s| s.success())
+        let index = std::env::temp_dir().join(format!(
+            "hel-in-force-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let ok = self
+            .cmd(&["read-tree", base])
+            .env("GIT_INDEX_FILE", &index)
+            .status()
+            .is_ok_and(|s| s.success())
             && self
                 .cmd(&["apply", "-R", "--check", "--cached"])
                 .env("GIT_INDEX_FILE", &index)
@@ -170,15 +285,24 @@ impl Git<'_> {
     /// Where an already-merged `br` forked: the merge-base of the merge commit that took it and
     /// that merge's first parent; a fast-forward or rebase merge has no such commit, so its tip's parent.
     fn fork_of_merged(&self, br: &str, base: &str) -> Option<String> {
-        let merges = self.out(&["rev-list", "--merges", "--reverse", "--ancestry-path", &format!("{br}..{base}")])?;
+        let merges = self.out(&[
+            "rev-list",
+            "--merges",
+            "--reverse",
+            "--ancestry-path",
+            &format!("{br}..{base}"),
+        ])?;
         for m in merges.lines() {
             let parents = self.out(&["rev-list", "--parents", "-n1", m])?;
             let p: Vec<&str> = parents.split_whitespace().collect();
             if p.len() >= 3 && self.is_ancestor(br, p[2]) {
-                return self.out(&["merge-base", p[1], br]).map(|s| s.trim().to_string());
+                return self
+                    .out(&["merge-base", p[1], br])
+                    .map(|s| s.trim().to_string());
             }
         }
-        self.out(&["rev-parse", &format!("{br}^")]).map(|s| s.trim().to_string())
+        self.out(&["rev-parse", &format!("{br}^")])
+            .map(|s| s.trim().to_string())
     }
 
     /// The proof that a merged pull request's change is on the landing ref, for a row with no
@@ -187,7 +311,9 @@ impl Git<'_> {
     pub fn merged_proof(&self, br: &str, merge_sha: &str) -> Option<String> {
         if self.change_in_force(br, merge_sha) {
             Some(format!("merge-tree:{merge_sha}"))
-        } else if self.verify(&format!("{br}^{{commit}}")).is_none() && self.is_ancestor(merge_sha, "HEAD") {
+        } else if self.verify(&format!("{br}^{{commit}}")).is_none()
+            && self.is_ancestor(merge_sha, "HEAD")
+        {
             Some(format!("ancestry:{merge_sha}"))
         } else {
             None
@@ -204,9 +330,15 @@ impl Git<'_> {
     pub fn try_has_own_commit(&self, base: &str, br: &str, id: &str) -> Option<bool> {
         let range = format!("{base}..{br}");
         let grep = format!("--grep={id}");
-        self.out(&["log", "--format=%s", "-F", grep.as_str(), range.as_str()]).map(|s| {
-            s.lines().any(|l| l.match_indices(id).any(|(i, _)| !l[i + id.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '.' || c == '-')))
-        })
+        self.out(&["log", "--format=%s", "-F", grep.as_str(), range.as_str()])
+            .map(|s| {
+                s.lines().any(|l| {
+                    l.match_indices(id).any(|(i, _)| {
+                        !l[i + id.len()..]
+                            .starts_with(|c: char| c.is_alphanumeric() || c == '.' || c == '-')
+                    })
+                })
+            })
     }
 
     /// A commit on <base> itself names <id>: a squash merge carries the bead id on the landing
@@ -218,9 +350,15 @@ impl Git<'_> {
     pub fn try_base_names(&self, base: &str, id: &str, window: u32) -> Option<bool> {
         let n = format!("-n{window}");
         let grep = format!("--grep={id}");
-        self.out(&["log", "--format=%s", n.as_str(), "-F", grep.as_str(), base]).map(|s| {
-            s.lines().any(|l| l.match_indices(id).any(|(i, _)| !l[i + id.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '.' || c == '-')))
-        })
+        self.out(&["log", "--format=%s", n.as_str(), "-F", grep.as_str(), base])
+            .map(|s| {
+                s.lines().any(|l| {
+                    l.match_indices(id).any(|(i, _)| {
+                        !l[i + id.len()..]
+                            .starts_with(|c: char| c.is_alphanumeric() || c == '.' || c == '-')
+                    })
+                })
+            })
     }
 
     /// Every commit in `base..br` is the claim-time stacked-base merge, which carries no change
@@ -231,8 +369,9 @@ impl Git<'_> {
 
     pub fn try_only_stacked_base(&self, base: &str, br: &str) -> Option<bool> {
         let range = format!("{base}..{br}");
-        self.out(&["log", "--format=%s", range.as_str()])
-            .map(|s| !s.trim().is_empty() && s.lines().all(|l| l.starts_with("stacked base: merge ")))
+        self.out(&["log", "--format=%s", range.as_str()]).map(|s| {
+            !s.trim().is_empty() && s.lines().all(|l| l.starts_with("stacked base: merge "))
+        })
     }
 
     /// `git cherry base br` has a `+` line: a commit unique to <br> with no patch-equivalent
@@ -242,27 +381,55 @@ impl Git<'_> {
     }
 
     pub fn try_cherry_unapplied(&self, base: &str, br: &str) -> Option<bool> {
-        self.out(&["cherry", base, br]).map(|s| s.lines().any(|l| l.starts_with('+')))
+        self.out(&["cherry", base, br])
+            .map(|s| s.lines().any(|l| l.starts_with('+')))
     }
 
     /// A queue cut rewrites hashes, so `cherry` cannot see a landed commit. Landed by name:
     /// <base> holds commits naming <id> (within the last `window`) that between them touch
     /// every path <br> changes since the merge base, so no path of the branch's own is unlanded.
     pub fn landed_by_subject(&self, base: &str, br: &str, id: &str, window: u32) -> bool {
-        self.try_landed_by_subject(base, br, id, window).unwrap_or(false)
+        self.try_landed_by_subject(base, br, id, window)
+            .unwrap_or(false)
     }
 
-    pub fn try_landed_by_subject(&self, base: &str, br: &str, id: &str, window: u32) -> Option<bool> {
+    pub fn try_landed_by_subject(
+        &self,
+        base: &str,
+        br: &str,
+        id: &str,
+        window: u32,
+    ) -> Option<bool> {
         let n = format!("-n{window}");
         let grep = format!("--grep={id}");
-        let log = self.out(&["log", "--format=%H %s", n.as_str(), "-F", grep.as_str(), base])?;
-        let named = |s: &str| s.match_indices(id).any(|(i, _)| !s[i + id.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '.' || c == '-'));
-        let shas: Vec<&str> = log.lines().filter(|l| named(l.split_once(' ').map_or("", |x| x.1))).filter_map(|l| l.split(' ').next()).collect();
+        let log = self.out(&[
+            "log",
+            "--format=%H %s",
+            n.as_str(),
+            "-F",
+            grep.as_str(),
+            base,
+        ])?;
+        let named = |s: &str| {
+            s.match_indices(id).any(|(i, _)| {
+                !s[i + id.len()..]
+                    .starts_with(|c: char| c.is_alphanumeric() || c == '.' || c == '-')
+            })
+        };
+        let shas: Vec<&str> = log
+            .lines()
+            .filter(|l| named(l.split_once(' ').map_or("", |x| x.1)))
+            .filter_map(|l| l.split(' ').next())
+            .collect();
         if shas.is_empty() {
             return Some(false);
         }
         let mb = self.out(&["merge-base", base, br])?;
-        let mut own: Vec<String> = self.out(&["diff", "--name-only", mb.trim(), br])?.lines().map(String::from).collect();
+        let mut own: Vec<String> = self
+            .out(&["diff", "--name-only", mb.trim(), br])?
+            .lines()
+            .map(String::from)
+            .collect();
         if own.is_empty() {
             return Some(false);
         }
@@ -301,7 +468,10 @@ impl Git<'_> {
     }
     /// lib.sh worktree_of: the registered worktree holding <br>.
     pub fn worktree_of(&self, br: &str) -> Option<PathBuf> {
-        self.worktrees().into_iter().find(|(_, b)| b.as_deref() == Some(br)).map(|(p, _)| p)
+        self.worktrees()
+            .into_iter()
+            .find(|(_, b)| b.as_deref() == Some(br))
+            .map(|(p, _)| p)
     }
 
     pub fn fetch(&self, remote: &str) {
@@ -317,7 +487,10 @@ impl Git<'_> {
     /// `rm -rf` plus a prune when this fails (a worktree whose registration is already
     /// broken); the caller does that fallback, not this method.
     pub fn worktree_remove_force(&self, path: &Path) -> bool {
-        self.cmd(&["worktree", "remove", "--force", &path.to_string_lossy()]).status().map(|s| s.success()).unwrap_or(false)
+        self.cmd(&["worktree", "remove", "--force", &path.to_string_lossy()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
     }
 
     /// `branch -D <name>` with `SPIRA_REF_SANCTIONED=1` set on this one command — the only
@@ -357,25 +530,51 @@ impl Git<'_> {
             return None;
         }
         let lock = spira_config::git_lock::lock_in(err)?;
-        let lock = lock.parent().and_then(|d| std::fs::canonicalize(d).ok()).map(|d| d.join(lock.file_name().unwrap_or_default())).unwrap_or(lock);
-        let inside = [self.out(&["rev-parse", "--absolute-git-dir"]), self.git_common_dir().map(|p| p.to_string_lossy().into_owned())]
-            .into_iter()
-            .flatten()
-            .any(|d| lock.starts_with(Path::new(d.trim())));
+        let lock = lock
+            .parent()
+            .and_then(|d| std::fs::canonicalize(d).ok())
+            .map(|d| d.join(lock.file_name().unwrap_or_default()))
+            .unwrap_or(lock);
+        let inside = [
+            self.out(&["rev-parse", "--absolute-git-dir"]),
+            self.git_common_dir()
+                .map(|p| p.to_string_lossy().into_owned()),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|d| lock.starts_with(Path::new(d.trim())));
         if !inside {
             return None;
         }
-        let age = std::fs::metadata(&lock).ok()?.modified().ok()?.elapsed().ok()?.as_secs();
+        let age = std::fs::metadata(&lock)
+            .ok()?
+            .modified()
+            .ok()?
+            .elapsed()
+            .ok()?
+            .as_secs();
         if age < stale_secs {
-            return Some(LockVerdict::Kept(format!("lock {} kept (age {age}s, under the {stale_secs}s threshold)", lock.display())));
+            return Some(LockVerdict::Kept(format!(
+                "lock {} kept (age {age}s, under the {stale_secs}s threshold)",
+                lock.display()
+            )));
         }
         if let Some(pid) = holder_confirmed(&lock) {
-            return Some(LockVerdict::Kept(format!("lock {} kept (age {age}s, held by pid {pid})", lock.display())));
+            return Some(LockVerdict::Kept(format!(
+                "lock {} kept (age {age}s, held by pid {pid})",
+                lock.display()
+            )));
         }
         if let Err(e) = std::fs::remove_file(&lock) {
-            return Some(LockVerdict::Kept(format!("lock {} kept (age {age}s, no holder, but removal failed: {e})", lock.display())));
+            return Some(LockVerdict::Kept(format!(
+                "lock {} kept (age {age}s, no holder, but removal failed: {e})",
+                lock.display()
+            )));
         }
-        Some(LockVerdict::Removed(format!("stale {} ({age}s, no holder) removed", lock.display())))
+        Some(LockVerdict::Removed(format!(
+            "stale {} ({age}s, no holder) removed",
+            lock.display()
+        )))
     }
 
     /// `push -q <remote> --delete <branch>`.
@@ -386,7 +585,10 @@ impl Git<'_> {
     /// `rev-parse --git-common-dir`, absolute (lib.sh resolves a relative answer against
     /// the repo root itself).
     pub fn git_common_dir(&self) -> Option<PathBuf> {
-        let s = self.out(&["rev-parse", "--git-common-dir"])?.trim().to_string();
+        let s = self
+            .out(&["rev-parse", "--git-common-dir"])?
+            .trim()
+            .to_string();
         if s.is_empty() {
             return None;
         }
@@ -438,7 +640,10 @@ impl Git<'_> {
     /// `ls-files --others --exclude-standard -z`, raw NUL-separated bytes (untracked file
     /// names may themselves contain anything but NUL).
     pub fn ls_files_others_nul(&self) -> Vec<u8> {
-        self.cmd(&["ls-files", "--others", "--exclude-standard", "-z"]).output().map(|o| o.stdout).unwrap_or_default()
+        self.cmd(&["ls-files", "--others", "--exclude-standard", "-z"])
+            .output()
+            .map(|o| o.stdout)
+            .unwrap_or_default()
     }
 }
 
@@ -466,19 +671,27 @@ fn holder_confirmed(lock: &Path) -> Option<u32> {
 fn holder_of(proc_root: &Path, lock: &Path) -> Option<u32> {
     let me = std::process::id();
     for p in std::fs::read_dir(proc_root).ok()?.flatten() {
-        let Ok(pid) = p.file_name().to_string_lossy().parse::<u32>() else { continue };
+        let Ok(pid) = p.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
         if pid == me {
             continue;
         }
         match std::fs::read_dir(p.path().join("fd")) {
             Ok(fds) => {
-                if fds.flatten().any(|fd| std::fs::read_link(fd.path()).map(|t| t == lock).unwrap_or(false)) {
+                if fds.flatten().any(|fd| {
+                    std::fs::read_link(fd.path())
+                        .map(|t| t == lock)
+                        .unwrap_or(false)
+                }) {
                     return Some(pid);
                 }
             }
             Err(_) => {
                 let comm = std::fs::read_to_string(p.path().join("comm")).unwrap_or_default();
-                let exited = std::fs::read(p.path().join("cmdline")).map(|c| c.is_empty()).unwrap_or(true);
+                let exited = std::fs::read(p.path().join("cmdline"))
+                    .map(|c| c.is_empty())
+                    .unwrap_or(true);
                 if comm.trim().starts_with("git") && !exited {
                     return Some(pid);
                 }

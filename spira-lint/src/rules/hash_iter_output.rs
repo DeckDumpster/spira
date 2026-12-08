@@ -35,9 +35,18 @@ fn hash_names(code: &[u8]) -> Vec<(usize, Vec<u8>)> {
     static COLLECT: OnceLock<Regex> = OnceLock::new();
     let mut out = Vec::new();
     let pats = [
-        re(&TYPED, r"\b(\w+)\s*:\s*(?:&\s*(?:'\w+\s+)?(?:mut\s+)?)?(?:\w+::)*Hash(?:Map|Set)\b"),
-        re(&NEW, r"\blet\s+(?:mut\s+)?(\w+)\s*=\s*(?:\w+::)*Hash(?:Map|Set)\s*::"),
-        re(&COLLECT, r"\blet\s+(?:mut\s+)?(\w+)\s*(?::[^=;]*)?=[^;]*collect\s*::\s*<\s*(?:\w+::)*Hash(?:Map|Set)\b"),
+        re(
+            &TYPED,
+            r"\b(\w+)\s*:\s*(?:&\s*(?:'\w+\s+)?(?:mut\s+)?)?(?:\w+::)*Hash(?:Map|Set)\b",
+        ),
+        re(
+            &NEW,
+            r"\blet\s+(?:mut\s+)?(\w+)\s*=\s*(?:\w+::)*Hash(?:Map|Set)\s*::",
+        ),
+        re(
+            &COLLECT,
+            r"\blet\s+(?:mut\s+)?(\w+)\s*(?::[^=;]*)?=[^;]*collect\s*::\s*<\s*(?:\w+::)*Hash(?:Map|Set)\b",
+        ),
     ];
     for p in pats {
         for c in p.captures_iter(code) {
@@ -88,7 +97,10 @@ pub fn scan(src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<(usize, String)>
     let is_hash = |name: &[u8], at: usize| {
         let scope = enclosing(&spans, at).map(|s| (s.start, s.end));
         decls.iter().any(|(pos, n)| {
-            n.as_slice() == name && enclosing(&spans, *pos).map(|s| (s.start, s.end)).is_none_or(|d| Some(d) == scope)
+            n.as_slice() == name
+                && enclosing(&spans, *pos)
+                    .map(|s| (s.start, s.end))
+                    .is_none_or(|d| Some(d) == scope)
         })
     };
     let fn_sorts = |at: usize| {
@@ -99,7 +111,9 @@ pub fn scan(src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<(usize, String)>
     let mut headers: Vec<(usize, usize)> = Vec::new();
     let for_re = re(
         &FOR,
-        &format!(r"\bfor\b[^{{;]*?\bin\s+(?:&\s*(?:mut\s+)?)?(?:self\s*\.\s*)?(\w+)\s*(?:\.\s*(?:{ITER})\s*\(\s*\))?\s*\{{"),
+        &format!(
+            r"\bfor\b[^{{;]*?\bin\s+(?:&\s*(?:mut\s+)?)?(?:self\s*\.\s*)?(\w+)\s*(?:\.\s*(?:{ITER})\s*\(\s*\))?\s*\{{"
+        ),
     );
     for c in for_re.captures_iter(&code) {
         let m = c.get(0).unwrap();
@@ -113,15 +127,25 @@ pub fn scan(src: &[u8], in_test: &dyn Fn(usize) -> bool) -> Vec<(usize, String)>
             hits.insert(line, "for-loop over a HashMap/HashSet feeds output — iteration order differs per process; iterate a BTreeMap/BTreeSet, or collect and sort first".into());
         }
     }
-    let chain = re(&CHAIN, &format!(r"\b(?:self\s*\.\s*)?(\w+)\s*\.\s*(?:{ITER})\s*\(\s*\)"));
+    let chain = re(
+        &CHAIN,
+        &format!(r"\b(?:self\s*\.\s*)?(\w+)\s*\.\s*(?:{ITER})\s*\(\s*\)"),
+    );
     for c in chain.captures_iter(&code) {
         let m = c.get(0).unwrap();
-        if !is_hash(&c[1], m.start()) || in_test(m.start()) || headers.iter().any(|(a, b)| *a <= m.start() && m.start() < *b) {
+        if !is_hash(&c[1], m.start())
+            || in_test(m.start())
+            || headers
+                .iter()
+                .any(|(a, b)| *a <= m.start() && m.start() < *b)
+        {
             continue;
         }
         let stmt = statement(&code, m.start());
         let emits = has(&E, EMIT, stmt);
-        let gathers = has(&C, r"\.\s*(?:collect|join)\s*[:(]", stmt) && !has(&S, SORTED, stmt) && !fn_sorts(m.start());
+        let gathers = has(&C, r"\.\s*(?:collect|join)\s*[:(]", stmt)
+            && !has(&S, SORTED, stmt)
+            && !fn_sorts(m.start());
         if emits || gathers {
             let line = cl.line_of(m.start());
             hits.entry(line).or_insert_with(|| "HashMap/HashSet iteration is collected, joined or formatted — iteration order differs per process; iterate a BTreeMap/BTreeSet, or sort the result".into());
@@ -137,7 +161,10 @@ fn in_scope(path: &str) -> bool {
 /// Every violation in the walk, before the allow list: path and (line, message), sorted.
 pub fn violations(tree: &Tree) -> Result<Vec<(String, usize, String)>, LintError> {
     let files = crate::scope(tree, &HashIterOutput)?;
-    let shapes: Vec<(&Entry, Shape)> = files.iter().filter_map(|e| tree.content(e).map(|c| (*e, shape(c)))).collect();
+    let shapes: Vec<(&Entry, Shape)> = files
+        .iter()
+        .filter_map(|e| tree.content(e).map(|c| (*e, shape(c))))
+        .collect();
     let whole = whole_test_files(tree, &shapes);
     let mut out = Vec::new();
     for (e, s) in &shapes {
@@ -197,15 +224,28 @@ impl Rule for HashIterOutput {
             if hits.len() <= allowed {
                 continue;
             }
-            let note = if allowed == 0 { String::new() } else { format!(" ({} allowed, {} found)", allowed, hits.len()) };
+            let note = if allowed == 0 {
+                String::new()
+            } else {
+                format!(" ({} allowed, {} found)", allowed, hits.len())
+            };
             for (line, msg) in hits {
-                out.push(Finding { rule: NAME, path: path.clone(), line: Some(*line), message: format!("{msg}{note}") });
+                out.push(Finding {
+                    rule: NAME,
+                    path: path.clone(),
+                    line: Some(*line),
+                    message: format!("{msg}{note}"),
+                });
             }
         }
         for (path, (n, line)) in &allow {
             let now = by_path.get(path).map_or(0, Vec::len);
             if now < *n {
-                let fix = if now == 0 { "remove the line".to_string() } else { format!("lower it to {now}") };
+                let fix = if now == 0 {
+                    "remove the line".to_string()
+                } else {
+                    format!("lower it to {now}")
+                };
                 out.push(Finding {
                     rule: NAME,
                     path: ALLOW_FILE.to_string(),
@@ -227,9 +267,7 @@ regenerate with `spira-lint --only hash-iter-output --emit-allow`."
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(HashIterOutput),
-    ]
+    vec![Box::new(HashIterOutput)]
 }
 
 #[cfg(test)]
@@ -238,7 +276,10 @@ mod tests {
     use crate::testutil::TempDir;
 
     fn rs(src: &str) -> Vec<usize> {
-        scan(src.as_bytes(), &|_| false).into_iter().map(|h| h.0).collect()
+        scan(src.as_bytes(), &|_| false)
+            .into_iter()
+            .map(|h| h.0)
+            .collect()
     }
 
     #[test_id(t83zpqh)]
@@ -292,7 +333,12 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Vec<String> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        HashIterOutput.check(&tree).unwrap().iter().map(|f| f.to_string()).collect()
+        HashIterOutput
+            .check(&tree)
+            .unwrap()
+            .iter()
+            .map(|f| f.to_string())
+            .collect()
     }
 
     const OFFENDER: &str = "fn f(m: HashMap<String, u32>) {\n    for k in &m {\n        println!(\"{k:?}\");\n    }\n}\n";
@@ -305,7 +351,10 @@ mod tests {
         t.write(ALLOW_FILE, "");
         let got = run(&t, &["a/src/lib.rs"]);
         assert_eq!(got.len(), 1, "{got:?}");
-        assert!(got[0].starts_with("hash-iter-output: a/src/lib.rs:2:"), "{got:?}");
+        assert!(
+            got[0].starts_with("hash-iter-output: a/src/lib.rs:2:"),
+            "{got:?}"
+        );
         t.write(ALLOW_FILE, "1 a/src/lib.rs\n");
         assert!(run(&t, &["a/src/lib.rs"]).is_empty());
         t.write(ALLOW_FILE, "2 a/src/lib.rs\n");

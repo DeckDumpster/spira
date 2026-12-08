@@ -82,14 +82,23 @@ pub struct Hosted {
 
 pub fn compose(settings: &Settings, edges: Edges) -> Hosted {
     let metrics = MetricsSink::for_component(settings.metrics_endpoint.as_deref(), "spira-runtime");
-    let sink = Arc::new(OtlpSink::production(edges.logs, edges.log_queue, metrics, edges.debug));
+    let sink = Arc::new(OtlpSink::production(
+        edges.logs,
+        edges.log_queue,
+        metrics,
+        edges.debug,
+    ));
     let board = Arc::new(StatusBoard::default());
     let catchup = Handles::default();
-    let forge_counts = Arc::new(Counts::pushing_to(MetricsSink::for_component(settings.metrics_endpoint.as_deref(), "spira-runtime")));
+    let forge_counts = Arc::new(Counts::pushing_to(MetricsSink::for_component(
+        settings.metrics_endpoint.as_deref(),
+        "spira-runtime",
+    )));
     let base_mail = Arc::new(edges.mail.clone());
     let operator_mail = crate::operator_mail(edges.mail.clone());
     let concierge_mail = crate::concierge_mail(edges.mail);
-    let row_host = crate::row_host::RowHost::from_settings(settings, edges.clock.clone(), edges.incidents);
+    let row_host =
+        crate::row_host::RowHost::from_settings(settings, edges.clock.clone(), edges.incidents);
     let effects = Arc::new(Effects {
         heartbeat_url: settings.heartbeat_url.clone(),
         dial: edges.dial.clone(),
@@ -109,36 +118,97 @@ pub fn compose(settings: &Settings, edges: Edges) -> Hosted {
         vm_pool: edges.vm_pool,
         ..Effects::default()
     });
-    Hosted { sink, effects, board, catchup, forge_counts, units: edges.units, marker: edges.marker, clock: edges.clock }
+    Hosted {
+        sink,
+        effects,
+        board,
+        catchup,
+        forge_counts,
+        units: edges.units,
+        marker: edges.marker,
+        clock: edges.clock,
+    }
 }
 
 impl Hosted {
     /// The sources, not yet started: the unit manager the effects run on is the one `unit.ran` reads.
-    pub fn sources(&self, settings: &Settings, cfg: &dyn Fn(&str) -> Result<String, String>, store: Option<crate::StoreViews>, repos: std::collections::BTreeSet<String>) -> Result<Sources, String> {
+    pub fn sources(
+        &self,
+        settings: &Settings,
+        cfg: &dyn Fn(&str) -> Result<String, String>,
+        store: Option<crate::StoreViews>,
+        repos: std::collections::BTreeSet<String>,
+    ) -> Result<Sources, String> {
         let forge = self.forge_admit(settings, repos);
-        crate::sources::real(cfg, self.units.completions(), self.clock.clone(), store, settings.world.ctx_status_dir.clone(), (crate::tasks::watched_files(settings), settings.topics.clone()), forge)
+        crate::sources::real(
+            cfg,
+            self.units.completions(),
+            self.clock.clone(),
+            store,
+            settings.world.ctx_status_dir.clone(),
+            (
+                crate::tasks::watched_files(settings),
+                settings.topics.clone(),
+            ),
+            forge,
+        )
     }
 
     /// What the `forge.changed` source admits, and where it counts it.
-    pub fn forge_admit(&self, settings: &Settings, repos: std::collections::BTreeSet<String>) -> crate::sources::forge_hook::Admit {
-        crate::sources::forge_hook::Admit { repos, kinds: crate::tasks::forge_kinds(settings), catchup: self.catchup.clone(), counts: self.forge_counts.clone() }
+    pub fn forge_admit(
+        &self,
+        settings: &Settings,
+        repos: std::collections::BTreeSet<String>,
+    ) -> crate::sources::forge_hook::Admit {
+        crate::sources::forge_hook::Admit {
+            repos,
+            kinds: crate::tasks::forge_kinds(settings),
+            catchup: self.catchup.clone(),
+            counts: self.forge_counts.clone(),
+        }
     }
 
     /// Runs `effect` through the effect runner the engine runs, as the task that owns it would.
     pub fn run(&self, effect: &str, input: &str) -> Result<String, String> {
         use runtime::host::EffectRunner;
-        self.effects.run(effect, &EffectSpec::keyed(effect, effect, input, 10_000))
+        self.effects
+            .run(effect, &EffectSpec::keyed(effect, effect, input, 10_000))
     }
 
     /// The engine over `journal`, writing to this composition's sink and status board, and the
     /// store views its sources read.
-    pub fn boot(&self, settings: &Settings, journal: Arc<dyn Journal>, startup: &Arc<crate::Startup>) -> Result<(Engine, Option<crate::StoreViews>), String> {
-        crate::start_engine(settings, journal, self.clock.clone(), self.marker.clone(), self.sink.clone(), self.board.clone(), startup)
+    pub fn boot(
+        &self,
+        settings: &Settings,
+        journal: Arc<dyn Journal>,
+        startup: &Arc<crate::Startup>,
+    ) -> Result<(Engine, Option<crate::StoreViews>), String> {
+        crate::start_engine(
+            settings,
+            journal,
+            self.clock.clone(),
+            self.marker.clone(),
+            self.sink.clone(),
+            self.board.clone(),
+            startup,
+        )
     }
 
     /// The dispatch loop's options: its own records go to the same sink as the engine's.
-    pub fn serve_opts(&self, kick: Arc<dyn Fn() + Send + Sync>, max_sleep_ms: Option<u64>, before_turn: TurnHook) -> ServeOpts {
-        ServeOpts { kick: Some(kick), max_sleep_ms, sink: Some(self.sink.clone()), pool: None, before_turn: Some(before_turn), turn_budget: None }
+    pub fn serve_opts(
+        &self,
+        kick: Arc<dyn Fn() + Send + Sync>,
+        max_sleep_ms: Option<u64>,
+        before_turn: TurnHook,
+    ) -> ServeOpts {
+        ServeOpts {
+            kick: Some(kick),
+            max_sleep_ms,
+            sink: Some(self.sink.clone()),
+            pool: None,
+            before_turn: Some(before_turn),
+            turn_budget: None,
+        }
     }
 }
 
@@ -148,17 +218,30 @@ pub enum Delivery {
     /// A series pushed to the metrics endpoint.
     Metric(&'static str),
     /// A topic family published to the broker; `sample` is the one topic the drive publishes.
-    Topic { family: &'static str, sample: &'static str },
+    Topic {
+        family: &'static str,
+        sample: &'static str,
+    },
     /// A message delivered to a mailbox under the mail root.
     Mail { mailbox: &'static str },
     /// A call the unit backend takes, as `<verb> <unit>`.
     Unit(&'static str),
     /// A time-series row of `family` at the metrics endpoint; `mark` is a value only the drive's row holds.
-    Row { family: &'static str, mark: &'static str },
+    Row {
+        family: &'static str,
+        mark: &'static str,
+    },
     /// A write to the lifecycle store: the answer to `read` holds `holds` once it has happened.
-    Store { write: &'static str, read: &'static [&'static str], holds: &'static str },
+    Store {
+        write: &'static str,
+        read: &'static [&'static str],
+        holds: &'static str,
+    },
     /// An alert whose subject holds `subject`, in a mailbox under the mail root.
-    Alert { mailbox: &'static str, subject: &'static str },
+    Alert {
+        mailbox: &'static str,
+        subject: &'static str,
+    },
     /// A handler call marked in progress and then cleared.
     Mark,
 }
@@ -194,29 +277,62 @@ pub fn components() -> Vec<Component> {
         component("reconciler rows (row host)", crate::row_host::declared()),
         component("ref topic publisher", refs_declared()),
         component("pr topic publishers", crate::pr_topics::declared()),
-        component("issue topic publisher", crate::tasks::f::intake_gh::declared()),
+        component(
+            "issue topic publisher",
+            crate::tasks::f::intake_gh::declared(),
+        ),
         component("watch topic publisher", crate::watch_topics::declared()),
-        component("heimdall alarm publisher", crate::tasks::b::reconcile_heimdall::declared()),
+        component(
+            "heimdall alarm publisher",
+            crate::tasks::b::reconcile_heimdall::declared(),
+        ),
         component("operator mail", crate::watchers::deploy_verdict::declared()),
-        component("concierge mail", crate::watchers::reconciler_flow::declared()),
+        component(
+            "concierge mail",
+            crate::watchers::reconciler_flow::declared(),
+        ),
         component("unit manager", unit_declared()),
         component("engine marker", marker_declared()),
         component("forge", crate::api_budget::declared()),
-        component("topic feed condition", crate::watchers::topic_feed::declared()),
+        component(
+            "topic feed condition",
+            crate::watchers::topic_feed::declared(),
+        ),
         component("sources", crate::sources::forge_hook::declared()),
         component("archive sweep", crate::tasks::c::sweep_archive::declared()),
         component("watch.runtime", crate::tasks::d::watch_runtime::declared()),
         component("watch.perf", crate::tasks::d::watch_perf::declared()),
-        component("watch.dwarf_usage", crate::tasks::e::watch_dwarf_usage::declared()),
-        component("watch.unit_usage", crate::tasks::e::watch_unit_usage::declared()),
-        component("watch.transitions", crate::tasks::e::watch_transitions::declared()),
+        component(
+            "watch.dwarf_usage",
+            crate::tasks::e::watch_dwarf_usage::declared(),
+        ),
+        component(
+            "watch.unit_usage",
+            crate::tasks::e::watch_unit_usage::declared(),
+        ),
+        component(
+            "watch.transitions",
+            crate::tasks::e::watch_transitions::declared(),
+        ),
         component("sentinel.call", crate::tasks::a::sentinel_call::declared()),
         component("sentinel.pass", crate::tasks::a::sentinel_pass::declared()),
-        component("flow.watch status", crate::watchers::reconciler_flow::status_declared()),
+        component(
+            "flow.watch status",
+            crate::watchers::reconciler_flow::status_declared(),
+        ),
         component("duties", crate::tasks::f::duties::declared()),
-        component("batcher.local pause ask", crate::tasks::a::batcher_local::declared()),
-        component("incident.alarms", crate::tasks::b::incident_alarms::declared()),
-        component("incident.probe", crate::tasks::e::incident_probe::declared()),
+        component(
+            "batcher.local pause ask",
+            crate::tasks::a::batcher_local::declared(),
+        ),
+        component(
+            "incident.alarms",
+            crate::tasks::b::incident_alarms::declared(),
+        ),
+        component(
+            "incident.probe",
+            crate::tasks::e::incident_probe::declared(),
+        ),
         component("status board", vec![]),
         component("vm pool", vec![]),
     ]
@@ -229,33 +345,68 @@ fn refs(dial: Dial) -> spira_pub::refs::RefBus {
 /// A ref this process moved reaches the broker.
 fn refs_declared() -> Vec<Declared> {
     let drive = |hosted: &Hosted, _: &Drive| {
-        hosted.effects.refs.moved("probe", "refs/heads/probe", None, "probe");
+        hosted
+            .effects
+            .refs
+            .moved("probe", "refs/heads/probe", None, "probe");
         Ok(())
     };
-    vec![Declared { delivers: Delivery::Topic { family: "ref/+/#", sample: "ref/probe/refs/heads/probe" }, drive }]
+    vec![Declared {
+        delivers: Delivery::Topic {
+            family: "ref/+/#",
+            sample: "ref/probe/refs/heads/probe",
+        },
+        drive,
+    }]
 }
 
 /// The engine's turns mark each handler call at the marker the composition was given.
 fn marker_declared() -> Vec<Declared> {
-    vec![Declared { delivers: Delivery::Mark, drive: |hosted, drive| (drive.turns)(hosted) }]
+    vec![Declared {
+        delivers: Delivery::Mark,
+        drive: |hosted, drive| (drive.turns)(hosted),
+    }]
 }
 
 /// Runs `effect` with `input` as the engine would, for a drive.
-pub fn run_with(hosted: &Hosted, effect: &str, input: &impl serde::Serialize) -> Result<(), String> {
-    hosted.run(effect, &serde_json::to_string(input).map_err(|e| e.to_string())?).map(|_| ())
+pub fn run_with(
+    hosted: &Hosted,
+    effect: &str,
+    input: &impl serde::Serialize,
+) -> Result<(), String> {
+    hosted
+        .run(
+            effect,
+            &serde_json::to_string(input).map_err(|e| e.to_string())?,
+        )
+        .map(|_| ())
 }
 
 /// Runs `effect` with one topic to publish, as the tasks that publish retained topics ask.
 pub fn publish_topic(hosted: &Hosted, effect: &str, topic: &str) -> Result<(), String> {
-    let topics: crate::resident_topics::Topics = [(topic.to_string(), serde_json::json!({ "state": "probe" }))].into();
-    hosted.run(effect, &serde_json::to_string(&topics).map_err(|e| e.to_string())?).map(|_| ())
+    let topics: crate::resident_topics::Topics =
+        [(topic.to_string(), serde_json::json!({ "state": "probe" }))].into();
+    hosted
+        .run(
+            effect,
+            &serde_json::to_string(&topics).map_err(|e| e.to_string())?,
+        )
+        .map(|_| ())
 }
 
 /// A `unit.*` effect reaches the unit backend the composition was given.
 fn unit_declared() -> Vec<Declared> {
     let drive = |hosted: &Hosted, _: &Drive| {
         let handle = runtime::units::UnitHandle::named("probe.service");
-        hosted.run(runtime::units::UNIT_RESTART, &serde_json::to_string(&handle).map_err(|e| e.to_string())?).map(|_| ())
+        hosted
+            .run(
+                runtime::units::UNIT_RESTART,
+                &serde_json::to_string(&handle).map_err(|e| e.to_string())?,
+            )
+            .map(|_| ())
     };
-    vec![Declared { delivers: Delivery::Unit("restart probe.service"), drive }]
+    vec![Declared {
+        delivers: Delivery::Unit("restart probe.service"),
+        drive,
+    }]
 }

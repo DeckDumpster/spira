@@ -16,7 +16,11 @@ fn line(i: usize) -> Vec<u8> {
 /// `archive.sh` in an explicit environment: its config loader is marked loaded and `spira_require` is the one function it asks of it.
 fn cli(dir: &Path, args: &[&str]) -> (bool, Vec<u8>) {
     let shim = dir.join("shim.sh");
-    std::fs::write(&shim, "spira_require() { command -v \"$1\" >/dev/null 2>&1; }\n").unwrap();
+    std::fs::write(
+        &shim,
+        "spira_require() { command -v \"$1\" >/dev/null 2>&1; }\n",
+    )
+    .unwrap();
     let script = testkit::manifest_dir().join("../spira/archive.sh");
     let out = Command::new("bash")
         .arg(script)
@@ -38,8 +42,18 @@ fn a_transcript_stored_grown_and_stored_again_restores_verifies_and_queries_as_o
     let tmp = testkit::TempDir::new("sweep-archive-growth");
     let dir: PathBuf = tmp.path().to_path_buf();
     std::fs::create_dir_all(dir.join("projects/p")).unwrap();
-    let p = archive::Paths { archive: dir.join("archive"), projects: dir.join("projects"), default_projects: dir.join("home"), extra: vec![], worktree_root: dir.join("run/worktree") };
-    let job = Store { rel: REL.into(), size: 0, mtime: 0 };
+    let p = archive::Paths {
+        archive: dir.join("archive"),
+        projects: dir.join("projects"),
+        default_projects: dir.join("home"),
+        extra: vec![],
+        worktree_root: dir.join("run/worktree"),
+    };
+    let job = Store {
+        rel: REL.into(),
+        size: 0,
+        mtime: 0,
+    };
     let mut data: Vec<u8> = (0..9_000).flat_map(line).collect();
     assert!(data.len() > 8 << 20, "more than one frame");
     std::fs::write(p.projects.join(REL), &data).unwrap();
@@ -69,16 +83,36 @@ fn a_transcript_stored_grown_and_stored_again_restores_verifies_and_queries_as_o
     let index_bytes = || std::fs::read(p.index()).unwrap();
     let kept = index_bytes();
     let (ok, out) = cli(&dir, &["sweep"]);
-    assert!(ok && String::from_utf8_lossy(&out).contains("0 stored") && String::from_utf8_lossy(&out).contains("index untouched"), "{}", String::from_utf8_lossy(&out));
-    assert_eq!(index_bytes(), kept, "a sweep that stored nothing leaves the index untouched");
+    assert!(
+        ok && String::from_utf8_lossy(&out).contains("0 stored")
+            && String::from_utf8_lossy(&out).contains("index untouched"),
+        "{}",
+        String::from_utf8_lossy(&out)
+    );
+    assert_eq!(
+        index_bytes(),
+        kept,
+        "a sweep that stored nothing leaves the index untouched"
+    );
 
     data.extend(line(9_002));
     std::fs::write(p.projects.join(REL), &data).unwrap();
     let (ok, out) = cli(&dir, &["sweep"]);
-    assert!(ok && String::from_utf8_lossy(&out).contains("1 stored"), "{}", String::from_utf8_lossy(&out));
+    assert!(
+        ok && String::from_utf8_lossy(&out).contains("1 stored"),
+        "{}",
+        String::from_utf8_lossy(&out)
+    );
     let grown = index_bytes();
-    assert!(grown.starts_with(&kept) && grown.len() > kept.len(), "the sweep appended its row to the index");
-    assert_eq!(String::from_utf8(grown.clone()).unwrap().lines().count(), 2, "the compacted row and the one the sweep appended");
+    assert!(
+        grown.starts_with(&kept) && grown.len() > kept.len(),
+        "the sweep appended its row to the index"
+    );
+    assert_eq!(
+        String::from_utf8(grown.clone()).unwrap().lines().count(),
+        2,
+        "the compacted row and the one the sweep appended"
+    );
     let (ok, restored) = cli(&dir, &["restore", REL]);
     assert!(ok && restored == data);
     let (ok, verified) = cli(&dir, &["verify"]);
@@ -86,7 +120,11 @@ fn a_transcript_stored_grown_and_stored_again_restores_verifies_and_queries_as_o
 
     std::fs::remove_file(p.projects.join(REL)).unwrap();
     let (ok, out) = cli(&dir, &["sweep"]);
-    assert!(ok && String::from_utf8_lossy(&out).contains("1 row(s) in the index"), "{}", String::from_utf8_lossy(&out));
+    assert!(
+        ok && String::from_utf8_lossy(&out).contains("1 row(s) in the index"),
+        "{}",
+        String::from_utf8_lossy(&out)
+    );
     assert_eq!(index_bytes(), grown, "a row whose source is gone is kept");
     let (ok, rows) = cli(&dir, &["query", "--json"]);
     assert!(ok && String::from_utf8(rows).unwrap().lines().count() == 1);

@@ -7,7 +7,11 @@ const DEFAULT_ROUNDS: usize = 5000;
 
 pub fn sha512_crypt(pw: &[u8], salt: &[u8], rounds: usize) -> String {
     let salt = &salt[..salt.len().min(16)];
-    let b = Sha512::new().chain_update(pw).chain_update(salt).chain_update(pw).finalize();
+    let b = Sha512::new()
+        .chain_update(pw)
+        .chain_update(salt)
+        .chain_update(pw)
+        .finalize();
 
     let mut a = Sha512::new().chain_update(pw).chain_update(salt);
     let mut n = pw.len();
@@ -59,9 +63,27 @@ pub fn sha512_crypt(pw: &[u8], salt: &[u8], rounds: usize) -> String {
     }
 
     const ORDER: [(usize, usize, usize); 21] = [
-        (0, 21, 42), (22, 43, 1), (44, 2, 23), (3, 24, 45), (25, 46, 4), (47, 5, 26), (6, 27, 48),
-        (28, 49, 7), (50, 8, 29), (9, 30, 51), (31, 52, 10), (53, 11, 32), (12, 33, 54), (34, 55, 13),
-        (56, 14, 35), (15, 36, 57), (37, 58, 16), (59, 17, 38), (18, 39, 60), (40, 61, 19), (62, 20, 41),
+        (0, 21, 42),
+        (22, 43, 1),
+        (44, 2, 23),
+        (3, 24, 45),
+        (25, 46, 4),
+        (47, 5, 26),
+        (6, 27, 48),
+        (28, 49, 7),
+        (50, 8, 29),
+        (9, 30, 51),
+        (31, 52, 10),
+        (53, 11, 32),
+        (12, 33, 54),
+        (34, 55, 13),
+        (56, 14, 35),
+        (15, 36, 57),
+        (37, 58, 16),
+        (59, 17, 38),
+        (18, 39, 60),
+        (40, 61, 19),
+        (62, 20, 41),
     ];
     let mut out = String::new();
     let mut emit = |w: u32, chars: usize| {
@@ -72,7 +94,10 @@ pub fn sha512_crypt(pw: &[u8], salt: &[u8], rounds: usize) -> String {
         }
     };
     for (x, y, z) in ORDER {
-        emit(((digest[x] as u32) << 16) | ((digest[y] as u32) << 8) | digest[z] as u32, 4);
+        emit(
+            ((digest[x] as u32) << 16) | ((digest[y] as u32) << 8) | digest[z] as u32,
+            4,
+        );
     }
     emit(digest[63] as u32, 2);
     let salt = String::from_utf8_lossy(salt);
@@ -129,9 +154,16 @@ impl Credential {
     }
 
     pub fn load(path: &Path, user: &str) -> Result<Credential, String> {
-        let mode = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?.permissions().mode();
+        let mode = std::fs::metadata(path)
+            .map_err(|e| format!("{}: {e}", path.display()))?
+            .permissions()
+            .mode();
         if mode & 0o077 != 0 {
-            return Err(format!("{} is mode {:o}; it must be 0600 (group/other bits set)", path.display(), mode & 0o777));
+            return Err(format!(
+                "{} is mode {:o}; it must be 0600 (group/other bits set)",
+                path.display(),
+                mode & 0o777
+            ));
         }
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         Credential::parse(&text, user)
@@ -143,7 +175,10 @@ impl Credential {
             Credential::Sha512Crypt(h) => {
                 let parts: Vec<&str> = h.split('$').collect();
                 let (rounds, salt) = if parts.len() == 5 {
-                    match parts[2].strip_prefix("rounds=").and_then(|r| r.parse::<usize>().ok()) {
+                    match parts[2]
+                        .strip_prefix("rounds=")
+                        .and_then(|r| r.parse::<usize>().ok())
+                    {
                         Some(r) => (r.clamp(1000, 999_999_999), parts[3]),
                         None => return false,
                     }
@@ -151,7 +186,10 @@ impl Credential {
                     (DEFAULT_ROUNDS, parts[2])
                 };
                 let want = sha512_crypt(password.as_bytes(), salt.as_bytes(), rounds);
-                ct_eq(want.rsplit('$').next().unwrap_or("").as_bytes(), h.rsplit('$').next().unwrap_or("x").as_bytes())
+                ct_eq(
+                    want.rsplit('$').next().unwrap_or("").as_bytes(),
+                    h.rsplit('$').next().unwrap_or("x").as_bytes(),
+                )
             }
         }
     }
@@ -184,7 +222,9 @@ mod tests {
         let f = d.join("pw");
         std::fs::write(&f, "x\n").unwrap();
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(Credential::load(&f, "operator").unwrap_err().contains("0600"));
+        assert!(Credential::load(&f, "operator")
+            .unwrap_err()
+            .contains("0600"));
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert!(Credential::load(&f, "operator").is_ok());
     }

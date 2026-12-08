@@ -107,7 +107,12 @@ pub const EFFECTS: &[&str] = &[OBSERVE, TRIM_CACHE, MAINTAIN, REMOVE_TMP, CAP_LO
 /// Appended to by the runtime and the reconciler themselves, so no unit file names it.
 pub const RECONCILER_LOG: &str = "reconciler.log";
 /// The only git maintenance tasks ever run: both lossless, neither prunes reachable history.
-pub const MAINTAIN_ARGS: &[&str] = &["maintenance", "run", "--task=loose-objects", "--task=incremental-repack"];
+pub const MAINTAIN_ARGS: &[&str] = &[
+    "maintenance",
+    "run",
+    "--task=loose-objects",
+    "--task=incremental-repack",
+];
 const MAINTAIN_DEADLINE_MS: u64 = 600_000;
 /// git's default for `maintenance.loose-objects.auto`.
 const LOOSE_OBJECTS_AUTO: u64 = 100;
@@ -122,9 +127,33 @@ pub const TMP_ROOT_KEY: &str = "SPIRA_TMP_PROBE_PATH";
 pub const TMP_IDLE_KEY: &str = "SPIRA_RECLAIM_TMP_IDLE_HOURS";
 pub const LOG_CAP_KEY: &str = "SPIRA_RECLAIM_LOG_CAP_MB";
 pub const LOG_KEEP_KEY: &str = "SPIRA_RECLAIM_LOG_KEEP";
-pub const KEYS: &[&str] = &[CADENCE_KEY, CACHE_DIR_KEY, STORE_ROOT_KEY, "SPIRA_RUN", CACHE_CAP_KEY, TMP_ROOT_KEY, TMP_IDLE_KEY, LOG_CAP_KEY, LOG_KEEP_KEY, "SPIRA_WIKI"];
+pub const KEYS: &[&str] = &[
+    CADENCE_KEY,
+    CACHE_DIR_KEY,
+    STORE_ROOT_KEY,
+    "SPIRA_RUN",
+    CACHE_CAP_KEY,
+    TMP_ROOT_KEY,
+    TMP_IDLE_KEY,
+    LOG_CAP_KEY,
+    LOG_KEEP_KEY,
+    "SPIRA_WIKI",
+];
 
-pub const SPEC: Spec = Spec { name: NAME, stream: STREAM, tick: TICK, state: STATE, probe: OBSERVE, probe_deadline_ms: 120_000, cadence_key: CADENCE_KEY, calendar: false, effects: EFFECTS, keys: KEYS, probe_input_key: None, jitter_key: None };
+pub const SPEC: Spec = Spec {
+    name: NAME,
+    stream: STREAM,
+    tick: TICK,
+    state: STATE,
+    probe: OBSERVE,
+    probe_deadline_ms: 120_000,
+    cadence_key: CADENCE_KEY,
+    calendar: false,
+    effects: EFFECTS,
+    keys: KEYS,
+    probe_input_key: None,
+    jitter_key: None,
+};
 
 /// `Reclaim`, or why a candidate is skipped (`judge`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,7 +205,10 @@ pub struct Backlog {
 impl Repo {
     /// An unknown backlog is maintained, so git itself reports what is wrong with the row.
     fn needs_maintenance(&self) -> bool {
-        !self.error.is_empty() || self.backlog.is_none_or(|b| b.loose >= LOOSE_OBJECTS_AUTO || b.unindexed_packs >= INCREMENTAL_REPACK_AUTO)
+        !self.error.is_empty()
+            || self.backlog.is_none_or(|b| {
+                b.loose >= LOOSE_OBJECTS_AUTO || b.unindexed_packs >= INCREMENTAL_REPACK_AUTO
+            })
     }
 }
 
@@ -209,7 +241,13 @@ pub enum Phase {
 }
 
 /// `state × event → state`. A tick while `reclaiming` is refused, naming `reclaiming`.
-pub const TRANSITIONS: &[(Phase, &str, Phase)] = &[(Phase::Idle, "tick", Phase::Observing), (Phase::Observing, "observed:low", Phase::Reclaiming), (Phase::Observing, "observed:idle", Phase::Idle), (Phase::Reclaiming, "outcome", Phase::Reclaiming), (Phase::Reclaiming, "done", Phase::Idle)];
+pub const TRANSITIONS: &[(Phase, &str, Phase)] = &[
+    (Phase::Idle, "tick", Phase::Observing),
+    (Phase::Observing, "observed:low", Phase::Reclaiming),
+    (Phase::Observing, "observed:idle", Phase::Idle),
+    (Phase::Reclaiming, "outcome", Phase::Reclaiming),
+    (Phase::Reclaiming, "done", Phase::Idle),
+];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -236,12 +274,22 @@ fn phase_name(p: Phase) -> &'static str {
 }
 
 fn number(cfg: &Cfg, key: &str) -> Result<u64, String> {
-    let raw = cfg.get(key).ok_or_else(|| format!("{key} is read but not declared"))?;
-    raw.trim().parse::<u64>().map_err(|_| format!("{key} must be a whole number, got {raw:?}"))
+    let raw = cfg
+        .get(key)
+        .ok_or_else(|| format!("{key} is read but not declared"))?;
+    raw.trim()
+        .parse::<u64>()
+        .map_err(|_| format!("{key} must be a whole number, got {raw:?}"))
 }
 
 fn act(name: &str, key: String, input: String, deadline_ms: u64) -> Act {
-    Act { name: name.into(), key, input, deadline_ms, probe: false }
+    Act {
+        name: name.into(),
+        key,
+        input,
+        deadline_ms,
+        probe: false,
+    }
 }
 
 /// The acts a snapshot calls for: the tmp, maintain, cache and log legs, the cache chosen by
@@ -251,18 +299,42 @@ pub fn plan(cfg: &Cfg, snap: &Snapshot) -> Result<Vec<Act>, String> {
     let log_cap = number(cfg, LOG_CAP_KEY)? * MIB;
     let mut acts = vec![];
     for c in snap.tmp.iter().filter(|c| c.verdict == Verdict::Reclaim) {
-        acts.push(act(REMOVE_TMP, format!("{}:{}", c.path, c.age), c.path.clone(), 300_000));
+        acts.push(act(
+            REMOVE_TMP,
+            format!("{}:{}", c.path, c.age),
+            c.path.clone(),
+            300_000,
+        ));
     }
     for r in snap.repos.iter().filter(|r| r.needs_maintenance()) {
-        acts.push(act(MAINTAIN, format!("maintain:{}", r.name), serde_json::to_string(r).map_err(|e| e.to_string())?, MAINTAIN_DEADLINE_MS));
+        acts.push(act(
+            MAINTAIN,
+            format!("maintain:{}", r.name),
+            serde_json::to_string(r).map_err(|e| e.to_string())?,
+            MAINTAIN_DEADLINE_MS,
+        ));
     }
-    let files: Vec<(u64, u64, String)> = snap.cache.iter().map(|f| (f.mtime, f.bytes, f.path.clone())).collect();
+    let files: Vec<(u64, u64, String)> = snap
+        .cache
+        .iter()
+        .map(|f| (f.mtime, f.bytes, f.path.clone()))
+        .collect();
     let trim = reclaim::trim_selection(&files, cache_cap);
     if !trim.is_empty() {
-        acts.push(act(TRIM_CACHE, "cache".into(), serde_json::to_string(&trim).map_err(|e| e.to_string())?, 120_000));
+        acts.push(act(
+            TRIM_CACHE,
+            "cache".into(),
+            serde_json::to_string(&trim).map_err(|e| e.to_string())?,
+            120_000,
+        ));
     }
     for l in snap.logs.iter().filter(|l| l.bytes > log_cap) {
-        acts.push(act(CAP_LOG, format!("log:{}:{}", l.path, l.bytes), l.path.clone(), 120_000));
+        acts.push(act(
+            CAP_LOG,
+            format!("log:{}:{}", l.path, l.bytes),
+            l.path.clone(),
+            120_000,
+        ));
     }
     Ok(acts)
 }
@@ -302,14 +374,20 @@ pub struct Pinned {
     pub log_keep: u64,
 }
 
-fn cache_dir(get: &dyn Fn(&str) -> Result<String, String>) -> Result<Option<std::path::PathBuf>, String> {
+fn cache_dir(
+    get: &dyn Fn(&str) -> Result<String, String>,
+) -> Result<Option<std::path::PathBuf>, String> {
     for k in [CACHE_DIR_KEY, STORE_ROOT_KEY] {
         let v = get(k)?;
         let v = v.trim();
         if v.is_empty() {
             continue;
         }
-        return if std::path::Path::new(v).is_absolute() { Ok(Some(v.into())) } else { Err(format!("{k} must be an absolute path, got {v:?}")) };
+        return if std::path::Path::new(v).is_absolute() {
+            Ok(Some(v.into()))
+        } else {
+            Err(format!("{k} must be an absolute path, got {v:?}"))
+        };
     }
     let run = get("SPIRA_RUN")?;
     Ok(Some(std::path::Path::new(run.trim()).join("sccache-dav")).filter(|d| d.is_absolute()))
@@ -317,8 +395,20 @@ fn cache_dir(get: &dyn Fn(&str) -> Result<String, String>) -> Result<Option<std:
 
 impl Pinned {
     pub fn read(get: &dyn Fn(&str) -> Result<String, String>) -> Result<Pinned, String> {
-        let dir = |k: &str| get(k).map(|v| Some(v.trim().to_string()).filter(|v| !v.is_empty()).map(std::path::PathBuf::from));
-        let num = |k: &str| get(k).and_then(|v| v.trim().parse::<u64>().map_err(|_| format!("{k} must be a whole number, got {v:?}")));
+        let dir = |k: &str| {
+            get(k).map(|v| {
+                Some(v.trim().to_string())
+                    .filter(|v| !v.is_empty())
+                    .map(std::path::PathBuf::from)
+            })
+        };
+        let num = |k: &str| {
+            get(k).and_then(|v| {
+                v.trim()
+                    .parse::<u64>()
+                    .map_err(|_| format!("{k} must be a whole number, got {v:?}"))
+            })
+        };
         Ok(Pinned {
             cache_dir: cache_dir(get)?,
             tmp_root: dir(TMP_ROOT_KEY)?,
@@ -333,7 +423,9 @@ impl Pinned {
 }
 
 fn epoch_now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 fn to_candidates(planned: Vec<reclaim::Candidate>) -> Vec<Candidate> {
@@ -346,7 +438,9 @@ fn to_candidates(planned: Vec<reclaim::Candidate>) -> Vec<Candidate> {
             verdict: match c.verdict {
                 reclaim::Verdict::Reclaim => Verdict::Reclaim,
                 reclaim::Verdict::Skip(why) if why == "symlink" => Verdict::Symlink,
-                reclaim::Verdict::Skip(why) if why.starts_with("holds a socket") => Verdict::Special,
+                reclaim::Verdict::Skip(why) if why.starts_with("holds a socket") => {
+                    Verdict::Special
+                }
                 reclaim::Verdict::Skip(_) => Verdict::Fresh,
             },
         })
@@ -354,8 +448,14 @@ fn to_candidates(planned: Vec<reclaim::Candidate>) -> Vec<Candidate> {
 }
 
 fn log_targets(p: &Pinned) -> Vec<std::path::PathBuf> {
-    let Some(run) = p.run_dir.as_deref() else { return vec![] };
-    let mut targets = p.unit_dir.as_deref().map(|u| reclaim::unit_log_targets(u, run)).unwrap_or_default();
+    let Some(run) = p.run_dir.as_deref() else {
+        return vec![];
+    };
+    let mut targets = p
+        .unit_dir
+        .as_deref()
+        .map(|u| reclaim::unit_log_targets(u, run))
+        .unwrap_or_default();
     let own = run.join(RECONCILER_LOG);
     if !targets.contains(&own) {
         targets.push(own);
@@ -367,8 +467,13 @@ fn log_sizes(p: &Pinned) -> Vec<LogFile> {
     log_targets(p)
         .into_iter()
         .filter_map(|path| {
-            let meta = std::fs::symlink_metadata(&path).ok().filter(|m| m.is_file())?;
-            Some(LogFile { path: path.display().to_string(), bytes: meta.len() })
+            let meta = std::fs::symlink_metadata(&path)
+                .ok()
+                .filter(|m| m.is_file())?;
+            Some(LogFile {
+                path: path.display().to_string(),
+                bytes: meta.len(),
+            })
         })
         .collect()
 }
@@ -376,23 +481,43 @@ fn log_sizes(p: &Pinned) -> Vec<LogFile> {
 /// The repo map does not hold the wiki checkout, whose export commits would otherwise stay loose.
 pub fn with_wiki(mut repos: Vec<Repo>, wiki: &str) -> Vec<Repo> {
     if !wiki.trim().is_empty() {
-        repos.push(Repo { name: "wiki".into(), path: wiki.into(), ..Repo::default() });
+        repos.push(Repo {
+            name: "wiki".into(),
+            path: wiki.into(),
+            ..Repo::default()
+        });
     }
     repos
 }
 
 /// What the observe reads off the disk: the cache directory and the tmp root.
 pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
-    let get = |k: &str| s.task_config.get(k).cloned().ok_or_else(|| format!("{k} is not in the settings"));
-    let Ok(p) = Pinned::read(&get) else { return vec![] };
+    let get = |k: &str| {
+        s.task_config
+            .get(k)
+            .cloned()
+            .ok_or_else(|| format!("{k} is not in the settings"))
+    };
+    let Ok(p) = Pinned::read(&get) else {
+        return vec![];
+    };
     let logs = log_targets(&p);
-    p.cache_dir.into_iter().chain(p.tmp_root).chain(crate::tasks::object_dirs(s)).chain(logs).collect()
+    p.cache_dir
+        .into_iter()
+        .chain(p.tmp_root)
+        .chain(crate::tasks::object_dirs(s))
+        .chain(logs)
+        .collect()
 }
 
 /// When the first tmp directory the snapshot found too fresh to reclaim has been idle long enough.
 pub fn tmp_due(cfg: &Cfg, snap: &Snapshot, now_ms: u64) -> Option<u64> {
     let idle_s = number(cfg, TMP_IDLE_KEY).ok()? * 3_600;
-    snap.tmp.iter().filter(|c| c.verdict == Verdict::Fresh && c.age < idle_s).map(|c| now_ms + (idle_s - c.age) * 1000).min()
+    snap.tmp
+        .iter()
+        .filter(|c| c.verdict == Verdict::Fresh && c.age < idle_s)
+        .map(|c| now_ms + (idle_s - c.age) * 1000)
+        .min()
 }
 
 /// How long a maintenance that found `objects/maintenance.lock` held waits before it asks again: the age a lock must pass to be cleared.
@@ -401,33 +526,92 @@ const LOCK_RETRY_MS: u64 = 2 * MAINTAIN_DEADLINE_MS;
 /// The runner of [`OBSERVE`]: the host's facts, read in this process.
 pub fn observe(p: &Pinned, mut repos: Vec<Repo>) -> Result<String, String> {
     for r in repos.iter_mut().filter(|r| r.error.is_empty()) {
-        r.backlog = reclaim::git_backlog(std::path::Path::new(&r.path)).ok().map(|b| Backlog { loose: b.loose, unindexed_packs: b.unindexed_packs });
+        r.backlog = reclaim::git_backlog(std::path::Path::new(&r.path))
+            .ok()
+            .map(|b| Backlog {
+                loose: b.loose,
+                unindexed_packs: b.unindexed_packs,
+            });
     }
     let now = epoch_now();
-    let tmp = p.tmp_root.as_deref().map(|r| to_candidates(reclaim::tmp_plan(r, reclaim::own_uid(), now, p.tmp_idle_secs))).unwrap_or_default();
-    let cache = p.cache_dir.as_deref().map(|d| reclaim::cache_files(d, now)).unwrap_or_default().into_iter().map(|(mtime, bytes, path)| CacheFile { mtime, bytes, path: path.display().to_string() }).collect();
-    serde_json::to_string(&Snapshot { repos, cache, tmp, logs: log_sizes(p) }).map_err(|e| e.to_string())
+    let tmp = p
+        .tmp_root
+        .as_deref()
+        .map(|r| {
+            to_candidates(reclaim::tmp_plan(
+                r,
+                reclaim::own_uid(),
+                now,
+                p.tmp_idle_secs,
+            ))
+        })
+        .unwrap_or_default();
+    let cache = p
+        .cache_dir
+        .as_deref()
+        .map(|d| reclaim::cache_files(d, now))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(mtime, bytes, path)| CacheFile {
+            mtime,
+            bytes,
+            path: path.display().to_string(),
+        })
+        .collect();
+    serde_json::to_string(&Snapshot {
+        repos,
+        cache,
+        tmp,
+        logs: log_sizes(p),
+    })
+    .map_err(|e| e.to_string())
 }
 
 /// The runner of [`REMOVE_TMP`]: re-plans the tmp root at act time and removes `path` only when
 /// it is still a top-level directory there and still reclaimable.
 pub fn remove_tmp(p: &Pinned, path: &str) -> Result<String, String> {
-    let root = p.tmp_root.as_deref().ok_or("no tmp root is configured — refusing")?;
+    let root = p
+        .tmp_root
+        .as_deref()
+        .ok_or("no tmp root is configured — refusing")?;
     let path = std::path::Path::new(path);
-    let c = reclaim::tmp_plan(root, reclaim::own_uid(), epoch_now(), p.tmp_idle_secs).into_iter().find(|c| c.path == path).ok_or_else(|| format!("{} is not a directory of {} this process owns — refusing", path.display(), root.display()))?;
+    let c = reclaim::tmp_plan(root, reclaim::own_uid(), epoch_now(), p.tmp_idle_secs)
+        .into_iter()
+        .find(|c| c.path == path)
+        .ok_or_else(|| {
+            format!(
+                "{} is not a directory of {} this process owns — refusing",
+                path.display(),
+                root.display()
+            )
+        })?;
     if let reclaim::Verdict::Skip(why) = c.verdict {
-        return Err(format!("{} is not reclaimable at act time ({why}) — refusing", path.display()));
+        return Err(format!(
+            "{} is not reclaimable at act time ({why}) — refusing",
+            path.display()
+        ));
     }
     std::fs::remove_dir_all(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(format!("reclaimed {} {} MiB age {}s", path.display(), c.bytes >> 20, c.age))
+    Ok(format!(
+        "reclaimed {} {} MiB age {}s",
+        path.display(),
+        c.bytes >> 20,
+        c.age
+    ))
 }
 
 /// The runner of [`TRIM_CACHE`]: removes the chosen files, each still under the cache dir and
 /// not a `.tmp` younger than an hour.
 pub fn trim_cache(p: &Pinned, input: &str) -> Result<String, String> {
-    let dir = p.cache_dir.as_deref().ok_or("no cache store root resolves — refusing")?;
+    let dir = p
+        .cache_dir
+        .as_deref()
+        .ok_or("no cache store root resolves — refusing")?;
     let chosen: Vec<String> = serde_json::from_str(input).map_err(|e| e.to_string())?;
-    let live: std::collections::BTreeMap<String, u64> = reclaim::cache_files(dir, epoch_now()).into_iter().map(|(_, b, path)| (path.display().to_string(), b)).collect();
+    let live: std::collections::BTreeMap<String, u64> = reclaim::cache_files(dir, epoch_now())
+        .into_iter()
+        .map(|(_, b, path)| (path.display().to_string(), b))
+        .collect();
     let (mut n, mut freed) = (0u64, 0u64);
     for f in chosen.iter().filter_map(|f| live.get(f).map(|b| (f, *b))) {
         if std::fs::remove_file(f.0).is_ok() {
@@ -435,45 +619,97 @@ pub fn trim_cache(p: &Pinned, input: &str) -> Result<String, String> {
             freed += f.1;
         }
     }
-    Ok(format!("cache {}: trimmed {n} file(s), {} MiB", dir.display(), freed >> 20))
+    Ok(format!(
+        "cache {}: trimmed {n} file(s), {} MiB",
+        dir.display(),
+        freed >> 20
+    ))
 }
 
 /// The runner of [`CAP_LOG`]: re-reads the targets at act time and caps `path` only when it is one.
 pub fn cap_log(p: &Pinned, path: &str) -> Result<String, String> {
     let path = std::path::Path::new(path);
     if !log_targets(p).iter().any(|t| t == path) {
-        return Err(format!("{} is not a log a unit appends to in the run dir — refusing", path.display()));
+        return Err(format!(
+            "{} is not a log a unit appends to in the run dir — refusing",
+            path.display()
+        ));
     }
     Ok(match reclaim::cap_log(path, p.log_cap_bytes, p.log_keep)? {
-        reclaim::CapOutcome::Within { bytes } => format!("{}: {bytes} bytes, within the cap", path.display()),
-        reclaim::CapOutcome::Capped { kept, dropped } => format!("{}: capped, {kept} bytes kept in .1, {dropped} bytes dropped", path.display()),
+        reclaim::CapOutcome::Within { bytes } => {
+            format!("{}: {bytes} bytes, within the cap", path.display())
+        }
+        reclaim::CapOutcome::Capped { kept, dropped } => format!(
+            "{}: capped, {kept} bytes kept in .1, {dropped} bytes dropped",
+            path.display()
+        ),
     })
 }
 
 /// `count:` of `git count-objects -v`: the loose objects.
 fn loose_count(proc: &dyn runtime::ports::Proc, path: &str) -> Result<u64, String> {
     // batch-job: counting loose objects walks the whole object store, cold
-    let spec = runtime::ports::ProcSpec { prog: "git".into(), args: ["-C", path, "count-objects", "-v"].map(String::from).to_vec(), stdin: vec![], deadline: std::time::Duration::from_secs(120) };
+    let spec = runtime::ports::ProcSpec {
+        prog: "git".into(),
+        args: ["-C", path, "count-objects", "-v"]
+            .map(String::from)
+            .to_vec(),
+        stdin: vec![],
+        deadline: std::time::Duration::from_secs(120),
+    };
     let out = proc.run(&spec)?;
     if out.code != Some(0) {
-        return Err(format!("git count-objects -v exit {:?}: {}", out.code, String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!(
+            "git count-objects -v exit {:?}: {}",
+            out.code,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
-    String::from_utf8_lossy(&out.stdout).lines().find_map(|l| l.strip_prefix("count: ")?.trim().parse().ok()).ok_or_else(|| "git count-objects -v printed no count".into())
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|l| l.strip_prefix("count: ")?.trim().parse().ok())
+        .ok_or_else(|| "git count-objects -v printed no count".into())
 }
 
 /// A held `objects/maintenance.lock` makes `git maintenance run` exit 0 having done nothing. One older
 /// than twice the effect's deadline has no live holder and is removed; a younger one is an error.
 fn clear_stale_lock(proc: &dyn runtime::ports::Proc, path: &str) -> Result<bool, String> {
-    let spec = runtime::ports::ProcSpec { prog: "git".into(), args: ["-C", path, "rev-parse", "--git-path", "objects/maintenance.lock"].map(String::from).to_vec(), stdin: vec![], deadline: std::time::Duration::from_secs(5) };
+    let spec = runtime::ports::ProcSpec {
+        prog: "git".into(),
+        args: [
+            "-C",
+            path,
+            "rev-parse",
+            "--git-path",
+            "objects/maintenance.lock",
+        ]
+        .map(String::from)
+        .to_vec(),
+        stdin: vec![],
+        deadline: std::time::Duration::from_secs(5),
+    };
     let out = proc.run(&spec)?;
     if out.code != Some(0) {
-        return Err(format!("git rev-parse exit {:?}: {}", out.code, String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!(
+            "git rev-parse exit {:?}: {}",
+            out.code,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
     let lock = std::path::Path::new(path).join(String::from_utf8_lossy(&out.stdout).trim());
-    let Ok(meta) = std::fs::metadata(&lock) else { return Ok(false) };
-    let age = meta.modified().ok().and_then(|m| m.elapsed().ok()).map_or(0, |a| a.as_secs());
+    let Ok(meta) = std::fs::metadata(&lock) else {
+        return Ok(false);
+    };
+    let age = meta
+        .modified()
+        .ok()
+        .and_then(|m| m.elapsed().ok())
+        .map_or(0, |a| a.as_secs());
     if age <= 2 * MAINTAIN_DEADLINE_MS / 1000 {
-        return Err(format!("{} is held (age {age}s), so maintenance would do nothing", lock.display()));
+        return Err(format!(
+            "{} is held (age {age}s), so maintenance would do nothing",
+            lock.display()
+        ));
     }
     std::fs::remove_file(&lock).map_err(|e| format!("{}: {e}", lock.display()))?;
     Ok(true)
@@ -493,16 +729,38 @@ pub fn maintain(proc: &dyn runtime::ports::Proc, input: &str) -> Result<String, 
     for tasks in [MAINTAIN_ARGS, &MAINTAIN_ARGS[..3]] {
         let mut args = vec!["-C".to_string(), repo.path.clone()];
         args.extend(tasks.iter().map(|a| a.to_string()));
-        let out = proc.run(&runtime::ports::ProcSpec { prog: "git".into(), args, stdin: vec![], deadline: std::time::Duration::from_millis(MAINTAIN_DEADLINE_MS) }).map_err(fail)?;
+        let out = proc
+            .run(&runtime::ports::ProcSpec {
+                prog: "git".into(),
+                args,
+                stdin: vec![],
+                deadline: std::time::Duration::from_millis(MAINTAIN_DEADLINE_MS),
+            })
+            .map_err(fail)?;
         if out.code != Some(0) {
-            return Err(fail(format!("git maintenance exit {:?}: {}", out.code, String::from_utf8_lossy(&out.stderr).trim())));
+            return Err(fail(format!(
+                "git maintenance exit {:?}: {}",
+                out.code,
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
         }
     }
     let after = loose_count(proc, &repo.path).map_err(fail)?;
-    Ok(format!("{}: loose objects {before} before, {after} after{}", repo.name, if cleared { " (removed a stale maintenance.lock)" } else { "" }))
+    Ok(format!(
+        "{}: loose objects {before} before, {after} after{}",
+        repo.name,
+        if cleared {
+            " (removed a stale maintenance.lock)"
+        } else {
+            ""
+        }
+    ))
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("phase"), runtime::rows::Part::Field("pending")];
+const ROW_PARTS: &[runtime::rows::Part] = &[
+    runtime::rows::Part::Field("phase"),
+    runtime::rows::Part::Field("pending"),
+];
 
 crate::tasks::b::hosted!(
     SweepReclaim,
@@ -511,7 +769,13 @@ crate::tasks::b::hosted!(
         fn due_after(cfg: &Cfg, _carry: &Carry, snapshot: &Snapshot, now_ms: u64) -> Option<u64> {
             tmp_due(cfg, snapshot, now_ms)
         }
-        fn due_after_outcome(_cfg: &Cfg, _carry: &Carry, effect: &str, ok: bool, now_ms: u64) -> Option<u64> {
+        fn due_after_outcome(
+            _cfg: &Cfg,
+            _carry: &Carry,
+            effect: &str,
+            ok: bool,
+            now_ms: u64,
+        ) -> Option<u64> {
             (!ok && effect == MAINTAIN).then_some(now_ms + LOCK_RETRY_MS)
         }
     }
@@ -522,11 +786,19 @@ mod tests {
     use super::*;
 
     fn is_number(k: &str) -> bool {
-        ["_GIB", "_HOURS", "_MB", "_KEEP"].iter().any(|s| k.ends_with(s))
+        ["_GIB", "_HOURS", "_MB", "_KEEP"]
+            .iter()
+            .any(|s| k.ends_with(s))
     }
 
     fn read(pairs: &[(&str, String)]) -> Pinned {
-        let get = move |k: &str| Ok(pairs.iter().find(|(n, _)| *n == k).map_or("", |p| p.1.as_str()).to_string());
+        let get = move |k: &str| {
+            Ok(pairs
+                .iter()
+                .find(|(n, _)| *n == k)
+                .map_or("", |p| p.1.as_str())
+                .to_string())
+        };
         Pinned::read(&|k| if is_number(k) { Ok("1".into()) } else { get(k) }).unwrap()
     }
 
@@ -535,7 +807,10 @@ mod tests {
     fn the_cache_cap_follows_the_stores_configured_root() {
         let root = testkit::TempDir::new("sweep-reclaim-store-root");
         let store = format!("{}/mnt/other/store", root.display());
-        let p = read(&[("SPIRA_SCCACHE_DAV_ROOT", store.clone()), ("SPIRA_RUN", format!("{}/r", root.display()))]);
+        let p = read(&[
+            ("SPIRA_SCCACHE_DAV_ROOT", store.clone()),
+            ("SPIRA_RUN", format!("{}/r", root.display())),
+        ]);
         assert_eq!(p.cache_dir.as_deref(), Some(std::path::Path::new(&store)));
     }
 
@@ -544,15 +819,27 @@ mod tests {
     fn an_empty_store_root_means_the_run_dirs_sccache_dav() {
         let root = testkit::TempDir::new("sweep-reclaim-run-dir");
         let p = read(&[("SPIRA_RUN", format!("{}/r", root.display()))]);
-        assert_eq!(p.cache_dir.as_deref(), Some(std::path::Path::new(&format!("{}/r/sccache-dav", root.display()))));
+        assert_eq!(
+            p.cache_dir.as_deref(),
+            Some(std::path::Path::new(&format!(
+                "{}/r/sccache-dav",
+                root.display()
+            )))
+        );
     }
 
     #[test_id(ta9slcb)]
     #[test]
     fn an_explicit_reclaim_cache_dir_still_wins() {
         let root = testkit::TempDir::new("sweep-reclaim-explicit");
-        let (x, y) = (format!("{}/x", root.display()), format!("{}/y", root.display()));
-        let p = read(&[("SPIRA_RECLAIM_CACHE_DIR", x.clone()), ("SPIRA_SCCACHE_DAV_ROOT", y)]);
+        let (x, y) = (
+            format!("{}/x", root.display()),
+            format!("{}/y", root.display()),
+        );
+        let p = read(&[
+            ("SPIRA_RECLAIM_CACHE_DIR", x.clone()),
+            ("SPIRA_SCCACHE_DAV_ROOT", y),
+        ]);
         assert_eq!(p.cache_dir.as_deref(), Some(std::path::Path::new(&x)));
     }
 
@@ -560,15 +847,30 @@ mod tests {
     #[test]
     fn explicit_dir_wins_over_root_and_run_when_all_three_are_set() {
         let root = testkit::TempDir::new("sweep-reclaim-all-three");
-        let (x, y) = (format!("{}/x", root.display()), format!("{}/y", root.display()));
-        let p = read(&[("SPIRA_RECLAIM_CACHE_DIR", x.clone()), ("SPIRA_SCCACHE_DAV_ROOT", y), ("SPIRA_RUN", format!("{}/r", root.display()))]);
+        let (x, y) = (
+            format!("{}/x", root.display()),
+            format!("{}/y", root.display()),
+        );
+        let p = read(&[
+            ("SPIRA_RECLAIM_CACHE_DIR", x.clone()),
+            ("SPIRA_SCCACHE_DAV_ROOT", y),
+            ("SPIRA_RUN", format!("{}/r", root.display())),
+        ]);
         assert_eq!(p.cache_dir.as_deref(), Some(std::path::Path::new(&x)));
     }
 
     #[test_id(tx58dpb)]
     #[test]
     fn a_relative_store_root_is_refused_not_silently_untrimmed() {
-        let err = Pinned::read(&|k| Ok(match k { "SPIRA_SCCACHE_DAV_ROOT" => "store".into(), k if is_number(k) => "1".into(), _ => String::new() })).err().unwrap();
+        let err = Pinned::read(&|k| {
+            Ok(match k {
+                "SPIRA_SCCACHE_DAV_ROOT" => "store".into(),
+                k if is_number(k) => "1".into(),
+                _ => String::new(),
+            })
+        })
+        .err()
+        .unwrap();
         assert!(err.contains("SPIRA_SCCACHE_DAV_ROOT"), "{err}");
     }
 
@@ -583,12 +885,28 @@ mod tests {
     fn the_log_cap_reads_its_run_dir_and_its_cap_in_mib_and_keep_count_from_their_keys() {
         let root = testkit::TempDir::new("sweep-reclaim-log-keys");
         let run = root.path().join("r");
-        let p = Pinned::read(&|k| Ok(match k { "SPIRA_RUN" => run.display().to_string(), LOG_CAP_KEY => "3".into(), LOG_KEEP_KEY => "5".into(), k if is_number(k) => "1".into(), _ => String::new() })).unwrap();
-        assert_eq!((p.run_dir.as_deref(), p.log_cap_bytes, p.log_keep), (Some(run.as_path()), 3 << 20, 5));
+        let p = Pinned::read(&|k| {
+            Ok(match k {
+                "SPIRA_RUN" => run.display().to_string(),
+                LOG_CAP_KEY => "3".into(),
+                LOG_KEEP_KEY => "5".into(),
+                k if is_number(k) => "1".into(),
+                _ => String::new(),
+            })
+        })
+        .unwrap();
+        assert_eq!(
+            (p.run_dir.as_deref(), p.log_cap_bytes, p.log_keep),
+            (Some(run.as_path()), 3 << 20, 5)
+        );
     }
 
     fn tmp_pinned(root: &std::path::Path) -> Pinned {
-        Pinned { tmp_root: Some(root.join("tmp")), tmp_idle_secs: 3_600, ..Default::default() }
+        Pinned {
+            tmp_root: Some(root.join("tmp")),
+            tmp_idle_secs: 3_600,
+            ..Default::default()
+        }
     }
 
     fn aged_dir(root: &std::path::Path, name: &str, secs: u64) -> std::path::PathBuf {
@@ -604,22 +922,43 @@ mod tests {
 
     #[test_id(thcxpb1)]
     #[test]
-    fn observe_reports_tmp_dirs_with_a_socket_dir_as_special_and_remove_tmp_refuses_what_is_not_reclaimable() {
+    fn observe_reports_tmp_dirs_with_a_socket_dir_as_special_and_remove_tmp_refuses_what_is_not_reclaimable(
+    ) {
         let t = testkit::TempDir::new("sweep-reclaim-tmp");
-        let (idle, sock) = (aged_dir(t.path(), "tmp.idle", 86_400), aged_dir(t.path(), "tmp-1000", 86_400));
+        let (idle, sock) = (
+            aged_dir(t.path(), "tmp.idle", 86_400),
+            aged_dir(t.path(), "tmp-1000", 86_400),
+        );
         let _l = std::os::unix::net::UnixListener::bind(sock.join("default")).unwrap();
         let young = aged_dir(t.path(), "tmp.young", 5);
         let outside = t.path().join("outside");
         std::fs::create_dir(&outside).unwrap();
         let p = tmp_pinned(t.path());
         let snap: Snapshot = serde_json::from_str(&observe(&p, vec![]).unwrap()).unwrap();
-        let verdict = |d: &std::path::Path| snap.tmp.iter().find(|c| c.path == d.display().to_string()).map(|c| c.verdict);
-        assert_eq!((verdict(&idle), verdict(&sock), verdict(&young)), (Some(Verdict::Reclaim), Some(Verdict::Special), Some(Verdict::Fresh)));
+        let verdict = |d: &std::path::Path| {
+            snap.tmp
+                .iter()
+                .find(|c| c.path == d.display().to_string())
+                .map(|c| c.verdict)
+        };
+        assert_eq!(
+            (verdict(&idle), verdict(&sock), verdict(&young)),
+            (
+                Some(Verdict::Reclaim),
+                Some(Verdict::Special),
+                Some(Verdict::Fresh)
+            )
+        );
         for refused in [&sock, &young, &outside] {
-            assert!(remove_tmp(&p, &refused.display().to_string()).is_err(), "{refused:?}");
+            assert!(
+                remove_tmp(&p, &refused.display().to_string()).is_err(),
+                "{refused:?}"
+            );
             assert!(refused.exists());
         }
-        assert!(remove_tmp(&p, &idle.display().to_string()).unwrap().starts_with("reclaimed"));
+        assert!(remove_tmp(&p, &idle.display().to_string())
+            .unwrap()
+            .starts_with("reclaimed"));
         assert!(!idle.exists());
     }
 }

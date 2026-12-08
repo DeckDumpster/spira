@@ -113,16 +113,23 @@ mod tests {
     #[test_id(tgkqx8l)]
     #[test]
     fn the_fast_tier_of_a_release_older_than_the_refusal_waives_the_registry() {
-        let waived = |a: &[&str], env: Option<&str>| match parse_args(argv(a), env.map(String::from)) {
-            Ok(Parsed::Run(a)) => a.registry_waived,
-            other => panic!("{other:?}"),
-        };
+        let waived =
+            |a: &[&str], env: Option<&str>| match parse_args(argv(a), env.map(String::from)) {
+                Ok(Parsed::Run(a)) => a.registry_waived,
+                other => panic!("{other:?}"),
+            };
         assert!(waived(&["--diff", "b"], Some("b")));
         assert!(!waived(&["--diff", "b"], Some("other")));
-        assert!(!waived(&["--diff", "b"], None), "a builder's reproduce line is refused");
+        assert!(
+            !waived(&["--diff", "b"], None),
+            "a builder's reproduce line is refused"
+        );
         assert!(!waived(&["--base", "b"], Some("b")));
         assert!(!waived(&["--diff", "b", "--deny-list", "d"], Some("b")));
-        assert!(!waived(&["--diff", "b", "--only", "r"], Some("b")), "the old call has no other argument");
+        assert!(
+            !waived(&["--diff", "b", "--only", "r"], Some("b")),
+            "the old call has no other argument"
+        );
     }
 
     #[test_id(tsd5s6w)]

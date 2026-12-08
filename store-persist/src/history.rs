@@ -48,19 +48,31 @@ fn hash_ok(h: &str) -> Result<&str, String> {
 
 pub fn len(sql: &dyn Sql) -> Result<u64, String> {
     let out = sql.run("SELECT COUNT(*) AS n FROM dolt_log;\n", true)?;
-    csv_rows(&out, "n").first().and_then(|n| n.parse().ok()).ok_or_else(|| format!("no log length in {out:?}"))
+    csv_rows(&out, "n")
+        .first()
+        .and_then(|n| n.parse().ok())
+        .ok_or_else(|| format!("no log length in {out:?}"))
 }
 
 fn served(sql: &dyn Sql) -> Result<String, String> {
     let out = sql.run("SELECT active_branch() AS b;\n", true)?;
-    let b = csv_rows(&out, "b").first().cloned().ok_or_else(|| format!("no served branch in {out:?}"))?;
+    let b = csv_rows(&out, "b")
+        .first()
+        .cloned()
+        .ok_or_else(|| format!("no served branch in {out:?}"))?;
     hash_ok(&b.replace(['/', '-', '_', '.'], "x")).map(|_| b)
 }
 
 /// Deletes a side branch and a rebase branch an earlier, interrupted rewrite left behind.
 pub fn abandon(sql: &dyn Sql) -> Result<(), String> {
-    let out = sql.run(&format!("SELECT name FROM dolt_branches WHERE name IN ('{SIDE}', '{REBASE}');\n"), true)?;
-    let script: String = csv_rows(&out, "name").iter().map(|b| format!("CALL DOLT_BRANCH('-D', '{b}');\n")).collect();
+    let out = sql.run(
+        &format!("SELECT name FROM dolt_branches WHERE name IN ('{SIDE}', '{REBASE}');\n"),
+        true,
+    )?;
+    let script: String = csv_rows(&out, "name")
+        .iter()
+        .map(|b| format!("CALL DOLT_BRANCH('-D', '{b}');\n"))
+        .collect();
     if script.is_empty() {
         return Ok(());
     }
@@ -74,11 +86,28 @@ pub fn squash(sql: &dyn Sql, keep: u64) -> Result<String, String> {
     abandon(sql)?;
     let main = served(sql)?;
     let out = sql.run(&format!("SELECT HASHOF('{main}') AS tip;\n"), true)?;
-    let tip = csv_rows(&out, "tip").first().cloned().ok_or_else(|| format!("no tip in {out:?}"))?;
-    let log = csv_rows(&sql.run(&format!("SELECT commit_hash FROM dolt_log('{}') ORDER BY commit_order ASC;\n", hash_ok(&tip)?), true)?, "commit_hash");
-    let mut boundary = log.len().saturating_sub(keep.saturating_sub(1) as usize + 1);
+    let tip = csv_rows(&out, "tip")
+        .first()
+        .cloned()
+        .ok_or_else(|| format!("no tip in {out:?}"))?;
+    let log = csv_rows(
+        &sql.run(
+            &format!(
+                "SELECT commit_hash FROM dolt_log('{}') ORDER BY commit_order ASC;\n",
+                hash_ok(&tip)?
+            ),
+            true,
+        )?,
+        "commit_hash",
+    );
+    let mut boundary = log
+        .len()
+        .saturating_sub(keep.saturating_sub(1) as usize + 1);
     if log.len() < 3 || boundary == 0 {
-        return Err(format!("a log of {} commits has nothing to squash at keep {keep}", log.len()));
+        return Err(format!(
+            "a log of {} commits has nothing to squash at keep {keep}",
+            log.len()
+        ));
     }
     loop {
         match build_side(sql, &log, boundary) {
@@ -126,19 +155,33 @@ fn graft_inner(sql: &dyn Sql, tip: &str) -> Result<(), String> {
     let mut from = hash_ok(tip)?.to_string();
     let main = served(sql)?;
     loop {
-        let out = sql.run(&format!("SELECT commit_hash FROM dolt_log('{from}..{main}') ORDER BY commit_order ASC;\n"), true)?;
+        let out = sql.run(
+            &format!(
+                "SELECT commit_hash FROM dolt_log('{from}..{main}') ORDER BY commit_order ASC;\n"
+            ),
+            true,
+        )?;
         let pending = csv_rows(&out, "commit_hash");
         let Some(last) = pending.last().cloned() else {
             break;
         };
         let mut script = format!("CALL DOLT_CHECKOUT('{SIDE}');\n");
         for h in &pending {
-            script.push_str(&format!("CALL DOLT_CHERRY_PICK('--allow-empty', '{}');\n", hash_ok(h)?));
+            script.push_str(&format!(
+                "CALL DOLT_CHERRY_PICK('--allow-empty', '{}');\n",
+                hash_ok(h)?
+            ));
         }
         sql.run(&script, false)?;
         from = last;
     }
-    sql.run(&format!("CALL DOLT_RESET('--soft', HASHOF('{SIDE}'));\nCALL DOLT_BRANCH('-D', '{SIDE}');\n"), false).map(|_| ())
+    sql.run(
+        &format!(
+            "CALL DOLT_RESET('--soft', HASHOF('{SIDE}'));\nCALL DOLT_BRANCH('-D', '{SIDE}');\n"
+        ),
+        false,
+    )
+    .map(|_| ())
 }
 
 #[cfg(test)]
@@ -183,7 +226,10 @@ mod tests {
                 Ok("tip\nc9\n".into())
             } else if script.contains("FROM dolt_log") {
                 Ok("commit_hash\nc0\nc1\nc2\nc3\nc4\nc5\nc6\nc7\nc8\nc9\n".into())
-            } else if script.contains(&format!("CHERRY_PICK('--allow-empty', '{}')", self.unpickable)) {
+            } else if script.contains(&format!(
+                "CHERRY_PICK('--allow-empty', '{}')",
+                self.unpickable
+            )) {
                 Err("cannot merge".into())
             } else {
                 Ok(String::new())
@@ -194,19 +240,36 @@ mod tests {
     #[test_id(tyd8u9x)]
     #[test]
     fn a_kept_commit_that_cannot_be_picked_becomes_the_base_and_the_build_restarts_newer() {
-        let stub = Stub { scripts: Default::default(), unpickable: "c8" };
+        let stub = Stub {
+            scripts: Default::default(),
+            unpickable: "c8",
+        };
         assert_eq!(squash(&stub, 4).unwrap(), "c9");
         let scripts = stub.scripts.borrow();
-        let bases: Vec<_> = scripts.iter().filter(|s| s.contains("DOLT_RESET('--soft'")).collect();
-        assert!(bases[0].contains("DOLT_BRANCH('store_persist_squash', 'c6')"), "keep 4 cuts at c6: {}", bases[0]);
-        assert!(bases[1].contains("DOLT_BRANCH('store_persist_squash', 'c8')"), "the stuck commit is the new boundary: {}", bases[1]);
+        let bases: Vec<_> = scripts
+            .iter()
+            .filter(|s| s.contains("DOLT_RESET('--soft'"))
+            .collect();
+        assert!(
+            bases[0].contains("DOLT_BRANCH('store_persist_squash', 'c6')"),
+            "keep 4 cuts at c6: {}",
+            bases[0]
+        );
+        assert!(
+            bases[1].contains("DOLT_BRANCH('store_persist_squash', 'c8')"),
+            "the stuck commit is the new boundary: {}",
+            bases[1]
+        );
         assert_eq!(bases.len(), 2);
     }
 
     #[test_id(tew3eyk)]
     #[test]
     fn a_log_with_nothing_to_squash_is_refused() {
-        let stub = Stub { scripts: Default::default(), unpickable: "none" };
+        let stub = Stub {
+            scripts: Default::default(),
+            unpickable: "none",
+        };
         assert!(squash(&stub, 10).is_err());
     }
 }

@@ -47,7 +47,9 @@ fn cannot(msg: impl std::fmt::Display) -> ScriptFailure {
 
 fn io_failure(what: &str, e: std::io::Error) -> ScriptFailure {
     match e.kind() {
-        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => cannot(crate::db::DEADLINE_MESSAGE),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
+            cannot(crate::db::DEADLINE_MESSAGE)
+        }
         _ => cannot(format!("{what}: {e}")),
     }
 }
@@ -55,17 +57,30 @@ fn io_failure(what: &str, e: std::io::Error) -> ScriptFailure {
 impl Wire {
     /// Connect with an explicit socket limit — only the admin batch verbs use one
     /// other than [`IO_TIMEOUT`] (see `db::ADMIN_IO_TIMEOUT`).
-    pub fn connect_with(host: &str, port: u16, user: &str, password: &str, database: Option<&str>, io: Duration) -> Result<Self, ScriptFailure> {
+    pub fn connect_with(
+        host: &str,
+        port: u16,
+        user: &str,
+        password: &str,
+        database: Option<&str>,
+        io: Duration,
+    ) -> Result<Self, ScriptFailure> {
         let addr = (host, port)
             .to_socket_addrs()
             .map_err(|e| cannot(format!("resolving {host}:{port}: {e}")))?
             .next()
             .ok_or_else(|| cannot(format!("{host}:{port} resolves to nothing")))?;
-        let stream = TcpStream::connect_timeout(&addr, IO_TIMEOUT).map_err(|e| cannot(format!("connecting to {host}:{port}: {e}")))?;
+        let stream = TcpStream::connect_timeout(&addr, IO_TIMEOUT)
+            .map_err(|e| cannot(format!("connecting to {host}:{port}: {e}")))?;
         stream.set_read_timeout(Some(io)).map_err(cannot)?;
         stream.set_write_timeout(Some(io)).map_err(cannot)?;
         let _ = stream.set_nodelay(true);
-        let mut wire = Wire { stream, io, until: None, last_used: Instant::now() };
+        let mut wire = Wire {
+            stream,
+            io,
+            until: None,
+            last_used: Instant::now(),
+        };
         wire.handshake(user, password, database)?;
         Ok(wire)
     }
@@ -79,7 +94,9 @@ impl Wire {
     /// Fills `buf`. Under a limit the socket's timeout is cut to what is left before every read,
     /// so an answer that keeps arriving cannot outlast it.
     fn fill(&mut self, mut buf: &mut [u8]) -> std::io::Result<()> {
-        let Some(until) = self.until else { return self.stream.read_exact(buf) };
+        let Some(until) = self.until else {
+            return self.stream.read_exact(buf);
+        };
         while !buf.is_empty() {
             let left = until.saturating_duration_since(Instant::now()); // clock-safe: the request deadline is a monotonic instant the server sets
             if left.is_zero() {
@@ -101,7 +118,8 @@ impl Wire {
     }
 
     pub fn ping(&mut self) -> bool {
-        self.write_packet(0, &[0x0e]).is_ok() && matches!(self.read_packet(), Ok((_, p)) if p.first() == Some(&0x00))
+        self.write_packet(0, &[0x0e]).is_ok()
+            && matches!(self.read_packet(), Ok((_, p)) if p.first() == Some(&0x00))
     }
 
     /// Run a script of one or more statements; the result sets (rows only — an OK carries
@@ -160,9 +178,12 @@ impl Wire {
                         Value::Null
                     }
                     _ => {
-                        let (len, used) = lenenc_int(&p[pos..]).ok_or_else(|| cannot("bad row cell"))?;
+                        let (len, used) =
+                            lenenc_int(&p[pos..]).ok_or_else(|| cannot("bad row cell"))?;
                         let start = pos + used;
-                        let cell = p.get(start..start + len as usize).ok_or_else(|| cannot("row cell overruns its packet"))?;
+                        let cell = p
+                            .get(start..start + len as usize)
+                            .ok_or_else(|| cannot("row cell overruns its packet"))?;
                         pos = start + len as usize;
                         Value::String(String::from_utf8_lossy(cell).into_owned())
                     }
@@ -182,7 +203,12 @@ impl Wire {
         }
     }
 
-    fn handshake(&mut self, user: &str, password: &str, database: Option<&str>) -> Result<(), ScriptFailure> {
+    fn handshake(
+        &mut self,
+        user: &str,
+        password: &str,
+        database: Option<&str>,
+    ) -> Result<(), ScriptFailure> {
         let (_, greeting) = self.read_packet()?;
         if greeting.first() == Some(&0xff) {
             return Err(err_packet(&greeting));
@@ -222,14 +248,22 @@ impl Wire {
         let (seq, mut p) = self.read_packet()?;
         if p.first() == Some(&0xfe) {
             let body = &p[1..];
-            let nul = body.iter().position(|b| *b == 0).ok_or_else(|| cannot("bad auth switch request"))?;
+            let nul = body
+                .iter()
+                .position(|b| *b == 0)
+                .ok_or_else(|| cannot("bad auth switch request"))?;
             let plugin = String::from_utf8_lossy(&body[..nul]).into_owned();
             if plugin != NATIVE_PLUGIN {
-                return Err(cannot(format!("server wants auth plugin {plugin}; only {NATIVE_PLUGIN} is supported")));
+                return Err(cannot(format!(
+                    "server wants auth plugin {plugin}; only {NATIVE_PLUGIN} is supported"
+                )));
             }
             let data = &body[nul + 1..];
             let scramble = data.strip_suffix(&[0]).unwrap_or(data);
-            self.write_packet(seq.wrapping_add(1), &native_password_token(password, scramble))?;
+            self.write_packet(
+                seq.wrapping_add(1),
+                &native_password_token(password, scramble),
+            )?;
             let next = self.read_packet()?;
             p = next.1;
         }
@@ -255,18 +289,23 @@ impl Wire {
                 break;
             }
         }
-        self.stream.write_all(&buf).and_then(|_| self.stream.flush()).map_err(|e| cannot(format!("writing to server: {e}")))
+        self.stream
+            .write_all(&buf)
+            .and_then(|_| self.stream.flush())
+            .map_err(|e| cannot(format!("writing to server: {e}")))
     }
 
     fn read_packet(&mut self) -> Result<(u8, Vec<u8>), ScriptFailure> {
         let mut out = Vec::new();
         loop {
             let mut head = [0u8; 4];
-            self.fill(&mut head).map_err(|e| io_failure("reading from server", e))?;
+            self.fill(&mut head)
+                .map_err(|e| io_failure("reading from server", e))?;
             let len = head[0] as usize | (head[1] as usize) << 8 | (head[2] as usize) << 16;
             let start = out.len();
             out.resize(start + len, 0);
-            self.fill(&mut out[start..]).map_err(|e| io_failure("reading from server", e))?;
+            self.fill(&mut out[start..])
+                .map_err(|e| io_failure("reading from server", e))?;
             if len < 0xff_ffff {
                 return Ok((head[3], out));
             }
@@ -282,7 +321,10 @@ struct Greeting {
 fn parse_greeting(p: &[u8]) -> Result<Greeting, ScriptFailure> {
     let bad = || cannot("malformed server greeting");
     if p.first() != Some(&10) {
-        return Err(cannot(format!("unsupported protocol version {:?}", p.first())));
+        return Err(cannot(format!(
+            "unsupported protocol version {:?}",
+            p.first()
+        )));
     }
     let nul = p[1..].iter().position(|b| *b == 0).ok_or_else(bad)? + 1;
     let mut pos = nul + 1 + 4;
@@ -298,7 +340,10 @@ fn parse_greeting(p: &[u8]) -> Result<Greeting, ScriptFailure> {
     let part2 = p.get(pos..pos + part2_len).ok_or_else(bad)?;
     let mut scramble = part1.to_vec();
     scramble.extend_from_slice(part2.strip_suffix(&[0]).unwrap_or(part2));
-    Ok(Greeting { caps: caps_lo | caps_hi << 16, scramble })
+    Ok(Greeting {
+        caps: caps_lo | caps_hi << 16,
+        scramble,
+    })
 }
 
 fn is_eof(p: &[u8]) -> bool {
@@ -313,7 +358,10 @@ fn lenenc_int(p: &[u8]) -> Option<(u64, usize)> {
     match *p.first()? {
         n @ 0..=0xfa => Some((n as u64, 1)),
         0xfc => Some((u16_at(p, 1)? as u64, 3)),
-        0xfd => Some((u32::from_le_bytes([*p.get(1)?, *p.get(2)?, *p.get(3)?, 0]) as u64, 4)),
+        0xfd => Some((
+            u32::from_le_bytes([*p.get(1)?, *p.get(2)?, *p.get(3)?, 0]) as u64,
+            4,
+        )),
         0xfe => Some((u64::from_le_bytes(p.get(1..9)?.try_into().ok()?), 9)),
         _ => None,
     }
@@ -329,9 +377,13 @@ fn column_name(def: &[u8]) -> Result<String, ScriptFailure> {
     let mut pos = 0;
     let mut field = Vec::new();
     for _ in 0..5 {
-        let (len, used) = lenenc_int(def.get(pos..).unwrap_or_default()).ok_or_else(|| cannot("bad column definition"))?;
+        let (len, used) = lenenc_int(def.get(pos..).unwrap_or_default())
+            .ok_or_else(|| cannot("bad column definition"))?;
         let start = pos + used;
-        field = def.get(start..start + len as usize).ok_or_else(|| cannot("bad column definition"))?.to_vec();
+        field = def
+            .get(start..start + len as usize)
+            .ok_or_else(|| cannot("bad column definition"))?
+            .to_vec();
         pos = start + len as usize;
     }
     Ok(String::from_utf8_lossy(&field).into_owned())
@@ -341,7 +393,10 @@ fn column_name(def: &[u8]) -> Result<String, ScriptFailure> {
 fn err_packet(p: &[u8]) -> ScriptFailure {
     let code = u16_at(p, 1).unwrap_or(0);
     let (state, msg) = match p.get(3) {
-        Some(b'#') => (String::from_utf8_lossy(p.get(4..9).unwrap_or_default()).into_owned(), p.get(9..).unwrap_or_default()),
+        Some(b'#') => (
+            String::from_utf8_lossy(p.get(4..9).unwrap_or_default()).into_owned(),
+            p.get(9..).unwrap_or_default(),
+        ),
         _ => (String::new(), p.get(3..).unwrap_or_default()),
     };
     let msg = String::from_utf8_lossy(msg);
@@ -366,7 +421,13 @@ fn native_password_token(password: &str, scramble: &[u8]) -> Vec<u8> {
 }
 
 pub(crate) fn sha1(data: &[u8]) -> [u8; 20] {
-    let mut h: [u32; 5] = [0x6745_2301, 0xEFCD_AB89, 0x98BA_DCFE, 0x1032_5476, 0xC3D2_E1F0];
+    let mut h: [u32; 5] = [
+        0x6745_2301,
+        0xEFCD_AB89,
+        0x98BA_DCFE,
+        0x1032_5476,
+        0xC3D2_E1F0,
+    ];
     let mut msg = data.to_vec();
     msg.push(0x80);
     while msg.len() % 64 != 56 {
@@ -389,7 +450,12 @@ pub(crate) fn sha1(data: &[u8]) -> [u8; 20] {
                 40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC),
                 _ => (b ^ c ^ d, 0xCA62_C1D6),
             };
-            let t = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(*wi);
+            let t = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(*wi);
             e = d;
             d = c;
             c = b.rotate_left(30);
@@ -412,13 +478,19 @@ mod tests {
     use super::*;
 
     fn hex(b: &[u8]) -> String {
-        b.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().concat()
+        b.iter()
+            .map(|x| format!("{x:02x}"))
+            .collect::<Vec<_>>()
+            .concat()
     }
 
     #[test_id(tkjmkcv)]
     #[test]
     fn sha1_matches_the_published_vectors() {
-        assert_eq!(hex(&sha1(b"abc")), "a9993e364706816aba3e25717850c26c9cd0d89d");
+        assert_eq!(
+            hex(&sha1(b"abc")),
+            "a9993e364706816aba3e25717850c26c9cd0d89d"
+        );
         assert_eq!(hex(&sha1(b"")), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
         let long = b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
         assert_eq!(hex(&sha1(long)), "84983e441c3bd26ebaae4aa1f95129e5e54670f1");
@@ -428,7 +500,10 @@ mod tests {
     #[test]
     fn an_empty_password_sends_no_token_and_a_set_one_sends_twenty_bytes() {
         assert!(native_password_token("", b"01234567890123456789").is_empty());
-        assert_eq!(native_password_token("pw", b"01234567890123456789").len(), 20);
+        assert_eq!(
+            native_password_token("pw", b"01234567890123456789").len(),
+            20
+        );
     }
 
     #[test_id(thiwh6o)]
@@ -470,7 +545,12 @@ mod tests {
         // One column, then a row every 5 ms until the client hangs up: no single read ever waits long.
         let trickle = std::thread::spawn(move || {
             let column = [&[3u8][..], b"def", &[0, 0, 0, 1], b"c"].concat();
-            let head = [packet(1, &[1]), packet(2, &column), packet(3, &[0xfe, 0, 0, 0, 0])].concat();
+            let head = [
+                packet(1, &[1]),
+                packet(2, &column),
+                packet(3, &[0xfe, 0, 0, 0, 0]),
+            ]
+            .concat();
             let mut sent = server.write_all(&head);
             while sent.is_ok() {
                 std::thread::sleep(Duration::from_millis(5)); // clock-safe: spaces the trickle the limit must outlast
@@ -479,11 +559,20 @@ mod tests {
         });
         let (done_tx, done) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let mut wire = Wire { stream, io: Duration::from_secs(10), until: None, last_used: Instant::now() };
+            let mut wire = Wire {
+                stream,
+                io: Duration::from_secs(10),
+                until: None,
+                last_used: Instant::now(),
+            };
             assert!(wire.limit(Some(Instant::now() + Duration::from_millis(20)))); // clock-safe: the limit under test is a monotonic instant
             let _ = done_tx.send(wire.exec("SELECT c").is_err());
         });
-        assert_eq!(done.recv_timeout(Duration::from_secs(30)), Ok(true), "the trickle held the session past the limit"); // clock-safe: a cap on the wait for the exec to end
+        assert_eq!(
+            done.recv_timeout(Duration::from_secs(30)),
+            Ok(true),
+            "the trickle held the session past the limit"
+        ); // clock-safe: a cap on the wait for the exec to end
         trickle.join().unwrap();
     }
 }

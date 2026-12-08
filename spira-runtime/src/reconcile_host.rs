@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use reconciler::{Host, Mail, Ref};
 use crate::world::lc_call;
+use reconciler::{Host, Mail, Ref};
 use spira_config::git_refs::{branch_tips, read_ref_in};
 use spira_config::repos::Registry;
 use spira_config::runes;
@@ -38,21 +38,34 @@ fn read_units(bus: Option<&str>) -> Result<Units, String> {
     let mut conn = Conn::connect(&bus.map_or_else(bus_path, |b| Ok(b.to_string()))?)?;
     let mut active = BTreeMap::new();
     let listed = conn.call(SYSTEMD, MANAGER_PATH, MANAGER, "ListUnits", None)?;
-    let Some(Val::Arr(units)) = listed.first() else { return Err("ListUnits: unexpected reply".into()) };
+    let Some(Val::Arr(units)) = listed.first() else {
+        return Err("ListUnits: unexpected reply".into());
+    };
     for u in units {
         if let Val::Struct(f) = u {
-            if let (Some(name), Some(state)) = (f.first().and_then(Val::as_str), f.get(3).and_then(Val::as_str)) {
+            if let (Some(name), Some(state)) = (
+                f.first().and_then(Val::as_str),
+                f.get(3).and_then(Val::as_str),
+            ) {
                 active.insert(name.to_string(), state.to_string());
             }
         }
     }
     let mut files = BTreeMap::new();
     let listed = conn.call(SYSTEMD, MANAGER_PATH, MANAGER, "ListUnitFiles", None)?;
-    let Some(Val::Arr(entries)) = listed.first() else { return Err("ListUnitFiles: unexpected reply".into()) };
+    let Some(Val::Arr(entries)) = listed.first() else {
+        return Err("ListUnitFiles: unexpected reply".into());
+    };
     for e in entries {
         if let Val::Struct(f) = e {
-            if let (Some(path), Some(state)) = (f.first().and_then(Val::as_str), f.get(1).and_then(Val::as_str)) {
-                files.insert(path.rsplit('/').next().unwrap_or(path).to_string(), state.to_string());
+            if let (Some(path), Some(state)) = (
+                f.first().and_then(Val::as_str),
+                f.get(1).and_then(Val::as_str),
+            ) {
+                files.insert(
+                    path.rsplit('/').next().unwrap_or(path).to_string(),
+                    state.to_string(),
+                );
             }
         }
     }
@@ -86,12 +99,37 @@ pub struct RuntimeHost {
 
 impl RuntimeHost {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(world: World, forge: Forge, mail: Option<Arc<mail::env::Env>>, home: PathBuf, runes: String, stranded_min_age: u64, now: u64, enabled: String, landrefs: Arc<Landrefs>) -> RuntimeHost {
-        RuntimeHost { world, forge, mail, home, runes, stranded_min_age, now, enabled, landrefs, bus: None, units: OnceLock::new() }
+    pub fn new(
+        world: World,
+        forge: Forge,
+        mail: Option<Arc<mail::env::Env>>,
+        home: PathBuf,
+        runes: String,
+        stranded_min_age: u64,
+        now: u64,
+        enabled: String,
+        landrefs: Arc<Landrefs>,
+    ) -> RuntimeHost {
+        RuntimeHost {
+            world,
+            forge,
+            mail,
+            home,
+            runes,
+            stranded_min_age,
+            now,
+            enabled,
+            landrefs,
+            bus: None,
+            units: OnceLock::new(),
+        }
     }
 
     fn units(&self) -> Result<&Units, String> {
-        self.units.get_or_init(|| read_units(self.bus.as_deref())).as_ref().map_err(Clone::clone)
+        self.units
+            .get_or_init(|| read_units(self.bus.as_deref()))
+            .as_ref()
+            .map_err(Clone::clone)
     }
 
     /// The repository registry from the map and home repo this service pinned at start, not from a
@@ -107,7 +145,9 @@ impl RuntimeHost {
         if let Some((_, v)) = cache.get(name).filter(|(at, _)| at.elapsed() < LANDREF_TTL) {
             return v.clone();
         }
-        let value = spira_config::repos::landref(&self.registry(), name).map(|v| format!("{v}\n")).unwrap_or_default();
+        let value = spira_config::repos::landref(&self.registry(), name)
+            .map(|v| format!("{v}\n"))
+            .unwrap_or_default();
         cache.insert(name.to_string(), (Instant::now(), value.clone()));
         value
     }
@@ -129,7 +169,13 @@ pub fn free_pct(path: &str) -> Option<i64> {
 /// Live dwarf units now, from the user manager's own listing.
 pub fn live_dwarves_now(bus: Option<&str>) -> Result<i64, String> {
     let units = read_units(bus)?;
-    Ok(units.active.iter().filter(|(name, state)| runtime::units::is_live_dwarf(name, runtime::units::state_of_word(state))).count() as i64)
+    Ok(units
+        .active
+        .iter()
+        .filter(|(name, state)| {
+            runtime::units::is_live_dwarf(name, runtime::units::state_of_word(state))
+        })
+        .count() as i64)
 }
 
 static SAID: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
@@ -137,7 +183,10 @@ static SAID: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 /// Each distinct line once in the life of the process, since a pass a minute would repeat it
 /// forever; true when this call wrote it.
 fn log_once(line: String) -> bool {
-    let new = SAID.lock().unwrap_or_else(|p| p.into_inner()).insert(line.clone());
+    let new = SAID
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(line.clone());
     if new {
         eprintln!("{line}");
     }
@@ -171,13 +220,32 @@ impl Host for RuntimeHost {
     fn unit_state(&self, verb: &str, unit: &str) -> Result<String, String> {
         let units = self.units()?;
         let word = match verb {
-            "is-active" => units.active.get(unit).cloned().unwrap_or_else(|| "inactive".into()),
+            "is-active" => units
+                .active
+                .get(unit)
+                .cloned()
+                .unwrap_or_else(|| "inactive".into()),
             "is-enabled" => match units.files.get(unit) {
                 Some(state) => state.clone(),
                 None => {
-                    let mut conn = Conn::connect(&self.bus.as_deref().map_or_else(bus_path, |b| Ok(b.to_string()))?)?;
-                    let reply = conn.call(SYSTEMD, MANAGER_PATH, MANAGER, "GetUnitFileState", Some(unit))?;
-                    reply.first().and_then(Val::as_str).map(str::to_string).ok_or_else(|| format!("GetUnitFileState {unit}: no state in reply"))?
+                    let mut conn = Conn::connect(
+                        &self
+                            .bus
+                            .as_deref()
+                            .map_or_else(bus_path, |b| Ok(b.to_string()))?,
+                    )?;
+                    let reply = conn.call(
+                        SYSTEMD,
+                        MANAGER_PATH,
+                        MANAGER,
+                        "GetUnitFileState",
+                        Some(unit),
+                    )?;
+                    reply
+                        .first()
+                        .and_then(Val::as_str)
+                        .map(str::to_string)
+                        .ok_or_else(|| format!("GetUnitFileState {unit}: no state in reply"))?
                 }
             },
             other => return Err(format!("no in-process read for systemctl {other}")),
@@ -185,7 +253,9 @@ impl Host for RuntimeHost {
         if reconciler::is_state_word(&word) {
             Ok(word)
         } else {
-            Err(format!("systemd {verb} {unit}: unrecognised state {word:?}"))
+            Err(format!(
+                "systemd {verb} {unit}: unrecognised state {word:?}"
+            ))
         }
     }
 
@@ -206,13 +276,24 @@ impl Host for RuntimeHost {
             log_once(format!("spira-runtime: certified list of {}: its ref files do not say its branches; read as empty", repo.display()));
             return String::new();
         };
-        let Ok(rows) = self.lc(&["list", "--state", "CERTIFIED"]) else { return String::new() };
-        let Ok(rows) = serde_json::from_str::<Vec<serde_json::Value>>(&rows) else { return String::new() };
+        let Ok(rows) = self.lc(&["list", "--state", "CERTIFIED"]) else {
+            return String::new();
+        };
+        let Ok(rows) = serde_json::from_str::<Vec<serde_json::Value>>(&rows) else {
+            return String::new();
+        };
         branches
             .iter()
             .filter_map(|(b, _)| b.strip_prefix("spira/"))
             .filter_map(|id| rows.iter().find(|r| r["bead_id"] == id))
-            .map(|r| format!("{} {} {}\n", r["bead_id"].as_str().unwrap_or(""), r["tip"].as_str().unwrap_or(""), r["since"].as_f64().unwrap_or(0.0) as u64))
+            .map(|r| {
+                format!(
+                    "{} {} {}\n",
+                    r["bead_id"].as_str().unwrap_or(""),
+                    r["tip"].as_str().unwrap_or(""),
+                    r["since"].as_f64().unwrap_or(0.0) as u64
+                )
+            })
             .collect()
     }
 
@@ -221,19 +302,31 @@ impl Host for RuntimeHost {
         match argv {
             ["rune", "task"] => runes::spira_task_runes(&self.home, roster),
             ["rune", "reactive"] => runes::spira_reactive_runes(&self.home, roster),
-            ["rune", "partitions"] => runes::rune_partitions(&self.home, roster).into_iter().map(|(labels, exclude)| format!("{labels}\t{exclude}\n")).collect(),
-            ["rune", "for-labels", labels] => runes::runes_for_labels(&self.home, labels).into_iter().map(|f| format!("{f}\n")).collect(),
+            ["rune", "partitions"] => runes::rune_partitions(&self.home, roster)
+                .into_iter()
+                .map(|(labels, exclude)| format!("{labels}\t{exclude}\n"))
+                .collect(),
+            ["rune", "for-labels", labels] => runes::runes_for_labels(&self.home, labels)
+                .into_iter()
+                .map(|f| format!("{f}\n"))
+                .collect(),
             ["repo", "landref", name] => self.landref(name),
             other => {
-                log_once(format!("spira-runtime: no in-process config read for {other:?}; read as empty"));
+                log_once(format!(
+                    "spira-runtime: no in-process config read for {other:?}; read as empty"
+                ));
                 String::new()
             }
         }
     }
 
     fn stranded_runners(&self, repo: &Path) -> Result<String, String> {
-        let Some(slug) = slug(repo) else { return Ok(String::new()) };
-        let lines = self.forge.stranded_runners(&slug, self.now, self.stranded_min_age);
+        let Some(slug) = slug(repo) else {
+            return Ok(String::new());
+        };
+        let lines = self
+            .forge
+            .stranded_runners(&slug, self.now, self.stranded_min_age);
         self.forge.report_spend();
         Ok(lines?.into_iter().map(|l| format!("{l}\n")).collect())
     }
@@ -266,7 +359,12 @@ impl Host for RuntimeHost {
     }
 
     fn activation(&self) -> Result<Option<reconciler::Activation>, String> {
-        release::waiting::query(&self.world.run_dir.join("release")).map(|w| w.map(|w| reconciler::Activation { sha: w.sha, units: w.units }))
+        release::waiting::query(&self.world.run_dir.join("release")).map(|w| {
+            w.map(|w| reconciler::Activation {
+                sha: w.sha,
+                units: w.units,
+            })
+        })
     }
 }
 
@@ -276,44 +374,95 @@ mod tests {
 
     #[test_id(te1eqgz)]
     #[test]
-    fn the_forge_slug_of_a_checkout_is_its_origin_owner_and_name_in_lowercase_and_a_checkout_with_no_remote_has_none() {
+    fn the_forge_slug_of_a_checkout_is_its_origin_owner_and_name_in_lowercase_and_a_checkout_with_no_remote_has_none(
+    ) {
         let d = testkit::TempDir::new("host-slug");
-        let host = RuntimeHost::new(World::default(), Forge::default(), None, d.path().to_path_buf(), String::new(), 0, 0, String::new(), Default::default());
+        let host = RuntimeHost::new(
+            World::default(),
+            Forge::default(),
+            None,
+            d.path().to_path_buf(),
+            String::new(),
+            0,
+            0,
+            String::new(),
+            Default::default(),
+        );
         let checkout = |name: &str, config: &str| {
             let dir = d.join(name);
             std::fs::create_dir_all(dir.join(".git")).unwrap();
             std::fs::write(dir.join(".git/config"), config).unwrap();
             dir
         };
-        assert_eq!(host.forge_slug(&checkout("with", "[remote \"origin\"]\n\turl = https://github.com/Acme/Widgets.git\n")).as_deref(), Some("acme/widgets"));
-        assert_eq!(host.forge_slug(&checkout("without", "[core]\n\tbare = false\n")), None);
+        assert_eq!(
+            host.forge_slug(&checkout(
+                "with",
+                "[remote \"origin\"]\n\turl = https://github.com/Acme/Widgets.git\n"
+            ))
+            .as_deref(),
+            Some("acme/widgets")
+        );
+        assert_eq!(
+            host.forge_slug(&checkout("without", "[core]\n\tbare = false\n")),
+            None
+        );
     }
 
     #[test_id(t8g45l8)]
     #[test]
     fn a_unit_listing_that_cannot_reach_the_bus_is_an_error_from_the_one_cached_read() {
         let d = testkit::TempDir::new("host-listing");
-        let mut host = RuntimeHost::new(World::default(), Forge::default(), None, d.path().to_path_buf(), String::new(), 0, 0, String::new(), Default::default());
+        let mut host = RuntimeHost::new(
+            World::default(),
+            Forge::default(),
+            None,
+            d.path().to_path_buf(),
+            String::new(),
+            0,
+            0,
+            String::new(),
+            Default::default(),
+        );
         host.bus = Some(d.join("no-such-bus").display().to_string());
         let listing = host.unit_listing().unwrap_err();
-        assert_eq!(host.unit_state("is-enabled", "spira-x.timer").unwrap_err(), listing);
+        assert_eq!(
+            host.unit_state("is-enabled", "spira-x.timer").unwrap_err(),
+            listing
+        );
     }
 
     #[test_id(t2v1nrn)]
     #[test]
-    fn the_server_identity_holds_while_nothing_moves_changes_on_a_rebind_and_is_none_when_a_connect_is_refused() {
+    fn the_server_identity_holds_while_nothing_moves_changes_on_a_rebind_and_is_none_when_a_connect_is_refused(
+    ) {
         use spira_config::cockpit_hooks::socket_identity;
         let d = testkit::TempDir::new("host-tmux");
-        assert_eq!(socket_identity(&d.join("tmux-1")), None, "no directory, no server");
+        assert_eq!(
+            socket_identity(&d.join("tmux-1")),
+            None,
+            "no directory, no server"
+        );
         fs::create_dir_all(d.join("tmux-1")).unwrap();
         fs::write(d.join("tmux-1/default"), "").unwrap();
-        assert_eq!(socket_identity(&d.join("tmux-1")), None, "a plain file is not a server");
+        assert_eq!(
+            socket_identity(&d.join("tmux-1")),
+            None,
+            "a plain file is not a server"
+        );
         fs::remove_file(d.join("tmux-1/default")).unwrap();
         let listener = std::os::unix::net::UnixListener::bind(d.join("tmux-1/default")).unwrap();
         let before = socket_identity(&d.join("tmux-1")).expect("an identity with a live listener");
-        assert_eq!(socket_identity(&d.join("tmux-1")), Some(before.clone()), "nothing moved");
+        assert_eq!(
+            socket_identity(&d.join("tmux-1")),
+            Some(before.clone()),
+            "nothing moved"
+        );
         drop(listener);
-        assert_eq!(socket_identity(&d.join("tmux-1")), None, "a socket file left by a dead server");
+        assert_eq!(
+            socket_identity(&d.join("tmux-1")),
+            None,
+            "a socket file left by a dead server"
+        );
         fs::remove_file(d.join("tmux-1/default")).unwrap();
         let _rebound = std::os::unix::net::UnixListener::bind(d.join("tmux-1/default")).unwrap();
         let after = socket_identity(&d.join("tmux-1")).expect("an identity");
@@ -329,14 +478,35 @@ mod tests {
             testkit::write_exe(d.join("bin").join(tool), "#!/bin/sh\necho from-a-child\n");
         }
         let _env = testkit::env(&[(spira_config::RELEASE_ENV, Some(d.path().to_str().unwrap()))]);
-        let host = RuntimeHost::new(World::default(), Forge::default(), None, d.path().to_path_buf(), String::new(), 0, 0, String::new(), Default::default());
-        let ((certified, config), started) = spira_config::bounded::counting(|| (host.certified_list(&d.join("not-a-checkout")), host.config(&["repo", "root", "spira"])));
+        let host = RuntimeHost::new(
+            World::default(),
+            Forge::default(),
+            None,
+            d.path().to_path_buf(),
+            String::new(),
+            0,
+            0,
+            String::new(),
+            Default::default(),
+        );
+        let ((certified, config), started) = spira_config::bounded::counting(|| {
+            (
+                host.certified_list(&d.join("not-a-checkout")),
+                host.config(&["repo", "root", "spira"]),
+            )
+        });
         assert_eq!(started, BTreeMap::new());
         assert_eq!((certified.as_str(), config.as_str()), ("", ""));
         let said: Vec<String> = SAID.lock().unwrap().iter().cloned().collect();
         for named in ["not-a-checkout", r#"["repo", "root", "spira"]"#] {
-            let line = said.iter().find(|l| l.contains(named)).unwrap_or_else(|| panic!("{named} was not logged: {said:?}"));
-            assert!(!log_once(line.clone()), "a line already said is not said again");
+            let line = said
+                .iter()
+                .find(|l| l.contains(named))
+                .unwrap_or_else(|| panic!("{named} was not logged: {said:?}"));
+            assert!(
+                !log_once(line.clone()),
+                "a line already said is not said again"
+            );
         }
     }
 
@@ -345,7 +515,17 @@ mod tests {
     fn head_names_its_branch_and_a_detached_head_is_head() {
         let d = testkit::TempDir::new("host-head");
         fs::create_dir_all(d.join(".git")).unwrap();
-        let host = RuntimeHost::new(World::default(), Forge::default(), None, d.path().to_path_buf(), String::new(), 0, 0, String::new(), Default::default());
+        let host = RuntimeHost::new(
+            World::default(),
+            Forge::default(),
+            None,
+            d.path().to_path_buf(),
+            String::new(),
+            0,
+            0,
+            String::new(),
+            Default::default(),
+        );
         fs::write(d.join(".git/HEAD"), "ref: refs/heads/feature/x\n").unwrap();
         assert_eq!(host.head_branch(d.path()).as_deref(), Some("feature/x"));
         fs::write(d.join(".git/HEAD"), format!("{}\n", "d".repeat(40))).unwrap();

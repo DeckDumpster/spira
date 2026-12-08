@@ -16,7 +16,11 @@ pub struct PersonaPredicate {
 }
 
 fn split_labels(s: &str) -> Vec<String> {
-    s.split(',').map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
+    s.split(',')
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 pub trait Seam {
@@ -63,14 +67,26 @@ impl LibSeam {
     pub fn new(lib_sh: PathBuf) -> LibSeam {
         let claim: ClaimFn = Box::new(|argv: &[String]| {
             // FORK-EDGE: needs spira-claim's write-event as a library call (spira_claim::cli::dispatch, owned elsewhere)
-            let _ = spira_config::bounded::bounded("spira-claim").args(argv).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+            let _ = spira_config::bounded::bounded("spira-claim")
+                .args(argv)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
         });
         LibSeam::with(lib_sh, Box::new(spira_config::process::cfg), claim)
     }
 
     /// [`new`](Self::new) with the config door and the `spira-claim` verbs supplied.
     pub fn with(lib_sh: PathBuf, cfg: CfgFn, claim: ClaimFn) -> LibSeam {
-        LibSeam { lib_sh, registry: OnceCell::new(), strand_cfg: OnceCell::new(), lc: OnceCell::new(), cfg, claim }
+        LibSeam {
+            lib_sh,
+            registry: OnceCell::new(),
+            strand_cfg: OnceCell::new(),
+            lc: OnceCell::new(),
+            cfg,
+            claim,
+        }
     }
 
     /// `strand::config::Config`, resolved once per process exactly as `strand`'s own
@@ -78,14 +94,19 @@ impl LibSeam {
     /// never from this struct's own `lib_sh` path, since the detectors no longer source it.
     /// The store's client, resolved once per process from the declared route.
     fn lc(&self) -> Result<&spira_store::lc_call::LcClient, String> {
-        self.lc.get_or_init(spira_store::lc_call::LcClient::configured).as_ref().map_err(String::clone)
+        self.lc
+            .get_or_init(spira_store::lc_call::LcClient::configured)
+            .as_ref()
+            .map_err(String::clone)
     }
 
     fn strand_cfg(&self) -> &strand::config::Config {
-        self.strand_cfg.get_or_init(|| strand::config::Config::resolve(&strand::config::Live::load()).unwrap_or_else(|e| {
-            eprintln!("groomer: {e}");
-            std::process::exit(1)
-        }))
+        self.strand_cfg.get_or_init(|| {
+            strand::config::Config::resolve(&strand::config::Live::load()).unwrap_or_else(|e| {
+                eprintln!("groomer: {e}");
+                std::process::exit(1)
+            })
+        })
     }
 
     /// The repo registry (`spira_config::repos::Registry::from_env`, sp-k6lku "wave
@@ -97,7 +118,11 @@ impl LibSeam {
     /// both read the result.
     fn registry(&self) -> &spira_config::repos::Registry {
         self.registry.get_or_init(|| {
-            let home = self.lib_sh.parent().map(Path::to_path_buf).unwrap_or_default();
+            let home = self
+                .lib_sh
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_default();
             spira_config::repos::Registry::from_env(std::env::vars().collect(), &home)
         })
     }
@@ -105,13 +130,21 @@ impl LibSeam {
 
 impl Seam for LibSeam {
     fn persona_predicates(&self) -> Vec<PersonaPredicate> {
-        let home = self.lib_sh.parent().map(Path::to_path_buf).unwrap_or_default();
+        let home = self
+            .lib_sh
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
         spira_config::runes::rune_names(&home)
             .into_iter()
             .filter_map(|f| {
                 let p = spira_config::runes::rune_predicate(&home, &f).ok()?;
                 let labels = split_labels(&p.labels);
-                (!labels.is_empty()).then(|| PersonaPredicate { persona: f, labels, exclude: split_labels(&p.exclude_labels) })
+                (!labels.is_empty()).then(|| PersonaPredicate {
+                    persona: f,
+                    labels,
+                    exclude: split_labels(&p.exclude_labels),
+                })
             })
             .collect()
     }
@@ -122,8 +155,20 @@ impl Seam for LibSeam {
         if id.is_empty() {
             return Ok(());
         }
-        let cause = if cause.is_empty() { "unrecorded" } else { cause };
-        (self.claim)(&["write-event", id, spira_config::fact_kind::POISON_CLEARED.as_str(), cause].map(String::from));
+        let cause = if cause.is_empty() {
+            "unrecorded"
+        } else {
+            cause
+        };
+        (self.claim)(
+            &[
+                "write-event",
+                id,
+                spira_config::fact_kind::POISON_CLEARED.as_str(),
+                cause,
+            ]
+            .map(String::from),
+        );
         Ok(())
     }
 
@@ -142,18 +187,32 @@ impl Seam for LibSeam {
     }
 
     fn all_partition_members(&self) -> Result<String, String> {
-        Ok(strand::detectors::all_partition_members(self.strand_cfg(), self.lc()?))
+        Ok(strand::detectors::all_partition_members(
+            self.strand_cfg(),
+            self.lc()?,
+        ))
     }
 
     fn bead_repo(&self, id: &str) -> Result<String, String> {
         // The bead's `repo` state dimension, through the store's content door (`bd state <id>
         // repo`). An unanswered read is "no repo": the home repo, as before.
-        let name = match self.lc().and_then(|c| c.call(&["content", "state", id, "repo"]).map_err(String::from)) {
+        let name = match self.lc().and_then(|c| {
+            c.call(&["content", "state", id, "repo"])
+                .map_err(String::from)
+        }) {
             Ok(r) if r.code == 0 => r.out.trim().to_string(),
             _ => String::new(),
         };
-        let name = if name.starts_with('(') { String::new() } else { name };
-        Ok(if name.is_empty() { self.registry().home_repo().to_string() } else { name })
+        let name = if name.starts_with('(') {
+            String::new()
+        } else {
+            name
+        };
+        Ok(if name.is_empty() {
+            self.registry().home_repo().to_string()
+        } else {
+            name
+        })
     }
 
     fn repo_root(&self, name: &str) -> Result<String, String> {
@@ -165,16 +224,30 @@ impl Seam for LibSeam {
 
     fn land_base(&self, repo_path: &str) -> Result<String, String> {
         // spira_landrefs (sp-k6lku, "wave 4.13") in-process, not a bash seam call.
-        Ok(spira_config::repos::landrefs(self.registry(), repo_path).map(|(base, _)| base).unwrap_or_default())
+        Ok(spira_config::repos::landrefs(self.registry(), repo_path)
+            .map(|(base, _)| base)
+            .unwrap_or_default())
     }
 
     fn lc_held_poison(&self, id: &str) -> bool {
-        self.lc().is_ok_and(|c| c.call(&["held", id, "poison"]).is_ok_and(|r| r.code == 0))
+        self.lc()
+            .is_ok_and(|c| c.call(&["held", id, "poison"]).is_ok_and(|r| r.code == 0))
     }
 
     fn lc_unhold(&self, id: &str, kind: &str) -> Result<(), String> {
-        let r = self.lc()?.call(&["unhold", id, kind, "groomer"]).map_err(|e| format!("spira-lc unhold: {e}"))?;
-        if r.code == 0 { Ok(()) } else { Err(format!("spira-lc unhold {id} {kind} exited {}: {}", r.code, r.why())) }
+        let r = self
+            .lc()?
+            .call(&["unhold", id, kind, "groomer"])
+            .map_err(|e| format!("spira-lc unhold: {e}"))?;
+        if r.code == 0 {
+            Ok(())
+        } else {
+            Err(format!(
+                "spira-lc unhold {id} {kind} exited {}: {}",
+                r.code,
+                r.why()
+            ))
+        }
     }
 }
 
@@ -183,7 +256,9 @@ impl Seam for LibSeam {
 pub fn locate_home(env_home: Option<&str>, env_release: Option<&str>) -> Option<PathBuf> {
     match env_home.filter(|h| !h.is_empty()) {
         Some(h) => Some(PathBuf::from(h)),
-        None => spira_config::release_env::release_root(env_release).ok().map(|r| r.join("spira")),
+        None => spira_config::release_env::release_root(env_release)
+            .ok()
+            .map(|r| r.join("spira")),
     }
 }
 
@@ -222,7 +297,12 @@ mod lib_seam_tests {
         let log: Rc<RefCell<Vec<Vec<String>>>> = Rc::default();
         let s = seam(Rc::clone(&log));
         s.bump_poison_cleared("sp-1", "work-fault-triage").unwrap();
-        let want: Vec<Vec<String>> = vec![["write-event", "sp-1", "poison.cleared", "work-fault-triage"].map(String::from).to_vec()];
+        let want: Vec<Vec<String>> =
+            vec![
+                ["write-event", "sp-1", "poison.cleared", "work-fault-triage"]
+                    .map(String::from)
+                    .to_vec(),
+            ];
         assert_eq!(*log.borrow(), want);
     }
 
@@ -237,7 +317,10 @@ mod lib_seam_tests {
         let s = seam_in(Rc::clone(&log), run.clone());
         s.poison_asked_clear("sp-1").unwrap();
         assert!(!run.join("poison-asked").join("sp-1").exists());
-        assert!(log.borrow().is_empty(), "no spira-claim child for a file removal");
+        assert!(
+            log.borrow().is_empty(),
+            "no spira-claim child for a file removal"
+        );
         s.poison_asked_clear("sp-absent").unwrap();
     }
 }
@@ -275,12 +358,16 @@ pub mod fake {
         }
 
         fn bump_poison_cleared(&self, id: &str, cause: &str) -> Result<(), String> {
-            self.calls.borrow_mut().push(format!("bump_poison_cleared {id} {cause}"));
+            self.calls
+                .borrow_mut()
+                .push(format!("bump_poison_cleared {id} {cause}"));
             Ok(())
         }
 
         fn poison_asked_clear(&self, id: &str) -> Result<(), String> {
-            self.calls.borrow_mut().push(format!("poison_asked_clear {id}"));
+            self.calls
+                .borrow_mut()
+                .push(format!("poison_asked_clear {id}"));
             Ok(())
         }
 
@@ -302,7 +389,12 @@ pub mod fake {
         }
 
         fn land_base(&self, repo_path: &str) -> Result<String, String> {
-            Ok(self.bases.borrow().get(repo_path).cloned().unwrap_or_default())
+            Ok(self
+                .bases
+                .borrow()
+                .get(repo_path)
+                .cloned()
+                .unwrap_or_default())
         }
 
         fn lc_held_poison(&self, id: &str) -> bool {
@@ -310,7 +402,9 @@ pub mod fake {
         }
 
         fn lc_unhold(&self, id: &str, kind: &str) -> Result<(), String> {
-            self.calls.borrow_mut().push(format!("lc_unhold {id} {kind}"));
+            self.calls
+                .borrow_mut()
+                .push(format!("lc_unhold {id} {kind}"));
             if kind == "poison" {
                 self.held_poison.borrow_mut().remove(id);
             }

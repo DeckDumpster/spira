@@ -21,13 +21,18 @@ struct Args {
 
 fn parse(args: &[String]) -> Result<Args, (u8, String)> {
     let usage = || (2, USAGE.to_string());
-    let mut a = Args { mode: args.first().cloned().ok_or_else(usage)?, ..Default::default() };
+    let mut a = Args {
+        mode: args.first().cloned().ok_or_else(usage)?,
+        ..Default::default()
+    };
     let mut it = args[1..].iter();
     while let Some(w) = it.next() {
         match w.as_str() {
             "--run" => a.run = Some(it.next().ok_or_else(usage)?.into()),
             "--metrics" => a.metrics = Some(it.next().ok_or_else(usage)?.clone()),
-            t if a.mode == "env" && !t.starts_with("--") && a.transcript.is_none() => a.transcript = Some(t.to_string()),
+            t if a.mode == "env" && !t.starts_with("--") && a.transcript.is_none() => {
+                a.transcript = Some(t.to_string())
+            }
             _ => return Err(usage()),
         }
     }
@@ -41,7 +46,15 @@ fn parse(args: &[String]) -> Result<Args, (u8, String)> {
 fn run(a: &Args) -> Result<(), (u8, String)> {
     if a.mode == "env" {
         let mut cfg = ctx_meter::Config::resolve().map_err(|e| (1, e))?;
-        cfg.status = a.run.clone().or_else(|| std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()).map(|d| spira_config::ctx_meter_dir(Path::new(&d)))).unwrap_or_default();
+        cfg.status = a
+            .run
+            .clone()
+            .or_else(|| {
+                std::env::var_os("XDG_RUNTIME_DIR")
+                    .filter(|d| !d.is_empty())
+                    .map(|d| spira_config::ctx_meter_dir(Path::new(&d)))
+            })
+            .unwrap_or_default();
         for l in ctx_meter::env(&cfg, now(), a.transcript.as_deref().map(Path::new)) {
             println!("{l}");
         }
@@ -50,7 +63,15 @@ fn run(a: &Args) -> Result<(), (u8, String)> {
     let mut stdin = String::new();
     let _ = std::io::stdin().read_to_string(&mut stdin);
     let cwd = std::env::current_dir().unwrap_or_default();
-    println!("{}", ctx_meter::line(a.run.as_deref().unwrap_or(Path::new("")), now(), &stdin, &cwd));
+    println!(
+        "{}",
+        ctx_meter::line(
+            a.run.as_deref().unwrap_or(Path::new("")),
+            now(),
+            &stdin,
+            &cwd
+        )
+    );
     Ok(())
 }
 

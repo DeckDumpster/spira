@@ -63,8 +63,24 @@ impl AskExit {
 
 /// Close an ask on its own machine, recording who and the quoted words, and lift the `ask`
 /// hold on the work bead it names. Exit 1 (the id is no ask: a legacy ask bead) is `Ok(false)`.
-pub fn close_ask_with(bin: &str, id: &str, exit: AskExit, quote: &str, actor: &str, channel: &str) -> Result<bool, String> {
-    let mut args = vec!["close-ask", id, "--exit", exit.as_str(), "--quote", quote, "--actor", actor];
+pub fn close_ask_with(
+    bin: &str,
+    id: &str,
+    exit: AskExit,
+    quote: &str,
+    actor: &str,
+    channel: &str,
+) -> Result<bool, String> {
+    let mut args = vec![
+        "close-ask",
+        id,
+        "--exit",
+        exit.as_str(),
+        "--quote",
+        quote,
+        "--actor",
+        actor,
+    ];
     if !channel.is_empty() {
         args.extend(["--channel", channel]);
     }
@@ -75,7 +91,13 @@ pub fn close_ask_with(bin: &str, id: &str, exit: AskExit, quote: &str, actor: &s
     }
 }
 
-pub fn close_ask(id: &str, exit: AskExit, quote: &str, actor: &str, channel: &str) -> Result<bool, String> {
+pub fn close_ask(
+    id: &str,
+    exit: AskExit,
+    quote: &str,
+    actor: &str,
+    channel: &str,
+) -> Result<bool, String> {
     close_ask_with(&lc_bin()?, id, exit, quote, actor, channel)
 }
 
@@ -127,14 +149,23 @@ pub fn set_express_on(c: &LcClient, id: &str) -> Result<(), String> {
 }
 
 /// A caller verb is not served by the socket: read the row, then send the primitive event.
-pub fn bead_event_on(c: &LcClient, id: &str, kind: &BeadEventKind, actor: &str) -> Result<(), String> {
+pub fn bead_event_on(
+    c: &LcClient,
+    id: &str,
+    kind: &BeadEventKind,
+    actor: &str,
+) -> Result<(), String> {
     let (state, version) = markable_row(c, id)?;
     send_bead_event(c, id, &state, &version, kind, actor)
 }
 
 /// Not offered for claim until `until` (epoch seconds): the timed snooze a `wait` hold carries.
 pub fn snooze_on(c: &LcClient, id: &str, until: i64, why: &str, actor: &str) -> Result<(), String> {
-    let kind = BeadEventKind::Hold { kind: HoldKind::Wait, cause: HoldCause::NoProgressBackoff, detail: Some(format!("{}{until} {why}", crate::lc_state::SNOOZE_PREFIX)) };
+    let kind = BeadEventKind::Hold {
+        kind: HoldKind::Wait,
+        cause: HoldCause::NoProgressBackoff,
+        detail: Some(format!("{}{until} {why}", crate::lc_state::SNOOZE_PREFIX)),
+    };
     bead_event_on(c, id, &kind, actor)
 }
 
@@ -154,31 +185,69 @@ fn shown_row(c: &LcClient, id: &str) -> Result<String, String> {
 /// The machine refuses `ContentOnBase` on such a row, so a repeating caller sends none. Holds
 /// that do not read are not an ask: the event goes and the machine judges it.
 fn holds_ask(shown: &serde_json::Value) -> bool {
-    crate::lc_state::holds(shown["bead"].get("holds")).is_ok_and(|h| h.iter().any(|h| crate::lc_state::hold_kind(h) == Some(HoldKind::Ask)))
+    crate::lc_state::holds(shown["bead"].get("holds")).is_ok_and(|h| {
+        h.iter()
+            .any(|h| crate::lc_state::hold_kind(h) == Some(HoldKind::Ask))
+    })
 }
 
 /// The bead row's state and version, from what `show` answered.
 fn row_head(id: &str, shown: &str) -> Result<(String, String), String> {
-    let v: serde_json::Value = serde_json::from_str(shown.trim()).map_err(|e| format!("{id}: show is not JSON: {e}"))?;
-    let (state, version) = (json_field(&v["bead"], "state"), json_field(&v["bead"], "version"));
+    let v: serde_json::Value =
+        serde_json::from_str(shown.trim()).map_err(|e| format!("{id}: show is not JSON: {e}"))?;
+    let (state, version) = (
+        json_field(&v["bead"], "state"),
+        json_field(&v["bead"], "version"),
+    );
     if state.is_empty() || version.is_empty() {
         return Err(format!("{id}: no lifecycle row to mark"));
     }
     Ok((state, version))
 }
 
-fn send_bead_event(c: &LcClient, id: &str, state: &str, version: &str, kind: &BeadEventKind, actor: &str) -> Result<(), String> {
+fn send_bead_event(
+    c: &LcClient,
+    id: &str,
+    state: &str,
+    version: &str,
+    kind: &BeadEventKind,
+    actor: &str,
+) -> Result<(), String> {
     let kind = serde_json::to_string(kind).map_err(|e| e.to_string())?;
-    status_on(c, &["event", "bead", id, "--expect", state, "--version", version, "--actor", actor, "--kind", &kind])
+    status_on(
+        c,
+        &[
+            "event",
+            "bead",
+            id,
+            "--expect",
+            state,
+            "--version",
+            version,
+            "--actor",
+            actor,
+            "--kind",
+            &kind,
+        ],
+    )
 }
 
-pub fn content_on_base_on(c: &LcClient, id: &str, proof: &str, actor: &str) -> Result<LandedRecord, String> {
+pub fn content_on_base_on(
+    c: &LcClient,
+    id: &str,
+    proof: &str,
+    actor: &str,
+) -> Result<LandedRecord, String> {
     let shown = shown_row(c, id)?;
     let (state, version) = row_head(id, &shown)?;
-    if crate::lc_state::is_terminal(&state) || serde_json::from_str(&shown).is_ok_and(|v| holds_ask(&v)) {
+    if crate::lc_state::is_terminal(&state)
+        || serde_json::from_str(&shown).is_ok_and(|v| holds_ask(&v))
+    {
         return Ok(LandedRecord::Nothing { state });
     }
-    let kind = BeadEventKind::ContentOnBase { proof: proof.into() };
+    let kind = BeadEventKind::ContentOnBase {
+        proof: proof.into(),
+    };
     send_bead_event(c, id, &state, &version, &kind, actor).map(|()| LandedRecord::Recorded)
 }
 
@@ -187,13 +256,24 @@ pub fn content_on_base_on(c: &LcClient, id: &str, proof: &str, actor: &str) -> R
 pub enum LandedRecord {
     Recorded,
     /// The row takes no landing now: it is terminal, or it holds an ask. `state` is where it is.
-    Nothing { state: String },
+    Nothing {
+        state: String,
+    },
 }
 
 /// `close-on-land`'s record over the socket, which serves no such verb: `ContentOnBase` on a row
 /// the builder has handed on and that has not landed or ended. Reaping is the caller's.
-pub fn landed_record_on(c: &LcClient, id: &str, sha: &str, actor: &str) -> Result<LandedRecord, String> {
-    let nothing = |state: &str| Ok(LandedRecord::Nothing { state: state.into() });
+pub fn landed_record_on(
+    c: &LcClient,
+    id: &str,
+    sha: &str,
+    actor: &str,
+) -> Result<LandedRecord, String> {
+    let nothing = |state: &str| {
+        Ok(LandedRecord::Nothing {
+            state: state.into(),
+        })
+    };
     let shown = c.call(&["show", id])?;
     match shown.code {
         0 => {}
@@ -206,7 +286,9 @@ pub fn landed_record_on(c: &LcClient, id: &str, sha: &str, actor: &str) -> Resul
         return nothing(&state);
     }
     let sha = if sha.is_empty() { "unknown" } else { sha };
-    let kind = BeadEventKind::ContentOnBase { proof: format!("landed:{sha}") };
+    let kind = BeadEventKind::ContentOnBase {
+        proof: format!("landed:{sha}"),
+    };
     send_bead_event(c, id, &state, &version, &kind, actor).map(|()| LandedRecord::Recorded)
 }
 
@@ -220,8 +302,13 @@ pub fn record_landed_on(c: &LcClient, id: &str, sha: &str, actor: &str) -> Resul
 pub enum Delivery {
     /// `in_force`: the proof string (`merge-tree:<sha>` or `ancestry:<sha>`) when the change is in
     /// force on the base, which is all a row with no delivery round is landed on.
-    PrMerged { merge_sha: String, in_force: Option<String> },
-    PushDelivered { sha: String },
+    PrMerged {
+        merge_sha: String,
+        in_force: Option<String>,
+    },
+    PushDelivered {
+        sha: String,
+    },
 }
 
 impl Delivery {
@@ -255,10 +342,14 @@ impl std::fmt::Display for NotRecorded {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             NotRecorded::NoRow => write!(f, "no lifecycle row"),
-            NotRecorded::InDeliveryRound { state } => write!(f, "the bead is in a delivery round ({state})"),
+            NotRecorded::InDeliveryRound { state } => {
+                write!(f, "the bead is in a delivery round ({state})")
+            }
             NotRecorded::NotLive { state } => write!(f, "the row is {state}, not a live one"),
             NotRecorded::NotCertified { state } => write!(f, "the row is {state}, not CERTIFIED"),
-            NotRecorded::ProofNotInForce => write!(f, "its change is not in force on the landing ref"),
+            NotRecorded::ProofNotInForce => {
+                write!(f, "its change is not in force on the landing ref")
+            }
             NotRecorded::AwaitingReply => write!(f, "the row holds an ask"),
         }
     }
@@ -267,7 +358,11 @@ impl std::fmt::Display for NotRecorded {
 /// The one primitive event a delivery exit sends, or why it sends none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
-    Bead { expect: String, version: String, kind: BeadEventKind },
+    Bead {
+        expect: String,
+        version: String,
+        kind: BeadEventKind,
+    },
     Skip(NotRecorded),
 }
 
@@ -288,11 +383,17 @@ pub fn plan_delivery(d: &Delivery, shown: &serde_json::Value) -> Step {
     }
     let row = &shown["delivery"];
     if row.is_object() {
-        return Step::Skip(NotRecorded::InDeliveryRound { state: json_field(row, "state") });
+        return Step::Skip(NotRecorded::InDeliveryRound {
+            state: json_field(row, "state"),
+        });
     }
     let on_base = |proof: String| match holds_ask(shown) {
         true => Step::Skip(NotRecorded::AwaitingReply),
-        false => Step::Bead { expect: state.clone(), version: version.clone(), kind: BeadEventKind::ContentOnBase { proof } },
+        false => Step::Bead {
+            expect: state.clone(),
+            version: version.clone(),
+            kind: BeadEventKind::ContentOnBase { proof },
+        },
     };
     match d {
         Delivery::PrMerged { in_force, .. } => {
@@ -304,7 +405,9 @@ pub fn plan_delivery(d: &Delivery, shown: &serde_json::Value) -> Step {
                 None => Step::Skip(NotRecorded::ProofNotInForce),
             }
         }
-        Delivery::PushDelivered { sha } if state == "CERTIFIED" => on_base(format!("ancestry:{sha}")),
+        Delivery::PushDelivered { sha } if state == "CERTIFIED" => {
+            on_base(format!("ancestry:{sha}"))
+        }
         Delivery::PushDelivered { .. } => Step::Skip(NotRecorded::NotCertified { state }),
     }
 }
@@ -327,11 +430,32 @@ pub fn deliver_on(c: &LcClient, id: &str, d: &Delivery, actor: &str) -> Result<D
         NO_ROW => return Ok(Delivered::NotRecorded(NotRecorded::NoRow)),
         _ => return Err(format!("{id}: show exited {}: {}", shown.code, shown.why())),
     }
-    let v: serde_json::Value = serde_json::from_str(shown.out.trim()).map_err(|e| format!("{id}: show is not JSON: {e}"))?;
+    let v: serde_json::Value = serde_json::from_str(shown.out.trim())
+        .map_err(|e| format!("{id}: show is not JSON: {e}"))?;
     match plan_delivery(d, &v) {
-        Step::Bead { expect, version, kind } => {
+        Step::Bead {
+            expect,
+            version,
+            kind,
+        } => {
             let kind = serde_json::to_string(&kind).map_err(|e| e.to_string())?;
-            status_on(c, &["event", "bead", id, "--expect", &expect, "--version", &version, "--actor", actor, "--kind", &kind]).map(|()| Delivered::Recorded)
+            status_on(
+                c,
+                &[
+                    "event",
+                    "bead",
+                    id,
+                    "--expect",
+                    &expect,
+                    "--version",
+                    &version,
+                    "--actor",
+                    actor,
+                    "--kind",
+                    &kind,
+                ],
+            )
+            .map(|()| Delivered::Recorded)
         }
         Step::Skip(why) => Ok(Delivered::NotRecorded(why)),
     }
@@ -357,7 +481,9 @@ pub fn created_ids(stdout: &str) -> Vec<String> {
     if !text.starts_with('{') {
         return created_id(text).into_iter().collect();
     }
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { return Vec::new() };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Vec::new();
+    };
     let mut ids: Vec<String> = Vec::new();
     let mut push = |s: &str| {
         if !ids.iter().any(|i| i == s) {
@@ -383,8 +509,15 @@ pub fn created_ids(stdout: &str) -> Vec<String> {
 }
 
 pub fn ensure_rows_with(bin: &str, ids: &[String]) -> Result<(), String> {
-    let errs: Vec<String> = ids.iter().filter_map(|id| ensure_row_with(bin, id, None).err()).collect();
-    if errs.is_empty() { Ok(()) } else { Err(errs.join("; ")) }
+    let errs: Vec<String> = ids
+        .iter()
+        .filter_map(|id| ensure_row_with(bin, id, None).err())
+        .collect();
+    if errs.is_empty() {
+        Ok(())
+    } else {
+        Err(errs.join("; "))
+    }
 }
 
 /// `create-bead <id> --ready`, naming `repo` when the create's labels did: a row that already
@@ -449,7 +582,10 @@ pub struct Retry {
 
 impl Retry {
     pub fn within(bound: std::time::Duration) -> Self {
-        Retry { bound, pace: std::sync::Arc::new(RealPace(std::time::Instant::now())) }
+        Retry {
+            bound,
+            pace: std::sync::Arc::new(RealPace(std::time::Instant::now())),
+        }
     }
 
     /// One attempt, no retry.
@@ -460,7 +596,9 @@ impl Retry {
     /// The bound the configuration declares.
     pub fn configured() -> Result<Self, String> {
         let secs: u32 = spira_config::process::cfg_parse(IDEMPOTENT_RETRY_KEY)?;
-        Ok(Self::within(std::time::Duration::from_secs(u64::from(secs))))
+        Ok(Self::within(std::time::Duration::from_secs(u64::from(
+            secs,
+        ))))
     }
 
     pub fn with_pace(mut self, pace: std::sync::Arc<dyn Pace>) -> Self {
@@ -473,12 +611,23 @@ impl Retry {
 /// reply. "Cannot tell" and no answer are sent again until `retry`'s bound runs out; a refusal
 /// is final, since asking again cannot change it. The resend is safe only when the write is
 /// idempotent or carries a request id the store dedupes on.
-pub fn call_idempotent<S: AsRef<str>>(c: &LcClient, argv: &[S], stdin: Option<&str>, retry: &Retry) -> Result<Reply, String> {
+pub fn call_idempotent<S: AsRef<str>>(
+    c: &LcClient,
+    argv: &[S],
+    stdin: Option<&str>,
+    retry: &Retry,
+) -> Result<Reply, String> {
     call_idempotent_noting(c, argv, stdin, retry, &mut || {})
 }
 
 /// [`call_idempotent`], calling `resent` before each send after the first.
-pub fn call_idempotent_noting<S: AsRef<str>>(c: &LcClient, argv: &[S], stdin: Option<&str>, retry: &Retry, resent: &mut dyn FnMut()) -> Result<Reply, String> {
+pub fn call_idempotent_noting<S: AsRef<str>>(
+    c: &LcClient,
+    argv: &[S],
+    stdin: Option<&str>,
+    retry: &Retry,
+    resent: &mut dyn FnMut(),
+) -> Result<Reply, String> {
     let said = argv.iter().map(AsRef::as_ref).collect::<Vec<_>>().join(" ");
     let start = retry.pace.now();
     let mut backoff = BACKOFF_START;
@@ -508,7 +657,11 @@ pub fn call_idempotent_noting<S: AsRef<str>>(c: &LcClient, argv: &[S], stdin: Op
 
 /// Sends an idempotent write until the store applies it or `retry`'s bound runs out; any
 /// answer but "cannot tell" ends it, and only exit 0 is success.
-pub fn write_idempotent<S: AsRef<str>>(c: &LcClient, argv: &[S], retry: &Retry) -> Result<(), String> {
+pub fn write_idempotent<S: AsRef<str>>(
+    c: &LcClient,
+    argv: &[S],
+    retry: &Retry,
+) -> Result<(), String> {
     let r = call_idempotent(c, argv, None, retry)?;
     if r.code == 0 {
         return Ok(());
@@ -530,8 +683,23 @@ pub fn closed_id(args: &[String]) -> Option<&str> {
 /// bd a `close` (lifecycle-guard's `bd-close-rust` refuses that at the gate). `actor` names who
 /// closed it on the event; `superseded_by` names a successor. The reason goes on stdin, so
 /// any length or quoting survives.
-pub fn close_with(bin: &str, id: &str, reason: &str, actor: &str, superseded_by: Option<&str>) -> Result<(), String> {
-    close_args(bin, id, reason, actor, superseded_by.filter(|b| !b.is_empty()).map(|b| vec!["--superseded-by", b]).unwrap_or_default())
+pub fn close_with(
+    bin: &str,
+    id: &str,
+    reason: &str,
+    actor: &str,
+    superseded_by: Option<&str>,
+) -> Result<(), String> {
+    close_args(
+        bin,
+        id,
+        reason,
+        actor,
+        superseded_by
+            .filter(|b| !b.is_empty())
+            .map(|b| vec!["--superseded-by", b])
+            .unwrap_or_default(),
+    )
 }
 
 /// The landing path's close (`spira-lc close --landing`): the delivery records LANDED on the
@@ -541,16 +709,30 @@ pub fn close_landed(id: &str, reason: &str, actor: &str) -> Result<(), String> {
     close_args(&lc_bin()?, id, reason, actor, vec!["--landing"])
 }
 
-fn close_args(bin: &str, id: &str, reason: &str, actor: &str, extra: Vec<&str>) -> Result<(), String> {
+fn close_args(
+    bin: &str,
+    id: &str,
+    reason: &str,
+    actor: &str,
+    extra: Vec<&str>,
+) -> Result<(), String> {
     let c = client(bin)?;
     close_on(&c, id, reason, actor, &extra).map_err(|e| match e {
         LcError::Refused(m) => format!("{bin} close {id} exited {REFUSED}: {m}"),
-        LcError::Fault(m) | LcError::ReadEnded(m) | LcError::NotRunning(m) => format!("{bin} close {id}: {m}"),
+        LcError::Fault(m) | LcError::ReadEnded(m) | LcError::NotRunning(m) => {
+            format!("{bin} close {id}: {m}")
+        }
     })
 }
 
 /// A close, typed: a refusal (exit 3) and a fault (anything else, or no answer) are variants.
-pub fn close_on(c: &LcClient, id: &str, reason: &str, actor: &str, extra: &[&str]) -> Result<(), LcError> {
+pub fn close_on(
+    c: &LcClient,
+    id: &str,
+    reason: &str,
+    actor: &str,
+    extra: &[&str],
+) -> Result<(), LcError> {
     let mut args = vec!["close", id, "--reason-file", "-", "--actor", actor];
     args.extend(extra);
     let r = c.call_stdin(&args, reason)?;
@@ -575,7 +757,12 @@ pub fn close_cleared(id: &str, evidence: &str, actor: &str) -> Result<(), LcErro
 }
 
 /// [`close_with`] through the configured `spira-lc`.
-pub fn close(id: &str, reason: &str, actor: &str, superseded_by: Option<&str>) -> Result<(), String> {
+pub fn close(
+    id: &str,
+    reason: &str,
+    actor: &str,
+    superseded_by: Option<&str>,
+) -> Result<(), String> {
     close_with(&lc_bin()?, id, reason, actor, superseded_by)
 }
 
@@ -590,8 +777,12 @@ pub fn reopen_with(bin: &str, id: &str, cause: &str, actor: &str) -> Result<(), 
 fn reopen_on(c: &LcClient, bin: &str, id: &str, cause: &str, actor: &str) -> Result<(), String> {
     match run_on(c, &["reopen", id, cause, actor])? {
         (0 | 1, _) => Ok(()),
-        (2, msg) => Err(format!("spira-lc could not tell whether {id} was reopened (exit 2: {msg})")),
-        (3, msg) => Err(format!("spira-lc refused the reopen of {id} (exit 3: {msg})")),
+        (2, msg) => Err(format!(
+            "spira-lc could not tell whether {id} was reopened (exit 2: {msg})"
+        )),
+        (3, msg) => Err(format!(
+            "spira-lc refused the reopen of {id} (exit 3: {msg})"
+        )),
         (code, msg) => Err(format!("{bin} reopen {id} exited {code}: {msg}")),
     }
 }
@@ -638,21 +829,48 @@ mod tests {
     }
 
     impl Transport for Scripted {
-        fn exchange(&self, argv: &[String], stdin: Option<&str>, _d: Duration) -> Result<Reply, String> {
+        fn exchange(
+            &self,
+            argv: &[String],
+            stdin: Option<&str>,
+            _d: Duration,
+        ) -> Result<Reply, String> {
             self.bodies.lock().unwrap().push(stdin.map(str::to_string));
             let mut seen = self.seen.lock().unwrap();
             seen.push(argv.to_vec());
             *self.pace.0.lock().unwrap() += Duration::from_secs(5);
-            let code = *self.script.get(seen.len() - 1).or(self.script.last()).unwrap();
-            let out = if code == 2 { "cannot tell: deadline" } else { "" };
-            Ok(Reply { code, out: out.into(), err: String::new(), read_ended: false })
+            let code = *self
+                .script
+                .get(seen.len() - 1)
+                .or(self.script.last())
+                .unwrap();
+            let out = if code == 2 {
+                "cannot tell: deadline"
+            } else {
+                ""
+            };
+            Ok(Reply {
+                code,
+                out: out.into(),
+                err: String::new(),
+                read_ended: false,
+            })
         }
     }
 
     fn scripted(script: &[i32], bound_secs: u64) -> (LcClient, Arc<Scripted>, Retry) {
         let pace = Arc::new(Virtual(Mutex::new(Duration::ZERO)));
-        let t = Arc::new(Scripted { script: script.to_vec(), seen: Mutex::new(Vec::new()), bodies: Mutex::new(Vec::new()), pace: pace.clone() });
-        (LcClient::over(t.clone(), true), t, Retry::within(Duration::from_secs(bound_secs)).with_pace(pace))
+        let t = Arc::new(Scripted {
+            script: script.to_vec(),
+            seen: Mutex::new(Vec::new()),
+            bodies: Mutex::new(Vec::new()),
+            pace: pace.clone(),
+        });
+        (
+            LcClient::over(t.clone(), true),
+            t,
+            Retry::within(Duration::from_secs(bound_secs)).with_pace(pace),
+        )
     }
 
     fn sent(t: &Scripted) -> usize {
@@ -667,7 +885,17 @@ mod tests {
         create_ask_on(&c, "sp-r", "", "").unwrap();
         assert_eq!(
             *t.seen.lock().unwrap(),
-            [vec!["create-ask", "sp-q", "--work-bead", "sp-w", "--subject", "Which way?"], vec!["create-ask", "sp-r"]]
+            [
+                vec![
+                    "create-ask",
+                    "sp-q",
+                    "--work-bead",
+                    "sp-w",
+                    "--subject",
+                    "Which way?"
+                ],
+                vec!["create-ask", "sp-r"]
+            ]
         );
     }
 
@@ -676,10 +904,16 @@ mod tests {
     fn reopen_says_could_not_tell_for_exit_2_and_refused_for_exit_3() {
         let (c, _, _) = scripted(&[2], 5);
         let e = reopen_on(&c, "spira-lc", "sp-x", "eject", "queue").unwrap_err();
-        assert!(e.contains("could not tell") && !e.contains("refused"), "{e}");
+        assert!(
+            e.contains("could not tell") && !e.contains("refused"),
+            "{e}"
+        );
         let (c, _, _) = scripted(&[3], 5);
         let e = reopen_on(&c, "spira-lc", "sp-x", "eject", "queue").unwrap_err();
-        assert!(e.contains("refused the reopen of sp-x") && !e.contains("could not tell"), "{e}");
+        assert!(
+            e.contains("refused the reopen of sp-x") && !e.contains("could not tell"),
+            "{e}"
+        );
     }
 
     #[test_id(tepeo3d)]
@@ -687,7 +921,14 @@ mod tests {
     fn call_idempotent_resends_a_cannot_tell_and_returns_the_first_applied_reply() {
         let (c, t, retry) = scripted(&[2, 2, 0], 60);
         let mut resends = 0;
-        let r = call_idempotent_noting(&c, &["content", "create"], Some("body"), &retry, &mut || resends += 1).unwrap();
+        let r = call_idempotent_noting(
+            &c,
+            &["content", "create"],
+            Some("body"),
+            &retry,
+            &mut || resends += 1,
+        )
+        .unwrap();
         assert_eq!((r.code, sent(&t), resends), (0, 3, 2));
         assert_eq!(*t.bodies.lock().unwrap(), vec![Some("body".to_string()); 3]);
     }
@@ -696,7 +937,12 @@ mod tests {
     #[test]
     fn call_idempotent_returns_a_refusal_reply_without_resending() {
         let (c, t, retry) = scripted(&[3], 60);
-        assert_eq!(call_idempotent(&c, &["content", "create"], None, &retry).unwrap().code, 3);
+        assert_eq!(
+            call_idempotent(&c, &["content", "create"], None, &retry)
+                .unwrap()
+                .code,
+            3
+        );
         assert_eq!(sent(&t), 1);
     }
 
@@ -706,23 +952,36 @@ mod tests {
         let (c, t, retry) = scripted(&[2], 12);
         let e = call_idempotent(&c, &["content", "create"], None, &retry).unwrap_err();
         assert!(e.contains("cannot tell"), "{e}");
-        assert_eq!(sent(&t), 3, "sends at 0 s, 5.25 s and 10.75 s; the next backoff passes 12 s");
+        assert_eq!(
+            sent(&t),
+            3,
+            "sends at 0 s, 5.25 s and 10.75 s; the next backoff passes 12 s"
+        );
     }
 
     #[test_id(tvrz8s7)]
     #[test]
     fn a_create_the_store_cannot_tell_twice_is_sent_a_third_time_and_succeeds() {
         let (c, t, retry) = scripted(&[2, 2, 0], 60);
-        assert_eq!(write_idempotent(&c, &create_row_args("sp-1", None), &retry), Ok(()));
+        assert_eq!(
+            write_idempotent(&c, &create_row_args("sp-1", None), &retry),
+            Ok(())
+        );
         assert_eq!(sent(&t), 3);
-        assert_eq!(t.seen.lock().unwrap()[2], ["create-bead", "sp-1", "--ready"]);
+        assert_eq!(
+            t.seen.lock().unwrap()[2],
+            ["create-bead", "sp-1", "--ready"]
+        );
     }
 
     #[test_id(tqxuypd)]
     #[test]
     fn a_store_down_for_longer_than_three_attempts_is_waited_out_within_the_bound() {
         let (c, t, retry) = scripted(&[2, 2, 2, 2, 2, 0], 60);
-        assert_eq!(write_idempotent(&c, &create_row_args("sp-1", None), &retry), Ok(()));
+        assert_eq!(
+            write_idempotent(&c, &create_row_args("sp-1", None), &retry),
+            Ok(())
+        );
         assert_eq!(sent(&t), 6);
     }
 
@@ -733,7 +992,10 @@ mod tests {
         let e = write_idempotent(&c, &create_row_args("sp-1", None), &retry).unwrap_err();
         assert!(e.contains("cannot tell"), "{e}");
         assert!(sent(&t) > 3, "{} attempts", sent(&t));
-        assert!(t.pace.now() <= Duration::from_secs(60 + 5), "never runs far past the bound");
+        assert!(
+            t.pace.now() <= Duration::from_secs(60 + 5),
+            "never runs far past the bound"
+        );
     }
 
     #[test_id(tlt55zt)]
@@ -762,55 +1024,113 @@ mod tests {
     }
 
     impl Transport for Socket {
-        fn exchange(&self, argv: &[String], _stdin: Option<&str>, _d: Duration) -> Result<Reply, String> {
+        fn exchange(
+            &self,
+            argv: &[String],
+            _stdin: Option<&str>,
+            _d: Duration,
+        ) -> Result<Reply, String> {
             self.seen.lock().unwrap().push(argv.join(" "));
             let (code, out) = match argv[0].as_str() {
                 "show" if self.row.is_empty() => (1, String::new()),
                 "show" => (0, self.row.clone()),
-                "event" => (self.event, if self.event == 0 { String::new() } else { "refused".into() }),
+                "event" => (
+                    self.event,
+                    if self.event == 0 {
+                        String::new()
+                    } else {
+                        "refused".into()
+                    },
+                ),
                 _ => (2, "usage: spira-lc show <bead-id> | …".into()),
             };
-            Ok(Reply { code, out, err: String::new(), read_ended: false })
+            Ok(Reply {
+                code,
+                out,
+                err: String::new(),
+                read_ended: false,
+            })
         }
     }
 
     fn row(bead: &str, delivery: Option<&str>) -> String {
-        let d = delivery.map_or("null".to_string(), |s| format!(r#"{{"state":"{s}","version":5}}"#));
+        let d = delivery.map_or("null".to_string(), |s| {
+            format!(r#"{{"state":"{s}","version":5}}"#)
+        });
         format!(r#"{{"bead":{{"state":"{bead}","version":12}},"delivery":{d}}}"#)
     }
 
-    fn delivered_via(row: String, event: i32, d: &Delivery) -> (Result<Delivered, String>, Vec<String>) {
-        let t = Arc::new(Socket { row, event, seen: Mutex::new(Vec::new()) });
+    fn delivered_via(
+        row: String,
+        event: i32,
+        d: &Delivery,
+    ) -> (Result<Delivered, String>, Vec<String>) {
+        let t = Arc::new(Socket {
+            row,
+            event,
+            seen: Mutex::new(Vec::new()),
+        });
         let r = deliver_on(&LcClient::over(t.clone(), true), "sp-a", d, d.actor());
         let seen = t.seen.lock().unwrap().clone();
         (r, seen)
     }
 
     fn merged(in_force: Option<&str>) -> Delivery {
-        Delivery::PrMerged { merge_sha: "m1".into(), in_force: in_force.map(String::from) }
+        Delivery::PrMerged {
+            merge_sha: "m1".into(),
+            in_force: in_force.map(String::from),
+        }
     }
 
-    
     #[test_id(tyiqjov)]
     #[test]
     fn a_pr_with_no_delivery_row_lands_the_bead_on_proof_and_a_push_only_when_certified() {
         let (r, seen) = delivered_via(row("SUBMITTED", None), 0, &merged(Some("merge-tree:m1")));
         assert_eq!(r, Ok(Delivered::Recorded));
-        assert_eq!(seen[1], r#"event bead sp-a --expect SUBMITTED --version 12 --actor pr-pass-branch --kind {"ContentOnBase":{"proof":"merge-tree:m1"}}"#);
-        let (r, seen) = delivered_via(row("CERTIFIED", None), 0, &Delivery::PushDelivered { sha: "s1".into() });
+        assert_eq!(
+            seen[1],
+            r#"event bead sp-a --expect SUBMITTED --version 12 --actor pr-pass-branch --kind {"ContentOnBase":{"proof":"merge-tree:m1"}}"#
+        );
+        let (r, seen) = delivered_via(
+            row("CERTIFIED", None),
+            0,
+            &Delivery::PushDelivered { sha: "s1".into() },
+        );
         assert_eq!(r, Ok(Delivered::Recorded));
-        assert_eq!(seen[1], r#"event bead sp-a --expect CERTIFIED --version 12 --actor landing.sh --kind {"ContentOnBase":{"proof":"ancestry:s1"}}"#);
+        assert_eq!(
+            seen[1],
+            r#"event bead sp-a --expect CERTIFIED --version 12 --actor landing.sh --kind {"ContentOnBase":{"proof":"ancestry:s1"}}"#
+        );
     }
 
-    
     #[test_id(taj0vey)]
     #[test]
     fn a_terminal_row_an_unproved_change_and_the_ordinary_no_row_case_send_no_event() {
         let cases = [
-            (row("LANDED", None), merged(Some("merge-tree:m1")), NotRecorded::NotLive { state: "LANDED".into() }),
-            (row("SUBMITTED", None), merged(None), NotRecorded::ProofNotInForce),
-            (row("SUBMITTED", None), Delivery::PushDelivered { sha: "s".into() }, NotRecorded::NotCertified { state: "SUBMITTED".into() }),
-            (String::new(), merged(Some("merge-tree:m1")), NotRecorded::NoRow),
+            (
+                row("LANDED", None),
+                merged(Some("merge-tree:m1")),
+                NotRecorded::NotLive {
+                    state: "LANDED".into(),
+                },
+            ),
+            (
+                row("SUBMITTED", None),
+                merged(None),
+                NotRecorded::ProofNotInForce,
+            ),
+            (
+                row("SUBMITTED", None),
+                Delivery::PushDelivered { sha: "s".into() },
+                NotRecorded::NotCertified {
+                    state: "SUBMITTED".into(),
+                },
+            ),
+            (
+                String::new(),
+                merged(Some("merge-tree:m1")),
+                NotRecorded::NoRow,
+            ),
         ];
         for (shown, d, why) in cases {
             let (r, seen) = delivered_via(shown, 0, &d);
@@ -819,25 +1139,41 @@ mod tests {
         }
     }
 
-    
     #[test_id(tnqyxcb)]
     #[test]
     fn a_bead_with_a_delivery_row_is_skipped_naming_its_delivery_state() {
         let shown = serde_json::json!({"bead": {"state": "CERTIFIED", "version": 12}, "delivery": {"state": "QUEUED", "version": 2}});
-        for d in [merged(Some("merge-tree:m1")), Delivery::PushDelivered { sha: "s1".into() }] {
-            assert_eq!(plan_delivery(&d, &shown), Step::Skip(NotRecorded::InDeliveryRound { state: "QUEUED".into() }), "{d:?}");
+        for d in [
+            merged(Some("merge-tree:m1")),
+            Delivery::PushDelivered { sha: "s1".into() },
+        ] {
+            assert_eq!(
+                plan_delivery(&d, &shown),
+                Step::Skip(NotRecorded::InDeliveryRound {
+                    state: "QUEUED".into()
+                }),
+                "{d:?}"
+            );
         }
     }
 
     #[test_id(tpa643h)]
     #[test]
     fn a_refused_event_is_an_error_not_a_quiet_miss() {
-        let (r, _) = delivered_via(row("CERTIFIED", None), 3, &Delivery::PushDelivered { sha: "s1".into() });
+        let (r, _) = delivered_via(
+            row("CERTIFIED", None),
+            3,
+            &Delivery::PushDelivered { sha: "s1".into() },
+        );
         assert!(r.unwrap_err().contains("refused"));
     }
 
     fn landed_via(row: String, sha: &str) -> (Result<bool, String>, Vec<String>) {
-        let t = Arc::new(Socket { row, event: 0, seen: Mutex::new(Vec::new()) });
+        let t = Arc::new(Socket {
+            row,
+            event: 0,
+            seen: Mutex::new(Vec::new()),
+        });
         let r = record_landed_on(&LcClient::over(t.clone(), true), "sp-a", sha, "hel");
         let seen = t.seen.lock().unwrap().clone();
         (r, seen)
@@ -846,13 +1182,24 @@ mod tests {
     #[test_id(tly8w45)]
     #[test]
     fn a_landing_is_recorded_only_on_a_row_the_builder_has_handed_on_and_that_has_not_ended() {
-        for (state, sha, proof) in [("SUBMITTED", "abc", "landed:abc"), ("CERTIFIED", "abc", "landed:abc"), ("IN_DELIVERY", "", "landed:unknown")] {
+        for (state, sha, proof) in [
+            ("SUBMITTED", "abc", "landed:abc"),
+            ("CERTIFIED", "abc", "landed:abc"),
+            ("IN_DELIVERY", "", "landed:unknown"),
+        ] {
             let (r, seen) = landed_via(row(state, None), sha);
             assert_eq!(r, Ok(true), "{state}");
-            let event = format!(r#"event bead sp-a --expect {state} --version 12 --actor hel --kind {{"ContentOnBase":{{"proof":"{proof}"}}}}"#);
+            let event = format!(
+                r#"event bead sp-a --expect {state} --version 12 --actor hel --kind {{"ContentOnBase":{{"proof":"{proof}"}}}}"#
+            );
             assert_eq!(seen, vec!["show sp-a".to_string(), event], "{state}");
         }
-        for shown in [row("LANDED", None), row("READY", None), row("DROPPED", None), String::new()] {
+        for shown in [
+            row("LANDED", None),
+            row("READY", None),
+            row("DROPPED", None),
+            String::new(),
+        ] {
             let (r, seen) = landed_via(shown.clone(), "abc");
             assert_eq!(r, Ok(false), "{shown}");
             assert_eq!(seen, vec!["show sp-a"], "{shown}");
@@ -864,12 +1211,40 @@ mod tests {
     fn content_on_base_records_on_a_handed_on_row_and_sends_nothing_to_a_terminal_one() {
         for (state, want, events) in [
             ("SUBMITTED", LandedRecord::Recorded, 1),
-            ("LANDED", LandedRecord::Nothing { state: "LANDED".into() }, 0),
-            ("SUPERSEDED", LandedRecord::Nothing { state: "SUPERSEDED".into() }, 0),
-            ("DROPPED", LandedRecord::Nothing { state: "DROPPED".into() }, 0),
-            ("DONE", LandedRecord::Nothing { state: "DONE".into() }, 0),
+            (
+                "LANDED",
+                LandedRecord::Nothing {
+                    state: "LANDED".into(),
+                },
+                0,
+            ),
+            (
+                "SUPERSEDED",
+                LandedRecord::Nothing {
+                    state: "SUPERSEDED".into(),
+                },
+                0,
+            ),
+            (
+                "DROPPED",
+                LandedRecord::Nothing {
+                    state: "DROPPED".into(),
+                },
+                0,
+            ),
+            (
+                "DONE",
+                LandedRecord::Nothing {
+                    state: "DONE".into(),
+                },
+                0,
+            ),
         ] {
-            let t = Arc::new(Socket { row: row(state, None), event: 0, seen: Mutex::new(Vec::new()) });
+            let t = Arc::new(Socket {
+                row: row(state, None),
+                event: 0,
+                seen: Mutex::new(Vec::new()),
+            });
             let r = content_on_base_on(&LcClient::over(t.clone(), true), "sp-a", "p", "hel");
             assert_eq!(r, Ok(want), "{state}");
             let mut expect = vec!["show sp-a".to_string()];
@@ -889,18 +1264,39 @@ mod tests {
     fn a_row_holding_an_ask_is_sent_no_content_on_base_until_the_hold_is_lifted() {
         type Send = fn(&LcClient) -> bool;
         let senders: [(&str, &str, Send); 3] = [
-            ("content_on_base", "READY", |c| content_on_base_on(c, "sp-a", "p", "hel").unwrap() == LandedRecord::Recorded),
-            ("landed_record", "SUBMITTED", |c| record_landed_on(c, "sp-a", "abc", "hel").unwrap()),
+            ("content_on_base", "READY", |c| {
+                content_on_base_on(c, "sp-a", "p", "hel").unwrap() == LandedRecord::Recorded
+            }),
+            ("landed_record", "SUBMITTED", |c| {
+                record_landed_on(c, "sp-a", "abc", "hel").unwrap()
+            }),
             ("deliver", "SUBMITTED", |c| {
                 let d = merged(Some("merge-tree:m1"));
                 deliver_on(c, "sp-a", &d, d.actor()).unwrap() == Delivered::Recorded
             }),
         ];
         for (name, state, send) in senders {
-            for (holds, sent) in [(r#"["ask"]"#, false), (r#""[\"wait\",\"ask\"]""#, false), (r#"["wait"]"#, true), ("[]", true)] {
-                let t = Arc::new(Socket { row: held_row(state, holds), event: 0, seen: Mutex::new(Vec::new()) });
-                assert_eq!(send(&LcClient::over(t.clone(), true)), sent, "{name} {holds}");
-                assert_eq!(t.seen.lock().unwrap().len(), if sent { 2 } else { 1 }, "{name} {holds}");
+            for (holds, sent) in [
+                (r#"["ask"]"#, false),
+                (r#""[\"wait\",\"ask\"]""#, false),
+                (r#"["wait"]"#, true),
+                ("[]", true),
+            ] {
+                let t = Arc::new(Socket {
+                    row: held_row(state, holds),
+                    event: 0,
+                    seen: Mutex::new(Vec::new()),
+                });
+                assert_eq!(
+                    send(&LcClient::over(t.clone(), true)),
+                    sent,
+                    "{name} {holds}"
+                );
+                assert_eq!(
+                    t.seen.lock().unwrap().len(),
+                    if sent { 2 } else { 1 },
+                    "{name} {holds}"
+                );
             }
         }
     }
@@ -909,7 +1305,10 @@ mod tests {
     #[test]
     fn created_id_reads_silent_and_json() {
         assert_eq!(created_id("sp-abc\n").as_deref(), Some("sp-abc"));
-        assert_eq!(created_id("{\"id\":\"sp-j\",\"title\":\"t\"}").as_deref(), Some("sp-j"));
+        assert_eq!(
+            created_id("{\"id\":\"sp-j\",\"title\":\"t\"}").as_deref(),
+            Some("sp-j")
+        );
         assert_eq!(created_id("[{\"id\":\"sp-k\"}]").as_deref(), Some("sp-k"));
         assert_eq!(created_id("  \n"), None);
         assert_eq!(created_id("warning: something odd"), None);

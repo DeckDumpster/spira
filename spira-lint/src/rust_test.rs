@@ -82,7 +82,9 @@ impl Shape {
 
     /// Every `mod name;`, test-gated or not: the name, and `#[path]` if any.
     pub(crate) fn mods(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
-        self.all_mods.iter().map(|(_, n, p)| (n.as_str(), p.as_deref()))
+        self.all_mods
+            .iter()
+            .map(|(_, n, p)| (n.as_str(), p.as_deref()))
     }
 }
 

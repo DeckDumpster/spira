@@ -47,7 +47,11 @@ pub fn is_routine(fields: &Fields) -> bool {
     };
     match text("unit") {
         "dispatch" => text("outcome") == "ok",
-        "effect" => text("effect.outcome") == "succeeded" && fields.get("effect.journaled") == Some(&Value::Bool(false)) && !fields.keys().any(|k| k.starts_with(CHILDREN_PREFIX)),
+        "effect" => {
+            text("effect.outcome") == "succeeded"
+                && fields.get("effect.journaled") == Some(&Value::Bool(false))
+                && !fields.keys().any(|k| k.starts_with(CHILDREN_PREFIX))
+        }
         "effect.deferred" => true,
         _ => false,
     }
@@ -55,25 +59,43 @@ pub fn is_routine(fields: &Fields) -> bool {
 
 impl OtlpSink {
     pub fn new(sink: LogSink, cap: usize, debug: bool) -> OtlpSink {
-        OtlpSink { queue: sink.queue(cap), meter: None, untallied: None, debug }
+        OtlpSink {
+            queue: sink.queue(cap),
+            meter: None,
+            untallied: None,
+            debug,
+        }
     }
 
     /// Each record that carries a measurement also pushes it, from a second queue of `cap` records.
     pub fn with_metrics(sink: LogSink, cap: usize, metrics: MetricsSink, debug: bool) -> OtlpSink {
         // Fed by `pass_on` alone, so this queue's own log sink is never written.
-        let meter = LogSink::new(std::path::PathBuf::new(), "").queue_then(cap, move |body, attrs| push_metrics(&metrics, body, attrs));
-        OtlpSink { meter: Some(meter), ..OtlpSink::new(sink, cap, debug) }
+        let meter = LogSink::new(std::path::PathBuf::new(), "")
+            .queue_then(cap, move |body, attrs| push_metrics(&metrics, body, attrs));
+        OtlpSink {
+            meter: Some(meter),
+            ..OtlpSink::new(sink, cap, debug)
+        }
     }
 
     /// The served scheduler's sink: also pushes what the process starts outside any effect.
     pub fn production(sink: LogSink, cap: usize, metrics: MetricsSink, debug: bool) -> OtlpSink {
-        OtlpSink { untallied: Some(spira_config::bounded::take_untallied), ..OtlpSink::with_metrics(sink, cap, metrics, debug) }
+        OtlpSink {
+            untallied: Some(spira_config::bounded::take_untallied),
+            ..OtlpSink::with_metrics(sink, cap, metrics, debug)
+        }
     }
 
     fn drain_untallied(&self) {
-        let (Some(source), Some(meter)) = (self.untallied, &self.meter) else { return };
+        let (Some(source), Some(meter)) = (self.untallied, &self.meter) else {
+            return;
+        };
         for ((task, effect, program), n) in source() {
-            let attrs = [("task".to_string(), Attr::Str(task)), ("effect.kind".to_string(), Attr::Str(effect)), (format!("{CHILDREN_PREFIX}{program}"), Attr::Int(n as i64))];
+            let attrs = [
+                ("task".to_string(), Attr::Str(task)),
+                ("effect.kind".to_string(), Attr::Str(effect)),
+                (format!("{CHILDREN_PREFIX}{program}"), Attr::Int(n as i64)),
+            ];
             meter.pass_on(UNTALLIED_UNIT, &attrs);
         }
     }
@@ -93,24 +115,40 @@ fn push_metrics(metrics: &MetricsSink, body: &str, attrs: &[(String, Attr)]) {
     let push_children = |task: &str, effect: &str| {
         for (k, v) in attrs {
             if let (Some(program), Attr::Int(n)) = (k.strip_prefix(CHILDREN_PREFIX), v) {
-                metrics.push(&[Point::Count { name: CHILDREN_STARTED, value: *n as u64 }], &[("task", task), ("effect", effect), ("program", program)]);
+                metrics.push(
+                    &[Point::Count {
+                        name: CHILDREN_STARTED,
+                        value: *n as u64,
+                    }],
+                    &[("task", task), ("effect", effect), ("program", program)],
+                );
             }
         }
     };
     if body == UNTALLIED_UNIT {
-        if let (Some(Attr::Str(task)), Some(Attr::Str(effect))) = (find("task"), find("effect.kind")) {
+        if let (Some(Attr::Str(task)), Some(Attr::Str(effect))) =
+            (find("task"), find("effect.kind"))
+        {
             push_children(task, effect);
         }
         return;
     }
     if body == EFFECT_UNIT {
-        if let (Some(Attr::Str(task)), Some(Attr::Str(effect))) = (find("task"), find("effect.kind")) {
+        if let (Some(Attr::Str(task)), Some(Attr::Str(effect))) =
+            (find("task"), find("effect.kind"))
+        {
             let mut cost = Vec::new();
             if let Some(Attr::Int(us)) = find(CPU_US) {
-                cost.push(Point::Seconds { name: EFFECT_CPU_SECONDS, value: *us as f64 / 1e6 });
+                cost.push(Point::Seconds {
+                    name: EFFECT_CPU_SECONDS,
+                    value: *us as f64 / 1e6,
+                });
             }
             if let Some(Attr::Int(n)) = find(READ_CALLS) {
-                cost.push(Point::Count { name: EFFECT_READ_CALLS, value: *n as u64 });
+                cost.push(Point::Count {
+                    name: EFFECT_READ_CALLS,
+                    value: *n as u64,
+                });
             }
             if !cost.is_empty() {
                 metrics.push(&cost, &[("task", task), ("effect", effect)]);
@@ -123,10 +161,16 @@ fn push_metrics(metrics: &MetricsSink, body: &str, attrs: &[(String, Attr)]) {
         if let Some(Attr::Str(what)) = find("what") {
             let mut cost = Vec::new();
             if let Some(Attr::Int(us)) = find("offload.cpu_us") {
-                cost.push(Point::Seconds { name: EFFECT_CPU_SECONDS, value: *us as f64 / 1e6 });
+                cost.push(Point::Seconds {
+                    name: EFFECT_CPU_SECONDS,
+                    value: *us as f64 / 1e6,
+                });
             }
             if let Some(Attr::Int(n)) = find("offload.read_calls") {
-                cost.push(Point::Count { name: EFFECT_READ_CALLS, value: *n as u64 });
+                cost.push(Point::Count {
+                    name: EFFECT_READ_CALLS,
+                    value: *n as u64,
+                });
             }
             if !cost.is_empty() {
                 metrics.push(&cost, &[("task", what), ("effect", "")]);
@@ -136,27 +180,59 @@ fn push_metrics(metrics: &MetricsSink, body: &str, attrs: &[(String, Attr)]) {
     }
     if body == TASK_RUN_UNIT {
         if let (Some(Attr::Str(task)), Some(Attr::Str(cause))) = (find("task"), find("cause")) {
-            metrics.push(&[Point::Count { name: TASK_RUNS_TOTAL, value: 1 }], &[("task", task), ("cause", cause)]);
+            metrics.push(
+                &[Point::Count {
+                    name: TASK_RUNS_TOTAL,
+                    value: 1,
+                }],
+                &[("task", task), ("cause", cause)],
+            );
         }
         return;
     }
     if body == FORGE_ACT_UNIT {
-        if let (Some(Attr::Str(task)), Some(Attr::Str(kind)), Some(Attr::Int(ms))) = (find("task"), find("forge.kind"), find("forge.delivery_to_act_ms")) {
-            metrics.push(&[Point::Seconds { name: FORGE_DELIVERY_TO_ACT_SECONDS, value: *ms as f64 / 1e3 }], &[("task", task), ("kind", kind)]);
+        if let (Some(Attr::Str(task)), Some(Attr::Str(kind)), Some(Attr::Int(ms))) = (
+            find("task"),
+            find("forge.kind"),
+            find("forge.delivery_to_act_ms"),
+        ) {
+            metrics.push(
+                &[Point::Seconds {
+                    name: FORGE_DELIVERY_TO_ACT_SECONDS,
+                    value: *ms as f64 / 1e3,
+                }],
+                &[("task", task), ("kind", kind)],
+            );
         }
         return;
     }
     if body == SWEEP_FOUND_UNIT {
-        if let (Some(Attr::Str(task)), Some(Attr::Int(total))) = (find("task"), find("wake.sweep_found_total")) {
-            metrics.push(&[Point::Gauge { name: SWEEP_FOUND_TOTAL, value: *total as f64 }], &[("task", task)]);
+        if let (Some(Attr::Str(task)), Some(Attr::Int(total))) =
+            (find("task"), find("wake.sweep_found_total"))
+        {
+            metrics.push(
+                &[Point::Gauge {
+                    name: SWEEP_FOUND_TOTAL,
+                    value: *total as f64,
+                }],
+                &[("task", task)],
+            );
         }
         return;
     }
     if body != SPILL_UNIT {
         return;
     }
-    if let (Some(Attr::Str(what)), Some(Attr::Int(total))) = (find("what"), find("offload.spilled_total")) {
-        metrics.push(&[Point::Gauge { name: SPILLED_TOTAL, value: *total as f64 }], &[("what", what)]);
+    if let (Some(Attr::Str(what)), Some(Attr::Int(total))) =
+        (find("what"), find("offload.spilled_total"))
+    {
+        metrics.push(
+            &[Point::Gauge {
+                name: SPILLED_TOTAL,
+                value: *total as f64,
+            }],
+            &[("what", what)],
+        );
     }
 }
 
@@ -179,7 +255,11 @@ impl WideSink for OtlpSink {
         let metric_only = matches!(fields.get("unit"), Some(Value::Str(u)) if u == TASK_RUN_UNIT || u == FORGE_ACT_UNIT);
         let unwritten = metric_only || (!self.debug && is_routine(fields));
         // An idle task's cost is mostly in routine effects: they are measured, never logged.
-        if unwritten && !metric_only && !fields.contains_key(CPU_US) && !fields.contains_key(READ_CALLS) {
+        if unwritten
+            && !metric_only
+            && !fields.contains_key(CPU_US)
+            && !fields.contains_key(READ_CALLS)
+        {
             return;
         }
         let unit = match fields.get("unit") {
@@ -199,8 +279,12 @@ impl WideSink for OtlpSink {
 /// A turn's run of a task is counted at the metrics endpoint.
 pub fn declared() -> Vec<crate::compose::Declared> {
     use crate::compose::{Declared, Delivery};
-    let drive = |hosted: &crate::compose::Hosted, drive: &crate::compose::Drive| (drive.turns)(hosted);
-    vec![Declared { delivers: Delivery::Metric(TASK_RUNS_TOTAL), drive }]
+    let drive =
+        |hosted: &crate::compose::Hosted, drive: &crate::compose::Drive| (drive.turns)(hosted);
+    vec![Declared {
+        delivers: Delivery::Metric(TASK_RUNS_TOTAL),
+        drive,
+    }]
 }
 
 #[cfg(test)]
@@ -208,7 +292,10 @@ mod tests {
     use super::*;
 
     fn rec(pairs: &[(&str, &str)]) -> Fields {
-        pairs.iter().map(|(k, v)| (k.to_string(), Value::Str(v.to_string()))).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), Value::Str(v.to_string())))
+            .collect()
     }
 
     fn effect_succeeded(journaled: bool) -> Fields {
@@ -264,17 +351,40 @@ mod tests {
         let (_, got) = spira_otel::metrics::fixture::capture(|m| push_metrics(m, "effect", &attrs));
         assert_eq!(got.len(), 1, "{got:?}");
         let g = &got[0];
-        assert_eq!((g.name.as_str(), g.value, g.label("task"), g.label("effect"), g.label("program")), (CHILDREN_STARTED, 2.0, Some("hel.reap_terminal"), Some("reap"), Some("git")));
+        assert_eq!(
+            (
+                g.name.as_str(),
+                g.value,
+                g.label("task"),
+                g.label("effect"),
+                g.label("program")
+            ),
+            (
+                CHILDREN_STARTED,
+                2.0,
+                Some("hel.reap_terminal"),
+                Some("reap"),
+                Some("git")
+            )
+        );
     }
 
     #[test_id(tzr4m9c)]
     #[test]
     fn a_task_run_pushes_one_count_labelled_by_task_and_cause_kind_alone() {
-        let attrs = vec![("task".to_string(), Attr::Str("watch.perf".into())), ("cause".to_string(), Attr::Str("store".into()))];
-        let (_, got) = spira_otel::metrics::fixture::capture(|m| push_metrics(m, runtime::engine::RUN_UNIT, &attrs));
+        let attrs = vec![
+            ("task".to_string(), Attr::Str("watch.perf".into())),
+            ("cause".to_string(), Attr::Str("store".into())),
+        ];
+        let (_, got) = spira_otel::metrics::fixture::capture(|m| {
+            push_metrics(m, runtime::engine::RUN_UNIT, &attrs)
+        });
         assert_eq!(got.len(), 1, "{got:?}");
         let g = &got[0];
-        assert_eq!((g.name.as_str(), g.value, g.label("task"), g.label("cause")), (TASK_RUNS_TOTAL, 1.0, Some("watch.perf"), Some("store")));
+        assert_eq!(
+            (g.name.as_str(), g.value, g.label("task"), g.label("cause")),
+            (TASK_RUNS_TOTAL, 1.0, Some("watch.perf"), Some("store"))
+        );
     }
 
     #[test_id(tg8k7lf)]
@@ -291,7 +401,10 @@ mod tests {
         let (_, got) = spira_otel::metrics::fixture::capture(|m| push_metrics(m, "effect", &attrs));
         assert_eq!(got.len(), 1, "{got:?}");
         let g = &got[0];
-        assert_eq!((g.name.as_str(), g.value, g.label("task"), g.label("effect")), (EFFECT_CPU_SECONDS, 2.5, Some("watch.perf"), Some("probe")));
+        assert_eq!(
+            (g.name.as_str(), g.value, g.label("task"), g.label("effect")),
+            (EFFECT_CPU_SECONDS, 2.5, Some("watch.perf"), Some("probe"))
+        );
     }
 
     #[test_id(tb0zch0)]
@@ -305,7 +418,15 @@ mod tests {
         let (_, got) = spira_otel::metrics::fixture::capture(|m| push_metrics(m, "effect", &attrs));
         assert_eq!(got.len(), 1, "{got:?}");
         let g = &got[0];
-        assert_eq!((g.name.as_str(), g.value, g.label("task"), g.label("effect")), ("spira_runtime_effect_read_calls", 7.0, Some("watch.perf"), Some("probe")));
+        assert_eq!(
+            (g.name.as_str(), g.value, g.label("task"), g.label("effect")),
+            (
+                "spira_runtime_effect_read_calls",
+                7.0,
+                Some("watch.perf"),
+                Some("probe")
+            )
+        );
     }
 
     #[test_id(tsk5pnt)]
@@ -316,9 +437,19 @@ mod tests {
             ("offload.read_calls".to_string(), Attr::Int(50)),
             ("offload.cpu_us".to_string(), Attr::Int(2_500_000)),
         ];
-        let (_, got) = spira_otel::metrics::fixture::capture(|m| push_metrics(m, "offload.spent", &attrs));
-        let got: Vec<_> = got.iter().map(|g| (g.name.as_str(), g.value, g.label("task"), g.label("effect"))).collect();
-        assert_eq!(got, [(EFFECT_CPU_SECONDS, 2.5, Some("t.reader"), Some("")), (EFFECT_READ_CALLS, 50.0, Some("t.reader"), Some(""))]);
+        let (_, got) =
+            spira_otel::metrics::fixture::capture(|m| push_metrics(m, "offload.spent", &attrs));
+        let got: Vec<_> = got
+            .iter()
+            .map(|g| (g.name.as_str(), g.value, g.label("task"), g.label("effect")))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (EFFECT_CPU_SECONDS, 2.5, Some("t.reader"), Some("")),
+                (EFFECT_READ_CALLS, 50.0, Some("t.reader"), Some(""))
+            ]
+        );
     }
 
     #[test_id(tzcvou9)]
@@ -336,14 +467,29 @@ mod tests {
         s.emit(&spent);
         s.close();
         let got = cap.settled();
-        assert_eq!(got.iter().map(|g| (g.name.as_str(), g.value)).collect::<Vec<_>>(), [(EFFECT_CPU_SECONDS, 2.5)]);
-        assert!(spira_otel::logs::read_all(d.path(), "svc").is_empty(), "a routine record stays out of the log");
+        assert_eq!(
+            got.iter()
+                .map(|g| (g.name.as_str(), g.value))
+                .collect::<Vec<_>>(),
+            [(EFFECT_CPU_SECONDS, 2.5)]
+        );
+        assert!(
+            spira_otel::logs::read_all(d.path(), "svc").is_empty(),
+            "a routine record stays out of the log"
+        );
     }
 
     #[test_id(tz2oygb)]
     #[test]
-    fn a_routine_effects_read_calls_are_pushed_alone_or_beside_its_cpu_and_its_record_is_not_written() {
-        for (attrs, want) in [(vec![READ_CALLS], vec![(EFFECT_READ_CALLS, 7.0)]), (vec![CPU_US, READ_CALLS], vec![(EFFECT_CPU_SECONDS, 0.000007), (EFFECT_READ_CALLS, 7.0)])] {
+    fn a_routine_effects_read_calls_are_pushed_alone_or_beside_its_cpu_and_its_record_is_not_written(
+    ) {
+        for (attrs, want) in [
+            (vec![READ_CALLS], vec![(EFFECT_READ_CALLS, 7.0)]),
+            (
+                vec![CPU_US, READ_CALLS],
+                vec![(EFFECT_CPU_SECONDS, 0.000007), (EFFECT_READ_CALLS, 7.0)],
+            ),
+        ] {
             let d = testkit::TempDir::new("sink-routine-reads");
             let mut spent = effect_succeeded(false);
             for (k, v) in [("task", "watch.perf"), ("effect.kind", "probe")] {
@@ -353,12 +499,22 @@ mod tests {
                 spent.insert(k.into(), Value::Int(7));
             }
             let cap = spira_otel::metrics::fixture::Capture::start();
-            let metrics = MetricsSink::new(Some(&cap.addr), "svc", std::time::Duration::from_secs(30));
+            let metrics =
+                MetricsSink::new(Some(&cap.addr), "svc", std::time::Duration::from_secs(30));
             let s = OtlpSink::with_metrics(LogSink::new(d.path(), "svc"), 8, metrics, false);
             s.emit(&spent);
             s.close();
-            assert_eq!(cap.settled().iter().map(|g| (g.name.as_str(), g.value)).collect::<Vec<_>>(), want);
-            assert!(spira_otel::logs::read_all(d.path(), "svc").is_empty(), "a routine record stays out of the log");
+            assert_eq!(
+                cap.settled()
+                    .iter()
+                    .map(|g| (g.name.as_str(), g.value))
+                    .collect::<Vec<_>>(),
+                want
+            );
+            assert!(
+                spira_otel::logs::read_all(d.path(), "svc").is_empty(),
+                "a routine record stays out of the log"
+            );
         }
     }
 
@@ -370,86 +526,228 @@ mod tests {
             let s = OtlpSink::new(LogSink::new(d.path(), "svc"), 8, debug);
             s.emit(&rec(&[("unit", "effect.deferred")]));
             s.close();
-            assert_eq!(spira_otel::logs::read_all(d.path(), "svc").len(), want, "debug={debug}");
+            assert_eq!(
+                spira_otel::logs::read_all(d.path(), "svc").len(),
+                want,
+                "debug={debug}"
+            );
         }
         let d = testkit::TempDir::new("sink-anomaly");
         let s = OtlpSink::new(LogSink::new(d.path(), "svc"), 8, false);
         s.emit(&rec(&[("unit", "dispatch"), ("outcome", "error")]));
         s.close();
-        assert_eq!(spira_otel::logs::read_all(d.path(), "svc").len(), 1, "positive control: a failure is written");
+        assert_eq!(
+            spira_otel::logs::read_all(d.path(), "svc").len(),
+            1,
+            "positive control: a failure is written"
+        );
     }
 
     #[test_id(tumuac4)]
     #[test]
     fn a_forge_act_record_pushes_its_delivery_to_act_time_in_seconds_by_task_and_kind() {
-        let attrs = vec![("task".to_string(), Attr::Str("intake.gh".into())), ("forge.kind".to_string(), Attr::Str("issue".into())), ("forge.delivery_to_act_ms".to_string(), Attr::Int(2_500))];
-        let (_, got) = spira_otel::metrics::fixture::capture(|m| push_metrics(m, FORGE_ACT_UNIT, &attrs));
+        let attrs = vec![
+            ("task".to_string(), Attr::Str("intake.gh".into())),
+            ("forge.kind".to_string(), Attr::Str("issue".into())),
+            ("forge.delivery_to_act_ms".to_string(), Attr::Int(2_500)),
+        ];
+        let (_, got) =
+            spira_otel::metrics::fixture::capture(|m| push_metrics(m, FORGE_ACT_UNIT, &attrs));
         assert_eq!(got.len(), 1, "{got:?}");
         let g = &got[0];
-        assert_eq!((g.name.as_str(), g.value, g.label("task"), g.label("kind")), (FORGE_DELIVERY_TO_ACT_SECONDS, 2.5, Some("intake.gh"), Some("issue")));
+        assert_eq!(
+            (g.name.as_str(), g.value, g.label("task"), g.label("kind")),
+            (
+                FORGE_DELIVERY_TO_ACT_SECONDS,
+                2.5,
+                Some("intake.gh"),
+                Some("issue")
+            )
+        );
     }
 
     #[test_id(t8ysd7s)]
     #[test]
     fn a_sweep_found_record_pushes_its_total_as_a_gauge_labelled_by_task() {
-        let rec = |unit: &str| vec![("task".to_string(), Attr::Str("a".into())), ("wake.sweep_found_total".to_string(), Attr::Int(3)), ("unit".to_string(), Attr::Str(unit.into()))];
+        let rec = |unit: &str| {
+            vec![
+                ("task".to_string(), Attr::Str("a".into())),
+                ("wake.sweep_found_total".to_string(), Attr::Int(3)),
+                ("unit".to_string(), Attr::Str(unit.into())),
+            ]
+        };
         let (_, got) = spira_otel::metrics::fixture::capture(|m| {
             push_metrics(m, "dispatch", &rec("dispatch"));
             push_metrics(m, SWEEP_FOUND_UNIT, &rec(SWEEP_FOUND_UNIT));
         });
         assert_eq!(got.len(), 1, "{got:?}");
-        assert_eq!((got[0].name.as_str(), got[0].value, got[0].label("task")), (SWEEP_FOUND_TOTAL, 3.0, Some("a")));
+        assert_eq!(
+            (got[0].name.as_str(), got[0].value, got[0].label("task")),
+            (SWEEP_FOUND_TOTAL, 3.0, Some("a"))
+        );
     }
 
     fn series_named(text: &str) -> std::collections::BTreeSet<String> {
         let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
-        text.match_indices("spira_").filter(|(i, _)| !text[..*i].ends_with(ident)).map(|(i, _)| text[i..].chars().take_while(|c| ident(*c)).collect()).collect()
+        text.match_indices("spira_")
+            .filter(|(i, _)| !text[..*i].ends_with(ident))
+            .map(|(i, _)| text[i..].chars().take_while(|c| ident(*c)).collect())
+            .collect()
     }
 
     #[test_id(to2hk0z)]
     #[test]
-    fn the_harness_cost_forge_panels_and_alerts_name_only_series_the_code_pushes_and_every_series_is_charted() {
+    fn the_harness_cost_forge_panels_and_alerts_name_only_series_the_code_pushes_and_every_series_is_charted(
+    ) {
         use crate::sources::forge_hook::{CAUGHT_UP, DROPPED, RECEIVED, REFUSED};
-        let pushed: std::collections::BTreeSet<String> = [forge::spend::CALLS, RECEIVED, REFUSED, DROPPED, CAUGHT_UP, FORGE_DELIVERY_TO_ACT_SECONDS, TASK_RUNS_TOTAL].map(String::from).into();
-        let board: serde_json::Value = serde_json::from_str(include_str!("../../spira/metrics/grafana/dashboards/harness-cost.json")).unwrap();
-        let charted = |title: &str| board["panels"].as_array().unwrap().iter().find(|p| p["title"].as_str() == Some(title)).unwrap_or_else(|| panic!("no panel {title}")).to_string();
+        let pushed: std::collections::BTreeSet<String> = [
+            forge::spend::CALLS,
+            RECEIVED,
+            REFUSED,
+            DROPPED,
+            CAUGHT_UP,
+            FORGE_DELIVERY_TO_ACT_SECONDS,
+            TASK_RUNS_TOTAL,
+        ]
+        .map(String::from)
+        .into();
+        let board: serde_json::Value = serde_json::from_str(include_str!(
+            "../../spira/metrics/grafana/dashboards/harness-cost.json"
+        ))
+        .unwrap();
+        let charted = |title: &str| {
+            board["panels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["title"].as_str() == Some(title))
+                .unwrap_or_else(|| panic!("no panel {title}"))
+                .to_string()
+        };
         let panels = [charted("GitHub API calls per hour by forge task"), charted("forge.changed deliveries per hour: received, refused and dropped by reason, caught up"), charted("seconds from an issue delivery to intake.gh's act"), charted("seconds from a check delivery to queue.step's act")];
-        let alerts = include_str!("../../spira/metrics/grafana/provisioning/alerting/forge-wakes.yaml");
-        let named: std::collections::BTreeSet<String> = panels.iter().map(|p| series_named(p)).chain([series_named(&alerts.lines().filter(|l| l.contains("expr:")).collect::<String>())]).flatten().collect();
-        assert_eq!(named.difference(&pushed).collect::<Vec<_>>(), Vec::<&String>::new(), "a series nothing pushes");
-        let on_panels: std::collections::BTreeSet<String> = panels.iter().flat_map(|p| series_named(p)).collect();
-        assert_eq!(pushed.difference(&on_panels).collect::<Vec<_>>(), [&TASK_RUNS_TOTAL.to_string()], "every series but the run count the alert reads is on a panel");
+        let alerts =
+            include_str!("../../spira/metrics/grafana/provisioning/alerting/forge-wakes.yaml");
+        let named: std::collections::BTreeSet<String> = panels
+            .iter()
+            .map(|p| series_named(p))
+            .chain([series_named(
+                &alerts
+                    .lines()
+                    .filter(|l| l.contains("expr:"))
+                    .collect::<String>(),
+            )])
+            .flatten()
+            .collect();
+        assert_eq!(
+            named.difference(&pushed).collect::<Vec<_>>(),
+            Vec::<&String>::new(),
+            "a series nothing pushes"
+        );
+        let on_panels: std::collections::BTreeSet<String> =
+            panels.iter().flat_map(|p| series_named(p)).collect();
+        assert_eq!(
+            pushed.difference(&on_panels).collect::<Vec<_>>(),
+            [&TASK_RUNS_TOTAL.to_string()],
+            "every series but the run count the alert reads is on a panel"
+        );
         for task in forge::spend::FORGE_TASKS {
-            assert!(panels[0].contains(task) && alerts.contains(task), "{task} is counted on the panel and watched by the alert");
+            assert!(
+                panels[0].contains(task) && alerts.contains(task),
+                "{task} is counted on the panel and watched by the alert"
+            );
         }
     }
 
     #[test_id(tno3cdu)]
     #[test]
     fn the_dashboard_has_the_scheduler_idle_cost_row_and_queries_the_pushed_series() {
-        let board: serde_json::Value = serde_json::from_str(include_str!("../../spira/metrics/grafana/dashboards/bead-store.json")).unwrap();
+        let board: serde_json::Value = serde_json::from_str(include_str!(
+            "../../spira/metrics/grafana/dashboards/bead-store.json"
+        ))
+        .unwrap();
         let panels = board["panels"].as_array().unwrap();
-        assert!(panels.iter().any(|p| p["type"] == "row" && p["title"].as_str().is_some_and(|t| t.contains("Scheduler idle cost"))));
-        let exprs: Vec<String> = panels.iter().filter(|p| p["type"] != "row").flat_map(|p| p["targets"].as_array().into_iter().flatten().map(|t| t["expr"].as_str().unwrap_or_default().to_string())).collect();
-        assert_eq!(exprs.iter().filter(|e| e.contains(SWEEP_FOUND_TOTAL)).count(), 1);
-        let runs = panels.iter().find(|p| p["title"] == "Scheduler runs by task and cause").expect("the runs-by-cause panel");
-        assert!(runs["targets"][0]["expr"].as_str().unwrap().contains(TASK_RUNS_TOTAL));
-        assert_eq!(exprs.iter().filter(|e| e.contains("spira_lc_requests") && e.contains(r#"caller="spira-runtime""#) && e.contains(r#"verb!="watch""#)).count(), 2);
+        assert!(panels.iter().any(|p| p["type"] == "row"
+            && p["title"]
+                .as_str()
+                .is_some_and(|t| t.contains("Scheduler idle cost"))));
+        let exprs: Vec<String> = panels
+            .iter()
+            .filter(|p| p["type"] != "row")
+            .flat_map(|p| {
+                p["targets"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|t| t["expr"].as_str().unwrap_or_default().to_string())
+            })
+            .collect();
+        assert_eq!(
+            exprs
+                .iter()
+                .filter(|e| e.contains(SWEEP_FOUND_TOTAL))
+                .count(),
+            1
+        );
+        let runs = panels
+            .iter()
+            .find(|p| p["title"] == "Scheduler runs by task and cause")
+            .expect("the runs-by-cause panel");
+        assert!(runs["targets"][0]["expr"]
+            .as_str()
+            .unwrap()
+            .contains(TASK_RUNS_TOTAL));
+        assert_eq!(
+            exprs
+                .iter()
+                .filter(|e| e.contains("spira_lc_requests")
+                    && e.contains(r#"caller="spira-runtime""#)
+                    && e.contains(r#"verb!="watch""#))
+                .count(),
+            2
+        );
         let ids: Vec<u64> = panels.iter().map(|p| p["id"].as_u64().unwrap()).collect();
-        assert_eq!(ids.iter().collect::<std::collections::BTreeSet<_>>().len(), ids.len(), "panel ids are unique");
+        assert_eq!(
+            ids.iter().collect::<std::collections::BTreeSet<_>>().len(),
+            ids.len(),
+            "panel ids are unique"
+        );
     }
 
     #[test_id(tkzdxyb)]
     #[test]
     fn the_runtime_row_charts_wakes_by_cause_from_the_pushed_series() {
-        let board: serde_json::Value = serde_json::from_str(include_str!("../../spira/metrics/grafana/dashboards/bead-store.json")).unwrap();
+        let board: serde_json::Value = serde_json::from_str(include_str!(
+            "../../spira/metrics/grafana/dashboards/bead-store.json"
+        ))
+        .unwrap();
         let panels = board["panels"].as_array().unwrap();
-        let row = panels.iter().position(|p| p["type"] == "row" && p["title"].as_str().is_some_and(|t| t.contains("Scheduler idle cost"))).expect("the runtime row");
-        let panel = panels[row..].iter().find(|p| p["title"] == "Wakes by cause").expect("the Wakes by cause panel, in the runtime row");
+        let row = panels
+            .iter()
+            .position(|p| {
+                p["type"] == "row"
+                    && p["title"]
+                        .as_str()
+                        .is_some_and(|t| t.contains("Scheduler idle cost"))
+            })
+            .expect("the runtime row");
+        let panel = panels[row..]
+            .iter()
+            .find(|p| p["title"] == "Wakes by cause")
+            .expect("the Wakes by cause panel, in the runtime row");
         let expr = panel["targets"][0]["expr"].as_str().unwrap();
-        assert!(expr.starts_with("sum by (cause) (") && expr.contains(&format!("sum_over_time({TASK_RUNS_TOTAL}[$__interval])")), "{expr}");
-        assert!(expr.contains(r#""cause", "deadline", "cause", "timer""#), "{expr}");
-        assert!(expr.contains(r#""cause", "other", "cause", "boot|period|event|sweep|look|backstop""#), "{expr}");
+        assert!(
+            expr.starts_with("sum by (cause) (")
+                && expr.contains(&format!("sum_over_time({TASK_RUNS_TOTAL}[$__interval])")),
+            "{expr}"
+        );
+        assert!(
+            expr.contains(r#""cause", "deadline", "cause", "timer""#),
+            "{expr}"
+        );
+        assert!(
+            expr.contains(r#""cause", "other", "cause", "boot|period|event|sweep|look|backstop""#),
+            "{expr}"
+        );
     }
 
     #[test_id(te20smz)]
@@ -458,7 +756,11 @@ mod tests {
         let stalled = spira_otel::fixture::Collector::hanging();
         let d = testkit::TempDir::new("sink-stalled-metrics");
         // Each push waits out this deadline, far longer than the emits below take.
-        let metrics = MetricsSink::new(Some(stalled.addr()), "svc", std::time::Duration::from_millis(50));
+        let metrics = MetricsSink::new(
+            Some(stalled.addr()),
+            "svc",
+            std::time::Duration::from_millis(50),
+        );
         let s = OtlpSink::with_metrics(LogSink::new(d.path(), "svc"), 4, metrics, false);
         let mut spent = effect_succeeded(false);
         for (k, v) in [("task", "watch.perf"), ("effect.kind", "probe")] {
@@ -477,14 +779,44 @@ mod tests {
     #[test_id(t3tcmsx)]
     #[test]
     fn the_proc_starts_dashboard_sums_the_scheduler_child_starts_and_offload_cpu_by_task() {
-        let board: serde_json::Value = serde_json::from_str(include_str!("../../spira/metrics/grafana/dashboards/proc-starts.json")).unwrap();
+        let board: serde_json::Value = serde_json::from_str(include_str!(
+            "../../spira/metrics/grafana/dashboards/proc-starts.json"
+        ))
+        .unwrap();
         let panels = board["panels"].as_array().unwrap();
-        for (title, by, series) in [("scheduler child starts by task, program", "sum by (task, program) (", CHILDREN_STARTED), ("scheduler offload CPU by task (cores)", "sum by (task) (", EFFECT_CPU_SECONDS), ("scheduler read calls/s by task, effect", "sum by (task, effect) (", "spira_runtime_effect_read_calls")] {
-            let expr = panels.iter().find(|p| p["title"] == title).and_then(|p| p["targets"][0]["expr"].as_str()).unwrap_or_else(|| panic!("no panel {title}"));
-            assert!(expr.starts_with(&format!("{by}sum_over_time({series}[$__interval]))")), "{expr}");
+        for (title, by, series) in [
+            (
+                "scheduler child starts by task, program",
+                "sum by (task, program) (",
+                CHILDREN_STARTED,
+            ),
+            (
+                "scheduler offload CPU by task (cores)",
+                "sum by (task) (",
+                EFFECT_CPU_SECONDS,
+            ),
+            (
+                "scheduler read calls/s by task, effect",
+                "sum by (task, effect) (",
+                "spira_runtime_effect_read_calls",
+            ),
+        ] {
+            let expr = panels
+                .iter()
+                .find(|p| p["title"] == title)
+                .and_then(|p| p["targets"][0]["expr"].as_str())
+                .unwrap_or_else(|| panic!("no panel {title}"));
+            assert!(
+                expr.starts_with(&format!("{by}sum_over_time({series}[$__interval]))")),
+                "{expr}"
+            );
         }
         let ids: Vec<u64> = panels.iter().map(|p| p["id"].as_u64().unwrap()).collect();
-        assert_eq!(ids.iter().collect::<std::collections::BTreeSet<_>>().len(), ids.len(), "panel ids are unique");
+        assert_eq!(
+            ids.iter().collect::<std::collections::BTreeSet<_>>().len(),
+            ids.len(),
+            "panel ids are unique"
+        );
     }
 
     #[test_id(thiyj3d)]
@@ -503,9 +835,17 @@ mod tests {
         for debug in [false, true] {
             let d = testkit::TempDir::new("sink-task-run");
             let s = OtlpSink::new(LogSink::new(d.path(), "svc"), 8, debug);
-            s.emit(&rec(&[("unit", TASK_RUN_UNIT), ("task", "a"), ("cause", "period")]));
+            s.emit(&rec(&[
+                ("unit", TASK_RUN_UNIT),
+                ("task", "a"),
+                ("cause", "period"),
+            ]));
             s.close();
-            assert_eq!(spira_otel::logs::read_all(d.path(), "svc").len(), 0, "debug {debug}");
+            assert_eq!(
+                spira_otel::logs::read_all(d.path(), "svc").len(),
+                0,
+                "debug {debug}"
+            );
         }
     }
 }

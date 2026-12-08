@@ -221,8 +221,13 @@ pub enum Record {
     Attribution(Attribution),
 }
 
-fn typed<T: for<'de> Deserialize<'de>>(line: &str, wrap: fn(T) -> Record) -> Result<Record, String> {
-    serde_json::from_str(line).map(wrap).map_err(|e| e.to_string())
+fn typed<T: for<'de> Deserialize<'de>>(
+    line: &str,
+    wrap: fn(T) -> Record,
+) -> Result<Record, String> {
+    serde_json::from_str(line)
+        .map(wrap)
+        .map_err(|e| e.to_string())
 }
 
 type Parse = fn(&str) -> Result<Record, String>;
@@ -259,11 +264,13 @@ pub fn load(dir: &Path) -> Result<Vec<(u64, Record)>, String> {
     let mut out = Vec::new();
     for (file, parse) in FILES {
         let path = dir.join(file);
-        let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         for (i, line) in text.lines().enumerate() {
             let at_line = |e: String| format!("{file}:{}: {e}", i + 1);
             let r = parse(line).map_err(at_line)?;
-            let secs = parse_rfc3339(r.at()).ok_or_else(|| at_line(format!("{:?} is not a UTC stamp", r.at())))?;
+            let secs = parse_rfc3339(r.at())
+                .ok_or_else(|| at_line(format!("{:?} is not a UTC stamp", r.at())))?;
             out.push((secs, r));
         }
     }
@@ -315,15 +322,36 @@ impl ReplayWorld {
         match r {
             Record::Round(x) => self.round(at, x),
             Record::Transition(Transition::Bead { id, to, .. }) => self.bead(id, to),
-            Record::Transition(Transition::Batch { id, event, member: Some(bead), .. }) if event == "Eject" => {
-                let repeat_n = 1 + self.loop_events.iter().filter(|e| matches!(e, LoopEvent::Eject { bead: b, .. } if b == bead)).count() as u32;
-                self.loop_events.push(LoopEvent::Eject { bead: bead.clone(), batch: id.clone(), at, repeat_n });
+            Record::Transition(Transition::Batch {
+                id,
+                event,
+                member: Some(bead),
+                ..
+            }) if event == "Eject" => {
+                let repeat_n = 1 + self
+                    .loop_events
+                    .iter()
+                    .filter(|e| matches!(e, LoopEvent::Eject { bead: b, .. } if b == bead))
+                    .count() as u32;
+                self.loop_events.push(LoopEvent::Eject {
+                    bead: bead.clone(),
+                    batch: id.clone(),
+                    at,
+                    repeat_n,
+                });
             }
             Record::Transition(Transition::Batch { .. }) => {}
             Record::CertPass(x) => {
-                *self.passes.entry((x.repo.clone(), x.cause.clone())).or_default() += 1;
+                *self
+                    .passes
+                    .entry((x.repo.clone(), x.cause.clone()))
+                    .or_default() += 1;
                 if x.cause == "over-cap" {
-                    self.loop_events.push(LoopEvent::OverCapPass { repo: x.repo.clone(), at, wall_secs: x.wall_secs });
+                    self.loop_events.push(LoopEvent::OverCapPass {
+                        repo: x.repo.clone(),
+                        at,
+                        wall_secs: x.wall_secs,
+                    });
                 }
             }
             Record::Attribution(x) => {
@@ -356,11 +384,20 @@ impl ReplayWorld {
                     StopKind::Unpaused => None,
                 };
                 if let Some(kind) = kind {
-                    self.loop_events.push(LoopEvent::Stop { kind, repo: x.repo.clone(), bead: x.bead.clone(), at, reason: String::new() });
+                    self.loop_events.push(LoopEvent::Stop {
+                        kind,
+                        repo: x.repo.clone(),
+                        bead: x.bead.clone(),
+                        at,
+                        reason: String::new(),
+                    });
                 }
             }
             Record::AlarmAttempt(x) => {
-                *self.alarms.entry((x.caller.clone(), x.kind.clone(), x.outcome.clone())).or_default() += 1
+                *self
+                    .alarms
+                    .entry((x.caller.clone(), x.kind.clone(), x.outcome.clone()))
+                    .or_default() += 1
             }
         }
         self.applied += 1;
@@ -371,14 +408,18 @@ impl ReplayWorld {
             self.pointers.insert(r.repo.clone(), r.batch.clone());
         }
         for m in &r.members {
-            self.bead_repo.entry(m.bead.clone()).or_insert_with(|| r.repo.clone());
+            self.bead_repo
+                .entry(m.bead.clone())
+                .or_insert_with(|| r.repo.clone());
         }
         if r.state_to.terminal() {
             self.rounds.remove(&r.batch);
             return;
         }
         let prev = self.rounds.get(&r.batch);
-        let since = prev.filter(|o| o.state == r.state_to).map_or(at, |o| o.since);
+        let since = prev
+            .filter(|o| o.state == r.state_to)
+            .map_or(at, |o| o.since);
         self.rounds.insert(
             r.batch.clone(),
             OpenRound {
@@ -421,8 +462,14 @@ pub struct Store {
 
 impl Store {
     fn new(clock: VirtualClock) -> Store {
-        let contract = Contract::open(MemBackend::new(), Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: MIN_LOCK_TTL_MS })
-            .expect("an empty in-memory store opens");
+        let contract = Contract::open(
+            MemBackend::new(),
+            Ports::virtual_clock(&clock),
+            Config {
+                min_lock_ttl_ms: MIN_LOCK_TTL_MS,
+            },
+        )
+        .expect("an empty in-memory store opens");
         Store {
             contract,
             clock,
@@ -452,7 +499,8 @@ impl Store {
             metrics: &self.sink,
         };
         let (code, out) = spira_lc::sections::run(&self.contract, &args, &call);
-        let v = serde_json::from_str(&out).unwrap_or_else(|e| panic!("spira-lc {argv:?} answered non-JSON {out:?}: {e}"));
+        let v = serde_json::from_str(&out)
+            .unwrap_or_else(|e| panic!("spira-lc {argv:?} answered non-JSON {out:?}: {e}"));
         (code, v)
     }
 
@@ -541,7 +589,12 @@ impl Replay {
     }
 
     /// `f` runs every `period_ms` across the window, from its start.
-    pub fn register_publisher(&mut self, name: &str, period_ms: u64, f: impl FnMut(&ReplayWorld, &mut Store, u64) + 'static) {
+    pub fn register_publisher(
+        &mut self,
+        name: &str,
+        period_ms: u64,
+        f: impl FnMut(&ReplayWorld, &mut Store, u64) + 'static,
+    ) {
         assert!(period_ms > 0, "a publisher's period is positive");
         self.inner.borrow_mut().publishers.push(Publisher {
             name: name.to_string(),
@@ -559,7 +612,13 @@ impl Replay {
     /// Schedules every record at its time and every hook at its period, and runs to the end.
     pub fn run(&mut self) {
         let (start, end) = self.inner.borrow().window_ms;
-        let times: BTreeSet<u64> = self.inner.borrow().records.iter().map(|(at, _)| at * 1000).collect();
+        let times: BTreeSet<u64> = self
+            .inner
+            .borrow()
+            .records
+            .iter()
+            .map(|(at, _)| at * 1000)
+            .collect();
         let clock = self.clock.clone();
         let inner = self.inner.clone();
         self.sim.add_scenario(
@@ -573,7 +632,13 @@ impl Replay {
             self.sim.schedule_step(t, RECORDS);
         }
 
-        let publishers: Vec<(String, u64)> = self.inner.borrow().publishers.iter().map(|p| (p.name.clone(), p.period_ms)).collect();
+        let publishers: Vec<(String, u64)> = self
+            .inner
+            .borrow()
+            .publishers
+            .iter()
+            .map(|p| (p.name.clone(), p.period_ms))
+            .collect();
         for (i, (name, period)) in publishers.into_iter().enumerate() {
             let step = format!("replay-publish:{name}");
             let (clock, inner, again) = (self.clock.clone(), self.inner.clone(), step.clone());
@@ -583,7 +648,12 @@ impl Replay {
                     clock.advance_to(sim.now);
                     let mut g = inner.borrow_mut();
                     g.apply_due(sim.now);
-                    let Inner { world, store, publishers, .. } = &mut *g;
+                    let Inner {
+                        world,
+                        store,
+                        publishers,
+                        ..
+                    } = &mut *g;
                     let p = &mut publishers[i];
                     (p.run)(world, store, sim.now);
                     p.runs += 1;
@@ -625,7 +695,12 @@ impl Replay {
     }
 
     pub fn publisher_runs(&self, name: &str) -> Option<usize> {
-        self.inner.borrow().publishers.iter().find(|p| p.name == name).map(|p| p.runs)
+        self.inner
+            .borrow()
+            .publishers
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| p.runs)
     }
 
     pub fn pass_runs(&self) -> usize {

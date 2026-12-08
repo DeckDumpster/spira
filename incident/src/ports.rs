@@ -86,7 +86,8 @@ pub fn bump_recur(bd: &dyn Bd, id: &str, cause: &str) -> bool {
 /// `None` means the log could not be read and the count is genuinely unknown (blind), never 0 —
 /// law-absence-needs-a-positive-control (sp-39yd3).
 pub fn recurs_of(bd: &dyn Bd, id: &str) -> Option<u32> {
-    bd.fact_count(id, fact_kind::RECURRED.as_str()).map(|n| n as u32)
+    bd.fact_count(id, fact_kind::RECURRED.as_str())
+        .map(|n| n as u32)
 }
 
 pub trait Mailer {

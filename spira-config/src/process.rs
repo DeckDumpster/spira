@@ -52,7 +52,9 @@ pub fn run_dir() -> Result<std::path::PathBuf, String> {
 
 /// `spira.instance` from this process's pinned config; empty is a refusal.
 pub fn instance() -> Result<String, String> {
-    crate::resolve::instance_of(config().map_err(|e| format!("cannot resolve spira.instance: {e}"))?)
+    crate::resolve::instance_of(
+        config().map_err(|e| format!("cannot resolve spira.instance: {e}"))?,
+    )
 }
 
 fn resolve_now(env: &BTreeMap<String, String>) -> Result<Resolved, String> {
@@ -65,7 +67,15 @@ fn resolve_now(env: &BTreeMap<String, String>) -> Result<Resolved, String> {
 /// A caller that re-pins takes exactly the keys it names; everything else stays as it was read.
 pub fn fresh(keys: &[String]) -> Result<BTreeMap<String, String>, String> {
     let resolved = resolve_now(&std::env::vars().collect())?;
-    keys.iter().map(|k| resolved.values.get(k).map(|v| (k.clone(), v.clone())).ok_or_else(|| format!("{k} is not a registered config key — refusing"))).collect()
+    keys.iter()
+        .map(|k| {
+            resolved
+                .values
+                .get(k)
+                .map(|v| (k.clone(), v.clone()))
+                .ok_or_else(|| format!("{k} is not a registered config key — refusing"))
+        })
+        .collect()
 }
 
 /// The environment variable naming the one config spec: for a caller that must strip or hand
@@ -89,7 +99,10 @@ const COMPUTED_KEYS: &[&str] = &["SPIRA_RELEASE_REPO", "SPIRA_AGENT", "SPIRA_RUN
 /// plainly-valued key of a `prod` instance. It does not check the file's schema (the cost this path
 /// exists to skip; `check-config` and [`config`] still do); [`cfg`] checks the key is registered. Anything
 /// else is `None` and takes the full resolve, which owns every other refusal.
-pub(crate) fn declared_value(merged: &toml::map::Map<String, toml::Value>, key: &str) -> Option<String> {
+pub(crate) fn declared_value(
+    merged: &toml::map::Map<String, toml::Value>,
+    key: &str,
+) -> Option<String> {
     if !(key.starts_with("SPIRA_") || key.starts_with("COCKPIT_")) || COMPUTED_KEYS.contains(&key) {
         return None;
     }
@@ -139,11 +152,22 @@ pub fn cfg(key: &str) -> Result<String, String> {
 pub fn check_config(keys: &[&str]) -> Result<String, String> {
     let reg = crate::registry::for_process()?;
     let resolved = config()?;
-    let bad: Vec<&str> = keys.iter().copied().filter(|k| reg.get(k).is_none() || !resolved.values.contains_key(*k)).collect();
+    let bad: Vec<&str> = keys
+        .iter()
+        .copied()
+        .filter(|k| reg.get(k).is_none() || !resolved.values.contains_key(*k))
+        .collect();
     if !bad.is_empty() {
-        return Err(format!("unregistered or unresolved config keys: {} — refusing", bad.join(", ")));
+        return Err(format!(
+            "unregistered or unresolved config keys: {} — refusing",
+            bad.join(", ")
+        ));
     }
-    Ok(format!("{} registered keys, {} checked", reg.keys.len(), keys.len()))
+    Ok(format!(
+        "{} registered keys, {} checked",
+        reg.keys.len(),
+        keys.len()
+    ))
 }
 
 /// The `check-config` verb of a long-running binary: prints `ok <summary>` and returns 0, or
@@ -185,14 +209,21 @@ pub fn parse_declared<T: FromStr>(key: &str, value: &str) -> Result<T, String>
 where
     T::Err: std::fmt::Display,
 {
-    value.trim().parse::<T>().map_err(|e| format!("{key} = {value:?} in spira.toml does not parse: {e}"))
+    value
+        .trim()
+        .parse::<T>()
+        .map_err(|e| format!("{key} = {value:?} in spira.toml does not parse: {e}"))
 }
 
 /// The metrics sink for `service`: `SPIRA_METRICS_ENDPOINT` as declared, disabled when the config
 /// does not resolve. Short deadline: a push never holds its producer.
 pub fn metrics_sink(service: &str) -> spira_otel::metrics::MetricsSink {
     let endpoint = cfg("SPIRA_METRICS_ENDPOINT").ok();
-    spira_otel::metrics::MetricsSink::new(endpoint.as_deref(), service, std::time::Duration::from_millis(500))
+    spira_otel::metrics::MetricsSink::new(
+        endpoint.as_deref(),
+        service,
+        std::time::Duration::from_millis(500),
+    )
 }
 
 /// The tests' way to read the real harness home, under the environment lock.
@@ -216,7 +247,9 @@ pub fn complete_fixture_text() -> String {
 }
 
 fn complete_fixture_text_locked() -> String {
-    let path = crate::resolve::locate_home_for_process().expect("SPIRA_HOME names the harness tree").join("testlib/complete.toml");
+    let path = crate::resolve::locate_home_for_process()
+        .expect("SPIRA_HOME names the harness tree")
+        .join("testlib/complete.toml");
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
@@ -226,7 +259,11 @@ pub fn fixture_release(dir: &std::path::Path, with_conf_d: bool) -> std::path::P
     let tree = fixture_home();
     let release = dir.join("release");
     std::fs::create_dir_all(release.join("spira")).expect("the fixture release is created");
-    let dirs: &[&str] = if with_conf_d { &["conf.d", "conf.toml.d"] } else { &["conf.toml.d"] };
+    let dirs: &[&str] = if with_conf_d {
+        &["conf.d", "conf.toml.d"]
+    } else {
+        &["conf.toml.d"]
+    };
     for d in dirs {
         let link = release.join("spira").join(d);
         if !link.exists() {
@@ -240,12 +277,17 @@ pub fn fixture_release(dir: &std::path::Path, with_conf_d: bool) -> std::path::P
 /// `conf.d` and `conf.toml.d`. Point `SPIRA_HOME` at the returned path.
 pub fn fixture_registry_home(dir: &std::path::Path) -> std::path::PathBuf {
     let _env = testkit::env_read();
-    let tree = crate::resolve::locate_home_for_process().expect("SPIRA_HOME names the harness tree");
+    let tree =
+        crate::resolve::locate_home_for_process().expect("SPIRA_HOME names the harness tree");
     let home = dir.join("home");
     for d in ["conf.d", "conf.toml.d"] {
         std::fs::create_dir_all(home.join(d)).expect("the fixture home is created");
-        for e in std::fs::read_dir(tree.join(d)).expect("the registry is readable").flatten() {
-            std::fs::copy(e.path(), home.join(d).join(e.file_name())).expect("a registry file is copied");
+        for e in std::fs::read_dir(tree.join(d))
+            .expect("the registry is readable")
+            .flatten()
+        {
+            std::fs::copy(e.path(), home.join(d).join(e.file_name()))
+                .expect("a registry file is copied");
         }
     }
     home
@@ -263,8 +305,13 @@ pub fn fixture_toml(dir: &std::path::Path, declare: &[(&str, &str)]) -> std::pat
 
 /// [`fixture_toml`] typed against `reg`, leaving the process registry unpinned: for a test whose
 /// subject is which registry the process pins.
-pub fn fixture_toml_with(reg: &crate::registry::Registry, dir: &std::path::Path, declare: &[(&str, &str)]) -> std::path::PathBuf {
-    let (mut d, _) = crate::validate_with(&complete_fixture_text(), reg).expect("the complete fixture validates");
+pub fn fixture_toml_with(
+    reg: &crate::registry::Registry,
+    dir: &std::path::Path,
+    declare: &[(&str, &str)],
+) -> std::path::PathBuf {
+    let (mut d, _) = crate::validate_with(&complete_fixture_text(), reg)
+        .expect("the complete fixture validates");
     for (k, v) in declare {
         let rest = k.strip_prefix("SPIRA_").unwrap_or(k);
         d = crate::set_path_with(reg, &d, &format!("spira.{}", rest.to_ascii_lowercase()), v)
@@ -279,19 +326,30 @@ pub fn fixture_toml_with(reg: &crate::registry::Registry, dir: &std::path::Path,
 /// through [`cfg`]. A process keeps the first config file `cfg` reads, so none is pinned here
 /// first: otherwise this fixture would decide what every later test in the binary sees. The
 /// rest of that binary reads its fixtures under [`with_fresh`].
-pub fn fixture_toml_without(dir: &std::path::Path, declare: &[(&str, &str)], key: &str) -> std::path::PathBuf {
+pub fn fixture_toml_without(
+    dir: &std::path::Path,
+    declare: &[(&str, &str)],
+    key: &str,
+) -> std::path::PathBuf {
     {
         let _env = testkit::env(&[(TOML_ENV, None)]);
         let _ = cfg("SPIRA_RUN");
     }
     let toml = fixture_toml(dir, declare);
-    crate::unset_paths_in_file(&toml, &[&format!("spira.{}", crate::registry::field_of(key))]).expect("the fixture key is unset");
+    crate::unset_paths_in_file(
+        &toml,
+        &[&format!("spira.{}", crate::registry::field_of(key))],
+    )
+    .expect("the fixture key is unset");
     toml
 }
 
 /// The repo map of a registry holding exactly `repos`, written under `dir`.
 pub fn fixture_repo_map(dir: &std::path::Path, repos: &[&str]) -> std::path::PathBuf {
-    let map: String = repos.iter().map(|r| format!("{r}|{}|local|local/main\n", dir.join(r).display())).collect();
+    let map: String = repos
+        .iter()
+        .map(|r| format!("{r}|{}|local|local/main\n", dir.join(r).display()))
+        .collect();
     let path = dir.join("fixture.repos");
     std::fs::write(&path, map).expect("the fixture map is written");
     path
@@ -299,7 +357,10 @@ pub fn fixture_repo_map(dir: &std::path::Path, repos: &[&str]) -> std::path::Pat
 
 /// A repo map `bead file` accepts: each of `repos` lands by push and admits its filer's lane.
 pub fn fixture_filing_repo_map(dir: &std::path::Path, repos: &[&str]) -> std::path::PathBuf {
-    let map: String = repos.iter().map(|r| format!("{r}|{}|push|local/main||true|self\n", dir.join(r).display())).collect();
+    let map: String = repos
+        .iter()
+        .map(|r| format!("{r}|{}|push|local/main||true|self\n", dir.join(r).display()))
+        .collect();
     let path = dir.join("filing.repos");
     std::fs::write(&path, map).expect("the fixture map is written");
     path
@@ -308,11 +369,23 @@ pub fn fixture_filing_repo_map(dir: &std::path::Path, repos: &[&str]) -> std::pa
 /// The environment of a world whose registry holds exactly `repos` (the first is the home repo)
 /// and whose run directory is `run`, for a test that reads stops through the process's own
 /// registry: `Some` sets, `None` unsets.
-pub fn fixture_world_env(dir: &std::path::Path, run: &std::path::Path, repos: &[&str]) -> Vec<(&'static str, Option<String>)> {
+pub fn fixture_world_env(
+    dir: &std::path::Path,
+    run: &std::path::Path,
+    repos: &[&str],
+) -> Vec<(&'static str, Option<String>)> {
     let map_path = fixture_repo_map(dir, repos);
     let (run_s, map_s) = (run.display().to_string(), map_path.display().to_string());
     let workspaces = dir.display().to_string();
-    let toml = fixture_toml(dir, &[("SPIRA_RUN", &run_s), ("SPIRA_REPO_MAP", &map_s), ("SPIRA_HOME_REPO", repos[0]), ("SPIRA_WORKSPACES", &workspaces)]);
+    let toml = fixture_toml(
+        dir,
+        &[
+            ("SPIRA_RUN", &run_s),
+            ("SPIRA_REPO_MAP", &map_s),
+            ("SPIRA_HOME_REPO", repos[0]),
+            ("SPIRA_WORKSPACES", &workspaces),
+        ],
+    );
     let home = fixture_home();
     vec![
         ("SPIRA_TOML", Some(toml.display().to_string())),
@@ -330,12 +403,19 @@ pub fn spira_home() -> std::path::PathBuf {
 
 /// The environment that points a spawned binary's config door at a fixture declaring
 /// `SPIRA_METRICS_ENDPOINT = endpoint` (and `declare`'s other keys), for tests of what it pushes.
-pub fn fixture_metrics_env(dir: &std::path::Path, endpoint: &str, declare: &[(&str, &str)]) -> Vec<(&'static str, String)> {
+pub fn fixture_metrics_env(
+    dir: &std::path::Path,
+    endpoint: &str,
+    declare: &[(&str, &str)],
+) -> Vec<(&'static str, String)> {
     let mut keys = vec![("SPIRA_METRICS_ENDPOINT", endpoint)];
     keys.extend_from_slice(declare);
     let toml = fixture_toml(dir, &keys);
     let home = fixture_home();
-    vec![("SPIRA_TOML", toml.display().to_string()), ("SPIRA_HOME", home.display().to_string())]
+    vec![
+        ("SPIRA_TOML", toml.display().to_string()),
+        ("SPIRA_HOME", home.display().to_string()),
+    ]
 }
 
 /// The nix program `prog` in `$SPIRA_NIX_PROFILE_BIN`; an unset key is refused by name.
@@ -346,7 +426,9 @@ pub fn nix_profile_program(prog: &str) -> Result<std::path::PathBuf, String> {
 fn in_nix_profile(dir: Result<String, String>, prog: &str) -> Result<std::path::PathBuf, String> {
     let dir = dir?;
     if dir.is_empty() {
-        return Err(format!("SPIRA_NIX_PROFILE_BIN is not set; cannot find {prog}"));
+        return Err(format!(
+            "SPIRA_NIX_PROFILE_BIN is not set; cannot find {prog}"
+        ));
     }
     Ok(std::path::Path::new(&dir).join(prog))
 }
@@ -354,7 +436,11 @@ fn in_nix_profile(dir: Result<String, String>, prog: &str) -> Result<std::path::
 /// The read-only database user's secret file, kept beside the service user's: `<file>-ro`.
 /// Empty when the service credential is unnamed.
 pub fn ro_credential(service_file: &str) -> String {
-    if service_file.trim().is_empty() { String::new() } else { format!("{service_file}-ro") }
+    if service_file.trim().is_empty() {
+        String::new()
+    } else {
+        format!("{service_file}-ro")
+    }
 }
 
 #[cfg(test)]

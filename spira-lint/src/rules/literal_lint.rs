@@ -1,10 +1,9 @@
 //! `literal-lint` — refuse configured-name literals outside the files that declare them.
 //! Contract: DESIGN.md. Ported from `spira/literal-lint.sh` (deleted).
 
-
+use regex::bytes::Regex;
 use spira_config::bounded::Counted as _;
 use std::process::Command;
-use regex::bytes::Regex;
 
 use crate::lex::cover::{Covered, Shape};
 use crate::lex::rust;
@@ -19,14 +18,24 @@ const MARKER: &str = "literal-ok";
 
 /// The shipped defaults, used when `spira/schema.sh` cannot be read at all — never empty
 /// (law-absence-needs-a-positive-control: an empty pattern list makes every tree "clean").
-const FALLBACK: &[&str] =
-    &["needs-operator", "needs-ryan", "awaiting-ci", "mimir-sweep", "mimir-remedy", "review-finding", "world-stop"];
+const FALLBACK: &[&str] = &[
+    "needs-operator",
+    "needs-ryan",
+    "awaiting-ci",
+    "mimir-sweep",
+    "mimir-remedy",
+    "review-finding",
+    "world-stop",
+];
 
 /// A name specific enough to guard: lowercase, digits and hyphens only, and at least one
 /// hyphen (a compound token) — short single-word names are excluded because they appear
 /// legitimately as English prose.
 fn is_compound(v: &str) -> bool {
-    !v.is_empty() && v.contains('-') && v.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    !v.is_empty()
+        && v.contains('-')
+        && v.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// `schema.sh names`, then `name <k>` and `default <k>` for each — BOTH values, because a
@@ -42,14 +51,24 @@ pub fn configured_names(schema: &std::path::Path) -> (Vec<String>, Option<String
 /// the inherited process environment — a way for a test to simulate an operator override
 /// (`SPIRA_ASK_LABEL`, set by conf.sh in production) without mutating the real process
 /// environment, which every thread in the test binary shares and races on.
-fn configured_names_env(schema: &std::path::Path, extra_env: &[(&str, &str)]) -> (Vec<String>, Option<String>) {
-    let executable = std::fs::metadata(schema).map(|m| {
-        use std::os::unix::fs::PermissionsExt;
-        m.permissions().mode() & 0o111 != 0
-    }).unwrap_or(false);
+fn configured_names_env(
+    schema: &std::path::Path,
+    extra_env: &[(&str, &str)],
+) -> (Vec<String>, Option<String>) {
+    let executable = std::fs::metadata(schema)
+        .map(|m| {
+            use std::os::unix::fs::PermissionsExt;
+            m.permissions().mode() & 0o111 != 0
+        })
+        .unwrap_or(false);
     if executable {
         if let Some(names) = run_schema(schema, &["names"], extra_env) {
-            let keys: Vec<String> = names.lines().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect();
+            let keys: Vec<String> = names
+                .lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
             let mut set = std::collections::BTreeSet::new();
             for k in &keys {
                 for cmd in ["name", "default"] {
@@ -68,7 +87,10 @@ fn configured_names_env(schema: &std::path::Path, extra_env: &[(&str, &str)]) ->
     }
     (
         FALLBACK.iter().map(|s| s.to_string()).collect(),
-        Some(format!("literal-lint: WARNING — could not read names from {}; using shipped defaults", schema.display())),
+        Some(format!(
+            "literal-lint: WARNING — could not read names from {}; using shipped defaults",
+            schema.display()
+        )),
     )
 }
 
@@ -81,11 +103,18 @@ fn configured_names_env(schema: &std::path::Path, extra_env: &[(&str, &str)]) ->
 /// SPIRA_TOML is pinned to the TREE's own complete fixture, never the box's file: under one
 /// source of config (per Ryan 2026-10-05) a missing spec is a refusal, so a path that does not
 /// exist would make every schema read fail and fall back to the shipped defaults.
-const BOX_CONFIG_PINS: &[(&str, &str)] = &[("SPIRA_CONF", "spira-lint/conf"), ("SPIRA_RUNES_DIR", "spira-lint/runes")];
+const BOX_CONFIG_PINS: &[(&str, &str)] = &[
+    ("SPIRA_CONF", "spira-lint/conf"),
+    ("SPIRA_RUNES_DIR", "spira-lint/runes"),
+];
 /// The tree's complete fixture, relative to its `spira/schema.sh`.
 const TREE_FIXTURE: &str = "../spira/testlib/complete.toml";
 
-fn run_schema(schema: &std::path::Path, args: &[&str], extra_env: &[(&str, &str)]) -> Option<String> {
+fn run_schema(
+    schema: &std::path::Path,
+    args: &[&str],
+    extra_env: &[(&str, &str)],
+) -> Option<String> {
     // batch-job: this runs whatever its caller names, as long as that takes
     let mut cmd = Command::new(schema);
     cmd.args(args);
@@ -99,11 +128,17 @@ fn run_schema(schema: &std::path::Path, args: &[&str], extra_env: &[(&str, &str)
         cmd.env(k, v);
     }
     let out = cmd.counted().output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn names_re(names: &[String]) -> Regex {
-    let alt = names.iter().map(|n| regex::escape(n)).collect::<Vec<_>>().join("|");
+    let alt = names
+        .iter()
+        .map(|n| regex::escape(n))
+        .collect::<Vec<_>>()
+        .join("|");
     Regex::new(&alt).expect("escaped alternation is always valid")
 }
 
@@ -117,12 +152,16 @@ fn marked(ls: &[&[u8]], i: usize) -> bool {
 /// export the key, so the literal silently becomes the value.
 fn ask_fallback(line: &[u8]) -> bool {
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"ASK_LABEL[^;]*(unwrap_or|\bor\(|:-)").unwrap()).is_match(line)
+    RE.get_or_init(|| Regex::new(r"ASK_LABEL[^;]*(unwrap_or|\bor\(|:-)").unwrap())
+        .is_match(line)
 }
 
 fn is_comment(line: &[u8]) -> bool {
     let stripped = {
-        let start = line.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(line.len());
+        let start = line
+            .iter()
+            .position(|b| !b.is_ascii_whitespace())
+            .unwrap_or(line.len());
         &line[start..]
     };
     stripped.starts_with(b"#") || stripped.starts_with(b"//")
@@ -146,7 +185,9 @@ fn hits(content: &[u8], names: &[String], is_rust: bool) -> Vec<(usize, String)>
     let ls = lines(content);
     let cl = rust::classify(content);
     let rust_view = is_rust.then(|| {
-        let covered = Covered::new(&cl, |c| c.windows(MARKER.len()).any(|w| w == MARKER.as_bytes()));
+        let covered = Covered::new(&cl, |c| {
+            c.windows(MARKER.len()).any(|w| w == MARKER.as_bytes())
+        });
         (covered, Shape::new(&cl), cl.without_comments())
     });
     let mut out = Vec::new();
@@ -159,11 +200,17 @@ fn hits(content: &[u8], names: &[String], is_rust: bool) -> Vec<(usize, String)>
         }
         let flagged = re.find_iter(l).any(|m| {
             let at = from + m.start();
-            let (covers, falls_back) = rust_view.as_ref().map_or((false, false), |(covered, shape, code)| {
-                let (a, b) = shape.element(at);
-                let first = cl.line_of(shape.first_code(a)) - 1;
-                (covered.has(at) || marked(&ls, first), ask_fallback(&code[a..b]))
-            });
+            let (covers, falls_back) =
+                rust_view
+                    .as_ref()
+                    .map_or((false, false), |(covered, shape, code)| {
+                        let (a, b) = shape.element(at);
+                        let first = cl.line_of(shape.first_code(a)) - 1;
+                        (
+                            covered.has(at) || marked(&ls, first),
+                            ask_fallback(&code[a..b]),
+                        )
+                    });
             ask_fallback(l) || falls_back || !(marked(&ls, i) || covers)
         });
         if flagged {
@@ -229,12 +276,19 @@ impl Rule for LiteralLint {
             if exempt(&e.path) {
                 continue;
             }
-            let Some(content) = tree.content(e) else { continue };
+            let Some(content) = tree.content(e) else {
+                continue;
+            };
             if !is_text(content) {
                 continue;
             }
             for (line, text) in hits(content, &names, e.path.ends_with(".rs")) {
-                out.push(Finding { rule: NAME, path: e.path.clone(), line: Some(line), message: text });
+                out.push(Finding {
+                    rule: NAME,
+                    path: e.path.clone(),
+                    line: Some(line),
+                    message: text,
+                });
             }
         }
         Ok(out)
@@ -250,15 +304,12 @@ the one above it."
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(LiteralLint),
-    ]
+    vec![Box::new(LiteralLint)]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
 
     #[test_id(t71auuu)]
     #[test]
@@ -266,9 +317,15 @@ mod tests {
         let names = vec!["needs-operator".to_string()];
         let bad = scan(b"x = var(\"SPIRA_ASK_LABEL\").unwrap_or_else(|| \"needs-operator\".into()); // literal-ok: no\n", &names);
         assert_eq!(bad.len(), 1);
-        let shell = scan(b"a=\"${SPIRA_ASK_LABEL:-needs-operator}\" # literal-ok: no\n", &names);
+        let shell = scan(
+            b"a=\"${SPIRA_ASK_LABEL:-needs-operator}\" # literal-ok: no\n",
+            &names,
+        );
         assert_eq!(shell.len(), 1);
-        let fine = scan(b"(\"SPIRA_ASK_LABEL\", \"needs-operator\"), // literal-ok: table\n", &names);
+        let fine = scan(
+            b"(\"SPIRA_ASK_LABEL\", \"needs-operator\"), // literal-ok: table\n",
+            &names,
+        );
         assert!(fine.is_empty());
     }
 
@@ -276,9 +333,15 @@ mod tests {
     #[test]
     fn escape_hatch_on_the_line_or_the_line_above() {
         let names = vec!["needs-operator".to_string()];
-        let on_line = scan(b"SOME=\"${X:-needs-operator}\"  # literal-ok: standing it down\n", &names);
+        let on_line = scan(
+            b"SOME=\"${X:-needs-operator}\"  # literal-ok: standing it down\n",
+            &names,
+        );
         assert!(on_line.is_empty());
-        let above = scan(b"# literal-ok: the line below is special\nSOME=\"${X:-needs-operator}\"\n", &names);
+        let above = scan(
+            b"# literal-ok: the line below is special\nSOME=\"${X:-needs-operator}\"\n",
+            &names,
+        );
         assert!(above.is_empty());
         let neither = scan(b"SOME=\"${X:-needs-operator}\"\n", &names);
         assert_eq!(neither.len(), 1);

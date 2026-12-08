@@ -32,7 +32,10 @@ impl AsRef<Path> for TmpDir {
 pub fn tmpdir(tag: &str) -> TmpDir {
     let n = N.fetch_add(1, Ordering::SeqCst);
     let d = testkit::TempDir::new(&format!("landing-pass-test-{tag}-{n}"));
-    TmpDir { path: d.to_path_buf(), _dir: d }
+    TmpDir {
+        path: d.to_path_buf(),
+        _dir: d,
+    }
 }
 
 thread_local! {

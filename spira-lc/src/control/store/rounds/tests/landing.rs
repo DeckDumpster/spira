@@ -61,17 +61,50 @@ fn a_landing_names_each_member_whose_bead_row_did_not_take_delivered() {
     green_round(&r);
     put_records(&r, &[("sp-a".to_string(), "spira", BeadState::Dropped)]);
     r.s.delete("sp-b", false, &r.req()).unwrap();
-    assert!(r.s.record("sp-b").unwrap().is_none(), "positive control: sp-b has no row");
-    let (rc, out) = r.lc(&["land", "b-1", "--expect", "GREEN", "--version", "4", "--actor", "test", "--sha", "M1"]);
+    assert!(
+        r.s.record("sp-b").unwrap().is_none(),
+        "positive control: sp-b has no row"
+    );
+    let (rc, out) = r.lc(&[
+        "land",
+        "b-1",
+        "--expect",
+        "GREEN",
+        "--version",
+        "4",
+        "--actor",
+        "test",
+        "--sha",
+        "M1",
+    ]);
     assert_eq!(rc, 0, "the fast-forward is still recorded: {out}");
     let answer: serde_json::Value = serde_json::from_str(&out).unwrap();
-    let named: Vec<&str> = answer["undelivered"].as_array().unwrap_or_else(|| panic!("the answer names no member: {out}")).iter().filter_map(|v| v.as_str()).collect();
+    let named: Vec<&str> = answer["undelivered"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the answer names no member: {out}"))
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
     assert_eq!(named.len(), 2, "{out}");
-    assert!(named[0].starts_with("member sp-a: bead row did not take Delivered: Terminal"), "{out}");
-    assert_eq!(named[1], "member sp-b: bead row did not take Delivered: no lifecycle row");
-    assert_eq!(r.s.batch("b-1").unwrap().unwrap().1.value.row.state, BatchState::Landed);
+    assert!(
+        named[0].starts_with("member sp-a: bead row did not take Delivered: Terminal"),
+        "{out}"
+    );
+    assert_eq!(
+        named[1],
+        "member sp-b: bead row did not take Delivered: no lifecycle row"
+    );
+    assert_eq!(
+        r.s.batch("b-1").unwrap().unwrap().1.value.row.state,
+        BatchState::Landed
+    );
     let history = r.s.history("sp-a", Some("bead")).unwrap();
-    assert!(history.iter().any(|c| c.audit.event == "Delivered" && !c.audit.applied && c.audit.evidence["note"].as_str() == Some(named[0])), "{history:?}");
+    assert!(
+        history.iter().any(|c| c.audit.event == "Delivered"
+            && !c.audit.applied
+            && c.audit.evidence["note"].as_str() == Some(named[0])),
+        "{history:?}"
+    );
 }
 
 #[test_id(t2hemms)]
@@ -80,14 +113,35 @@ fn a_landing_sends_no_second_delivered_to_a_member_already_landed_for_its_tip() 
     let r = Rig::new();
     green_round(&r);
     land_ahead_of_the_round(&r, "sp-a", T1);
-    let (rc, out) = r.lc(&["land", "b-1", "--expect", "GREEN", "--version", "4", "--actor", "test", "--sha", "M1"]);
+    let (rc, out) = r.lc(&[
+        "land",
+        "b-1",
+        "--expect",
+        "GREEN",
+        "--version",
+        "4",
+        "--actor",
+        "test",
+        "--sha",
+        "M1",
+    ]);
     assert_eq!(rc, 0, "{out}");
     assert!(!out.contains("undelivered"), "{out}");
     let history = r.s.history("sp-a", Some("bead")).unwrap();
     assert!(history.iter().all(|c| c.audit.applied), "{history:?}");
-    assert_eq!(history.iter().filter(|c| c.audit.event == "Delivered").count(), 1, "{history:?}");
+    assert_eq!(
+        history
+            .iter()
+            .filter(|c| c.audit.event == "Delivered")
+            .count(),
+        1,
+        "{history:?}"
+    );
     let d = r.s.delivery("sp-a").unwrap().unwrap().value;
-    assert_eq!((d.state, d.merge_sha.as_deref()), (DeliveryState::Exited, Some("M1")));
+    assert_eq!(
+        (d.state, d.merge_sha.as_deref()),
+        (DeliveryState::Exited, Some("M1"))
+    );
 }
 
 #[test_id(tgyz36q)]
@@ -96,28 +150,70 @@ fn a_landing_names_a_member_already_landed_for_another_tip() {
     let r = Rig::new();
     green_round(&r);
     land_ahead_of_the_round(&r, "sp-a", T3);
-    let (rc, out) = r.lc(&["land", "b-1", "--expect", "GREEN", "--version", "4", "--actor", "test", "--sha", "M1"]);
+    let (rc, out) = r.lc(&[
+        "land",
+        "b-1",
+        "--expect",
+        "GREEN",
+        "--version",
+        "4",
+        "--actor",
+        "test",
+        "--sha",
+        "M1",
+    ]);
     assert_eq!(rc, 0, "{out}");
-    assert!(out.contains("member sp-a: bead row did not take Delivered: Terminal"), "{out}");
+    assert!(
+        out.contains("member sp-a: bead row did not take Delivered: Terminal"),
+        "{out}"
+    );
     let history = r.s.history("sp-a", Some("bead")).unwrap();
-    assert!(history.iter().any(|c| c.audit.event == "Delivered" && !c.audit.applied), "{history:?}");
+    assert!(
+        history
+            .iter()
+            .any(|c| c.audit.event == "Delivered" && !c.audit.applied),
+        "{history:?}"
+    );
 }
 
 #[test_id(tp1yhsj)]
 #[test]
 fn a_landing_sends_no_second_delivered_to_a_member_landed_by_content_on_base_at_its_sha() {
     let settled = format!("settle-landed:{T1} ancestor-of:local/main@X");
-    for proof in ["merge-tree:M1", "ancestry:M1", "landed:M1", settled.as_str()] {
+    for proof in [
+        "merge-tree:M1",
+        "ancestry:M1",
+        "landed:M1",
+        settled.as_str(),
+    ] {
         let r = Rig::new();
         green_round(&r);
         land_by_content_on_base(&r, "sp-a", proof);
-        let (rc, out) = r.lc(&["land", "b-1", "--expect", "GREEN", "--version", "4", "--actor", "test", "--sha", "M1"]);
+        let (rc, out) = r.lc(&[
+            "land",
+            "b-1",
+            "--expect",
+            "GREEN",
+            "--version",
+            "4",
+            "--actor",
+            "test",
+            "--sha",
+            "M1",
+        ]);
         assert_eq!(rc, 0, "{proof}: {out}");
         assert!(!out.contains("undelivered"), "{proof}: {out}");
         let history = r.s.history("sp-a", Some("bead")).unwrap();
-        assert!(history.iter().all(|c| c.audit.applied), "{proof}: {history:?}");
+        assert!(
+            history.iter().all(|c| c.audit.applied),
+            "{proof}: {history:?}"
+        );
         let d = r.s.delivery("sp-a").unwrap().unwrap().value;
-        assert_eq!((d.state, d.merge_sha.as_deref()), (DeliveryState::Exited, Some("M1")), "{proof}");
+        assert_eq!(
+            (d.state, d.merge_sha.as_deref()),
+            (DeliveryState::Exited, Some("M1")),
+            "{proof}"
+        );
     }
 }
 
@@ -129,21 +225,49 @@ fn a_landing_names_a_member_landed_by_content_on_base_at_another_sha() {
         let r = Rig::new();
         green_round(&r);
         land_by_content_on_base(&r, "sp-a", proof);
-        let (rc, out) = r.lc(&["land", "b-1", "--expect", "GREEN", "--version", "4", "--actor", "test", "--sha", "M1"]);
+        let (rc, out) = r.lc(&[
+            "land",
+            "b-1",
+            "--expect",
+            "GREEN",
+            "--version",
+            "4",
+            "--actor",
+            "test",
+            "--sha",
+            "M1",
+        ]);
         assert_eq!(rc, 0, "{proof}: {out}");
-        assert!(out.contains("member sp-a: bead row did not take Delivered: Terminal"), "{proof}: {out}");
+        assert!(
+            out.contains("member sp-a: bead row did not take Delivered: Terminal"),
+            "{proof}: {out}"
+        );
     }
 }
 
 fn land_ahead_of_the_round(r: &Rig, id: &str, merge_sha: &str) {
-    let version = r.s.record(id).unwrap().unwrap().value.row.version.to_string();
+    let version =
+        r.s.record(id)
+            .unwrap()
+            .unwrap()
+            .value
+            .row
+            .version
+            .to_string();
     let delivered = format!(r#"{{"Delivered":{{"merge_sha":"{merge_sha}","proof":"ancestry"}}}}"#);
     r.bead_event(id, "IN_DELIVERY", &version, &delivered);
     assert_eq!(r.state(id), BeadState::Landed);
 }
 
 fn land_by_content_on_base(r: &Rig, id: &str, proof: &str) {
-    let version = r.s.record(id).unwrap().unwrap().value.row.version.to_string();
+    let version =
+        r.s.record(id)
+            .unwrap()
+            .unwrap()
+            .value
+            .row
+            .version
+            .to_string();
     let on_base = serde_json::json!({"ContentOnBase": {"proof": proof}}).to_string();
     r.bead_event(id, "IN_DELIVERY", &version, &on_base);
     assert_eq!(r.state(id), BeadState::Landed);
@@ -154,7 +278,18 @@ fn land_by_content_on_base(r: &Rig, id: &str, proof: &str) {
 fn a_landing_whose_every_member_took_delivered_names_none() {
     let r = Rig::new();
     green_round(&r);
-    let (rc, out) = r.lc(&["land", "b-1", "--expect", "GREEN", "--version", "4", "--actor", "test", "--sha", "M1"]);
+    let (rc, out) = r.lc(&[
+        "land",
+        "b-1",
+        "--expect",
+        "GREEN",
+        "--version",
+        "4",
+        "--actor",
+        "test",
+        "--sha",
+        "M1",
+    ]);
     assert_eq!(rc, 0, "{out}");
     assert!(!out.contains("undelivered"), "{out}");
 }
@@ -201,12 +336,41 @@ fn a_round_landing_enqueues_one_closeout_for_each_github_member_and_none_for_the
     let p = r.s.plan_land("b-1", &fast_forward(4), AT, &req).unwrap();
     r.s.run_planned(p, &req, "land").unwrap();
     let rows = r.s.gh_closeouts().unwrap();
-    assert_eq!(rows.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["sp-a"], "{rows:?}");
-    assert_eq!((rows[0].1["outcome_state"].as_str(), rows[0].1["external_ref"].as_str()), (Some("LANDED"), Some("github:o/r#7")));
+    assert_eq!(
+        rows.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+        ["sp-a"],
+        "{rows:?}"
+    );
+    assert_eq!(
+        (
+            rows[0].1["outcome_state"].as_str(),
+            rows[0].1["external_ref"].as_str()
+        ),
+        (Some("LANDED"), Some("github:o/r#7"))
+    );
     r.s.gh_closeout_done("sp-a", &r.req()).unwrap();
-    let again = r.lc(&["event", "bead", "sp-a", "--expect", "LANDED", "--version", "99", "--actor", "test", "--kind", r#"{"ContentOnBase":{"proof":"p"}}"#]);
-    assert_ne!(again.0, 0, "a landed bead refuses a second landing: {}", again.1);
-    assert!(r.s.gh_closeouts().unwrap().is_empty(), "a repeated landing event enqueues nothing");
+    let again = r.lc(&[
+        "event",
+        "bead",
+        "sp-a",
+        "--expect",
+        "LANDED",
+        "--version",
+        "99",
+        "--actor",
+        "test",
+        "--kind",
+        r#"{"ContentOnBase":{"proof":"p"}}"#,
+    ]);
+    assert_ne!(
+        again.0, 0,
+        "a landed bead refuses a second landing: {}",
+        again.1
+    );
+    assert!(
+        r.s.gh_closeouts().unwrap().is_empty(),
+        "a repeated landing event enqueues nothing"
+    );
 }
 
 #[test_id(thqpevx)]

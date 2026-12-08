@@ -21,8 +21,11 @@ mod row;
 
 pub use config::{EngineConfig, BACKSTOP_KEY, GRACE_KEY, HANDOFF_KEY, STEP_BUDGET_KEY};
 pub use handoff::{reference_of, Incidents, MemIncidents, Raised};
-pub use record::{Awaiting, Judged, MemRecords, Measurement, Record, RecordStore, StepTaken, BACKOFF_CAP_MS, MEASUREMENTS_KEPT, RECORD_PREFIX, STEPS_KEPT};
-pub use row::{Judgement, Observation, Parts, Part, Reads, RegisterError, Row, Stepped};
+pub use record::{
+    Awaiting, Judged, Measurement, MemRecords, Record, RecordStore, StepTaken, BACKOFF_CAP_MS,
+    MEASUREMENTS_KEPT, RECORD_PREFIX, STEPS_KEPT,
+};
+pub use row::{Judgement, Observation, Part, Parts, Reads, RegisterError, Row, Stepped};
 
 /// What woke the engine. Every wake but `Backstop` reaches only the rows that read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,9 +83,23 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn new(cfg: EngineConfig, clock: Arc<dyn Clock>, store: Box<dyn RecordStore>, incidents: Box<dyn Incidents>) -> Engine {
+    pub fn new(
+        cfg: EngineConfig,
+        clock: Arc<dyn Clock>,
+        store: Box<dyn RecordStore>,
+        incidents: Box<dyn Incidents>,
+    ) -> Engine {
         let next_backstop_ms = clock.now_ms() + cfg.backstop_ms;
-        Engine { cfg, clock, store, rows: Vec::new(), next_backstop_ms, incidents, metrics: None, program_starts: Arc::default() }
+        Engine {
+            cfg,
+            clock,
+            store,
+            rows: Vec::new(),
+            next_backstop_ms,
+            incidents,
+            metrics: None,
+            program_starts: Arc::default(),
+        }
     }
 
     /// Pushes each pass's measures to `sink` at its end; the engine reads none of them back.
@@ -99,13 +116,32 @@ impl Engine {
     pub fn register(&mut self, row: Box<dyn Row>) -> Result<(), RegisterError> {
         row::validate(row.as_ref())?;
         if let Some(other) = self.rows.iter().find(|e| e.row.name() == row.name()) {
-            return Err(RegisterError::DuplicateName { row: other.row.name().to_string() });
+            return Err(RegisterError::DuplicateName {
+                row: other.row.name().to_string(),
+            });
         }
-        if let Some(other) = self.rows.iter().find(|e| e.row.resource() == row.resource()) {
-            return Err(RegisterError::SameResource { resource: row.resource(), rows: [other.row.name().to_string(), row.name().to_string()] });
+        if let Some(other) = self
+            .rows
+            .iter()
+            .find(|e| e.row.resource() == row.resource())
+        {
+            return Err(RegisterError::SameResource {
+                resource: row.resource(),
+                rows: [other.row.name().to_string(), row.name().to_string()],
+            });
         }
-        let record = self.store.load().into_iter().find(|(n, _)| n == row.name()).map(|(_, r)| r);
-        self.rows.push(Entry { row, record, unsaved: false, unreadable: None });
+        let record = self
+            .store
+            .load()
+            .into_iter()
+            .find(|(n, _)| n == row.name())
+            .map(|(_, r)| r);
+        self.rows.push(Entry {
+            row,
+            record,
+            unsaved: false,
+            unreadable: None,
+        });
         Ok(())
     }
 
@@ -120,17 +156,24 @@ impl Engine {
     }
 
     pub fn record_of(&self, row: &str) -> Option<&Record> {
-        self.rows.iter().find(|e| e.row.name() == row).and_then(|e| e.record.as_ref())
+        self.rows
+            .iter()
+            .find(|e| e.row.name() == row)
+            .and_then(|e| e.record.as_ref())
     }
 
     /// The first moment time alone makes something due: the backstop, a judgement, or the end of a backoff.
     pub fn next_due_ms(&self) -> u64 {
-        self.next_row_due_ms().map_or(self.next_backstop_ms, |due| due.min(self.next_backstop_ms))
+        self.next_row_due_ms()
+            .map_or(self.next_backstop_ms, |due| due.min(self.next_backstop_ms))
     }
 
     /// The first judgement or end of a backoff among the rows' records; the backstop is not one.
     pub fn next_row_due_ms(&self) -> Option<u64> {
-        self.rows.iter().filter_map(|e| e.record.as_ref().and_then(due_ms)).min()
+        self.rows
+            .iter()
+            .filter_map(|e| e.record.as_ref().and_then(due_ms))
+            .min()
     }
 
     /// Runs the backstop if its time has come.
@@ -144,18 +187,29 @@ impl Engine {
             self.next_backstop_ms = now + self.cfg.backstop_ms;
         }
         let reached = |entry: &Entry| match wake {
-            Wake::Due => entry.record.as_ref().and_then(due_ms).is_some_and(|due| due <= now),
+            Wake::Due => entry
+                .record
+                .as_ref()
+                .and_then(due_ms)
+                .is_some_and(|due| due <= now),
             _ => wake_reaches(wake, &entry.row.reads()),
         };
-        let selected: Vec<usize> = (0..self.rows.len()).filter(|&i| reached(&self.rows[i])).collect();
+        let selected: Vec<usize> = (0..self.rows.len())
+            .filter(|&i| reached(&self.rows[i]))
+            .collect();
         let starts_before = self.program_starts.load(Ordering::Relaxed);
         let mut report = self.pass(&selected, now);
-        report.program_starts = self.program_starts.load(Ordering::Relaxed).saturating_sub(starts_before);
+        report.program_starts = self
+            .program_starts
+            .load(Ordering::Relaxed)
+            .saturating_sub(starts_before);
         if *wake == Wake::Backstop {
             report.found_by_timer = report.new_gaps.clone();
         }
         if let Some(sink) = &self.metrics {
-            metrics::push(sink, &report, *wake == Wake::Backstop, |name| self.record_of(name).is_some_and(|r| r.next_step_ms > now));
+            metrics::push(sink, &report, *wake == Wake::Backstop, |name| {
+                self.record_of(name).is_some_and(|r| r.next_step_ms > now)
+            });
         }
         report
     }
@@ -179,9 +233,20 @@ impl Engine {
             let stepped = self.rows[i].row.step(gap);
             let entry = &mut self.rows[i];
             let record = entry.record.get_or_insert_with(|| Record::seen(now));
-            record.steps.push(StepTaken { label: stepped.label.clone(), taken_ms: now, gap_before: gap, expected_gap: stepped.expected_gap, judged: None });
+            record.steps.push(StepTaken {
+                label: stepped.label.clone(),
+                taken_ms: now,
+                gap_before: gap,
+                expected_gap: stepped.expected_gap,
+                judged: None,
+            });
             let _ = trim(&mut record.steps, STEPS_KEPT);
-            record.awaiting = Some(Awaiting { step: stepped.label, expected_gap: stepped.expected_gap, taken_ms: now, by_ms: now + stepped.horizon_ms });
+            record.awaiting = Some(Awaiting {
+                step: stepped.label,
+                expected_gap: stepped.expected_gap,
+                taken_ms: now,
+                by_ms: now + stepped.horizon_ms,
+            });
             if record.backoff_ms == 0 {
                 record.backoff_ms = stepped.horizon_ms.max(1);
             }
@@ -204,7 +269,11 @@ impl Engine {
         if let Observation::Unreadable(why) = &observed {
             let (since, raised) = entry.unreadable.get_or_insert((now, false));
             if !*raised && now.saturating_sub(*since) >= self.cfg.grace_ms {
-                match self.incidents.raise(&reference_of(&name), &handoff::unreadable_title(&name), &handoff::unreadable_body(&name, &entry.row.resource(), *since, now, why)) {
+                match self.incidents.raise(
+                    &reference_of(&name),
+                    &handoff::unreadable_title(&name),
+                    &handoff::unreadable_body(&name, &entry.row.resource(), *since, now, why),
+                ) {
                     Ok(()) => {
                         *raised = true;
                         report.handed_off.push(name.clone());
@@ -253,7 +322,11 @@ impl Engine {
         if let Some(awaiting) = record.awaiting.take() {
             let verdict = entry.row.judge(&awaiting, gap);
             if let Some(step) = record.steps.last_mut().filter(|s| s.judged.is_none()) {
-                step.judged = Some(Judged { at_ms: now, measured_gap: gap, effective: verdict == Judgement::Effective });
+                step.judged = Some(Judged {
+                    at_ms: now,
+                    measured_gap: gap,
+                    effective: verdict == Judgement::Effective,
+                });
             }
             match verdict {
                 Judgement::Effective => {
@@ -274,8 +347,20 @@ impl Engine {
             let declares_step = entry.row.declares_step();
             let stood_past_grace = now.saturating_sub(record.first_seen_ms) >= self.cfg.grace_ms;
             if record.ineffectual >= self.cfg.handoff || (!declares_step && stood_past_grace) {
-                let h = Handoff { row: &name, resource: &entry.row.resource(), declares_step, gap_now: gap, now_ms: now, ineffectual_limit: self.cfg.handoff, grace_ms: self.cfg.grace_ms };
-                match self.incidents.raise(&reference_of(&name), &handoff::title(&name, declares_step), &handoff::body(&h, record)) {
+                let h = Handoff {
+                    row: &name,
+                    resource: &entry.row.resource(),
+                    declares_step,
+                    gap_now: gap,
+                    now_ms: now,
+                    ineffectual_limit: self.cfg.handoff,
+                    grace_ms: self.cfg.grace_ms,
+                };
+                match self.incidents.raise(
+                    &reference_of(&name),
+                    &handoff::title(&name, declares_step),
+                    &handoff::body(&h, record),
+                ) {
                     Ok(()) => {
                         record.handed_off_ms = Some(now);
                         entry.unsaved = true;
@@ -289,7 +374,10 @@ impl Engine {
             report.standing.push(name);
             return None;
         }
-        if record.ineffectual >= self.cfg.handoff || !entry.row.declares_step() || now < record.next_step_ms {
+        if record.ineffectual >= self.cfg.handoff
+            || !entry.row.declares_step()
+            || now < record.next_step_ms
+        {
             report.deferred.push(name);
             return None;
         }
@@ -301,7 +389,9 @@ impl Engine {
         if !entry.unsaved {
             return;
         }
-        let (name, Some(record)) = (entry.row.name().to_string(), entry.record.as_ref()) else { return };
+        let (name, Some(record)) = (entry.row.name().to_string(), entry.record.as_ref()) else {
+            return;
+        };
         report.store_calls += 1;
         report.bytes_written += serde_json::to_string(record).map_or(0, |b| b.len() as u64);
         match self.store.put(&name, record) {
@@ -337,7 +427,10 @@ fn wake_reaches(wake: &Wake, reads: &Reads) -> bool {
         Wake::Backstop => true,
         Wake::Due => false,
         Wake::Store(key) => reads.prefixes.iter().any(|p| key.starts_with(p.as_str())),
-        Wake::File(path) => reads.files.iter().any(|f| path == f || path.starts_with(&format!("{}/", f.trim_end_matches('/')))),
+        Wake::File(path) => reads
+            .files
+            .iter()
+            .any(|f| path == f || path.starts_with(&format!("{}/", f.trim_end_matches('/')))),
         Wake::Unit(unit) => reads.units.contains(unit),
         Wake::Forge(kind) => reads.forge.contains(kind),
     }

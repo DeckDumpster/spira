@@ -40,8 +40,23 @@ mod tests {
     #[test]
     fn the_default_pattern_matches_the_words_it_names() {
         let f = Filter::compile(DEFAULT).unwrap();
-        for word in ["ANSWERED", "COMMENTED", "ESCALATED", "STRANDED", "POISON", "DEGRADED", "BLOCKED", "UNREACHABLE", "FAIL", "ERROR", "LANDED"] {
-            assert!(f.matches(&format!("2026-09-30T00:00:00Z something {word} happened")), "{word} should match");
+        for word in [
+            "ANSWERED",
+            "COMMENTED",
+            "ESCALATED",
+            "STRANDED",
+            "POISON",
+            "DEGRADED",
+            "BLOCKED",
+            "UNREACHABLE",
+            "FAIL",
+            "ERROR",
+            "LANDED",
+        ] {
+            assert!(
+                f.matches(&format!("2026-09-30T00:00:00Z something {word} happened")),
+                "{word} should match"
+            );
         }
         assert!(f.matches("⚠ BRANCH stale"));
     }

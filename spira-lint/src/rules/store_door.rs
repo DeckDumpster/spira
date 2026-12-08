@@ -37,20 +37,63 @@ enum Door {
 
 /// Path prefixes (or exact files) allowed to invoke the store, each with why.
 const DOORS: &[(&str, Door, &str)] = &[
-    ("spira-lc/", Door::Dolt, "the door: the one program that talks to the stores"),
-    ("spira-lint/", Door::Everything, "the rule's own fixtures and detectors name the programs it refuses"),
-    ("lifecycle-guard/", Door::Everything, "detectors for direct bd calls carry them as fixtures"),
-    ("testenv/", Door::Everything, "builds and tears down the throwaway fixture databases tests run on"),
-    ("install/", Door::Dolt, "starts the dolt server and asks it a first query before the store exists"),
-    ("spira/testdb", Door::Everything, "throwaway fixture database on an embedded dolt"),
-    ("spira/dolt-", Door::Dolt, "operates the dolt server process"),
-    ("spira/test-", Door::Everything, "legacy: suite fixtures drive the throwaway store they created; shrink-only"),
-    ("store-persist/", Door::Dolt, "legacy: the persistence probe operates dolt itself; shrink-only"),
-    ("spira/lc-backup.sh", Door::Dolt, "legacy: dolt backup and restore of the stores; shrink-only"),
+    (
+        "spira-lc/",
+        Door::Dolt,
+        "the door: the one program that talks to the stores",
+    ),
+    (
+        "spira-lint/",
+        Door::Everything,
+        "the rule's own fixtures and detectors name the programs it refuses",
+    ),
+    (
+        "lifecycle-guard/",
+        Door::Everything,
+        "detectors for direct bd calls carry them as fixtures",
+    ),
+    (
+        "testenv/",
+        Door::Everything,
+        "builds and tears down the throwaway fixture databases tests run on",
+    ),
+    (
+        "install/",
+        Door::Dolt,
+        "starts the dolt server and asks it a first query before the store exists",
+    ),
+    (
+        "spira/testdb",
+        Door::Everything,
+        "throwaway fixture database on an embedded dolt",
+    ),
+    (
+        "spira/dolt-",
+        Door::Dolt,
+        "operates the dolt server process",
+    ),
+    (
+        "spira/test-",
+        Door::Everything,
+        "legacy: suite fixtures drive the throwaway store they created; shrink-only",
+    ),
+    (
+        "store-persist/",
+        Door::Dolt,
+        "legacy: the persistence probe operates dolt itself; shrink-only",
+    ),
+    (
+        "spira/lc-backup.sh",
+        Door::Dolt,
+        "legacy: dolt backup and restore of the stores; shrink-only",
+    ),
 ];
 
 fn door(path: &str) -> Option<Door> {
-    DOORS.iter().find(|(p, _, _)| path.starts_with(p)).map(|(_, d, _)| *d)
+    DOORS
+        .iter()
+        .find(|(p, _, _)| path.starts_with(p))
+        .map(|(_, d, _)| *d)
 }
 
 /// The programs a scan refuses: every store program, or bd alone behind a dolt door.
@@ -72,8 +115,12 @@ impl Matchers {
         let compile = |p: String| Regex::new(&p).expect("static regex");
         Matchers {
             read: compile(format!(r#"^[A-Za-z_][\w:.]*\s*\(\s*"(?:{keys})""#)),
-            literal: compile(format!(r#"^\s*(?:"(?:[^"]*/)?(?:{names})"|[\w:]*\btool\s*\(\s*"(?:{names})"\s*\)\s*\??)\s*(?:(?:\.(?:to_string|to_owned|into)\(\)|\.\s*clone\(\))?\s*(?:$|[,;)}}])|\.\s*(?:unwrap|expect|unwrap_or\w*)\s*\()"#)),
-            shell_var: compile(format!(r"^\$(?:\{{(?:{vars})(?::?[-=][^}}]*)?\}}|(?:{vars})$)")),
+            literal: compile(format!(
+                r#"^\s*(?:"(?:[^"]*/)?(?:{names})"|[\w:]*\btool\s*\(\s*"(?:{names})"\s*\)\s*\??)\s*(?:(?:\.(?:to_string|to_owned|into)\(\)|\.\s*clone\(\))?\s*(?:$|[,;)}}])|\.\s*(?:unwrap|expect|unwrap_or\w*)\s*\()"#
+            )),
+            shell_var: compile(format!(
+                r"^\$(?:\{{(?:{vars})(?::?[-=][^}}]*)?\}}|(?:{vars})$)"
+            )),
             bases,
         }
     }
@@ -92,7 +139,14 @@ impl Refused {
                     &["dolt", "bd", "bd-embedded", "bdq", "bdjson"],
                 )
             }),
-            Refused::BdOnly => BD.get_or_init(|| Matchers::build("SPIRA_BD|SPIRA_BDQ", "bd-embedded|bdq|bd", "SPIRA_BD|SPIRA_BDQ|BD|BDQ|BD_BIN", &["bd", "bd-embedded", "bdq", "bdjson"])),
+            Refused::BdOnly => BD.get_or_init(|| {
+                Matchers::build(
+                    "SPIRA_BD|SPIRA_BDQ",
+                    "bd-embedded|bdq|bd",
+                    "SPIRA_BD|SPIRA_BDQ|BD|BDQ|BD_BIN",
+                    &["bd", "bd-embedded", "bdq", "bdjson"],
+                )
+            }),
         }
     }
 }
@@ -107,13 +161,18 @@ fn re(cell: &'static OnceLock<Regex>, pat: &str) -> &'static Regex {
 fn is_program(expr: &str, tainted: &BTreeSet<String>, refused: Refused) -> bool {
     static PATH: OnceLock<Regex> = OnceLock::new();
     let e = expr.trim_start();
-    let e = e.strip_prefix("match ").unwrap_or(e).trim_start_matches(['&', ' ']);
+    let e = e
+        .strip_prefix("match ")
+        .unwrap_or(e)
+        .trim_start_matches(['&', ' ']);
     let e = e.strip_prefix("mut ").unwrap_or(e);
     if refused.matchers().read.is_match(e) {
         return true;
     }
     let path = r"^(?:[A-Za-z_]\w*\s*\.\s*)*([A-Za-z_]\w*)\s*(?:\.(?:clone|to_string|to_owned|as_str|as_ref|into)\(\)|\?)*\s*(?:$|[,;)}{])";
-    re(&PATH, path).captures(e).is_some_and(|c| tainted.contains(&c[1]))
+    re(&PATH, path)
+        .captures(e)
+        .is_some_and(|c| tainted.contains(&c[1]))
 }
 
 /// Each name a line binds, with the text it is bound to: a `let`'s pattern, a `field:`
@@ -155,7 +214,10 @@ fn tainted_names(texts: &[String], refused: Refused) -> BTreeSet<String> {
         for line in texts.iter().flat_map(|t| t.lines()) {
             for (name, rhs) in bindings(line) {
                 // A one-letter name is a closure's or a loop's, reused for anything in a crate.
-                if name.len() > 1 && !tainted.contains(&name) && (is_program(rhs, &tainted, refused) || names_store_literally(rhs, refused)) {
+                if name.len() > 1
+                    && !tainted.contains(&name)
+                    && (is_program(rhs, &tainted, refused) || names_store_literally(rhs, refused))
+                {
                     tainted.insert(name);
                 }
             }
@@ -183,7 +245,10 @@ fn first_arg(text: &str, open: usize) -> &str {
 }
 
 pub(crate) fn line_at(text: &str, at: usize) -> usize {
-    1 + text.as_bytes()[..at].iter().filter(|&&b| b == b'\n').count()
+    1 + text.as_bytes()[..at]
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count()
 }
 
 pub(crate) fn rust_text(src: &[u8]) -> String {
@@ -192,7 +257,10 @@ pub(crate) fn rust_text(src: &[u8]) -> String {
 
 /// `"bd"`, `"/opt/x/bdq"`, or `tool("bdq")?`: a refused program named outright.
 fn names_store_literally(expr: &str, refused: Refused) -> bool {
-    refused.matchers().literal.is_match(expr.trim_start().trim_start_matches('&'))
+    refused
+        .matchers()
+        .literal
+        .is_match(expr.trim_start().trim_start_matches('&'))
 }
 
 /// The top-level elements of an array literal whose `[` has been consumed.
@@ -219,16 +287,33 @@ fn elements(rest: &str) -> Vec<&str> {
 }
 
 /// Hits as byte offsets.
-fn rust_hits(text: &str, tainted: &BTreeSet<String>, refused: Refused) -> Vec<(usize, &'static str)> {
+fn rust_hits(
+    text: &str,
+    tainted: &BTreeSet<String>,
+    refused: Refused,
+) -> Vec<(usize, &'static str)> {
     static CMD: OnceLock<Regex> = OnceLock::new();
     static SQL: OnceLock<Regex> = OnceLock::new();
     let mut out = Vec::new();
-    for m in re(&CMD, r"\b(?:Command::new|bounded|bounded_for)\s*\(|\.(arg|args)\s*\(|\bprog\s*:").find_iter(text) {
+    for m in re(
+        &CMD,
+        r"\b(?:Command::new|bounded|bounded_for)\s*\(|\.(arg|args)\s*\(|\bprog\s*:",
+    )
+    .find_iter(text)
+    {
         let arg = first_arg(text, m.end() - 1);
         let hit = if m.as_str().starts_with(".args") {
             // A wrapper's argv: `.args([secs, &bd, "-C", db])`.
-            let inner = arg.trim().trim_start_matches('&').trim_start_matches("vec!").trim();
-            inner.strip_prefix('[').is_some_and(|rest| elements(rest).iter().any(|e| is_program(e, tainted, refused)))
+            let inner = arg
+                .trim()
+                .trim_start_matches('&')
+                .trim_start_matches("vec!")
+                .trim();
+            inner.strip_prefix('[').is_some_and(|rest| {
+                elements(rest)
+                    .iter()
+                    .any(|e| is_program(e, tainted, refused))
+            })
         } else if m.as_str().starts_with("prog") {
             // A spawn spec's program field: `Spec { prog: &self.bdq, … }`.
             names_store_literally(arg, refused) || is_program(arg, tainted, refused)
@@ -241,9 +326,15 @@ fn rust_hits(text: &str, tainted: &BTreeSet<String>, refused: Refused) -> Vec<(u
             out.push((m.start(), "invokes dolt or bd directly"));
         }
     }
-    let sql = re(&SQL, r#"mysql://|\bmysql_async\b|\bsqlx::mysql\b|\buse\s+mysql\b|\bmysql::"#);
+    let sql = re(
+        &SQL,
+        r#"mysql://|\bmysql_async\b|\bsqlx::mysql\b|\buse\s+mysql\b|\bmysql::"#,
+    );
     if refused == Refused::Store {
-        out.extend(sql.find_iter(text).map(|m| (m.start(), "connects to the dolt server over MySQL")));
+        out.extend(
+            sql.find_iter(text)
+                .map(|m| (m.start(), "connects to the dolt server over MySQL")),
+        );
     }
     out
 }
@@ -276,7 +367,9 @@ fn shell_hits(src: &[u8], refused: Refused) -> Vec<(usize, &'static str)> {
     let mut out = Vec::new();
     for cmd in shell::parse(src) {
         let (_, argv) = cmd.split_env();
-        let Some(head) = unwrapped(argv).first() else { continue };
+        let Some(head) = unwrapped(argv).first() else {
+            continue;
+        };
         let name = head.unquoted();
         if store_program(&name, refused) {
             out.push((head.line, "invokes dolt or bd directly"));
@@ -295,18 +388,31 @@ fn shell_hits(src: &[u8], refused: Refused) -> Vec<(usize, &'static str)> {
 
 /// Rust hits (byte offsets into `text`) as line numbers, dropping and logging each one whose
 /// statement a `<key><why>` comment covers.
-pub(crate) fn uncovered<T>(rule: &str, key: &str, path: &str, src: &[u8], text: &str, hits: Vec<(usize, T)>) -> Vec<(usize, T)> {
+pub(crate) fn uncovered<T>(
+    rule: &str,
+    key: &str,
+    path: &str,
+    src: &[u8],
+    text: &str,
+    hits: Vec<(usize, T)>,
+) -> Vec<(usize, T)> {
     let cl = rust::classify(src);
     let covered = Covered::new(&cl, |c| String::from_utf8_lossy(c).contains(key));
     let lines: Vec<&[u8]> = src.split(|b| *b == b'\n').collect();
     let mut out = Vec::new();
     for (at, hit) in hits {
         let n = line_at(text, at);
-        let on_line = lines.get(n - 1).is_some_and(|l| String::from_utf8_lossy(l).contains(key));
+        let on_line = lines
+            .get(n - 1)
+            .is_some_and(|l| String::from_utf8_lossy(l).contains(key));
         match covered.by(at).filter(|_| !on_line) {
             Some(c) => {
                 let c = String::from_utf8_lossy(c);
-                let reason = c.split_once(key).map_or("", |(_, r)| r).trim().trim_matches(|c| c == '"' || c == '\'');
+                let reason = c
+                    .split_once(key)
+                    .map_or("", |(_, r)| r)
+                    .trim()
+                    .trim_matches(|c| c == '"' || c == '\'');
                 eprintln!("{rule}: considered {path}:{n}: {reason}");
             }
             None => out.push((n, hit)),
@@ -323,11 +429,18 @@ fn scan(path: &str, src: &[u8], hits: Vec<(usize, &'static str)>) -> Vec<Finding
     for (n, why) in hits {
         let line = lines.get(n - 1).copied().unwrap_or("");
         if let Some(i) = line.find(OVERRIDE) {
-            let reason = line[i + OVERRIDE.len()..].trim().trim_matches(|c| c == '"' || c == '\'');
+            let reason = line[i + OVERRIDE.len()..]
+                .trim()
+                .trim_matches(|c| c == '"' || c == '\'');
             eprintln!("{NAME}: considered {path}:{n}: {reason}");
             continue;
         }
-        out.push(Finding { rule: NAME, path: path.to_string(), line: Some(n), message: format!("{why}: {}", line.trim()) });
+        out.push(Finding {
+            rule: NAME,
+            path: path.to_string(),
+            line: Some(n),
+            message: format!("{why}: {}", line.trim()),
+        });
     }
     out
 }
@@ -335,7 +448,14 @@ fn scan(path: &str, src: &[u8], hits: Vec<(usize, &'static str)>) -> Vec<Finding
 /// The crate a Rust file belongs to: the path before its `src/`, `tests/`, `benches/` or
 /// `examples/`; names flow between a crate's files, so taint is collected per crate.
 pub(crate) fn crate_of(path: &str) -> &str {
-    ["src/", "tests/", "benches/", "examples/"].iter().filter_map(|d| path.find(&format!("/{d}"))).min().map_or_else(|| path.rsplit_once('/').map_or("", |(d, _)| d), |i| &path[..i])
+    ["src/", "tests/", "benches/", "examples/"]
+        .iter()
+        .filter_map(|d| path.find(&format!("/{d}")))
+        .min()
+        .map_or_else(
+            || path.rsplit_once('/').map_or("", |(d, _)| d),
+            |i| &path[..i],
+        )
 }
 
 /// A Rust file's path, source, and source with comments blanked.
@@ -358,7 +478,11 @@ fn violations(tree: &Tree) -> Result<Vec<Finding>, LintError> {
         };
         let Some(c) = tree.content(e) else { continue };
         if e.path.ends_with(".rs") {
-            crates.entry(crate_of(&e.path)).or_insert_with(|| (refused, Vec::new())).1.push((&e.path, c, rust_text(c)));
+            crates
+                .entry(crate_of(&e.path))
+                .or_insert_with(|| (refused, Vec::new()))
+                .1
+                .push((&e.path, c, rust_text(c)));
         } else {
             out.extend(scan(&e.path, c, shell_hits(c, refused)));
         }
@@ -367,7 +491,14 @@ fn violations(tree: &Tree) -> Result<Vec<Finding>, LintError> {
         let texts: Vec<String> = files.iter().map(|(_, _, t)| t.clone()).collect();
         let tainted = tainted_names(&texts, *refused);
         for (path, src, text) in files {
-            let hits = uncovered(NAME, OVERRIDE, path, src, text, rust_hits(text, &tainted, *refused));
+            let hits = uncovered(
+                NAME,
+                OVERRIDE,
+                path,
+                src,
+                text,
+                rust_hits(text, &tainted, *refused),
+            );
             out.extend(scan(path, src, hits));
         }
     }
@@ -418,7 +549,11 @@ impl Rule for StoreDoor {
             if fs.len() <= allowed {
                 continue;
             }
-            let note = if allowed == 0 { String::new() } else { format!(" ({} allowed, {} found)", allowed, fs.len()) };
+            let note = if allowed == 0 {
+                String::new()
+            } else {
+                format!(" ({} allowed, {} found)", allowed, fs.len())
+            };
             out.extend(fs.into_iter().map(|mut f| {
                 f.message.push_str(&note);
                 f
@@ -447,7 +582,9 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        StoreDoor.check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        StoreDoor
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     #[test_id(tbaukhw)]
@@ -462,7 +599,10 @@ mod tests {
     #[test]
     fn shell_form_is_caught() {
         let t = TempDir::new("sd-sh");
-        t.write("foo/x.sh", "out=$(bd -C \"$db\" list)\nDOLT_X=1 dolt sql -q 'select 1'\n\"$BD\" close x\n");
+        t.write(
+            "foo/x.sh",
+            "out=$(bd -C \"$db\" list)\nDOLT_X=1 dolt sql -q 'select 1'\n\"$BD\" close x\n",
+        );
         assert_eq!(run(&t, &["foo/x.sh"]).unwrap().len(), 3);
     }
 
@@ -470,7 +610,10 @@ mod tests {
     #[test]
     fn sql_connection_form_is_caught() {
         let t = TempDir::new("sd-sql");
-        t.write("foo/src/a.rs", "let u = \"mysql://root@127.0.0.1:3306/db\";\n");
+        t.write(
+            "foo/src/a.rs",
+            "let u = \"mysql://root@127.0.0.1:3306/db\";\n",
+        );
         t.write("foo/y.sh", "mysql -h 127.0.0.1 -P 3306 -e 'select 1'\n");
         assert_eq!(run(&t, &["foo/src/a.rs", "foo/y.sh"]).unwrap().len(), 2);
     }
@@ -481,7 +624,10 @@ mod tests {
         let t = TempDir::new("sd-door");
         t.write("spira-lc/src/a.rs", "fn f() { Command::new(\"dolt\"); }\n");
         t.write("foo/src/b.rs", "fn f() {}\n");
-        assert_eq!(run(&t, &["spira-lc/src/a.rs", "foo/src/b.rs"]).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            run(&t, &["spira-lc/src/a.rs", "foo/src/b.rs"]).unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     #[test_id(tv236zk)]
@@ -507,9 +653,16 @@ mod tests {
         t.write("install/src/a.rs", "fn f() { Command::new(\"dolt\"); }\n");
         let clean = ["spira-lc/src/a.rs", "install/src/a.rs"];
         assert_eq!(run(&t, &clean).unwrap(), Vec::<String>::new());
-        t.write("spira-lc/src/b.rs", "fn g() { let prog = cfg(\"SPIRA_BD\")?; Command::new(&prog); }\n");
+        t.write(
+            "spira-lc/src/b.rs",
+            "fn g() { let prog = cfg(\"SPIRA_BD\")?; Command::new(&prog); }\n",
+        );
         t.write("spira/dolt-x.sh", "dolt sql -q 'select 1'\nbd list\n");
-        let got = run(&t, &["spira-lc/src/a.rs", "spira-lc/src/b.rs", "spira/dolt-x.sh"]).unwrap();
+        let got = run(
+            &t,
+            &["spira-lc/src/a.rs", "spira-lc/src/b.rs", "spira/dolt-x.sh"],
+        )
+        .unwrap();
         assert_eq!(got.len(), 2, "{got:?}");
     }
 
@@ -519,16 +672,25 @@ mod tests {
         let t = TempDir::new("sd-ok");
         t.write("foo/a.rs", "// Command::new(\"bd\")\nfn f() { Command::new(\"bd\"); } // STORE_DOOR_CONSIDERED=\"probe\"\nlet s = \"bd: refused\";\n");
         t.write("foo/x.sh", "# bd list\necho bd\nspira-lc state x\n");
-        assert_eq!(run(&t, &["foo/a.rs", "foo/x.sh"]).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            run(&t, &["foo/a.rs", "foo/x.sh"]).unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     #[test_id(tnq3bpl)]
     #[test]
     fn a_program_read_from_config_is_caught() {
         let t = TempDir::new("sd-cfg");
-        t.write("foo/src/a.rs", "fn f() { let bd = cfg(\"SPIRA_BD\")?; Command::new(&bd); }\n");
+        t.write(
+            "foo/src/a.rs",
+            "fn f() { let bd = cfg(\"SPIRA_BD\")?; Command::new(&bd); }\n",
+        );
         t.write("foo/src/b.rs", "fn g(&self) { bounded(self.env(\"SPIRA_DOLT_BIN\").unwrap_or_else(|| \"x\".into())).arg(\"sql\"); }\n");
-        t.write("foo/x.sh", "\"$SPIRA_BD\" list\n${SPIRA_DOLT_BIN:-dolt} sql\ntimeout 5 \"${SPIRA_BD}\" show x\n");
+        t.write(
+            "foo/x.sh",
+            "\"$SPIRA_BD\" list\n${SPIRA_DOLT_BIN:-dolt} sql\ntimeout 5 \"${SPIRA_BD}\" show x\n",
+        );
         let got = run(&t, &["foo/src/a.rs", "foo/src/b.rs", "foo/x.sh"]).unwrap();
         assert_eq!(got.len(), 5, "{got:?}");
     }
@@ -540,7 +702,11 @@ mod tests {
         t.write("foo/src/cfg.rs", "fn load() -> Config { Config {\n    db: cfg(\"SPIRA_DB\")?,\n    bd: cfg(\"SPIRA_BD\")?,\n} }\n");
         t.write("foo/src/store.rs", "fn new(c: &Config) -> Store { Store { bin: c.bd.clone() } }\nfn cmd(&self) -> Command {\n    let mut c = Command::new(\n        &self.bin,\n    );\n    c\n}\n");
         t.write("bar/src/main.rs", "fn f(s: &S) { Command::new(&s.bin); }\n");
-        let got = run(&t, &["foo/src/cfg.rs", "foo/src/store.rs", "bar/src/main.rs"]).unwrap();
+        let got = run(
+            &t,
+            &["foo/src/cfg.rs", "foo/src/store.rs", "bar/src/main.rs"],
+        )
+        .unwrap();
         assert_eq!(got.len(), 1, "{got:?}");
         assert!(got[0].contains("foo/src/store.rs:3"), "{got:?}");
     }
@@ -561,28 +727,48 @@ mod tests {
         let t = TempDir::new("sd-neg");
         t.write("foo/src/a.rs", "fn f(&self) { let git = cfg(\"SPIRA_GIT\")?; Command::new(&git); let bd = cfg(\"SPIRA_BD\")?; self.bd(&[\"x\"]); Command::new(\"spira-lc\").env(\"X\", &bd); }\n");
         t.write("foo/x.sh", "\"$SPIRA_LC\" list\necho \"$SPIRA_BD\"\n");
-        assert_eq!(run(&t, &["foo/src/a.rs", "foo/x.sh"]).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            run(&t, &["foo/src/a.rs", "foo/x.sh"]).unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     #[test_id(tazviuq)]
     #[test]
     fn a_bdq_bound_from_the_release_is_caught() {
         let t = TempDir::new("sd-bdq");
-        t.write("foo/src/main.rs", "fn main() { let bdq = spira_config::release_env::tool(\"bdq\")?; }\n");
-        t.write("foo/src/real.rs", "fn f(&self) { Command::new(&self.bdq); }\n");
+        t.write(
+            "foo/src/main.rs",
+            "fn main() { let bdq = spira_config::release_env::tool(\"bdq\")?; }\n",
+        );
+        t.write(
+            "foo/src/real.rs",
+            "fn f(&self) { Command::new(&self.bdq); }\n",
+        );
         let got = run(&t, &["foo/src/main.rs", "foo/src/real.rs"]).unwrap();
         assert_eq!(got.len(), 1, "{got:?}");
         assert!(got[0].contains("foo/src/real.rs:1"), "{got:?}");
         t.write("foo/src/main.rs", "fn main() { let bdq = release_env::tool(\"bdq\").unwrap_or_else(|_| \"bdq\".into()); }\n");
-        assert_eq!(run(&t, &["foo/src/main.rs", "foo/src/real.rs"]).unwrap().len(), 1);
+        assert_eq!(
+            run(&t, &["foo/src/main.rs", "foo/src/real.rs"])
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test_id(tykj3ll)]
     #[test]
     fn a_spawn_spec_program_field_is_caught() {
         let t = TempDir::new("sd-spec");
-        t.write("foo/src/main.rs", "fn main() { let c = C { bdq: tool(\"bdq\").unwrap_or_else(|e| fatal(e)) }; }\n");
-        t.write("foo/src/bd.rs", "fn f(&self) { util::run(Spec {\n    prog: &self.bdq,\n    args: a,\n}); }\n");
+        t.write(
+            "foo/src/main.rs",
+            "fn main() { let c = C { bdq: tool(\"bdq\").unwrap_or_else(|e| fatal(e)) }; }\n",
+        );
+        t.write(
+            "foo/src/bd.rs",
+            "fn f(&self) { util::run(Spec {\n    prog: &self.bdq,\n    args: a,\n}); }\n",
+        );
         let got = run(&t, &["foo/src/main.rs", "foo/src/bd.rs"]).unwrap();
         assert_eq!(got.len(), 1, "{got:?}");
         assert!(got[0].contains("foo/src/bd.rs:2"), "{got:?}");
@@ -592,7 +778,10 @@ mod tests {
     #[test]
     fn shell_bdq_bdjson_and_bd_embedded_are_caught() {
         let t = TempDir::new("sd-shbdq");
-        t.write("foo/x.sh", "bdq note sp-a x\nbdjson show sp-a\ntimeout 5 bd-embedded init\ncommand bdq list\n");
+        t.write(
+            "foo/x.sh",
+            "bdq note sp-a x\nbdjson show sp-a\ntimeout 5 bd-embedded init\ncommand bdq list\n",
+        );
         assert_eq!(run(&t, &["foo/x.sh"]).unwrap().len(), 4);
     }
 
@@ -600,7 +789,10 @@ mod tests {
     #[test]
     fn bead_sh_and_spira_lc_pass() {
         let t = TempDir::new("sd-door-cmds");
-        t.write("foo/x.sh", "bead.sh file T --for builder --repo spira\nspira-lc content note sp-a x\n");
+        t.write(
+            "foo/x.sh",
+            "bead.sh file T --for builder --repo spira\nspira-lc content note sp-a x\n",
+        );
         assert_eq!(run(&t, &["foo/x.sh"]).unwrap(), Vec::<String>::new());
     }
 
@@ -608,9 +800,17 @@ mod tests {
     #[test]
     fn a_planted_bdq_spawn_is_refused_wherever_the_bead_crate_puts_it() {
         let t = TempDir::new("sd-bead");
-        t.write("bead/src/main.rs", "fn f() { Command::new(tool(\"bdq\")?); }\n");
+        t.write(
+            "bead/src/main.rs",
+            "fn f() { Command::new(tool(\"bdq\")?); }\n",
+        );
         t.write("bead/src/bin/bdq.rs", "fn f() { Command::new(\"bdq\"); }\n");
-        assert_eq!(run(&t, &["bead/src/main.rs", "bead/src/bin/bdq.rs"]).unwrap().len(), 2);
+        assert_eq!(
+            run(&t, &["bead/src/main.rs", "bead/src/bin/bdq.rs"])
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     #[test_id(tmc7z0z)]
@@ -626,7 +826,11 @@ mod tests {
         assert!(got[0].ends_with("(2 allowed, 3 found)"), "{got:?}");
         t.write("spira/y.sh", "bdq note a x\n");
         t.write("spira/x.sh", "bdq note a x\n");
-        assert_eq!(run(&t, &["spira/x.sh", "spira/y.sh"]).unwrap().len(), 1, "an unlisted file is refused; a file under its count passes");
+        assert_eq!(
+            run(&t, &["spira/x.sh", "spira/y.sh"]).unwrap().len(),
+            1,
+            "an unlisted file is refused; a file under its count passes"
+        );
     }
 
     #[test_id(tqwl4jj)]
@@ -646,7 +850,10 @@ mod tests {
     fn the_shipped_list_names_no_production_executor() {
         let list = parse_count_allow(ALLOW_FILE, include_str!("../../store-door-allow")).unwrap();
         assert!(!list.is_empty(), "positive control: the list parsed");
-        let production: Vec<&String> = list.keys().filter(|p| !p.starts_with("docs/spikes/")).collect();
+        let production: Vec<&String> = list
+            .keys()
+            .filter(|p| !p.starts_with("docs/spikes/"))
+            .collect();
         assert!(production.is_empty(), "{production:?}");
     }
 
@@ -654,7 +861,10 @@ mod tests {
     #[test]
     fn a_shell_function_named_bdq_and_the_calls_in_its_body_are_both_counted() {
         let t = TempDir::new("sd-fn");
-        t.write("spira/lib.sh", "bdq() {\n  bd \"$@\"\n}\nbdjson() { bdq \"$@\" --json; }\n");
+        t.write(
+            "spira/lib.sh",
+            "bdq() {\n  bd \"$@\"\n}\nbdjson() { bdq \"$@\" --json; }\n",
+        );
         let got = run(&t, &["spira/lib.sh"]).unwrap();
         assert_eq!(got.len(), 4, "{got:?}");
     }

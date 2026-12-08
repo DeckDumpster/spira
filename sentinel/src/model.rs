@@ -153,7 +153,10 @@ pub fn parse_stack(v: Option<&Value>) -> Vec<String> {
 
 /// The `prereq -> tip` pairs of the same `stack`.
 pub fn parse_stack_tips(v: Option<&Value>) -> std::collections::BTreeMap<String, String> {
-    stack_object(v).into_iter().filter_map(|(k, t)| Some((k, t.as_str()?.to_string()))).collect()
+    stack_object(v)
+        .into_iter()
+        .filter_map(|(k, t)| Some((k, t.as_str()?.to_string())))
+        .collect()
 }
 
 pub fn parse_lc_rows(s: &str) -> Result<Vec<LcRow>, String> {
@@ -175,10 +178,15 @@ pub fn parse_lc_rows(s: &str) -> Result<Vec<LcRow>, String> {
             stack: parse_stack(r.get("stack")),
             version: scalar(r.get("version")),
             reason: scalar(r.get("reason")).filter(|x| !x.is_empty()),
-            updated_at: scalar(r.get("updated_at")).and_then(|x| x.trim().parse::<f64>().ok()).map(|f| f as i64),
+            updated_at: scalar(r.get("updated_at"))
+                .and_then(|x| x.trim().parse::<f64>().ok())
+                .map(|f| f as i64),
             stack_tips: parse_stack_tips(r.get("stack")),
             known_red: matches!(scalar(r.get("known_red")).as_deref(), Some("1" | "true")),
-            takeover_owner: r.get("takeover").and_then(|t| scalar(t.get("owner"))).filter(|o| !o.is_empty()),
+            takeover_owner: r
+                .get("takeover")
+                .and_then(|t| scalar(t.get("owner")))
+                .filter(|o| !o.is_empty()),
         })
         .filter(|r| !r.bead_id.is_empty())
         .collect())
@@ -206,7 +214,12 @@ mod tests {
     fn lc_rows_carry_the_takeover_owner_the_list_prints() {
         let s = r#"[{"bead_id":"a","state":"READY","takeover":{"by":"op","owner":"direct@1.2"}},{"bead_id":"b","state":"READY","takeover":null},{"bead_id":"c","state":"READY"}]"#;
         let r = parse_lc_rows(s).unwrap();
-        assert_eq!(r.iter().map(|r| r.takeover_owner.as_deref()).collect::<Vec<_>>(), [Some("direct@1.2"), None, None]);
+        assert_eq!(
+            r.iter()
+                .map(|r| r.takeover_owner.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("direct@1.2"), None, None]
+        );
     }
 
     #[test_id(tt5l24u)]

@@ -20,9 +20,20 @@ pub trait Edge {
     /// The deny list in force when no pass is followed.
     fn current_deny(&self) -> Result<vm::DenySnapshot, String>;
     /// The runner and the round's effects, for `suites` on the round tree.
-    fn open(&mut self, suites: &[String], changed: BTreeMap<String, Vec<String>>, deny: &vm::DenySnapshot, own_commits: vm::RoundCommits) -> Result<(Self::Runner, Self::Ops), String>;
+    fn open(
+        &mut self,
+        suites: &[String],
+        changed: BTreeMap<String, Vec<String>>,
+        deny: &vm::DenySnapshot,
+        own_commits: vm::RoundCommits,
+    ) -> Result<(Self::Runner, Self::Ops), String>;
     /// What follows the drive: a host or install fault's incident, the runner closed, results kept; the end the round is judged as.
-    fn settle(&mut self, runner: &mut Self::Runner, ops: &mut Self::Ops, end: Result<drive::RoundEnd, String>) -> Result<drive::RoundEnd, String>;
+    fn settle(
+        &mut self,
+        runner: &mut Self::Runner,
+        ops: &mut Self::Ops,
+        end: Result<drive::RoundEnd, String>,
+    ) -> Result<drive::RoundEnd, String>;
     /// A mender held the round's reds.
     fn mended(&self, ops: &Self::Ops) -> bool;
     /// The ids the round's record holds now, for the batch the attribution was started on.
@@ -34,43 +45,95 @@ pub trait Edge {
 /// `all` narrowed to the CSV `named` when one is given; a name the tree does not hold is dropped.
 pub fn named_suites(all: Vec<String>, named: Option<&str>) -> Vec<String> {
     let Some(named) = named else { return all };
-    let want: Vec<&str> = named.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
-    all.into_iter().filter(|s| want.contains(&s.as_str())).collect()
+    let want: Vec<&str> = named
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    all.into_iter()
+        .filter(|s| want.contains(&s.as_str()))
+        .collect()
 }
 
 /// A member the pool holds no row for, attributed as an unstacked one at the given tip.
 pub fn bare_member(id: &str, tip: &str) -> Member {
-    Member { id: id.into(), tip: tip.into(), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: BTreeMap::new(), blocked_by: vec![], provisional: false, entangled: vec![] }
+    Member {
+        id: id.into(),
+        tip: tip.into(),
+        title: String::new(),
+        priority: None,
+        express: false,
+        base_fix: false,
+        certified_at: 0,
+        stack: BTreeMap::new(),
+        blocked_by: vec![],
+        provisional: false,
+        entangled: vec![],
+    }
 }
 
 /// What a failed attribution prints: a round abandoned under it was never judged, so its
 /// failure is no red.
 pub fn failed_attribution(ended: bool, why: String) -> Attribution {
-    if ended { Attribution::Abandoned } else { Attribution::Blocked(why) }
+    if ended {
+        Attribution::Abandoned
+    } else {
+        Attribution::Blocked(why)
+    }
 }
 
 /// The outcome line of attributing `members` of a round whose tree lists `listed` suites.
-pub fn attribute<E: Edge>(o: &Opts, edge: &mut E, members: Vec<Member>, listed: Result<Vec<String>, String>) -> Result<String, String> {
+pub fn attribute<E: Edge>(
+    o: &Opts,
+    edge: &mut E,
+    members: Vec<Member>,
+    listed: Result<Vec<String>, String>,
+) -> Result<String, String> {
     let suites = match listed {
         Ok(all) => named_suites(all, o.suites.as_deref()),
-        Err(why) => return Ok(Attribution::Fault(format!("the round tree's suites could not be listed: {why}")).line()),
+        Err(why) => {
+            return Ok(Attribution::Fault(format!(
+                "the round tree's suites could not be listed: {why}"
+            ))
+            .line())
+        }
     };
     let members = match o.batch.as_deref() {
         None => members,
         Some(batch) => match edge.current(batch) {
-            Ok(current) => members.into_iter().filter(|m| current.contains(&m.id)).collect(),
-            Err(why) => return Ok(Attribution::Fault(format!("the round's record could not be read: {why}")).line()),
+            Ok(current) => members
+                .into_iter()
+                .filter(|m| current.contains(&m.id))
+                .collect(),
+            Err(why) => {
+                return Ok(Attribution::Fault(format!(
+                    "the round's record could not be read: {why}"
+                ))
+                .line())
+            }
         },
     };
     if members.is_empty() {
-        return Ok(Attribution::Emptied("no member the attribution was started with is still in the round".into()).line());
+        return Ok(Attribution::Emptied(
+            "no member the attribution was started with is still in the round".into(),
+        )
+        .line());
     }
     let changed = edge.changed(&members);
     let deny = match o.after_pass.as_deref() {
-        Some(pass) => vm::DenySnapshot::from_pass(pass).ok_or_else(|| format!("{} holds no deny list of the round's pass; refusing to attribute with another", pass.display()))?,
+        Some(pass) => vm::DenySnapshot::from_pass(pass).ok_or_else(|| {
+            format!(
+                "{} holds no deny list of the round's pass; refusing to attribute with another",
+                pass.display()
+            )
+        })?,
         None => edge.current_deny()?,
     };
-    let own_commits = o.after_pass.as_deref().map(vm::round_commits_of_pass).unwrap_or_default();
+    let own_commits = o
+        .after_pass
+        .as_deref()
+        .map(vm::round_commits_of_pass)
+        .unwrap_or_default();
     let (mut runner, mut ops) = edge.open(&suites, changed, &deny, own_commits)?;
     let end = drive::attribute_round(&mut runner, &mut ops, &suites, members);
     let end = edge.settle(&mut runner, &mut ops, end);
@@ -78,15 +141,31 @@ pub fn attribute<E: Edge>(o: &Opts, edge: &mut E, members: Vec<Member>, listed: 
     Ok(outcome(end, mended, || edge.head()).line())
 }
 
-fn outcome(end: Result<drive::RoundEnd, String>, mended: bool, head: impl FnOnce() -> String) -> Attribution {
+fn outcome(
+    end: Result<drive::RoundEnd, String>,
+    mended: bool,
+    head: impl FnOnce() -> String,
+) -> Attribution {
     match end {
-        Ok(drive::RoundEnd::Land { members, attribution_secs }) => Attribution::Land { members: members.into_iter().map(|m| (m.id, m.tip)).collect(), attribution_secs, mended, head: head() },
+        Ok(drive::RoundEnd::Land {
+            members,
+            attribution_secs,
+        }) => Attribution::Land {
+            members: members.into_iter().map(|m| (m.id, m.tip)).collect(),
+            attribution_secs,
+            mended,
+            head: head(),
+        },
         Ok(drive::RoundEnd::Blocked(why)) => Attribution::Blocked(why),
         Ok(drive::RoundEnd::Emptied(why)) => Attribution::Emptied(why),
-        Ok(drive::RoundEnd::Faulted(why) | drive::RoundEnd::Stalled(why)) => Attribution::Faulted(why),
+        Ok(drive::RoundEnd::Faulted(why) | drive::RoundEnd::Stalled(why)) => {
+            Attribution::Faulted(why)
+        }
         Ok(drive::RoundEnd::Abandoned) => Attribution::Abandoned,
         Ok(drive::RoundEnd::FlipLimit { tests }) => Attribution::FlipLimit(tests),
-        Err(e) if crate::attribute::is_round_vm_fault(&e) => Attribution::Fault(format!("the attribution did not finish: {e}")),
+        Err(e) if crate::attribute::is_round_vm_fault(&e) => {
+            Attribution::Fault(format!("the attribution did not finish: {e}"))
+        }
         Err(e) => Attribution::Blocked(format!("the attribution did not finish: {e}")),
     }
 }
@@ -99,8 +178,17 @@ mod tests {
     #[test_id(thd81p3)]
     #[test]
     fn a_flip_limit_end_names_the_tests_and_no_member() {
-        let end = outcome(Ok(RoundEnd::FlipLimit { tests: vec!["test:t0facta".into(), "test:t0factb".into()] }), false, String::new);
-        assert_eq!(end, Attribution::FlipLimit(vec!["test:t0facta".into(), "test:t0factb".into()]));
+        let end = outcome(
+            Ok(RoundEnd::FlipLimit {
+                tests: vec!["test:t0facta".into(), "test:t0factb".into()],
+            }),
+            false,
+            String::new,
+        );
+        assert_eq!(
+            end,
+            Attribution::FlipLimit(vec!["test:t0facta".into(), "test:t0factb".into()])
+        );
         assert_eq!(Attribution::parse(&end.line()), Some(end));
     }
 }

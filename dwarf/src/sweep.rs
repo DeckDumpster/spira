@@ -12,28 +12,40 @@ use crate::session::SessionSpec;
 const SWEEP_LEASE_S: i64 = 120;
 
 fn epoch_now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 impl Run<'_> {
     pub fn sweep(&mut self, prompt: Option<String>) -> i32 {
         let f = self.rune.name.clone();
         let own = self.own_unit.clone();
-        let have: i64 = self.sv("dwarf_count", &s(&[&f, &own])).text().trim().parse().unwrap_or(0);
+        let have: i64 = self
+            .sv("dwarf_count", &s(&[&f, &own]))
+            .text()
+            .trim()
+            .parse()
+            .unwrap_or(0);
         if have >= 1 {
             self.log(&format!("{f}: at capacity ({have}/1), not sweeping"));
             self.ledger.awake(self.now(), &f, "capacity");
             return 0;
         }
         if self.run_dir().join("world.draining").is_file() {
-            self.log(&format!("{f}: draining — not sweeping (world.sh resume to lift)"));
+            self.log(&format!(
+                "{f}: draining — not sweeping (world.sh resume to lift)"
+            ));
             self.ledger.awake(self.now(), &f, "draining");
             return 0;
         }
         match self.capacity_check().state {
             crate::capacity::Paused::Open => {}
             crate::capacity::Paused::Paused(left) => {
-                self.log(&format!("{f}: the account is out of capacity for another {left}s — not sweeping"));
+                self.log(&format!(
+                    "{f}: the account is out of capacity for another {left}s — not sweeping"
+                ));
                 self.ledger.awake(self.now(), &f, "paused");
                 return 0;
             }
@@ -76,7 +88,10 @@ impl Run<'_> {
         };
         let prompt = match prompt.filter(|p| !p.is_empty()) {
             Some(p) => p,
-            None => std::fs::read_to_string(self.home().join("runes").join(format!("{f}.md"))).unwrap_or_default().trim_end_matches('\n').to_string(),
+            None => std::fs::read_to_string(self.home().join("runes").join(format!("{f}.md")))
+                .unwrap_or_default()
+                .trim_end_matches('\n')
+                .to_string(),
         };
         let sys_file = run.join(format!("sweep-{f}-{}.system.md", self.pid));
         let task_file = run.join(format!("sweep-{f}-{}.task.md", self.pid));
@@ -89,7 +104,14 @@ impl Run<'_> {
                 self.die_line(&m);
                 let _ = std::fs::remove_file(&pidfile);
                 let _ = std::fs::remove_file(pidfile.with_extension("name"));
-                self.ledger.done(self.now(), &f, "sweep", 1, "harness-red", &ledger::session_result_fields(Some(&logf), &self.conf.trace_mark()));
+                self.ledger.done(
+                    self.now(),
+                    &f,
+                    "sweep",
+                    1,
+                    "harness-red",
+                    &ledger::session_result_fields(Some(&logf), &self.conf.trace_mark()),
+                );
                 return 1;
             }
         };
@@ -101,7 +123,12 @@ impl Run<'_> {
             cwd: std::env::current_dir().unwrap_or_else(|_| run.clone()),
             env: {
                 let mut env = self.d.env.child();
-                env.extend(self.s.claude_config_dir.as_deref().map(crate::restrict::sign_in_pair));
+                env.extend(
+                    self.s
+                        .claude_config_dir
+                        .as_deref()
+                        .map(crate::restrict::sign_in_pair),
+                );
                 env
             },
             timeout: self.rune.timeout_seconds,
@@ -128,7 +155,8 @@ impl Run<'_> {
         let _ = std::fs::remove_file(strand::probe::lease_file(&pidfile));
         let _ = std::fs::remove_file(pidfile.with_extension("name"));
         let fields = ledger::session_result_fields(Some(&logf), &self.conf.trace_mark());
-        self.ledger.done(self.now(), &f, "sweep", rc, "sweep", &fields);
+        self.ledger
+            .done(self.now(), &f, "sweep", rc, "sweep", &fields);
         // A sweep that ran and did work succeeded even if the CLI exited 1; a refused one
         // keeps its rc so the named unit enters FAILED.
         let seg = ledger::trace_segment(Some(&logf), 0, &self.conf.trace_mark());

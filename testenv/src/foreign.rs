@@ -10,13 +10,13 @@ use std::ffi::{CStr, CString};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
-use spira_config::foreign_cache::{self, CACHE_CARGO, CACHE_TARGET};
 pub use spira_config::foreign_cache::sanitise;
+use spira_config::foreign_cache::{self, CACHE_CARGO, CACHE_TARGET};
 
 use crate::runtime::{ContainerRuntime, Overlay, RunRequest, RC_CANCELLED, RC_DEADLINE};
 
@@ -128,7 +128,9 @@ fn default_workdir() -> String {
 }
 
 fn plausible_tier(n: &str) -> bool {
-    !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    !n.is_empty()
+        && n.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 impl Decl {
@@ -153,18 +155,34 @@ impl Decl {
             if t.needs.iter().any(|d| !plausible_tier(d)) {
                 return Err(format!("{DECL}: tier {n}: needs must be plain words"));
             }
-            if t.paths.iter().any(|p| p.trim().is_empty() || p.starts_with('/') || p.split('/').any(|c| c == "..")) {
-                return Err(format!("{DECL}: tier {n}: paths must be non-empty paths inside the tree"));
+            if t.paths.iter().any(|p| {
+                p.trim().is_empty() || p.starts_with('/') || p.split('/').any(|c| c == "..")
+            }) {
+                return Err(format!(
+                    "{DECL}: tier {n}: paths must be non-empty paths inside the tree"
+                ));
             }
         }
         if let Some(sh) = &d.shots {
-            if sh.argv.is_empty() || sh.widths.is_empty() || sh.widths.contains(&0) || sh.image.as_deref().is_some_and(|i| i.trim().is_empty()) {
-                return Err(format!("{DECL}: shots needs an argv, an image that is not empty, and non-zero widths"));
+            if sh.argv.is_empty()
+                || sh.widths.is_empty()
+                || sh.widths.contains(&0)
+                || sh.image.as_deref().is_some_and(|i| i.trim().is_empty())
+            {
+                return Err(format!(
+                    "{DECL}: shots needs an argv, an image that is not empty, and non-zero widths"
+                ));
             }
         }
         if let Some(ui) = &d.ui {
-            if ui.image.as_deref().is_some_and(|i| i.trim().is_empty()) || ui.dir.as_deref().is_some_and(|x| x.trim().is_empty() || x.starts_with('/') || x.split('/').any(|c| c == "..")) {
-                return Err(format!("{DECL}: ui image must not be empty and dir must be a path inside the tree"));
+            if ui.image.as_deref().is_some_and(|i| i.trim().is_empty())
+                || ui.dir.as_deref().is_some_and(|x| {
+                    x.trim().is_empty() || x.starts_with('/') || x.split('/').any(|c| c == "..")
+                })
+            {
+                return Err(format!(
+                    "{DECL}: ui image must not be empty and dir must be a path inside the tree"
+                ));
             }
         }
         if let Some(n) = d.default.iter().find(|n| !d.tier.contains_key(*n)) {
@@ -178,14 +196,21 @@ impl Decl {
 
     /// The image tier `name` runs in: its own when it names one, else the repository's.
     pub fn image_for(&self, name: &str) -> &str {
-        self.tier.get(name).and_then(|t| t.image.as_deref()).unwrap_or(&self.image)
+        self.tier
+            .get(name)
+            .and_then(|t| t.image.as_deref())
+            .unwrap_or(&self.image)
     }
 
     /// The tiers a diff over `changed` obliges a submit to have passed, in declaration order.
     pub fn owed(&self, changed: &[&str]) -> Vec<String> {
         self.tier
             .iter()
-            .filter(|(_, t)| t.paths.iter().any(|p| changed.iter().any(|c| path_covers(p, c))))
+            .filter(|(_, t)| {
+                t.paths
+                    .iter()
+                    .any(|p| changed.iter().any(|c| path_covers(p, c)))
+            })
             .map(|(n, _)| n.clone())
             .collect()
     }
@@ -312,15 +337,22 @@ impl Drop for RunDirGuard {
 /// be read, which is never stale).
 pub fn run_dirs(root: &Path) -> Vec<(PathBuf, Option<Duration>)> {
     let mut out = Vec::new();
-    let Ok(repos) = std::fs::read_dir(root) else { return out };
+    let Ok(repos) = std::fs::read_dir(root) else {
+        return out;
+    };
     for repo in repos.flatten() {
-        let Ok(runs) = std::fs::read_dir(repo.path().join("runs")) else { continue };
+        let Ok(runs) = std::fs::read_dir(repo.path().join("runs")) else {
+            continue;
+        };
         for run in runs.flatten() {
             let path = run.path();
             if !path.is_dir() {
                 continue;
             }
-            let age = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+            let age = std::fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok());
             out.push((path, age));
         }
     }
@@ -363,7 +395,13 @@ pub struct Attached {
 
 impl Cache {
     pub fn new(root: &Path, repo: &str) -> Cache {
-        Cache { dir: foreign_cache::dir(root, repo), bound: Bound::default(), share: None, poll: LOCK_POLL, clock: Arc::new(Monotonic(Instant::now())) }
+        Cache {
+            dir: foreign_cache::dir(root, repo),
+            bound: Bound::default(),
+            share: None,
+            poll: LOCK_POLL,
+            clock: Arc::new(Monotonic(Instant::now())),
+        }
     }
 
     pub fn polled(self, poll: Duration) -> Cache {
@@ -394,7 +432,9 @@ impl Cache {
     /// Removes the warm target of every other repository whose target has gone unused for
     /// the idle window and that no run holds. Returns what it removed.
     fn reap_idle(&self) -> Vec<PathBuf> {
-        let (Some(idle), Some(root)) = (self.bound.idle, self.dir.parent()) else { return Vec::new() };
+        let (Some(idle), Some(root)) = (self.bound.idle, self.dir.parent()) else {
+            return Vec::new();
+        };
         let mut gone = Vec::new();
         for e in std::fs::read_dir(root).into_iter().flatten().flatten() {
             let dir = e.path();
@@ -402,12 +442,23 @@ impl Cache {
             if dir == self.dir || !target.is_dir() {
                 continue;
             }
-            let age = std::fs::metadata(&target).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+            let age = std::fs::metadata(&target)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok());
             if age.is_none_or(|a| a < idle) {
                 continue;
             }
-            let other = Cache { dir: dir.clone(), bound: self.bound, share: None, poll: self.poll, clock: self.clock.clone() };
-            let Some(_ex) = other.flock(libc::LOCK_EX) else { continue };
+            let other = Cache {
+                dir: dir.clone(),
+                bound: self.bound,
+                share: None,
+                poll: self.poll,
+                clock: self.clock.clone(),
+            };
+            let Some(_ex) = other.flock(libc::LOCK_EX) else {
+                continue;
+            };
             if std::fs::remove_dir_all(&target).is_ok() {
                 gone.push(target);
             }
@@ -447,7 +498,11 @@ impl Cache {
     }
 
     fn env(&self) -> [(&'static str, &'static str); 3] {
-        [("CARGO_TARGET_DIR", CACHE_TARGET), ("CARGO_HOME", CACHE_CARGO), ("CARGO_INCREMENTAL", "0")]
+        [
+            ("CARGO_TARGET_DIR", CACHE_TARGET),
+            ("CARGO_HOME", CACHE_CARGO),
+            ("CARGO_INCREMENTAL", "0"),
+        ]
     }
 
     fn flock(&self, op: i32) -> Option<std::fs::File> {
@@ -457,7 +512,12 @@ impl Cache {
     /// Take the shared lock, behind any waiting writer, and make the run's upper layer, naming
     /// who it waits for. The run's cap clock stands still while it waits. Err names the fault
     /// when the wait reaches `deadline` or the run is cancelled.
-    fn attach(&self, cname: &str, deadline: Option<Instant>, log: &dyn Fn(&str)) -> Result<Attached, &'static str> {
+    fn attach(
+        &self,
+        cname: &str,
+        deadline: Option<Instant>,
+        log: &dyn Fn(&str),
+    ) -> Result<Attached, &'static str> {
         let since_ms = self.clock.now_ms();
         let budget = deadline.map(|d| d.saturating_duration_since(Instant::now()));
         let waited_so_far = || Duration::from_millis(self.clock.now_ms().saturating_sub(since_ms));
@@ -485,14 +545,23 @@ impl Cache {
             std::thread::sleep(self.poll);
         };
         drop(held);
-        let waited = if told { waited_so_far() } else { Duration::ZERO };
+        let waited = if told {
+            waited_so_far()
+        } else {
+            Duration::ZERO
+        };
         if told {
-            log(&format!("{cname}: warm cache free after {}s", waited.as_secs()));
+            log(&format!(
+                "{cname}: warm cache free after {}s",
+                waited.as_secs()
+            ));
         }
         let run = self.layer_dir(cname);
         let (upper, work) = (run.join("upper"), run.join("work"));
         match &self.share {
-            Some(sh) if upper.is_dir() && work.is_dir() => log(&format!("{cname}: continuing share {}", sh.key)),
+            Some(sh) if upper.is_dir() && work.is_dir() => {
+                log(&format!("{cname}: continuing share {}", sh.key))
+            }
             Some(sh) => {
                 if !sh.keep {
                     log(&format!("share {} not found: building cold", sh.key));
@@ -506,7 +575,16 @@ impl Cache {
             remove_run_dir(&run);
             return Err("cache-dir");
         }
-        Ok(Attached { _shared: shared, overlay: Overlay { lower: self.dir.join("target"), upper, work, ctr: CACHE_TARGET.into() }, waited })
+        Ok(Attached {
+            _shared: shared,
+            overlay: Overlay {
+                lower: self.dir.join("target"),
+                upper,
+                work,
+                ctr: CACHE_TARGET.into(),
+            },
+            waited,
+        })
     }
 
     /// Finish a share an earlier `--share-keep` call left: merge it if the lock is free.
@@ -585,10 +663,14 @@ fn move_into(from: &Path, to: &Path) -> Result<(), (PathBuf, std::io::Error)> {
             move_into(&src, &dst)?;
             // Last, so a read-only mode does not stop the moves into it.
             if created {
-                std::fs::metadata(&src).and_then(|m| std::fs::set_permissions(&dst, m.permissions())).map_err(at(&src))?;
+                std::fs::metadata(&src)
+                    .and_then(|m| std::fs::set_permissions(&dst, m.permissions()))
+                    .map_err(at(&src))?;
             }
         } else {
-            strip_xattrs(&src).and_then(|()| std::fs::rename(&src, &dst)).map_err(at(&src))?;
+            strip_xattrs(&src)
+                .and_then(|()| std::fs::rename(&src, &dst))
+                .map_err(at(&src))?;
         }
     }
     Ok(())
@@ -606,19 +688,31 @@ fn strip_xattrs(path: &Path) -> std::io::Result<()> {
     }
     if size < 0 {
         let e = std::io::Error::last_os_error();
-        return if e.raw_os_error() == Some(libc::ENOTSUP) { Ok(()) } else { Err(e) };
+        return if e.raw_os_error() == Some(libc::ENOTSUP) {
+            Ok(())
+        } else {
+            Err(e)
+        };
     }
     let mut names = vec![0u8; size as usize];
     // SAFETY: the buffer is writable for the length passed.
     let got = unsafe { libc::llistxattr(c.as_ptr(), names.as_mut_ptr().cast(), names.len()) };
-    let Ok(got) = usize::try_from(got) else { return Err(std::io::Error::last_os_error()) };
+    let Ok(got) = usize::try_from(got) else {
+        return Err(std::io::Error::last_os_error());
+    };
     // Removing a `user.*` attribute needs write permission, which a build's read-only file lacks.
     let meta = std::fs::symlink_metadata(path)?;
     let read_only = meta.is_file() && meta.permissions().mode() & 0o200 == 0;
     if read_only {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(meta.permissions().mode() | 0o200))?;
+        std::fs::set_permissions(
+            path,
+            std::fs::Permissions::from_mode(meta.permissions().mode() | 0o200),
+        )?;
     }
-    for name in names[..got].split_inclusive(|b| *b == 0).filter(|n| !n.starts_with(b"security.")) {
+    for name in names[..got]
+        .split_inclusive(|b| *b == 0)
+        .filter(|n| !n.starts_with(b"security."))
+    {
         let name = CStr::from_bytes_with_nul(name).map_err(std::io::Error::other)?;
         // SAFETY: both strings are NUL-terminated.
         if unsafe { libc::lremovexattr(c.as_ptr(), name.as_ptr()) } != 0 {
@@ -637,7 +731,11 @@ pub fn thread_share(cores: usize, tiers: usize) -> usize {
     (cores / tiers.max(1)).max(1)
 }
 
-const THREAD_ENV: [&str; 3] = ["CARGO_BUILD_JOBS", "RUST_TEST_THREADS", "NEXTEST_TEST_THREADS"];
+const THREAD_ENV: [&str; 3] = [
+    "CARGO_BUILD_JOBS",
+    "RUST_TEST_THREADS",
+    "NEXTEST_TEST_THREADS",
+];
 
 pub struct TierRun<'a> {
     pub cache: &'a Cache,
@@ -711,7 +809,10 @@ impl TierRun<'_> {
             return (Outcome::Fault("cache-dir"), 0);
         }
         for t in self.cache.reap_idle() {
-            (self.log)(&format!("{name}: removed {}, unused past the idle window", t.display()));
+            (self.log)(&format!(
+                "{name}: removed {}, unused past the idle window",
+                t.display()
+            ));
         }
         static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let cname = format!(
@@ -720,13 +821,25 @@ impl TierRun<'_> {
             std::process::id(),
             RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
-        let attached = match self.cache.attach(&cname, self.deadline.map(|d| d + *excused), self.log) {
-            Ok(a) => a,
-            Err(reason) => return (Outcome::Fault(reason), t0.elapsed().as_secs()),
-        };
+        let attached =
+            match self
+                .cache
+                .attach(&cname, self.deadline.map(|d| d + *excused), self.log)
+            {
+                Ok(a) => a,
+                Err(reason) => return (Outcome::Fault(reason), t0.elapsed().as_secs()),
+            };
         *excused += attached.waited;
-        let _run_dir = self.cache.share.is_none().then(|| RunDirGuard(self.cache.run_dir(&cname)));
-        let mut env: Vec<(String, String)> = tier.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let _run_dir = self
+            .cache
+            .share
+            .is_none()
+            .then(|| RunDirGuard(self.cache.run_dir(&cname)));
+        let mut env: Vec<(String, String)> = tier
+            .env
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         for (k, v) in self.cache.env() {
             if !tier.env.contains_key(k) {
                 env.push((k.into(), v.into()));
@@ -742,8 +855,14 @@ impl TierRun<'_> {
         if let Some(list) = self.deny_list {
             use spira_config::unit_tier::DENY_LIST_ENV;
             env.retain(|(k, _)| k != DENY_LIST_ENV);
-            env.push((DENY_LIST_ENV.into(), system_paths::guest::FOREIGN_DENY_LIST.into()));
-            mounts.push((list.to_path_buf(), system_paths::guest::FOREIGN_DENY_LIST.into()));
+            env.push((
+                DENY_LIST_ENV.into(),
+                system_paths::guest::FOREIGN_DENY_LIST.into(),
+            ));
+            mounts.push((
+                list.to_path_buf(),
+                system_paths::guest::FOREIGN_DENY_LIST.into(),
+            ));
         }
         let req = RunRequest {
             name: cname.clone(),
@@ -795,7 +914,12 @@ impl TierRun<'_> {
     }
 
     /// A tier with `needs`: checked against the host before anything starts, then run there.
-    fn run_on_host(&self, name: &str, running: &crate::cap::Running, t0: Instant) -> (Outcome, u64) {
+    fn run_on_host(
+        &self,
+        name: &str,
+        running: &crate::cap::Running,
+        t0: Instant,
+    ) -> (Outcome, u64) {
         let tier = &self.decl.tier[name];
         let missing = self.host.missing(&tier.needs);
         if !missing.is_empty() {
@@ -807,11 +931,18 @@ impl TierRun<'_> {
             return (Outcome::Fault("tier-needs"), 0);
         }
         let req = RunRequest {
-            name: format!("testenv-foreign-{}-{name}", &self.key[..self.key.len().min(12)]),
+            name: format!(
+                "testenv-foreign-{}-{name}",
+                &self.key[..self.key.len().min(12)]
+            ),
             image: self.decl.image_for(name).to_string(),
             mount: self.tree.to_path_buf(),
             workdir: self.decl.workdir.clone(),
-            env: tier.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            env: tier
+                .env
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
             mounts: vec![],
             overlays: vec![],
             argv: tier.argv.clone(),
@@ -840,8 +971,15 @@ impl TierRun<'_> {
     pub fn run_all(&self, tiers: &[String]) -> Vec<(Outcome, u64)> {
         if self.cache.share.is_some() {
             let mut excused = Duration::ZERO;
-            let out: Vec<_> = tiers.iter().map(|t| self.run_tier(t, &mut excused)).collect();
-            let ran: Vec<_> = tiers.iter().zip(&out).map(|(t, (_, secs))| (t.as_str(), *secs)).collect();
+            let out: Vec<_> = tiers
+                .iter()
+                .map(|t| self.run_tier(t, &mut excused))
+                .collect();
+            let ran: Vec<_> = tiers
+                .iter()
+                .zip(&out)
+                .map(|(t, (_, secs))| (t.as_str(), *secs))
+                .collect();
             self.settle_share(out.iter().all(|(o, _)| *o == Outcome::Pass), &ran);
             return out;
         }
@@ -857,7 +995,9 @@ impl TierRun<'_> {
                     })
                 })
                 .collect();
-            hs.into_iter().map(|h| h.join().unwrap_or((Outcome::Fault("container-run"), 0))).collect()
+            hs.into_iter()
+                .map(|h| h.join().unwrap_or((Outcome::Fault("container-run"), 0)))
+                .collect()
         })
     }
 }
@@ -867,7 +1007,11 @@ impl TierRun<'_> {
 pub fn first_error(log: &str) -> Option<String> {
     let lines: Vec<&str> = log.lines().collect();
     let at = |from: usize| {
-        lines[from..].iter().find_map(|l| l.trim_start().strip_prefix("--> ").map(|loc| loc.trim().to_string()))
+        lines[from..].iter().find_map(|l| {
+            l.trim_start()
+                .strip_prefix("--> ")
+                .map(|loc| loc.trim().to_string())
+        })
     };
     if let Some(i) = lines.iter().position(|l| {
         let t = l.trim_start();
@@ -882,7 +1026,10 @@ pub fn first_error(log: &str) -> Option<String> {
             None => msg.to_string(),
         });
     }
-    if let Some(i) = lines.iter().position(|l| l.trim_start().starts_with("warning") && !l.contains("generated")) {
+    if let Some(i) = lines
+        .iter()
+        .position(|l| l.trim_start().starts_with("warning") && !l.contains("generated"))
+    {
         if let Some(loc) = at(i) {
             return Some(format!("{loc}: {}", lines[i].trim()));
         }
@@ -891,12 +1038,20 @@ pub fn first_error(log: &str) -> Option<String> {
         let t = l.trim();
         let low = t.to_lowercase();
         !is_yaml_fragment(t)
-            && (t.starts_with(['✘', '✗', '×']) || low.contains("error:") || low.contains("failed") || low.contains("failing"))
+            && (t.starts_with(['✘', '✗', '×'])
+                || low.contains("error:")
+                || low.contains("failed")
+                || low.contains("failing"))
     };
     lines
         .iter()
         .find(|l| failure(l))
-        .or_else(|| lines.iter().rev().find(|l| !l.trim().is_empty() && !is_server_banner(l)))
+        .or_else(|| {
+            lines
+                .iter()
+                .rev()
+                .find(|l| !l.trim().is_empty() && !is_server_banner(l))
+        })
         .or_else(|| lines.iter().rev().find(|l| !l.trim().is_empty()))
         .map(|l| l.trim().to_string())
 }
@@ -913,7 +1068,9 @@ pub fn tail(log: &str, n: usize) -> String {
 }
 
 fn is_yaml_fragment(t: &str) -> bool {
-    let rest = t.trim_start_matches("error").trim_start_matches(|c: char| c == ':' || c.is_whitespace());
+    let rest = t
+        .trim_start_matches("error")
+        .trim_start_matches(|c: char| c == ':' || c.is_whitespace());
     matches!(rest, "" | "|" | "|-" | "|+" | ">" | ">-" | ">+")
 }
 
@@ -949,15 +1106,25 @@ mod tests {
     fn the_reaper_takes_an_aged_unreferenced_run_dir_and_keeps_a_referenced_or_fresh_one() {
         let tmp = testkit::TempDir::new("foreign-reap");
         let root = tmp.path().to_path_buf();
-        let (aged, held, work) = (run_dir_in(&root, "aged"), run_dir_in(&root, "held"), run_dir_in(&root, "work"));
+        let (aged, held, work) = (
+            run_dir_in(&root, "aged"),
+            run_dir_in(&root, "held"),
+            run_dir_in(&root, "work"),
+        );
         std::fs::create_dir_all(work.join("work/work")).unwrap();
         let none = |_: &Path| false;
         let held2 = held.clone();
         let busy = move |p: &Path| p == held2;
-        assert!(reap_stale_runs(&root, Duration::from_secs(3600), false, &none).is_empty(), "fresh dirs stay");
+        assert!(
+            reap_stale_runs(&root, Duration::from_secs(3600), false, &none).is_empty(),
+            "fresh dirs stay"
+        );
         let aged_at = std::time::SystemTime::now() - Duration::from_secs(2 * 3600);
         for d in [&aged, &held, &work] {
-            std::fs::File::open(d).unwrap().set_modified(aged_at).unwrap();
+            std::fs::File::open(d)
+                .unwrap()
+                .set_modified(aged_at)
+                .unwrap();
         }
         let gone = reap_stale_runs(&root, Duration::from_secs(3600), true, &busy);
         assert_eq!(gone.len(), 2, "a dry run reports without removing");
@@ -965,7 +1132,10 @@ mod tests {
         let gone = reap_stale_runs(&root, Duration::from_secs(3600), false, &busy);
         assert_eq!(gone.len(), 2);
         assert!(gone.iter().all(|(_, b)| *b >= 8192), "{gone:?}");
-        assert!(!aged.exists() && !work.exists(), "aged dirs, overlay workdir included, are gone");
+        assert!(
+            !aged.exists() && !work.exists(),
+            "aged dirs, overlay workdir included, are gone"
+        );
         assert!(held.exists(), "a referenced dir stays");
     }
 
@@ -1002,14 +1172,30 @@ mod tests {
     #[test]
     fn the_first_error_names_file_and_line() {
         let log = "   Compiling x\nerror: this argument is a mutable reference\n  --> src/binder.rs:222:9\n   |\nerror: could not compile `x`\n";
-        assert_eq!(first_error(log).unwrap(), "src/binder.rs:222:9: error: this argument is a mutable reference");
+        assert_eq!(
+            first_error(log).unwrap(),
+            "src/binder.rs:222:9: error: this argument is a mutable reference"
+        );
         assert_eq!(first_error("ok\nboom\n").unwrap(), "boom");
-        assert_eq!(first_error("  error: |-\n    npm ERR! missing\nerror: ENOENT x\n").unwrap(), "error: ENOENT x");
+        assert_eq!(
+            first_error("  error: |-\n    npm ERR! missing\nerror: ENOENT x\n").unwrap(),
+            "error: ENOENT x"
+        );
         assert_eq!(first_error(""), None);
         let pw = "Running 2 tests\n  ✘  1 a.spec.ts:3:1 › loads (1.2s)\n  Error: expect(received).toBe(expected)\n  1 failed\n  1 passed\nserving on http://127.0.0.1:18080\n";
-        assert_eq!(first_error(pw).unwrap(), "✘  1 a.spec.ts:3:1 › loads (1.2s)");
-        assert_eq!(first_error("Running\n  1 failed\nserving on http://x\n").unwrap(), "1 failed");
-        assert_eq!(first_error("Running\ntimed out waiting\ndumpstar serving on http://127.0.0.1:18080\n").unwrap(), "timed out waiting");
+        assert_eq!(
+            first_error(pw).unwrap(),
+            "✘  1 a.spec.ts:3:1 › loads (1.2s)"
+        );
+        assert_eq!(
+            first_error("Running\n  1 failed\nserving on http://x\n").unwrap(),
+            "1 failed"
+        );
+        assert_eq!(
+            first_error("Running\ntimed out waiting\ndumpstar serving on http://127.0.0.1:18080\n")
+                .unwrap(),
+            "timed out waiting"
+        );
         assert_eq!(tail("a\nb\nc\n", 2), "b\nc");
     }
 
@@ -1025,10 +1211,17 @@ mod tests {
             c.prepare().unwrap();
         }
         let old = std::time::SystemTime::now() - Duration::from_secs(7200);
-        std::fs::File::open(stale.dir.join("target")).unwrap().set_modified(old).unwrap();
+        std::fs::File::open(stale.dir.join("target"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
         let gone = me.reap_idle();
         assert_eq!(gone, vec![stale.dir.join("target")]);
-        assert!(!stale.dir.join("target").exists() && fresh.dir.join("target").is_dir() && me.dir.join("target").is_dir());
+        assert!(
+            !stale.dir.join("target").exists()
+                && fresh.dir.join("target").is_dir()
+                && me.dir.join("target").is_dir()
+        );
     }
 
     #[test_id(txhxhg4)]
@@ -1036,10 +1229,16 @@ mod tests {
     fn a_held_target_is_never_reaped_however_old() {
         let root = testkit::TempDir::new("foreign-idle-held");
         let busy = Cache::new(root.path(), "busy");
-        let me = Cache::new(root.path(), "me").bounded(Bound { max_bytes: 0, idle: Some(Duration::from_secs(1)) });
+        let me = Cache::new(root.path(), "me").bounded(Bound {
+            max_bytes: 0,
+            idle: Some(Duration::from_secs(1)),
+        });
         busy.prepare().unwrap();
         me.prepare().unwrap();
-        std::fs::File::open(busy.dir.join("target")).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(60)).unwrap();
+        std::fs::File::open(busy.dir.join("target"))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
+            .unwrap();
         let _held = busy.flock(libc::LOCK_SH).unwrap();
         assert!(me.reap_idle().is_empty());
         assert!(busy.dir.join("target").is_dir());
@@ -1048,7 +1247,10 @@ mod tests {
     #[test_id(ta4jmpa)]
     #[test]
     fn a_tier_image_overrides_the_repo_image_for_that_tier_only() {
-        let d = Decl::parse("image = \"r\"\n[tier.a]\nargv=[\"x\"]\n[tier.b]\nargv=[\"x\"]\nimage = \"n\"\n").unwrap();
+        let d = Decl::parse(
+            "image = \"r\"\n[tier.a]\nargv=[\"x\"]\n[tier.b]\nargv=[\"x\"]\nimage = \"n\"\n",
+        )
+        .unwrap();
         assert_eq!(d.image_for("a"), "r");
         assert_eq!(d.image_for("b"), "n");
         let e = Decl::parse("image = \"r\"\n[tier.a]\nargv=[\"x\"]\nimage = \" \"\n").unwrap_err();
@@ -1086,11 +1288,18 @@ mod tests {
         let calls = rt.once_calls.lock().unwrap();
         assert_eq!(calls.len(), 1, "the tier ran once");
         let args = crate::runtime::podman_run_args(&calls[0]);
-        let i = args.iter().position(|a| a == crate::runtime::PIDS_LIMIT_FLAG).unwrap_or_else(|| panic!("{args:?}"));
+        let i = args
+            .iter()
+            .position(|a| a == crate::runtime::PIDS_LIMIT_FLAG)
+            .unwrap_or_else(|| panic!("{args:?}"));
         assert_eq!(args[i + 1], "12345");
     }
 
-    fn container_end_of(decl: &str, deadline: Instant, rc: Option<i32>) -> (Outcome, u64, Vec<String>) {
+    fn container_end_of(
+        decl: &str,
+        deadline: Instant,
+        rc: Option<i32>,
+    ) -> (Outcome, u64, Vec<String>) {
         let root = testkit::TempDir::new("foreign-end");
         let tree = testkit::TempDir::new("foreign-end-tree");
         let results = testkit::TempDir::new("foreign-end-results");
@@ -1105,7 +1314,10 @@ mod tests {
         run.deadline = Some(deadline);
         let (o, _) = run.run("a");
         let args = crate::runtime::podman_run_args(&rt.once_calls.lock().unwrap()[0]);
-        let i = args.iter().position(|a| a == crate::runtime::TIMEOUT_FLAG).unwrap_or_else(|| panic!("no end in {args:?}"));
+        let i = args
+            .iter()
+            .position(|a| a == crate::runtime::TIMEOUT_FLAG)
+            .unwrap_or_else(|| panic!("no end in {args:?}"));
         let end: u64 = args[i + 1].parse().unwrap();
         let purged = rt.purged.lock().unwrap().clone();
         (o, end, purged)
@@ -1116,14 +1328,22 @@ mod tests {
     #[test_id(tm5c1kq)]
     #[test]
     fn a_tier_container_ends_itself_at_the_run_deadline_when_it_has_no_timeout() {
-        let (_, end, _) = container_end_of("image = \"i\"\n[tier.a]\nargv=[\"x\"]\n", Instant::now() + Duration::from_secs(600), None);
+        let (_, end, _) = container_end_of(
+            "image = \"i\"\n[tier.a]\nargv=[\"x\"]\n",
+            Instant::now() + Duration::from_secs(600),
+            None,
+        );
         assert!((590 + GRACE..=600 + GRACE).contains(&end), "{end}");
     }
 
     #[test_id(tr8w3np)]
     #[test]
     fn a_tier_container_ends_itself_at_the_tiers_timeout_when_that_is_sooner() {
-        let (_, end, _) = container_end_of("image = \"i\"\n[tier.a]\nargv=[\"x\"]\ntimeout = 30\n", Instant::now() + Duration::from_secs(600), None);
+        let (_, end, _) = container_end_of(
+            "image = \"i\"\n[tier.a]\nargv=[\"x\"]\ntimeout = 30\n",
+            Instant::now() + Duration::from_secs(600),
+            None,
+        );
         assert!((20 + GRACE..=30 + GRACE).contains(&end), "{end}");
     }
 
@@ -1131,33 +1351,72 @@ mod tests {
     #[test]
     fn a_tier_that_waited_for_the_cache_has_the_wait_added_to_its_containers_end() {
         let w = Waiting::new("foreign-end-wait");
-        let lock = std::sync::Mutex::new(foreign_cache::Exclusive::try_take(&w.cache.dir, "round-vm x"));
+        let lock = std::sync::Mutex::new(foreign_cache::Exclusive::try_take(
+            &w.cache.dir,
+            "round-vm x",
+        ));
         let lines = std::sync::Mutex::new(Vec::new());
         let log = frees_after_a_wait(&w.clock, &lock, &lines);
         let start = Instant::now();
         w.run(start + Duration::from_secs(60), &log).run("a");
         let req = w.rt.once_calls.lock().unwrap()[0].clone();
         let end = req.container_end(start).unwrap();
-        assert_eq!(end, Duration::from_secs(60) + HELD + crate::runtime::CONTAINER_END_GRACE);
+        assert_eq!(
+            end,
+            Duration::from_secs(60) + HELD + crate::runtime::CONTAINER_END_GRACE
+        );
         let args = crate::runtime::podman_run_args(&req);
-        assert!(args.iter().any(|a| a == crate::runtime::TIMEOUT_FLAG), "{args:?}");
+        assert!(
+            args.iter().any(|a| a == crate::runtime::TIMEOUT_FLAG),
+            "{args:?}"
+        );
     }
 
     #[test_id(td4h7sj)]
     #[test]
     fn a_tier_cut_at_the_deadline_is_still_a_deadline_fault_and_its_container_is_purged() {
-        let (o, _, purged) = container_end_of("image = \"i\"\n[tier.a]\nargv=[\"x\"]\n", Instant::now() + Duration::from_secs(600), Some(crate::runtime::RC_DEADLINE));
+        let (o, _, purged) = container_end_of(
+            "image = \"i\"\n[tier.a]\nargv=[\"x\"]\n",
+            Instant::now() + Duration::from_secs(600),
+            Some(crate::runtime::RC_DEADLINE),
+        );
         assert_eq!(o, Outcome::Fault("deadline-suites"));
         assert_eq!(purged.len(), 1, "{purged:?}");
         assert!(purged[0].starts_with("testenv-foreign-"), "{purged:?}");
     }
 
-    fn shared_run<'a>(cache: &'a Cache, rt: &'a crate::fixture::fake::FakeRuntime, decl: &'a Decl, tree: &'a Path, results: &'a Path, log: &'a (dyn Fn(&str) + Sync)) -> TierRun<'a> {
-        TierRun { cache, rt, host: &crate::fixture::fake::NO_HOST, repo: "r", decl, tree, results, key: "k", deadline: None, log, cores: 4, concurrent: 1, pids_limit: 1, deny_list: None, session: None }
+    fn shared_run<'a>(
+        cache: &'a Cache,
+        rt: &'a crate::fixture::fake::FakeRuntime,
+        decl: &'a Decl,
+        tree: &'a Path,
+        results: &'a Path,
+        log: &'a (dyn Fn(&str) + Sync),
+    ) -> TierRun<'a> {
+        TierRun {
+            cache,
+            rt,
+            host: &crate::fixture::fake::NO_HOST,
+            repo: "r",
+            decl,
+            tree,
+            results,
+            key: "k",
+            deadline: None,
+            log,
+            cores: 4,
+            concurrent: 1,
+            pids_limit: 1,
+            deny_list: None,
+            session: None,
+        }
     }
 
     fn share(key: &str, keep: bool) -> Option<Share> {
-        Some(Share { key: key.into(), keep })
+        Some(Share {
+            key: key.into(),
+            keep,
+        })
     }
 
     #[test_id(t69w7ti)]
@@ -1174,14 +1433,26 @@ mod tests {
         let upper = first_cache.share_dir("g").join("upper");
         assert!(upper.is_dir(), "a kept share survives its pass");
         std::fs::write(upper.join("built.o"), "x").unwrap();
-        assert!(!first_cache.dir.join("target/built.o").exists(), "a kept share publishes nothing");
+        assert!(
+            !first_cache.dir.join("target/built.o").exists(),
+            "a kept share publishes nothing"
+        );
         let last_cache = Cache::new(root.path(), "r").shared(share("g", false));
         shared_run(&last_cache, &rt, &decl, tree.path(), results.path(), &log).run("a");
         let calls = rt.once_calls.lock().unwrap();
-        assert_eq!((calls[0].mount.clone(), calls[0].overlays[0].upper.clone()), (calls[1].mount.clone(), calls[1].overlays[0].upper.clone()));
+        assert_eq!(
+            (calls[0].mount.clone(), calls[0].overlays[0].upper.clone()),
+            (calls[1].mount.clone(), calls[1].overlays[0].upper.clone())
+        );
         assert_eq!(calls[1].overlays[0].upper, upper);
-        assert!(last_cache.dir.join("target/built.o").exists(), "the finishing call publishes the first call's build");
-        assert!(!last_cache.share_dir("g").exists(), "the finished share is gone");
+        assert!(
+            last_cache.dir.join("target/built.o").exists(),
+            "the finishing call publishes the first call's build"
+        );
+        assert!(
+            !last_cache.share_dir("g").exists(),
+            "the finished share is gone"
+        );
     }
 
     #[test_id(tit8ka6)]
@@ -1194,14 +1465,24 @@ mod tests {
         let upper = cache.share_dir("g").join("upper");
         std::fs::create_dir_all(&upper).unwrap();
         std::fs::write(upper.join("built.o"), "x").unwrap();
-        let holder = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(cache.dir.join("lock")).unwrap();
+        let holder = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(cache.dir.join("lock"))
+            .unwrap();
         // SAFETY: flock on a descriptor we own.
         assert_eq!(unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_SH) }, 0);
         let lines = std::sync::Mutex::new(Vec::<String>::new());
         let log = |m: &str| lines.lock().unwrap().push(m.to_string());
         cache.publish("g", &log);
         let text = lines.lock().unwrap().join("\n");
-        assert!(text.contains("warm cache publish skipped") && text.contains("not a verdict") && !text.contains("waiting"), "{text}");
+        assert!(
+            text.contains("warm cache publish skipped")
+                && text.contains("not a verdict")
+                && !text.contains("waiting"),
+            "{text}"
+        );
         assert!(!cache.dir.join("target/built.o").exists());
         assert!(!cache.share_dir("g").exists());
     }
@@ -1218,17 +1499,28 @@ mod tests {
         let rt = crate::fixture::fake::FakeRuntime::new();
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let (watch, at) = (seen.clone(), run.path().to_path_buf());
-        *rt.on_run_once.lock().unwrap() = Some(Box::new(move |_| watch.lock().unwrap().extend(owned(&at, Who::Bead("sp-b1")))));
+        *rt.on_run_once.lock().unwrap() = Some(Box::new(move |_| {
+            watch.lock().unwrap().extend(owned(&at, Who::Bead("sp-b1")))
+        }));
         let cache = Cache::new(root.path(), "r");
-        let owner = Owner { bead: "sp-b1".into(), unit: "u".into() };
+        let owner = Owner {
+            bead: "sp-b1".into(),
+            unit: "u".into(),
+        };
         let log = |_: &str| {};
         let mut tier_run = shared_run(&cache, &rt, &decl, tree.path(), results.path(), &log);
         tier_run.session = Some((run.path(), &owner));
         tier_run.run("unit");
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1, "recorded when it started: {seen:?}");
-        assert!(seen[0].starts_with("testenv-foreign-") && seen[0].ends_with("-unit"), "{seen:?}");
-        assert!(owned(run.path(), Who::Bead("sp-b1")).is_empty(), "removed, so no longer recorded");
+        assert!(
+            seen[0].starts_with("testenv-foreign-") && seen[0].ends_with("-unit"),
+            "{seen:?}"
+        );
+        assert!(
+            owned(run.path(), Who::Bead("sp-b1")).is_empty(),
+            "removed, so no longer recorded"
+        );
     }
 
     #[test_id(t5zykp1)]
@@ -1243,7 +1535,12 @@ mod tests {
         let at = run.path().to_path_buf();
         let wrote = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let w = wrote.clone();
-        *rt.on_run_once.lock().unwrap() = Some(Box::new(move |_| w.store(at.join(spira_config::session_containers::DIR).exists(), std::sync::atomic::Ordering::SeqCst)));
+        *rt.on_run_once.lock().unwrap() = Some(Box::new(move |_| {
+            w.store(
+                at.join(spira_config::session_containers::DIR).exists(),
+                std::sync::atomic::Ordering::SeqCst,
+            )
+        }));
         let cache = Cache::new(root.path(), "r");
         let log = |_: &str| {};
         shared_run(&cache, &rt, &decl, tree.path(), results.path(), &log).run("unit");
@@ -1257,7 +1554,15 @@ mod tests {
     /// False when the temp filesystem refuses user xattrs.
     fn set_user_xattr(p: &Path) -> bool {
         // SAFETY: NUL-terminated strings and a value of the stated length.
-        unsafe { libc::lsetxattr(c_path(p).as_ptr(), c"user.t".as_ptr(), b"1".as_ptr().cast(), 1, 0) == 0 }
+        unsafe {
+            libc::lsetxattr(
+                c_path(p).as_ptr(),
+                c"user.t".as_ptr(),
+                b"1".as_ptr().cast(),
+                1,
+                0,
+            ) == 0
+        }
     }
 
     fn xattr_bytes(p: &Path) -> isize {
@@ -1284,7 +1589,9 @@ mod tests {
         for d in [upper.join("deps"), target.join("deps")] {
             std::fs::create_dir_all(d).unwrap();
         }
-        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o710).create(upper.join("new")).unwrap();
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o710)
+            .create(upper.join("new"))
+            .unwrap();
         std::fs::create_dir(upper.join("new/inner")).unwrap();
         let dir_mode = std::fs::metadata(upper.join("new")).unwrap().mode();
         std::fs::write(upper.join("deps/a.o"), "new").unwrap();
@@ -1294,12 +1601,25 @@ mod tests {
         std::fs::write(target.join("deps/gone.o"), "kept").unwrap();
         // The kernel lets anyone make the 0:0 device, which is what an overlay whiteout is.
         // SAFETY: a NUL-terminated path.
-        assert_eq!(unsafe { libc::mknod(c_path(&upper.join("deps/gone.o")).as_ptr(), libc::S_IFCHR | 0o600, 0) }, 0);
+        assert_eq!(
+            unsafe {
+                libc::mknod(
+                    c_path(&upper.join("deps/gone.o")).as_ptr(),
+                    libc::S_IFCHR | 0o600,
+                    0,
+                )
+            },
+            0
+        );
         let marked = set_user_xattr(&upper.join("deps/a.o"));
         // A copied-up read-only artifact: removing its xattr needs write permission.
         std::fs::write(upper.join("deps/ro.o"), "ro").unwrap();
         set_user_xattr(&upper.join("deps/ro.o"));
-        std::fs::set_permissions(upper.join("deps/ro.o"), std::fs::Permissions::from_mode(0o444)).unwrap();
+        std::fs::set_permissions(
+            upper.join("deps/ro.o"),
+            std::fs::Permissions::from_mode(0o444),
+        )
+        .unwrap();
         let inode = std::fs::metadata(upper.join("deps/a.o")).unwrap().ino();
 
         let text = published(&cache);
@@ -1307,17 +1627,41 @@ mod tests {
         assert!(!text.contains("failed"), "{text}");
         assert!(text.contains("warm cache merge held the lock"), "{text}");
         let moved = target.join("deps/a.o");
-        assert_eq!(std::fs::metadata(&moved).unwrap().ino(), inode, "moved, not copied");
+        assert_eq!(
+            std::fs::metadata(&moved).unwrap().ino(),
+            inode,
+            "moved, not copied"
+        );
         assert_eq!(std::fs::read_to_string(&moved).unwrap(), "new");
         if marked {
             assert_eq!(xattr_bytes(&moved), 0, "no xattr");
-            assert_eq!(xattr_bytes(&target.join("deps/ro.o")), 0, "no xattr on a read-only file");
+            assert_eq!(
+                xattr_bytes(&target.join("deps/ro.o")),
+                0,
+                "no xattr on a read-only file"
+            );
         }
-        assert_eq!(std::fs::metadata(target.join("deps/ro.o")).unwrap().mode() & 0o777, 0o444);
-        assert_eq!(std::fs::read_to_string(target.join("deps/gone.o")).unwrap(), "kept", "a whiteout is not carried over");
-        assert_eq!(std::fs::read_link(target.join("deps/link")).unwrap(), Path::new("a.o"));
-        assert_eq!(std::fs::read_to_string(target.join("new/inner/b.o")).unwrap(), "b");
-        assert_eq!(std::fs::metadata(target.join("new")).unwrap().mode(), dir_mode);
+        assert_eq!(
+            std::fs::metadata(target.join("deps/ro.o")).unwrap().mode() & 0o777,
+            0o444
+        );
+        assert_eq!(
+            std::fs::read_to_string(target.join("deps/gone.o")).unwrap(),
+            "kept",
+            "a whiteout is not carried over"
+        );
+        assert_eq!(
+            std::fs::read_link(target.join("deps/link")).unwrap(),
+            Path::new("a.o")
+        );
+        assert_eq!(
+            std::fs::read_to_string(target.join("new/inner/b.o")).unwrap(),
+            "b"
+        );
+        assert_eq!(
+            std::fs::metadata(target.join("new")).unwrap().mode(),
+            dir_mode
+        );
         assert!(!run.exists(), "the run dir is gone");
     }
 
@@ -1334,7 +1678,10 @@ mod tests {
 
         let text = published(&cache);
 
-        let want = format!("c: warm cache publish failed (not a verdict; the warm target is stale): {}: ", upper.join("clash").display());
+        let want = format!(
+            "c: warm cache publish failed (not a verdict; the warm target is stale): {}: ",
+            upper.join("clash").display()
+        );
         assert!(text.contains(&want), "{text}");
         assert!(text.contains("warm cache merge held the lock"), "{text}");
         assert!(!cache.run_dir("c").exists());
@@ -1355,16 +1702,30 @@ mod tests {
 
         let text = published(&cache);
 
-        assert!(text.contains(&format!("the warm target is stale): {}: ", upper.join("d").display())), "{text}");
+        assert!(
+            text.contains(&format!(
+                "the warm target is stale): {}: ",
+                upper.join("d").display()
+            )),
+            "{text}"
+        );
         assert!(!outside.join("f").exists());
         assert!(!cache.run_dir("c").exists());
     }
 
     fn flock_intent(dir: &Path, who: &str) -> std::fs::File {
         use std::os::fd::AsRawFd;
-        let mut f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("intent")).unwrap();
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join("intent"))
+            .unwrap();
         // SAFETY: flock on a descriptor we own.
-        assert_eq!(unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+        assert_eq!(
+            unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+            0
+        );
         std::io::Write::write_all(&mut f, who.as_bytes()).unwrap();
         f
     }
@@ -1383,24 +1744,39 @@ mod tests {
         fn new(tag: &str) -> Waiting {
             let root = testkit::TempDir::new(tag);
             let clock = ports::VirtualClock::new(0);
-            let cache = Cache::new(root.path(), "r").polled(Duration::from_millis(1)).clocked(Arc::new(clock.clone()));
+            let cache = Cache::new(root.path(), "r")
+                .polled(Duration::from_millis(1))
+                .clocked(Arc::new(clock.clone()));
             cache.prepare().unwrap();
             let rt = crate::fixture::fake::FakeRuntime::new();
             // A red tier publishes nothing.
-            rt.once_rc.lock().unwrap().extend([("a".to_string(), 1), ("b".to_string(), 1)]);
+            rt.once_rc
+                .lock()
+                .unwrap()
+                .extend([("a".to_string(), 1), ("b".to_string(), 1)]);
             Waiting {
                 cache,
                 _root: root,
                 tree: testkit::TempDir::new("foreign-wait-tree"),
                 results: testkit::TempDir::new("foreign-wait-results"),
-                decl: Decl::parse("image = \"i\"\n[tier.a]\nargv=[\"x\"]\n[tier.b]\nargv=[\"x\"]\n").unwrap(),
+                decl: Decl::parse(
+                    "image = \"i\"\n[tier.a]\nargv=[\"x\"]\n[tier.b]\nargv=[\"x\"]\n",
+                )
+                .unwrap(),
                 rt,
                 clock,
             }
         }
 
         fn run<'a>(&'a self, deadline: Instant, log: &'a (dyn Fn(&str) + Sync)) -> TierRun<'a> {
-            let mut r = shared_run(&self.cache, &self.rt, &self.decl, self.tree.path(), self.results.path(), log);
+            let mut r = shared_run(
+                &self.cache,
+                &self.rt,
+                &self.decl,
+                self.tree.path(),
+                self.results.path(),
+                log,
+            );
             r.deadline = Some(deadline);
             r
         }
@@ -1410,7 +1786,13 @@ mod tests {
         }
 
         fn deadlines(&self) -> Vec<Instant> {
-            self.rt.once_calls.lock().unwrap().iter().map(|c| c.deadline.unwrap()).collect()
+            self.rt
+                .once_calls
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|c| c.deadline.unwrap())
+                .collect()
         }
     }
 
@@ -1418,7 +1800,11 @@ mod tests {
 
     /// A log that frees `lock` once a tier has waited on it for [`HELD`] of the cache's clock,
     /// recording each line.
-    fn frees_after_a_wait<'a, T: Send>(clock: &ports::VirtualClock, lock: &'a std::sync::Mutex<Option<T>>, lines: &'a std::sync::Mutex<Vec<String>>) -> impl Fn(&str) + Sync + 'a {
+    fn frees_after_a_wait<'a, T: Send>(
+        clock: &ports::VirtualClock,
+        lock: &'a std::sync::Mutex<Option<T>>,
+        lines: &'a std::sync::Mutex<Vec<String>>,
+    ) -> impl Fn(&str) + Sync + 'a {
         let clock = clock.clone();
         move |m: &str| {
             lines.lock().unwrap().push(m.to_string());
@@ -1433,7 +1819,10 @@ mod tests {
     #[test]
     fn a_wait_for_the_cache_is_not_charged_to_the_tiers_cap() {
         let w = Waiting::new("foreign-wait-uncharged");
-        let lock = std::sync::Mutex::new(foreign_cache::Exclusive::try_take(&w.cache.dir, "round-vm x"));
+        let lock = std::sync::Mutex::new(foreign_cache::Exclusive::try_take(
+            &w.cache.dir,
+            "round-vm x",
+        ));
         let lines = std::sync::Mutex::new(Vec::new());
         let log = frees_after_a_wait(&w.clock, &lock, &lines);
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -1454,11 +1843,19 @@ mod tests {
             lines.lock().unwrap().push(m.to_string());
             clock.advance(60_000);
         };
-        let (o, _) = w.run(Instant::now() + Duration::from_millis(10), &log).run("a");
+        let (o, _) = w
+            .run(Instant::now() + Duration::from_millis(10), &log)
+            .run("a");
         assert_eq!(o, Outcome::Fault("cache-wait"));
         assert_eq!(w.started(), 0);
         let said = lines.lock().unwrap();
-        assert_eq!(said.iter().filter(|l| l.ends_with("waiting for the warm cache held by round-vm x")).count(), 1, "{said:?}");
+        assert_eq!(
+            said.iter()
+                .filter(|l| l.ends_with("waiting for the warm cache held by round-vm x"))
+                .count(),
+            1,
+            "{said:?}"
+        );
     }
 
     #[test_id(t9vspwi)]
@@ -1475,9 +1872,24 @@ mod tests {
             }
             release(m);
         };
-        let (o, _) = w.run(Instant::now() + Duration::from_secs(60), &log).run("a");
-        assert_eq!(*started_while_held.lock().unwrap(), Some(0), "the tier waited: {:?}", lines.lock().unwrap());
-        assert!(lines.lock().unwrap().iter().any(|l| l.ends_with("held by round-vm y")), "{:?}", lines.lock().unwrap());
+        let (o, _) = w
+            .run(Instant::now() + Duration::from_secs(60), &log)
+            .run("a");
+        assert_eq!(
+            *started_while_held.lock().unwrap(),
+            Some(0),
+            "the tier waited: {:?}",
+            lines.lock().unwrap()
+        );
+        assert!(
+            lines
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|l| l.ends_with("held by round-vm y")),
+            "{:?}",
+            lines.lock().unwrap()
+        );
         assert_eq!((o, w.started()), (Outcome::Red, 1));
     }
 
@@ -1485,10 +1897,16 @@ mod tests {
     #[test]
     fn the_runs_cap_clock_stands_still_while_a_concurrent_tier_waits_for_the_cache() {
         let w = Waiting::new("foreign-wait-run-cap");
-        let lock = std::sync::Mutex::new(foreign_cache::Exclusive::try_take(&w.cache.dir, "round-vm x"));
+        let lock = std::sync::Mutex::new(foreign_cache::Exclusive::try_take(
+            &w.cache.dir,
+            "round-vm x",
+        ));
         let lines = std::sync::Mutex::new(Vec::new());
         let log = frees_after_a_wait(&w.clock, &lock, &lines);
-        let armed = crate::cap::arm(crate::cap::Cap { secs: 600, source: "test" });
+        let armed = crate::cap::arm(crate::cap::Cap {
+            secs: 600,
+            source: "test",
+        });
         let held_while_waiting = std::sync::Mutex::new(Vec::new());
         let watched = |m: &str| {
             if m.contains("waiting for the warm cache") {
@@ -1496,7 +1914,9 @@ mod tests {
             }
             log(m);
         };
-        let out = w.run(Instant::now() + Duration::from_secs(60), &watched).run_all(&["a".to_string()]);
+        let out = w
+            .run(Instant::now() + Duration::from_secs(60), &watched)
+            .run_all(&["a".to_string()]);
         armed.finish();
         assert_eq!(out[0].0, Outcome::Red);
         assert_eq!(*held_while_waiting.lock().unwrap(), [true]);
@@ -1506,14 +1926,25 @@ mod tests {
     #[test]
     fn a_shares_later_tier_keeps_the_time_an_earlier_tier_spent_waiting() {
         let mut w = Waiting::new("foreign-wait-share");
-        w.cache = Cache::new(w._root.path(), "r").shared(share("g", false)).polled(Duration::from_millis(1)).clocked(Arc::new(w.clock.clone()));
-        let lock = std::sync::Mutex::new(foreign_cache::Exclusive::try_take(&w.cache.dir, "round-vm x"));
+        w.cache = Cache::new(w._root.path(), "r")
+            .shared(share("g", false))
+            .polled(Duration::from_millis(1))
+            .clocked(Arc::new(w.clock.clone()));
+        let lock = std::sync::Mutex::new(foreign_cache::Exclusive::try_take(
+            &w.cache.dir,
+            "round-vm x",
+        ));
         let lines = std::sync::Mutex::new(Vec::new());
         let log = frees_after_a_wait(&w.clock, &lock, &lines);
         let deadline = Instant::now() + Duration::from_secs(60);
-        w.run(deadline, &log).run_all(&["a".to_string(), "b".to_string()]);
+        w.run(deadline, &log)
+            .run_all(&["a".to_string(), "b".to_string()]);
         let got = w.deadlines();
-        assert!(got.len() == 2 && got.iter().all(|d| *d == deadline + HELD), "{} tiers", got.len());
+        assert!(
+            got.len() == 2 && got.iter().all(|d| *d == deadline + HELD),
+            "{} tiers",
+            got.len()
+        );
     }
 
     #[test_id(tjidpjv)]
@@ -1561,22 +1992,39 @@ mod tests {
                     merging.lock().unwrap().push(crate::cap::describe());
                 }
             };
-            let cache = Cache::new(root.path(), "r").shared(shared.then(|| Share { key: "g".into(), keep: false }));
+            let cache = Cache::new(root.path(), "r").shared(shared.then(|| Share {
+                key: "g".into(),
+                keep: false,
+            }));
             shared_run(&cache, &rt, &decl, tree.path(), results.path(), &log).run("a");
             let log_line = crate::cap::log_line("a", &results.path().join("a.log"));
             let seen = rt.cut_here.lock().unwrap();
-            assert!(seen[0].0 == "tier/suite a (in container)", "shared={shared}: {seen:?}");
+            assert!(
+                seen[0].0 == "tier/suite a (in container)",
+                "shared={shared}: {seen:?}"
+            );
             assert!(seen[0].1.contains(&log_line), "shared={shared}: {seen:?}");
-            assert!(seen[1].0.starts_with("tier/suite a (in warm-cache merge, container rc=0 after "), "shared={shared}: {seen:?}");
+            assert!(
+                seen[1]
+                    .0
+                    .starts_with("tier/suite a (in warm-cache merge, container rc=0 after "),
+                "shared={shared}: {seen:?}"
+            );
             let merging = merging.lock().unwrap();
-            assert!(merging.len() == 1 && merging[0].starts_with("tier/suite a (in warm-cache merge, container rc=0 after "), "shared={shared}: {merging:?}");
+            assert!(
+                merging.len() == 1
+                    && merging[0]
+                        .starts_with("tier/suite a (in warm-cache merge, container rc=0 after "),
+                "shared={shared}: {merging:?}"
+            );
         }
     }
 
     #[test_id(tz6atbw)]
     #[test]
     fn no_default_means_every_tier() {
-        let d = Decl::parse("image = \"i\"\n[tier.b]\nargv=[\"x\"]\n[tier.a]\nargv=[\"x\"]\n").unwrap();
+        let d =
+            Decl::parse("image = \"i\"\n[tier.b]\nargv=[\"x\"]\n[tier.a]\nargv=[\"x\"]\n").unwrap();
         assert_eq!(d.default_tiers(), vec!["a", "b"]);
     }
 
@@ -1587,9 +2035,18 @@ mod tests {
             ("image = \"i\"\n", "tier"),
             ("image = \"\"\n[tier.a]\nargv=[\"x\"]\n", "image"),
             ("image = \"i\"\n[tier.a]\nargv=[]\n", "no argv"),
-            ("image = \"i\"\ndefault=[\"z\"]\n[tier.a]\nargv=[\"x\"]\n", "undeclared tier z"),
-            ("image = \"i\"\nstray = 1\n[tier.a]\nargv=[\"x\"]\n", "stray"),
-            ("image = \"i\"\n[tier.\"a/b\"]\nargv=[\"x\"]\n", "plain word"),
+            (
+                "image = \"i\"\ndefault=[\"z\"]\n[tier.a]\nargv=[\"x\"]\n",
+                "undeclared tier z",
+            ),
+            (
+                "image = \"i\"\nstray = 1\n[tier.a]\nargv=[\"x\"]\n",
+                "stray",
+            ),
+            (
+                "image = \"i\"\n[tier.\"a/b\"]\nargv=[\"x\"]\n",
+                "plain word",
+            ),
         ] {
             let e = Decl::parse(text).unwrap_err();
             assert!(e.contains(needle), "{text:?} -> {e}");

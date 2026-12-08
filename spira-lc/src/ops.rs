@@ -19,14 +19,29 @@ use crate::control::stays::Tally as StayTally;
 use crate::control::store::Store;
 
 /// The only views `ops-view` will name; the argument is matched, never interpolated.
-pub const VIEWS: [&str; 6] = ["ops_live", "ops_round", "ops_recent", "ops_edges", "ops_dwell", "ops_dwell_p95"];
+pub const VIEWS: [&str; 6] = [
+    "ops_live",
+    "ops_round",
+    "ops_recent",
+    "ops_edges",
+    "ops_dwell",
+    "ops_dwell_p95",
+];
 
 /// The machines `ops-transitions` reads events of, and the machines `ops-graph` draws.
 pub const TRANSITION_MACHINES: [&str; 2] = ["bead", "batch"];
 pub const GRAPH_MACHINES: [&str; 4] = ["bead", "batch", "ask", "mending"];
 
 use crate::control::stays::DAY_S;
-pub(crate) const LIVE: [BeadState; 7] = [BeadState::Open, BeadState::Ready, BeadState::Working, BeadState::Submitted, BeadState::Certified, BeadState::InDelivery, BeadState::Rework];
+pub(crate) const LIVE: [BeadState; 7] = [
+    BeadState::Open,
+    BeadState::Ready,
+    BeadState::Working,
+    BeadState::Submitted,
+    BeadState::Certified,
+    BeadState::InDelivery,
+    BeadState::Rework,
+];
 const ROUND_STATES: [&str; 5] = ["OPEN", "CI_RUNNING", "GREEN", "ATTRIBUTING", "REBUILDING"];
 
 fn text(v: impl ToString) -> Value {
@@ -38,18 +53,31 @@ fn opt(v: Option<impl ToString>) -> Value {
 }
 
 fn object(cols: Vec<(&str, Value)>) -> Value {
-    Value::Object(cols.into_iter().map(|(k, v)| (k.to_string(), v)).collect::<Map<_, _>>())
+    Value::Object(
+        cols.into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect::<Map<_, _>>(),
+    )
 }
 
 /// The machines `ops-transitions` reads events of, matched against `allowed`; the first when the flag is absent.
-fn machine_arg(verb: &str, args: &[String], allowed: &[&'static str]) -> Result<&'static str, (i32, String)> {
+fn machine_arg(
+    verb: &str,
+    args: &[String],
+    allowed: &[&'static str],
+) -> Result<&'static str, (i32, String)> {
     let Some(at) = args.iter().position(|a| a == "--machine") else {
         return Ok(allowed[0]);
     };
     args.get(at + 1)
         .and_then(|m| allowed.iter().find(|a| **a == m.as_str()))
         .copied()
-        .ok_or_else(|| (2, format!("{verb}: --machine takes one of {}", allowed.join(" | "))))
+        .ok_or_else(|| {
+            (
+                2,
+                format!("{verb}: --machine takes one of {}", allowed.join(" | ")),
+            )
+        })
 }
 
 /// The ids' titles and priorities from the planning plane, as strings; a plane that cannot be
@@ -57,7 +85,10 @@ fn machine_arg(verb: &str, args: &[String], allowed: &[&'static str]) -> Result<
 fn planned(ids: &[String]) -> BTreeMap<String, (Value, Value)> {
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
     match crate::plan::titled(&ids) {
-        Ok(found) => found.into_iter().map(|(id, (t, p))| (id, (t, if p.is_null() { p } else { text(p) }))).collect(),
+        Ok(found) => found
+            .into_iter()
+            .map(|(id, (t, p))| (id, (t, if p.is_null() { p } else { text(p) })))
+            .collect(),
         Err(e) => {
             eprintln!("spira-lc ops: titles and priorities unread from bd: {e}");
             BTreeMap::new()
@@ -75,8 +106,12 @@ struct Live {
 
 fn live<B: Backend>(store: &Store<B>) -> Result<Live, String> {
     let rev = store.contract().head().map_err(|e| e.to_string())?;
-    let rows = store.records_page(rev, Some(&LIVE), None, None, None, |_| true).map_err(|e| e.to_string())?;
-    Ok(Live { rows: rows.into_iter().map(|r| r.value).collect() })
+    let rows = store
+        .records_page(rev, Some(&LIVE), None, None, None, |_| true)
+        .map_err(|e| e.to_string())?;
+    Ok(Live {
+        rows: rows.into_iter().map(|r| r.value).collect(),
+    })
 }
 
 fn is_live(state: BeadState) -> bool {
@@ -86,14 +121,29 @@ fn is_live(state: BeadState) -> bool {
 /// `ops_live`: every live bead, with the blocker that keeps it from being claimable.
 fn ops_live<B: Backend>(store: &Store<B>) -> Result<Vec<Value>, String> {
     let live = live(store)?;
-    let states: BTreeMap<&str, BeadState> = live.rows.iter().map(|r| (r.row.bead_id.as_str(), r.row.state)).collect();
-    let plan = planned(&live.rows.iter().map(|r| r.row.bead_id.clone()).collect::<Vec<_>>());
+    let states: BTreeMap<&str, BeadState> = live
+        .rows
+        .iter()
+        .map(|r| (r.row.bead_id.as_str(), r.row.state))
+        .collect();
+    let plan = planned(
+        &live
+            .rows
+            .iter()
+            .map(|r| r.row.bead_id.clone())
+            .collect::<Vec<_>>(),
+    );
     let mut out: Vec<Value> = live
         .rows
         .iter()
         .map(|r| {
             let row = &r.row;
-            let blocker = r.claim.as_ref().and_then(|c| c.blocks.iter().filter(|b| states.get(b.as_str()).is_some_and(|s| is_live(*s))).min());
+            let blocker = r.claim.as_ref().and_then(|c| {
+                c.blocks
+                    .iter()
+                    .filter(|b| states.get(b.as_str()).is_some_and(|s| is_live(*s)))
+                    .min()
+            });
             let holds: Vec<&str> = row.holds.iter().map(|h| h.as_str()).collect();
             let claimable = row.state == BeadState::Ready && holds.is_empty() && blocker.is_none();
             let (title, priority) = title_cols(&plan, &row.bead_id);
@@ -122,7 +172,10 @@ fn ops_live<B: Backend>(store: &Store<B>) -> Result<Vec<Value>, String> {
 /// `ops_round`: each member of each round still being worked.
 fn ops_round<B: Backend>(store: &Store<B>) -> Result<Vec<Value>, String> {
     let rounds = store.open_batches().map_err(|e| e.to_string())?;
-    let members: Vec<String> = rounds.iter().flat_map(|(_, r)| r.value.members.iter().map(|m| m.bead_id.clone())).collect();
+    let members: Vec<String> = rounds
+        .iter()
+        .flat_map(|(_, r)| r.value.members.iter().map(|m| m.bead_id.clone()))
+        .collect();
     let plan = planned(&members);
     let mut out = Vec::new();
     for (_, round) in &rounds {
@@ -147,7 +200,10 @@ fn ops_round<B: Backend>(store: &Store<B>) -> Result<Vec<Value>, String> {
             ]));
         }
     }
-    out.sort_by(|a, b| (a["batch_id"].as_str(), a["bead_id"].as_str()).cmp(&(b["batch_id"].as_str(), b["bead_id"].as_str())));
+    out.sort_by(|a, b| {
+        (a["batch_id"].as_str(), a["bead_id"].as_str())
+            .cmp(&(b["batch_id"].as_str(), b["bead_id"].as_str()))
+    });
     Ok(out)
 }
 
@@ -155,7 +211,12 @@ fn ops_round<B: Backend>(store: &Store<B>) -> Result<Vec<Value>, String> {
 /// key, so the call's work follows the day's landings and not the audit log.
 fn ops_recent<B: Backend>(store: &Store<B>, now: i64) -> Result<Vec<Value>, String> {
     let ids = match store.landed_ids(now).map_err(|e| e.to_string())? {
-        LandedList::Filling { covered_from } => return Err(format!("the landed list is filling: covered from {}", covered_from.map_or("none".to_string(), |at| at.to_string()))),
+        LandedList::Filling { covered_from } => {
+            return Err(format!(
+                "the landed list is filling: covered from {}",
+                covered_from.map_or("none".to_string(), |at| at.to_string())
+            ))
+        }
         LandedList::Ready(ids) => ids,
     };
     recent_of(store, now, &ids)
@@ -165,7 +226,11 @@ fn ops_recent<B: Backend>(store: &Store<B>, now: i64) -> Result<Vec<Value>, Stri
 fn recent_by_fold<B: Backend>(store: &Store<B>, now: i64) -> Result<Vec<Value>, String> {
     let mut ids = std::collections::BTreeSet::new();
     folded(store, now, DAY_S, |m| {
-        if m.machine == "bead" && m.applied && m.to_state == BeadState::Landed.as_str() && m.from_state != m.to_state {
+        if m.machine == "bead"
+            && m.applied
+            && m.to_state == BeadState::Landed.as_str()
+            && m.from_state != m.to_state
+        {
             ids.insert(m.lc_key.to_string());
         }
     })?;
@@ -176,11 +241,18 @@ fn recent_of<B: Backend>(store: &Store<B>, now: i64, ids: &[String]) -> Result<V
     let mut landed = Vec::new();
     for id in ids {
         let rec = store.record(id).map_err(|e| e.to_string())?;
-        if let Some(r) = rec.map(|r| r.value).filter(|r| r.row.state == BeadState::Landed && r.row.since.is_some_and(|s| s >= now - DAY_S)) {
+        if let Some(r) = rec.map(|r| r.value).filter(|r| {
+            r.row.state == BeadState::Landed && r.row.since.is_some_and(|s| s >= now - DAY_S)
+        }) {
             landed.push(r);
         }
     }
-    let plan = planned(&landed.iter().map(|r| r.row.bead_id.clone()).collect::<Vec<_>>());
+    let plan = planned(
+        &landed
+            .iter()
+            .map(|r| r.row.bead_id.clone())
+            .collect::<Vec<_>>(),
+    );
     let mut out: Vec<Value> = landed
         .iter()
         .map(|r| {
@@ -211,8 +283,15 @@ impl Edges {
     /// The reference fold of one audit, newest first, that the tally is tested against.
     #[cfg(test)]
     fn take(&mut self, now: i64, m: &Move) {
-        fn tally(map: &mut BTreeMap<(String, String, String), (u64, u64, i64)>, key: (&str, &str, &str), at: i64, now: i64) {
-            let e = map.entry((key.0.to_string(), key.1.to_string(), key.2.to_string())).or_insert((0, 0, i64::MIN));
+        fn tally(
+            map: &mut BTreeMap<(String, String, String), (u64, u64, i64)>,
+            key: (&str, &str, &str),
+            at: i64,
+            now: i64,
+        ) {
+            let e = map
+                .entry((key.0.to_string(), key.1.to_string(), key.2.to_string()))
+                .or_insert((0, 0, i64::MIN));
             e.0 += u64::from(at >= now - HOUR_S);
             e.1 += 1;
             e.2 = e.2.max(at);
@@ -221,9 +300,19 @@ impl Edges {
             return;
         }
         if !m.applied {
-            tally(&mut self.refused, (m.from_state, m.event, m.refusal.unwrap_or_default()), m.at, now);
+            tally(
+                &mut self.refused,
+                (m.from_state, m.event, m.refusal.unwrap_or_default()),
+                m.at,
+                now,
+            );
         } else if m.from_state != m.to_state {
-            tally(&mut self.applied, (m.from_state, m.to_state, m.event), m.at, now);
+            tally(
+                &mut self.applied,
+                (m.from_state, m.to_state, m.event),
+                m.at,
+                now,
+            );
         }
     }
 
@@ -232,11 +321,35 @@ impl Edges {
         let mut out: Vec<Value> = self
             .applied
             .into_iter()
-            .map(|((from, to, event), (h, d, last))| object(vec![("kind", text("applied")), ("from_state", text(from)), ("to_state", text(to)), ("event", text(event)), ("refusal", Value::Null), ("n_1h", text(h)), ("n_24h", text(d)), ("last_at", text(last))]))
+            .map(|((from, to, event), (h, d, last))| {
+                object(vec![
+                    ("kind", text("applied")),
+                    ("from_state", text(from)),
+                    ("to_state", text(to)),
+                    ("event", text(event)),
+                    ("refusal", Value::Null),
+                    ("n_1h", text(h)),
+                    ("n_24h", text(d)),
+                    ("last_at", text(last)),
+                ])
+            })
             .collect();
-        out.extend(self.refused.into_iter().map(|((from, event, refusal), (h, d, last))| {
-            object(vec![("kind", text("refused")), ("from_state", text(from)), ("to_state", Value::Null), ("event", text(event)), ("refusal", text(refusal)), ("n_1h", text(h)), ("n_24h", text(d)), ("last_at", text(last))])
-        }));
+        out.extend(
+            self.refused
+                .into_iter()
+                .map(|((from, event, refusal), (h, d, last))| {
+                    object(vec![
+                        ("kind", text("refused")),
+                        ("from_state", text(from)),
+                        ("to_state", Value::Null),
+                        ("event", text(event)),
+                        ("refusal", text(refusal)),
+                        ("n_1h", text(h)),
+                        ("n_24h", text(d)),
+                        ("last_at", text(last)),
+                    ])
+                }),
+        );
         out
     }
 }
@@ -249,13 +362,23 @@ fn stay_tally<B: Backend>(store: &Store<B>, now: i64) -> Result<StayTally, Strin
 /// `ops_edges`: the edge tally's counts as rows, or why there are none yet.
 fn ops_edges<B: Backend>(store: &Store<B>, now: i64) -> Result<Vec<Value>, String> {
     match store.edge_tally(now).map_err(|e| e.to_string())? {
-        EdgeTally::Filling { covered_from } => Err(format!("the edge tally is filling: covered from {}", covered_from.map_or("none".to_string(), |at| at.to_string()))),
-        EdgeTally::Ready(c) => Ok(Edges { applied: c.applied, refused: c.refused }.rows()),
+        EdgeTally::Filling { covered_from } => Err(format!(
+            "the edge tally is filling: covered from {}",
+            covered_from.map_or("none".to_string(), |at| at.to_string())
+        )),
+        EdgeTally::Ready(c) => Ok(Edges {
+            applied: c.applied,
+            refused: c.refused,
+        }
+        .rows()),
     }
 }
 
 fn filling(covered_from: Option<i64>) -> String {
-    format!("the stay tally is filling: covered from {}", covered_from.map_or("none".to_string(), |at| at.to_string()))
+    format!(
+        "the stay tally is filling: covered from {}",
+        covered_from.map_or("none".to_string(), |at| at.to_string())
+    )
 }
 
 fn ops_dwell_p95<B: Backend>(store: &Store<B>, now: i64) -> Result<Vec<Value>, String> {
@@ -263,7 +386,15 @@ fn ops_dwell_p95<B: Backend>(store: &Store<B>, now: i64) -> Result<Vec<Value>, S
         StayTally::Filling { covered_from } => Err(filling(covered_from)),
         StayTally::Ready { p95, uncovered } => Ok(p95
             .into_iter()
-            .map(|(state, (p95, n))| object(vec![("state", text(state)), ("p95_s", text(p95)), ("samples", text(n)), ("uncovered_from", opt(uncovered.map(|u| u.0))), ("uncovered_to", opt(uncovered.map(|u| u.1)))]))
+            .map(|(state, (p95, n))| {
+                object(vec![
+                    ("state", text(state)),
+                    ("p95_s", text(p95)),
+                    ("samples", text(n)),
+                    ("uncovered_from", opt(uncovered.map(|u| u.0))),
+                    ("uncovered_to", opt(uncovered.map(|u| u.1))),
+                ])
+            })
             .collect()),
     }
 }
@@ -275,7 +406,13 @@ fn ops_dwell<B: Backend>(store: &Store<B>, now: i64) -> Result<Vec<Value>, Strin
         StayTally::Ready { p95, .. } => p95,
         StayTally::Filling { .. } => BTreeMap::new(),
     };
-    let plan = planned(&live.rows.iter().map(|r| r.row.bead_id.clone()).collect::<Vec<_>>());
+    let plan = planned(
+        &live
+            .rows
+            .iter()
+            .map(|r| r.row.bead_id.clone())
+            .collect::<Vec<_>>(),
+    );
     let mut out = Vec::new();
     for r in &live.rows {
         let row = &r.row;
@@ -299,11 +436,22 @@ fn ops_dwell<B: Backend>(store: &Store<B>, now: i64) -> Result<Vec<Value>, Strin
 }
 
 /// The day's applied state changes of `machine`, oldest first.
-fn transitions<B: Backend>(store: &Store<B>, machine: &str, now: i64) -> Result<Vec<Value>, String> {
+fn transitions<B: Backend>(
+    store: &Store<B>,
+    machine: &str,
+    now: i64,
+) -> Result<Vec<Value>, String> {
     let mut rows = Vec::new();
     folded(store, now, DAY_S, |m| {
         if m.machine == machine && m.applied && m.from_state != m.to_state {
-            rows.push(object(vec![("seq", text(m.rev)), ("bead_id", text(m.lc_key)), ("event", text(m.event)), ("from_state", text(m.from_state)), ("to_state", text(m.to_state)), ("at", text(m.at))]));
+            rows.push(object(vec![
+                ("seq", text(m.rev)),
+                ("bead_id", text(m.lc_key)),
+                ("event", text(m.event)),
+                ("from_state", text(m.from_state)),
+                ("to_state", text(m.to_state)),
+                ("at", text(m.at)),
+            ]));
         }
     })?;
     rows.reverse();
@@ -330,15 +478,30 @@ struct Group {
 #[cfg(test)]
 impl Refusals {
     fn new(floor: i64) -> Self {
-        Refusals { floor, groups: BTreeMap::new() }
+        Refusals {
+            floor,
+            groups: BTreeMap::new(),
+        }
     }
 
     fn take(&mut self, m: &Move) {
         if m.machine != "bead" || m.applied || m.at < self.floor {
             return;
         }
-        let g = self.groups.entry((m.actor.into(), m.event.into(), m.from_state.into(), m.refusal.unwrap_or_default().into())).or_default();
-        (g.first, g.last) = if g.n == 0 { (m.at, m.at) } else { (g.first.min(m.at), g.last.max(m.at)) };
+        let g = self
+            .groups
+            .entry((
+                m.actor.into(),
+                m.event.into(),
+                m.from_state.into(),
+                m.refusal.unwrap_or_default().into(),
+            ))
+            .or_default();
+        (g.first, g.last) = if g.n == 0 {
+            (m.at, m.at)
+        } else {
+            (g.first.min(m.at), g.last.max(m.at))
+        };
         g.n += 1;
         g.newest.push((m.at, m.lc_key.into()));
         g.newest.sort_by(|a, b| b.cmp(a));
@@ -349,7 +512,11 @@ impl Refusals {
         self.groups
             .into_iter()
             .map(|((actor, event, from, refusal), g)| {
-                let examples: Vec<String> = g.newest.iter().map(|(at, key)| format!("{key}@{at}")).collect();
+                let examples: Vec<String> = g
+                    .newest
+                    .iter()
+                    .map(|(at, key)| format!("{key}@{at}"))
+                    .collect();
                 object(vec![
                     ("actor", text(actor)),
                     ("event", text(event)),
@@ -369,7 +536,9 @@ fn cannot(e: impl std::fmt::Display) -> (i32, String) {
     (2, format!("cannot tell: {e}"))
 }
 
-fn with_store(f: impl FnOnce(&Store<crate::control::served::Served>) -> (i32, String)) -> (i32, String) {
+fn with_store(
+    f: impl FnOnce(&Store<crate::control::served::Served>) -> (i32, String),
+) -> (i32, String) {
     match crate::control::served::store() {
         Ok(s) => f(&s),
         Err(e) => cannot(e),
@@ -377,16 +546,26 @@ fn with_store(f: impl FnOnce(&Store<crate::control::served::Served>) -> (i32, St
 }
 
 /// Folds the audits of the last `span` seconds into `visit`, newest first, holding none of them.
-fn folded<B: Backend>(store: &Store<B>, now: i64, span: i64, visit: impl FnMut(Move)) -> Result<(), String> {
+fn folded<B: Backend>(
+    store: &Store<B>,
+    now: i64,
+    span: i64,
+    visit: impl FnMut(Move),
+) -> Result<(), String> {
     match store.fold_audits_since(now - span, visit) {
         Ok(true) => Ok(()),
-        Ok(false) => Err(format!("the audit log is too long to read back {span}s in one call")),
+        Ok(false) => Err(format!(
+            "the audit log is too long to read back {span}s in one call"
+        )),
         Err(e) => Err(e.to_string()),
     }
 }
 
 fn view_arg(args: &[String]) -> Result<&'static str, (i32, String)> {
-    args.first().and_then(|a| VIEWS.iter().find(|v| **v == a.as_str())).copied().ok_or_else(|| (2, format!("ops-view: takes one of {}", VIEWS.join(" | "))))
+    args.first()
+        .and_then(|a| VIEWS.iter().find(|v| **v == a.as_str()))
+        .copied()
+        .ok_or_else(|| (2, format!("ops-view: takes one of {}", VIEWS.join(" | "))))
 }
 
 /// `ops-view <view>`: one view as a JSON array.
@@ -430,7 +609,11 @@ pub fn cmd_ops_transitions(args: &[String]) -> (i32, String) {
 
 /// `ops-refusals <window-secs>`: the refused bead events of the window, grouped by who asked.
 pub fn cmd_ops_refusals(args: &[String]) -> (i32, String) {
-    let Some(window) = args.first().and_then(|a| a.parse::<u64>().ok()).filter(|w| *w > 0) else {
+    let Some(window) = args
+        .first()
+        .and_then(|a| a.parse::<u64>().ok())
+        .filter(|w| *w > 0)
+    else {
         return (2, "ops-refusals: takes one positive <window-secs>".into());
     };
     with_store(|store| refusals_answer(store, crate::db::now_epoch(), window))
@@ -438,11 +621,19 @@ pub fn cmd_ops_refusals(args: &[String]) -> (i32, String) {
 
 fn refusals_answer<B: Backend>(store: &Store<B>, now: i64, window: u64) -> (i32, String) {
     if window > DAY_S as u64 {
-        return cannot(format!("ops-refusals reads at most {DAY_S} s from the refusal tally; asked {window}"));
+        return cannot(format!(
+            "ops-refusals reads at most {DAY_S} s from the refusal tally; asked {window}"
+        ));
     }
     match store.refusal_tally(now, window as i64) {
-        Ok(RefusalTally::Filling { covered_from }) => cannot(format!("the refusal tally is filling: covered from {}", covered_from.map_or("none".to_string(), |at| at.to_string()))),
-        Ok(RefusalTally::Ready(groups)) => (0, json!({ "now": now, "classes": refusal_rows(groups) }).to_string()),
+        Ok(RefusalTally::Filling { covered_from }) => cannot(format!(
+            "the refusal tally is filling: covered from {}",
+            covered_from.map_or("none".to_string(), |at| at.to_string())
+        )),
+        Ok(RefusalTally::Ready(groups)) => (
+            0,
+            json!({ "now": now, "classes": refusal_rows(groups) }).to_string(),
+        ),
         Err(e) => cannot(e),
     }
 }
@@ -451,7 +642,11 @@ fn refusal_rows(groups: BTreeMap<Class, TallyGroup>) -> Vec<Value> {
     groups
         .into_iter()
         .map(|((actor, event, from, refusal), g)| {
-            let examples: Vec<String> = g.newest.iter().map(|(at, key)| format!("{key}@{at}")).collect();
+            let examples: Vec<String> = g
+                .newest
+                .iter()
+                .map(|(at, key)| format!("{key}@{at}"))
+                .collect();
             object(vec![
                 ("actor", text(actor)),
                 ("event", text(event)),
@@ -483,7 +678,10 @@ fn bead_timeline<B: Backend>(store: &Store<B>, id: &str) -> (i32, String) {
         return (1, "{}".into());
     }
     let bead = record.map(|r| {
-        let (row, holds): (_, Vec<&str>) = (&r.value.row, r.value.row.holds.iter().map(|h| h.as_str()).collect());
+        let (row, holds): (_, Vec<&str>) = (
+            &r.value.row,
+            r.value.row.holds.iter().map(|h| h.as_str()).collect(),
+        );
         object(vec![
             ("bead_id", text(&row.bead_id)),
             ("state", text(row.state.as_str())),
@@ -513,7 +711,10 @@ fn bead_timeline<B: Backend>(store: &Store<B>, id: &str) -> (i32, String) {
             ])
         })
         .collect();
-    (0, json!({ "now": crate::db::now_epoch(), "bead": bead, "events": events }).to_string())
+    (
+        0,
+        json!({ "now": crate::db::now_epoch(), "bead": bead, "events": events }).to_string(),
+    )
 }
 
 /// A machine's legal moves, read from its own transition table; the bead machine's with no flag.
@@ -550,20 +751,58 @@ mod tests {
     use state_store::{Backend, Config, Contract, MemBackend, Ports, Request};
 
     fn store() -> Store<MemBackend> {
-        let c = Contract::open(MemBackend::new(), Ports::virtual_clock(&VirtualClock::new(0)), Config { min_lock_ttl_ms: 1_000 }).unwrap();
+        let c = Contract::open(
+            MemBackend::new(),
+            Ports::virtual_clock(&VirtualClock::new(0)),
+            Config {
+                min_lock_ttl_ms: 1_000,
+            },
+        )
+        .unwrap();
         Store::new(c, 1_000)
     }
 
-    fn audit(bead: &str, event: &str, from: &str, to: &str, applied: bool, actor: &str, at: i64) -> Logged {
+    fn audit(
+        bead: &str,
+        event: &str,
+        from: &str,
+        to: &str,
+        applied: bool,
+        actor: &str,
+        at: i64,
+    ) -> Logged {
         Logged {
             rev: at as u64,
-            audit: Audit { machine: "bead".into(), lc_key: bead.into(), event: event.into(), expect: from.into(), from_state: from.into(), to_state: to.into(), applied, refusal: (!applied).then(|| "IllegalTransition".to_string()), evidence: json!({}), actor: actor.into(), at },
+            audit: Audit {
+                machine: "bead".into(),
+                lc_key: bead.into(),
+                event: event.into(),
+                expect: from.into(),
+                from_state: from.into(),
+                to_state: to.into(),
+                applied,
+                refusal: (!applied).then(|| "IllegalTransition".to_string()),
+                evidence: json!({}),
+                actor: actor.into(),
+                at,
+            },
         }
     }
 
     fn move_of(l: &Logged) -> Move<'_> {
         let a = &l.audit;
-        Move { rev: l.rev, machine: &a.machine, lc_key: &a.lc_key, event: &a.event, from_state: &a.from_state, to_state: &a.to_state, applied: a.applied, refusal: a.refusal.as_deref(), actor: &a.actor, at: a.at }
+        Move {
+            rev: l.rev,
+            machine: &a.machine,
+            lc_key: &a.lc_key,
+            event: &a.event,
+            from_state: &a.from_state,
+            to_state: &a.to_state,
+            applied: a.applied,
+            refusal: a.refusal.as_deref(),
+            actor: &a.actor,
+            at: a.at,
+        }
     }
 
     /// A sqlite store whose log holds `log`, one revision per audit.
@@ -571,15 +810,34 @@ mod tests {
         use state_store::{events_key, Object, Rev, Write};
         use state_store_sqlite::{Options, SqliteBackend};
         let dir = Box::leak(Box::new(testkit::TempDir::new("spira-lc-ops-log")));
-        let b = SqliteBackend::open(&dir.path().join("control.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+        let b = SqliteBackend::open(
+            &dir.path().join("control.db"),
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
         let mut head = b.head().unwrap();
         for l in log {
             let a = serde_json::to_value(&l.audit).unwrap();
             let events = json!({ "refused": !l.audit.applied, "evidence": { if l.audit.applied { "then" } else { "else" }: [a] } });
-            let write = Write::Put { key: events_key(head + 1), value: Object::new(events).encode(), create_rev: Rev::new(head + 1, 0), prev: None };
+            let write = Write::Put {
+                key: events_key(head + 1),
+                value: Object::new(events).encode(),
+                create_rev: Rev::new(head + 1, 0),
+                prev: None,
+            };
             head = b.commit(head, &[write]).unwrap();
         }
-        let c = Contract::open(b, Ports::virtual_clock(&VirtualClock::new(0)), Config { min_lock_ttl_ms: 1_000 }).unwrap();
+        let c = Contract::open(
+            b,
+            Ports::virtual_clock(&VirtualClock::new(0)),
+            Config {
+                min_lock_ttl_ms: 1_000,
+            },
+        )
+        .unwrap();
         Store::new(c, 1_000)
     }
 
@@ -588,14 +846,22 @@ mod tests {
     fn the_graph_is_json_edges_with_state_names_and_events() {
         let out = graph_json("bead");
         let edges: Vec<Value> = serde_json::from_str(&out).unwrap();
-        let has = |f: &str, ev: &str, t: &str| edges.iter().any(|e| e["from"] == f && e["event"] == ev && e["to"] == t);
+        let has = |f: &str, ev: &str, t: &str| {
+            edges
+                .iter()
+                .any(|e| e["from"] == f && e["event"] == ev && e["to"] == t)
+        };
         assert!(has("READY", "Claim", "WORKING"), "{out}");
         assert!(has("SUBMITTED", "GatePass", "CERTIFIED"), "{out}");
         assert!(has("CERTIFIED", "GateRed", "REWORK"), "{out}");
         let terminal = ["LANDED", "DROPPED", "SUPERSEDED", "DONE"];
         let exits = |e: &&Value| terminal.iter().any(|t| e["from"] == *t);
-        let revert = |e: &Value| e["from"] == "LANDED" && e["event"] == "Reverted" && e["to"] == "REWORK";
-        assert!(edges.iter().filter(exits).all(revert), "the only exit from a terminal state is a revert: {out}");
+        let revert =
+            |e: &Value| e["from"] == "LANDED" && e["event"] == "Reverted" && e["to"] == "REWORK";
+        assert!(
+            edges.iter().filter(exits).all(revert),
+            "the only exit from a terminal state is a revert: {out}"
+        );
         assert!(edges.iter().any(revert), "{out}");
     }
 
@@ -608,12 +874,33 @@ mod tests {
             assert_eq!(rc, 0, "{out}");
             serde_json::from_str(&out).unwrap()
         };
-        let has = |edges: &[Value], f: &str, ev: &str, t: &str| edges.iter().any(|e| e["from"] == f && e["event"] == ev && e["to"] == t);
+        let has = |edges: &[Value], f: &str, ev: &str, t: &str| {
+            edges
+                .iter()
+                .any(|e| e["from"] == f && e["event"] == ev && e["to"] == t)
+        };
         let batch = edges(&["--machine", "batch"]);
-        assert!(has(&batch, "OPEN", "Abandon", "ABANDONED") && has(&batch, "GREEN", "FastForward", "LANDED"));
-        assert!(has(&edges(&["--machine", "ask"]), "OPEN", "Answer", "ANSWERED"));
-        assert!(has(&edges(&["--machine", "mending"]), "WAITING", "Pickup", "MENDING"));
-        assert_eq!(edges(&[]), edges(&["--machine", "bead"]), "no flag answers as the bead machine");
+        assert!(
+            has(&batch, "OPEN", "Abandon", "ABANDONED")
+                && has(&batch, "GREEN", "FastForward", "LANDED")
+        );
+        assert!(has(
+            &edges(&["--machine", "ask"]),
+            "OPEN",
+            "Answer",
+            "ANSWERED"
+        ));
+        assert!(has(
+            &edges(&["--machine", "mending"]),
+            "WAITING",
+            "Pickup",
+            "MENDING"
+        ));
+        assert_eq!(
+            edges(&[]),
+            edges(&["--machine", "bead"]),
+            "no flag answers as the bead machine"
+        );
         let (rc, out) = cmd_ops_graph(&["--machine".into(), "delivery".into()]);
         assert_eq!(rc, 2, "{out}");
     }
@@ -621,10 +908,34 @@ mod tests {
     #[test_id(t6nvk34)]
     #[test]
     fn the_transitions_machine_is_one_the_log_carries_bead_facts_for() {
-        assert_eq!(machine_arg("ops-transitions", &[], &TRANSITION_MACHINES), Ok("bead"));
-        assert_eq!(machine_arg("ops-transitions", &["--machine".into(), "batch".into()], &TRANSITION_MACHINES), Ok("batch"));
-        assert_eq!(machine_arg("ops-transitions", &["--machine".into(), "bead' OR 1=1 --".into()], &TRANSITION_MACHINES).unwrap_err().0, 2);
-        let refused = machine_arg("ops-transitions", &["--machine".into(), "ask".into()], &TRANSITION_MACHINES).unwrap_err();
+        assert_eq!(
+            machine_arg("ops-transitions", &[], &TRANSITION_MACHINES),
+            Ok("bead")
+        );
+        assert_eq!(
+            machine_arg(
+                "ops-transitions",
+                &["--machine".into(), "batch".into()],
+                &TRANSITION_MACHINES
+            ),
+            Ok("batch")
+        );
+        assert_eq!(
+            machine_arg(
+                "ops-transitions",
+                &["--machine".into(), "bead' OR 1=1 --".into()],
+                &TRANSITION_MACHINES
+            )
+            .unwrap_err()
+            .0,
+            2
+        );
+        let refused = machine_arg(
+            "ops-transitions",
+            &["--machine".into(), "ask".into()],
+            &TRANSITION_MACHINES,
+        )
+        .unwrap_err();
         assert_eq!(refused.0, 2);
         assert!(refused.1.starts_with("ops-transitions:"), "{}", refused.1);
     }
@@ -646,12 +957,33 @@ mod tests {
         let log = [
             audit("sp-a", "Claim", "READY", "WORKING", true, "d", now - 10),
             audit("sp-a", "Hold", "WORKING", "WORKING", true, "d", now - 9),
-            audit("sp-a", "Submit", "WORKING", "SUBMITTED", false, "d", now - 8),
-            audit("sp-b", "Claim", "READY", "WORKING", true, "d", now - DAY_S - 1),
+            audit(
+                "sp-a",
+                "Submit",
+                "WORKING",
+                "SUBMITTED",
+                false,
+                "d",
+                now - 8,
+            ),
+            audit(
+                "sp-b",
+                "Claim",
+                "READY",
+                "WORKING",
+                true,
+                "d",
+                now - DAY_S - 1,
+            ),
         ];
         let s = logged_store(&log);
         let rows = transitions(&s, "bead", now).unwrap();
-        assert_eq!(rows, [json!({"seq": "1", "bead_id": "sp-a", "event": "Claim", "from_state": "READY", "to_state": "WORKING", "at": (now - 10).to_string()})]);
+        assert_eq!(
+            rows,
+            [
+                json!({"seq": "1", "bead_id": "sp-a", "event": "Claim", "from_state": "READY", "to_state": "WORKING", "at": (now - 10).to_string()})
+            ]
+        );
         assert!(transitions(&s, "batch", now).unwrap().is_empty());
     }
 
@@ -659,16 +991,55 @@ mod tests {
     #[test]
     fn refusals_group_by_who_asked_and_name_the_newest_five_examples() {
         let now = 1_000_000;
-        let log: Vec<Logged> = (0..7).map(|n| audit(&format!("sp-{n}"), "Submit", "READY", "READY", false, "dwarf", now - 100 + n)).chain([audit("sp-x", "Submit", "READY", "SUBMITTED", true, "dwarf", now - 5), audit("sp-y", "Submit", "READY", "READY", false, "other", now - 2 * DAY_S)]).collect();
+        let log: Vec<Logged> = (0..7)
+            .map(|n| {
+                audit(
+                    &format!("sp-{n}"),
+                    "Submit",
+                    "READY",
+                    "READY",
+                    false,
+                    "dwarf",
+                    now - 100 + n,
+                )
+            })
+            .chain([
+                audit(
+                    "sp-x",
+                    "Submit",
+                    "READY",
+                    "SUBMITTED",
+                    true,
+                    "dwarf",
+                    now - 5,
+                ),
+                audit(
+                    "sp-y",
+                    "Submit",
+                    "READY",
+                    "READY",
+                    false,
+                    "other",
+                    now - 2 * DAY_S,
+                ),
+            ])
+            .collect();
         let mut refused = Refusals::new(now - 3_600);
         log.iter().rev().for_each(|l| refused.take(&move_of(l)));
         let rows = refused.rows();
-        assert_eq!(rows.len(), 1, "an applied event and one outside the window are no refusal: {rows:?}");
+        assert_eq!(
+            rows.len(),
+            1,
+            "an applied event and one outside the window are no refusal: {rows:?}"
+        );
         assert_eq!(rows[0]["n"], "7");
         assert_eq!(rows[0]["first_at"], (now - 100).to_string());
         assert_eq!(rows[0]["last_at"], (now - 94).to_string());
         assert_eq!(rows[0]["examples"].as_str().unwrap().split(',').count(), 5);
-        assert!(rows[0]["examples"].as_str().unwrap().starts_with(&format!("sp-6@{}", now - 94)));
+        assert!(rows[0]["examples"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("sp-6@{}", now - 94)));
     }
 
     fn edge_rows<B: Backend>(store: &Store<B>, now: i64) -> Value {
@@ -688,7 +1059,6 @@ mod tests {
         l.audit.refusal = Some(why.into());
         l
     }
-
 
     #[test_id(t3uo1aw)]
     #[test]
@@ -728,46 +1098,96 @@ mod tests {
             other,
         ];
         for n in 0..8 {
-            log.push(refused(&format!("sp-{n}"), "READY", "IllegalTransition", now - 7_000 + n * 40));
+            log.push(refused(
+                &format!("sp-{n}"),
+                "READY",
+                "IllegalTransition",
+                now - 7_000 + n * 40,
+            ));
         }
         for n in 0..3 {
-            let mut l = refused(&format!("sp-e{n}"), "READY", "IllegalTransition", now - 100 + n);
+            let mut l = refused(
+                &format!("sp-e{n}"),
+                "READY",
+                "IllegalTransition",
+                now - 100 + n,
+            );
             l.audit.actor = "e".into();
             log.push(l);
         }
-        log.push(refused("sp-s", "WORKING", "StaleVersion", now - 90_000 + 3_600 * 24));
+        log.push(refused(
+            "sp-s",
+            "WORKING",
+            "StaleVersion",
+            now - 90_000 + 3_600 * 24,
+        ));
         log.sort_by_key(|l| l.audit.at);
         let store = logged_store(&log);
         store.fold_refusals(now, 100_000).unwrap();
         for window in [DAY_S, 3_600] {
             let rows = refusal_rows(&store, now, window as u64);
-            assert_eq!(rows, refusal_reference(&store, now, window), "window {window}");
+            assert_eq!(
+                rows,
+                refusal_reference(&store, now, window),
+                "window {window}"
+            );
         }
         let rows = refusal_rows(&store, now, DAY_S as u64);
-        assert!(rows.as_array().unwrap().iter().any(|r| r["actor"] == "d" && r["n"] == "8" && r["examples"].as_str().unwrap().split(',').count() == 5), "{rows}");
-        assert!(rows.as_array().unwrap().iter().any(|r| r["actor"] == "e" && r["n"] == "3"), "{rows}");
+        assert!(
+            rows.as_array().unwrap().iter().any(|r| r["actor"] == "d"
+                && r["n"] == "8"
+                && r["examples"].as_str().unwrap().split(',').count() == 5),
+            "{rows}"
+        );
+        assert!(
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["actor"] == "e" && r["n"] == "3"),
+            "{rows}"
+        );
     }
 
     fn refusal_keys<B: Backend>(s: &Store<B>) -> Vec<(String, Value)> {
-        let (items, _) = s.contract().list(&[crate::control::keys::REFUSALS], &state_store::Selector::Everything).unwrap();
-        items.into_iter().filter(|i| i.key != crate::control::keys::REFUSALS_CURSOR).map(|i| (i.key, i.value.data)).collect()
+        let (items, _) = s
+            .contract()
+            .list(
+                &[crate::control::keys::REFUSALS],
+                &state_store::Selector::Everything,
+            )
+            .unwrap();
+        items
+            .into_iter()
+            .filter(|i| i.key != crate::control::keys::REFUSALS_CURSOR)
+            .map(|i| (i.key, i.value.data))
+            .collect()
     }
 
     #[test_id(ton0krc)]
     #[test]
     fn while_the_refusal_tally_fills_ops_refusals_cannot_tell() {
         let now = 1_000_020;
-        let log = [refused("sp-a", "READY", "IllegalTransition", now - 60), refused("sp-b", "READY", "IllegalTransition", now - 50), refused("sp-c", "READY", "IllegalTransition", now - 40)];
+        let log = [
+            refused("sp-a", "READY", "IllegalTransition", now - 60),
+            refused("sp-b", "READY", "IllegalTransition", now - 50),
+            refused("sp-c", "READY", "IllegalTransition", now - 40),
+        ];
         let store = logged_store(&log);
         let filling = |store: &_| {
             let (rc, out) = refusals_answer(store, now, 3_600);
-            (rc, out.starts_with("cannot tell: the refusal tally is filling: covered from "))
+            (
+                rc,
+                out.starts_with("cannot tell: the refusal tally is filling: covered from "),
+            )
         };
         assert_eq!(filling(&store), (2, true));
         store.fold_refusals(now, 1).unwrap();
         assert_eq!(filling(&store), (2, true));
         store.fold_refusals(now, 100).unwrap();
-        assert_eq!(refusal_rows(&store, now, 3_600).as_array().unwrap().len(), 1);
+        assert_eq!(
+            refusal_rows(&store, now, 3_600).as_array().unwrap().len(),
+            1
+        );
         let empty = logged_store(&[]);
         empty.fold_refusals(now, 100).unwrap();
         assert_eq!(refusal_rows(&empty, now, 3_600), json!([]));
@@ -786,11 +1206,27 @@ mod tests {
     #[test]
     fn folding_the_refusals_twice_or_in_small_steps_gives_the_tally_of_one_fold() {
         let now = 1_000_000_000;
-        let log: Vec<Logged> = (0..40).map(|n| refused(&format!("sp-{}", n % 7), "READY", if n % 3 == 0 { "StaleVersion" } else { "IllegalTransition" }, now - 50_000 + n * 600)).collect();
+        let log: Vec<Logged> = (0..40)
+            .map(|n| {
+                refused(
+                    &format!("sp-{}", n % 7),
+                    "READY",
+                    if n % 3 == 0 {
+                        "StaleVersion"
+                    } else {
+                        "IllegalTransition"
+                    },
+                    now - 50_000 + n * 600,
+                )
+            })
+            .collect();
         let (whole, stepped) = (logged_store(&log), logged_store(&log));
         whole.fold_refusals(now, 10_000).unwrap();
         let again = whole.fold_refusals(now, 10_000).unwrap();
-        assert!(!again.committed, "a fold with nothing new writes nothing: {again:?}");
+        assert!(
+            !again.committed,
+            "a fold with nothing new writes nothing: {again:?}"
+        );
         let mut steps = 0;
         loop {
             steps += 1;
@@ -802,13 +1238,30 @@ mod tests {
         assert_eq!(refusal_keys(&stepped), refusal_keys(&whole));
         assert!(!refusal_keys(&whole).is_empty());
         stepped.fold_refusals(now, 3).unwrap();
-        assert_eq!(refusal_keys(&stepped), refusal_keys(&whole), "a repeated step changes nothing");
-        assert_eq!(refusal_rows(&stepped, now, DAY_S as u64), refusal_reference(&stepped, now, DAY_S));
+        assert_eq!(
+            refusal_keys(&stepped),
+            refusal_keys(&whole),
+            "a repeated step changes nothing"
+        );
+        assert_eq!(
+            refusal_rows(&stepped, now, DAY_S as u64),
+            refusal_reference(&stepped, now, DAY_S)
+        );
     }
 
     fn edge_keys<B: Backend>(s: &Store<B>) -> Vec<(String, Value)> {
-        let (items, _) = s.contract().list(&[crate::control::keys::EDGES], &state_store::Selector::Everything).unwrap();
-        items.into_iter().filter(|i| i.key != crate::control::keys::EDGES_CURSOR).map(|i| (i.key, i.value.data)).collect()
+        let (items, _) = s
+            .contract()
+            .list(
+                &[crate::control::keys::EDGES],
+                &state_store::Selector::Everything,
+            )
+            .unwrap();
+        items
+            .into_iter()
+            .filter(|i| i.key != crate::control::keys::EDGES_CURSOR)
+            .map(|i| (i.key, i.value.data))
+            .collect()
     }
 
     #[test_id(tuspb85)]
@@ -818,10 +1271,34 @@ mod tests {
         let mut other = audit("sp-o", "Claim", "READY", "WORKING", true, "d", now - 10);
         other.audit.machine = "batch".into();
         let log = [
-            audit("sp-old", "Claim", "READY", "WORKING", true, "d", now - DAY_S - 120),
+            audit(
+                "sp-old",
+                "Claim",
+                "READY",
+                "WORKING",
+                true,
+                "d",
+                now - DAY_S - 120,
+            ),
             refused("sp-old", "READY", "IllegalTransition", now - DAY_S - 60),
-            audit("sp-b", "Claim", "READY", "WORKING", true, "d", now - 2 * HOUR_S),
-            audit("sp-a", "Claim", "READY", "WORKING", true, "d", now - 3 * HOUR_S),
+            audit(
+                "sp-b",
+                "Claim",
+                "READY",
+                "WORKING",
+                true,
+                "d",
+                now - 2 * HOUR_S,
+            ),
+            audit(
+                "sp-a",
+                "Claim",
+                "READY",
+                "WORKING",
+                true,
+                "d",
+                now - 3 * HOUR_S,
+            ),
             audit("sp-a", "Release", "WORKING", "READY", true, "d", now - 125),
             audit("sp-a", "Claim", "READY", "WORKING", true, "d", now - 60),
             audit("sp-c", "Submit", "READY", "READY", false, "d", now - 30),
@@ -835,7 +1312,13 @@ mod tests {
         let rows = edge_rows(&store, now);
         assert_eq!(rows, reference_rows(&store, now));
         assert_eq!(rows.as_array().unwrap().len(), 4, "{rows}");
-        let refusals: Vec<_> = rows.as_array().unwrap().iter().filter(|r| r["kind"] == "refused").map(|r| r["refusal"].as_str().unwrap()).collect();
+        let refusals: Vec<_> = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["kind"] == "refused")
+            .map(|r| r["refusal"].as_str().unwrap())
+            .collect();
         assert_eq!(refusals.len(), 2, "{refusals:?}");
     }
 
@@ -844,17 +1327,45 @@ mod tests {
     fn the_edge_tally_counts_the_hour_and_the_day_and_keeps_refusals_apart() {
         let now = 1_000_020;
         let log = [
-            audit("sp-b", "Claim", "READY", "WORKING", true, "d", now - 2 * HOUR_S),
+            audit(
+                "sp-b",
+                "Claim",
+                "READY",
+                "WORKING",
+                true,
+                "d",
+                now - 2 * HOUR_S,
+            ),
             audit("sp-a", "Claim", "READY", "WORKING", true, "d", now - 60),
             audit("sp-c", "Submit", "READY", "READY", false, "d", now - 30),
         ];
         let store = logged_store(&log);
         store.fold_edges(now, 100_000).unwrap();
         let rows = edge_rows(&store, now);
-        let applied = rows.as_array().unwrap().iter().find(|r| r["kind"] == "applied").unwrap();
-        assert_eq!((applied["n_1h"].as_str(), applied["n_24h"].as_str(), applied["last_at"].as_str()), (Some("1"), Some("2"), Some((now - 60).to_string().as_str())));
-        let refused = rows.as_array().unwrap().iter().find(|r| r["kind"] == "refused").unwrap();
-        assert_eq!((refused["to_state"].clone(), refused["refusal"].as_str()), (Value::Null, Some("IllegalTransition")));
+        let applied = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["kind"] == "applied")
+            .unwrap();
+        assert_eq!(
+            (
+                applied["n_1h"].as_str(),
+                applied["n_24h"].as_str(),
+                applied["last_at"].as_str()
+            ),
+            (Some("1"), Some("2"), Some((now - 60).to_string().as_str()))
+        );
+        let refused = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["kind"] == "refused")
+            .unwrap();
+        assert_eq!(
+            (refused["to_state"].clone(), refused["refusal"].as_str()),
+            (Value::Null, Some("IllegalTransition"))
+        );
     }
 
     #[test_id(tacolss)]
@@ -866,7 +1377,10 @@ mod tests {
         let at = now - 5 * DAY_S + 30_000;
         whole.fold_edges(at, 10_000).unwrap();
         let again = whole.fold_edges(at, 10_000).unwrap();
-        assert!(!again.committed, "a fold with nothing new writes nothing: {again:?}");
+        assert!(
+            !again.committed,
+            "a fold with nothing new writes nothing: {again:?}"
+        );
         let mut steps = 0;
         loop {
             steps += 1;
@@ -878,20 +1392,42 @@ mod tests {
         assert_eq!(edge_keys(&stepped), edge_keys(&whole));
         assert!(!edge_keys(&whole).is_empty());
         stepped.fold_edges(at, 3).unwrap();
-        assert_eq!(edge_keys(&stepped), edge_keys(&whole), "a repeated step changes nothing");
+        assert_eq!(
+            edge_keys(&stepped),
+            edge_keys(&whole),
+            "a repeated step changes nothing"
+        );
     }
 
     #[test_id(tfqeoox)]
     #[test]
     fn while_the_edge_tally_fills_ops_edges_cannot_tell() {
         let now = 1_000_020;
-        let log = [audit("sp-a", "Claim", "READY", "WORKING", true, "d", now - 60), audit("sp-b", "Claim", "READY", "WORKING", true, "d", now - 50), audit("sp-c", "Claim", "READY", "WORKING", true, "d", now - 40)];
+        let log = [
+            audit("sp-a", "Claim", "READY", "WORKING", true, "d", now - 60),
+            audit("sp-b", "Claim", "READY", "WORKING", true, "d", now - 50),
+            audit("sp-c", "Claim", "READY", "WORKING", true, "d", now - 40),
+        ];
         let store = logged_store(&log);
         let (rc, out) = view_rows(&store, "ops_edges", now);
-        assert_eq!((rc, out.starts_with("cannot tell: the edge tally is filling: ")), (2, true), "{out}");
+        assert_eq!(
+            (
+                rc,
+                out.starts_with("cannot tell: the edge tally is filling: ")
+            ),
+            (2, true),
+            "{out}"
+        );
         store.fold_edges(now, 1).unwrap();
         let (rc, out) = view_rows(&store, "ops_edges", now);
-        assert_eq!((rc, out.starts_with("cannot tell: the edge tally is filling: ")), (2, true), "{out}");
+        assert_eq!(
+            (
+                rc,
+                out.starts_with("cannot tell: the edge tally is filling: ")
+            ),
+            (2, true),
+            "{out}"
+        );
         store.fold_edges(now, 100).unwrap();
         assert_eq!(edge_rows(&store, now).as_array().unwrap().len(), 1);
         let empty = logged_store(&[]);
@@ -903,15 +1439,36 @@ mod tests {
     #[test]
     fn a_minute_older_than_a_day_is_not_counted_and_the_next_fold_deletes_it() {
         let now = 1_000_020;
-        let store = logged_store(&[audit("sp-old", "Claim", "READY", "WORKING", true, "d", now - DAY_S + 30), audit("sp-a", "Claim", "READY", "WORKING", true, "d", now - 60)]);
+        let store = logged_store(&[
+            audit(
+                "sp-old",
+                "Claim",
+                "READY",
+                "WORKING",
+                true,
+                "d",
+                now - DAY_S + 30,
+            ),
+            audit("sp-a", "Claim", "READY", "WORKING", true, "d", now - 60),
+        ]);
         store.fold_edges(now, 10_000).unwrap();
         let stale = crate::control::keys::edge_minute((now - DAY_S + 30).div_euclid(60));
-        assert!(edge_keys(&store).iter().any(|(k, _)| *k == stale), "the minute is held while inside the day");
+        assert!(
+            edge_keys(&store).iter().any(|(k, _)| *k == stale),
+            "the minute is held while inside the day"
+        );
         let later = now + 120;
         let rows = edge_rows(&store, later);
-        assert_eq!((rows[0]["n_24h"].as_str(), rows.as_array().unwrap().len()), (Some("1"), 1), "a minute outside the day is not counted");
+        assert_eq!(
+            (rows[0]["n_24h"].as_str(), rows.as_array().unwrap().len()),
+            (Some("1"), 1),
+            "a minute outside the day is not counted"
+        );
         store.fold_edges(later, 10_000).unwrap();
-        assert!(edge_keys(&store).iter().all(|(k, _)| *k != stale), "the stale minute is deleted by the next fold");
+        assert!(
+            edge_keys(&store).iter().all(|(k, _)| *k != stale),
+            "the stale minute is deleted by the next fold"
+        );
         assert_eq!(edge_keys(&store).len(), 1);
     }
 
@@ -922,12 +1479,42 @@ mod tests {
         for i in 0..n {
             let (id, at) = (format!("sp-{i}"), now - 5 * DAY_S + i * 60);
             let stay = 10 + i * i * 37;
-            s.create(&id, Some("harness"), None, at - 1, &Request::new(&format!("c{i}"), "t", "t")).unwrap();
-            let claim = BeadEvent { expect: BeadState::Ready, version: 0, kind: BeadEventKind::Claim { holder: "d".into(), lease_until: at + 3_600, stack: Default::default(), stack_depth: 0, stack_max_depth: 0, persona: None, directed: None, account: None }, actor: "d".into(), at: Some(at) };
-            s.claim(&id, &claim, &Request::new(&format!("k{i}"), "t", "t")).unwrap();
+            s.create(
+                &id,
+                Some("harness"),
+                None,
+                at - 1,
+                &Request::new(&format!("c{i}"), "t", "t"),
+            )
+            .unwrap();
+            let claim = BeadEvent {
+                expect: BeadState::Ready,
+                version: 0,
+                kind: BeadEventKind::Claim {
+                    holder: "d".into(),
+                    lease_until: at + 3_600,
+                    stack: Default::default(),
+                    stack_depth: 0,
+                    stack_max_depth: 0,
+                    persona: None,
+                    directed: None,
+                    account: None,
+                },
+                actor: "d".into(),
+                at: Some(at),
+            };
+            s.claim(&id, &claim, &Request::new(&format!("k{i}"), "t", "t"))
+                .unwrap();
             let version = s.record(&id).unwrap().unwrap().value.row.version;
-            let release = BeadEvent { expect: BeadState::Working, version, kind: BeadEventKind::Release, actor: "d".into(), at: Some(at + stay) };
-            s.apply(&id, &release, &Request::new(&format!("r{i}"), "t", "t")).unwrap();
+            let release = BeadEvent {
+                expect: BeadState::Working,
+                version,
+                kind: BeadEventKind::Release,
+                actor: "d".into(),
+                at: Some(at + stay),
+            };
+            s.apply(&id, &release, &Request::new(&format!("r{i}"), "t", "t"))
+                .unwrap();
             stays.push(stay);
         }
         (s, stays)
@@ -939,8 +1526,18 @@ mod tests {
     }
 
     fn day_keys<B: Backend>(s: &Store<B>) -> Vec<(String, Value)> {
-        let (items, _) = s.contract().list(&[crate::control::keys::STAYS], &state_store::Selector::Everything).unwrap();
-        items.into_iter().filter(|i| i.key != crate::control::keys::STAYS_CURSOR).map(|i| (i.key, i.value.data)).collect()
+        let (items, _) = s
+            .contract()
+            .list(
+                &[crate::control::keys::STAYS],
+                &state_store::Selector::Everything,
+            )
+            .unwrap();
+        items
+            .into_iter()
+            .filter(|i| i.key != crate::control::keys::STAYS_CURSOR)
+            .map(|i| (i.key, i.value.data))
+            .collect()
     }
 
     #[test_id(tw7j1yn)]
@@ -950,11 +1547,16 @@ mod tests {
         for n in [20, 41, 3] {
             let (s, stays) = worked(n, now);
             s.fold_stays(now, 1_000).unwrap();
-            let StayTally::Ready { p95: p, .. } = s.stay_tally(now).unwrap() else { panic!("filling") };
+            let StayTally::Ready { p95: p, .. } = s.stay_tally(now).unwrap() else {
+                panic!("filling")
+            };
             let (p95, samples) = p["WORKING"];
             let exact = exact_p95(stays);
             assert_eq!(samples, n as usize);
-            assert!(p95 >= exact && p95 as f64 <= exact as f64 * 1.091, "tally {p95} vs exact {exact}");
+            assert!(
+                p95 >= exact && p95 as f64 <= exact as f64 * 1.091,
+                "tally {p95} vs exact {exact}"
+            );
         }
     }
 
@@ -966,7 +1568,10 @@ mod tests {
         let (stepped, _) = worked(25, now);
         whole.fold_stays(now, 10_000).unwrap();
         let again = whole.fold_stays(now, 10_000).unwrap();
-        assert!(!again.committed, "a fold with nothing new writes nothing: {again:?}");
+        assert!(
+            !again.committed,
+            "a fold with nothing new writes nothing: {again:?}"
+        );
         let mut steps = 0;
         loop {
             steps += 1;
@@ -979,7 +1584,11 @@ mod tests {
         assert_eq!(day_keys(&stepped), day_keys(&whole));
         assert!(!day_keys(&whole).is_empty());
         stepped.fold_stays(now, 3).unwrap();
-        assert_eq!(day_keys(&stepped), day_keys(&whole), "a repeated step changes nothing");
+        assert_eq!(
+            day_keys(&stepped),
+            day_keys(&whole),
+            "a repeated step changes nothing"
+        );
     }
 
     #[test_id(tvjj7ho)]
@@ -989,12 +1598,42 @@ mod tests {
         let build = || {
             let s = store();
             let stay = |id: &str, from: i64, to: i64| {
-                s.create(id, Some("harness"), None, from - 1, &Request::new(&format!("c-{id}"), "t", "t")).unwrap();
-                let claim = BeadEvent { expect: BeadState::Ready, version: 0, kind: BeadEventKind::Claim { holder: "d".into(), lease_until: from + 3_600, stack: Default::default(), stack_depth: 0, stack_max_depth: 0, persona: None, directed: None, account: None }, actor: "d".into(), at: Some(from) };
-                s.claim(id, &claim, &Request::new(&format!("k-{id}"), "t", "t")).unwrap();
+                s.create(
+                    id,
+                    Some("harness"),
+                    None,
+                    from - 1,
+                    &Request::new(&format!("c-{id}"), "t", "t"),
+                )
+                .unwrap();
+                let claim = BeadEvent {
+                    expect: BeadState::Ready,
+                    version: 0,
+                    kind: BeadEventKind::Claim {
+                        holder: "d".into(),
+                        lease_until: from + 3_600,
+                        stack: Default::default(),
+                        stack_depth: 0,
+                        stack_max_depth: 0,
+                        persona: None,
+                        directed: None,
+                        account: None,
+                    },
+                    actor: "d".into(),
+                    at: Some(from),
+                };
+                s.claim(id, &claim, &Request::new(&format!("k-{id}"), "t", "t"))
+                    .unwrap();
                 let version = s.record(id).unwrap().unwrap().value.row.version;
-                let release = BeadEvent { expect: BeadState::Working, version, kind: BeadEventKind::Release, actor: "d".into(), at: Some(to) };
-                s.apply(id, &release, &Request::new(&format!("r-{id}"), "t", "t")).unwrap();
+                let release = BeadEvent {
+                    expect: BeadState::Working,
+                    version,
+                    kind: BeadEventKind::Release,
+                    actor: "d".into(),
+                    at: Some(to),
+                };
+                s.apply(id, &release, &Request::new(&format!("r-{id}"), "t", "t"))
+                    .unwrap();
             };
             stay("sp-before", now - 30 * DAY_S, now - 29 * DAY_S);
             stay("sp-across", now - 20 * DAY_S, now - 10 * DAY_S);
@@ -1004,10 +1643,25 @@ mod tests {
         whole.fold_stays(now, 10_000).unwrap();
         while stepped.fold_stays(now, 2).unwrap().revs == 2 {}
         assert_eq!(day_keys(&stepped), day_keys(&whole));
-        let cursor = whole.contract().get(crate::control::keys::STAYS_CURSOR).unwrap().unwrap().value.data;
-        assert_eq!(cursor["filled_from"], now - 14 * DAY_S, "the fill started from the window's start");
-        let StayTally::Ready { p95: p, .. } = whole.stay_tally(now).unwrap() else { panic!("filling: {cursor}") };
-        assert_eq!(p["WORKING"].1, 1, "only the stay that ended inside the window, which began before it");
+        let cursor = whole
+            .contract()
+            .get(crate::control::keys::STAYS_CURSOR)
+            .unwrap()
+            .unwrap()
+            .value
+            .data;
+        assert_eq!(
+            cursor["filled_from"],
+            now - 14 * DAY_S,
+            "the fill started from the window's start"
+        );
+        let StayTally::Ready { p95: p, .. } = whole.stay_tally(now).unwrap() else {
+            panic!("filling: {cursor}")
+        };
+        assert_eq!(
+            p["WORKING"].1, 1,
+            "only the stay that ended inside the window, which began before it"
+        );
         assert!(p["WORKING"].0 >= 10 * DAY_S);
     }
 
@@ -1018,37 +1672,111 @@ mod tests {
         let now = 2_000_000_000;
         let s = store();
         let at = now - DAY_S;
-        s.create("sp-a", Some("harness"), None, at - 1, &Request::new("c-a", "t", "t")).unwrap();
-        let claim = BeadEvent { expect: BeadState::Ready, version: 0, kind: BeadEventKind::Claim { holder: "d".into(), lease_until: at + 3_600, stack: Default::default(), stack_depth: 0, stack_max_depth: 0, persona: None, directed: None, account: None }, actor: "d".into(), at: Some(at) };
-        s.claim("sp-a", &claim, &Request::new("k-a", "t", "t")).unwrap();
+        s.create(
+            "sp-a",
+            Some("harness"),
+            None,
+            at - 1,
+            &Request::new("c-a", "t", "t"),
+        )
+        .unwrap();
+        let claim = BeadEvent {
+            expect: BeadState::Ready,
+            version: 0,
+            kind: BeadEventKind::Claim {
+                holder: "d".into(),
+                lease_until: at + 3_600,
+                stack: Default::default(),
+                stack_depth: 0,
+                stack_max_depth: 0,
+                persona: None,
+                directed: None,
+                account: None,
+            },
+            actor: "d".into(),
+            at: Some(at),
+        };
+        s.claim("sp-a", &claim, &Request::new("k-a", "t", "t"))
+            .unwrap();
         s.fold_stays(now, 10_000).unwrap();
-        let stale = crate::control::keys::stay_day("WORKING", (now - 14 * DAY_S).div_euclid(DAY_S) - 1);
-        s.contract().txn(&Txn::new().put(&stale, Object::new(json!({"n": 5, "b": {"200": 5}}))), &Request::new("plant", "t", "t")).unwrap();
+        let stale =
+            crate::control::keys::stay_day("WORKING", (now - 14 * DAY_S).div_euclid(DAY_S) - 1);
+        s.contract()
+            .txn(
+                &Txn::new().put(&stale, Object::new(json!({"n": 5, "b": {"200": 5}}))),
+                &Request::new("plant", "t", "t"),
+            )
+            .unwrap();
         let samples = |s: &Store<MemBackend>| match s.stay_tally(now).unwrap() {
             StayTally::Ready { p95: p, .. } => p.get("WORKING").map_or(0, |w| w.1),
             _ => panic!("filling"),
         };
         assert_eq!(samples(&s), 0, "a day outside the window is not counted");
         let version = s.record("sp-a").unwrap().unwrap().value.row.version;
-        let release = BeadEvent { expect: BeadState::Working, version, kind: BeadEventKind::Release, actor: "d".into(), at: Some(at + 60) };
-        s.apply("sp-a", &release, &Request::new("r-a", "t", "t")).unwrap();
+        let release = BeadEvent {
+            expect: BeadState::Working,
+            version,
+            kind: BeadEventKind::Release,
+            actor: "d".into(),
+            at: Some(at + 60),
+        };
+        s.apply("sp-a", &release, &Request::new("r-a", "t", "t"))
+            .unwrap();
         s.fold_stays(now, 10_000).unwrap();
         assert_eq!(samples(&s), 1);
-        assert!(day_keys(&s).iter().all(|(k, _)| *k != stale), "the stale day key is deleted by the next fold");
+        assert!(
+            day_keys(&s).iter().all(|(k, _)| *k != stale),
+            "the stale day key is deleted by the next fold"
+        );
     }
 
     /// One bead claimed at `from` and released at `to`: a READY stay and a WORKING stay end.
     fn one_stay(s: &Store<MemBackend>, id: &str, from: i64, to: i64) {
-        s.create(id, Some("harness"), None, from - 1, &Request::new(&format!("c-{id}"), "t", "t")).unwrap();
-        let claim = BeadEvent { expect: BeadState::Ready, version: 0, kind: BeadEventKind::Claim { holder: "d".into(), lease_until: from + 3_600, stack: Default::default(), stack_depth: 0, stack_max_depth: 0, persona: None, directed: None, account: None }, actor: "d".into(), at: Some(from) };
-        s.claim(id, &claim, &Request::new(&format!("k-{id}"), "t", "t")).unwrap();
+        s.create(
+            id,
+            Some("harness"),
+            None,
+            from - 1,
+            &Request::new(&format!("c-{id}"), "t", "t"),
+        )
+        .unwrap();
+        let claim = BeadEvent {
+            expect: BeadState::Ready,
+            version: 0,
+            kind: BeadEventKind::Claim {
+                holder: "d".into(),
+                lease_until: from + 3_600,
+                stack: Default::default(),
+                stack_depth: 0,
+                stack_max_depth: 0,
+                persona: None,
+                directed: None,
+                account: None,
+            },
+            actor: "d".into(),
+            at: Some(from),
+        };
+        s.claim(id, &claim, &Request::new(&format!("k-{id}"), "t", "t"))
+            .unwrap();
         let version = s.record(id).unwrap().unwrap().value.row.version;
-        let release = BeadEvent { expect: BeadState::Working, version, kind: BeadEventKind::Release, actor: "d".into(), at: Some(to) };
-        s.apply(id, &release, &Request::new(&format!("r-{id}"), "t", "t")).unwrap();
+        let release = BeadEvent {
+            expect: BeadState::Working,
+            version,
+            kind: BeadEventKind::Release,
+            actor: "d".into(),
+            at: Some(to),
+        };
+        s.apply(id, &release, &Request::new(&format!("r-{id}"), "t", "t"))
+            .unwrap();
     }
 
     fn stays_cursor_of(s: &Store<MemBackend>) -> Value {
-        s.contract().get(crate::control::keys::STAYS_CURSOR).unwrap().unwrap().value.data
+        s.contract()
+            .get(crate::control::keys::STAYS_CURSOR)
+            .unwrap()
+            .unwrap()
+            .value
+            .data
     }
 
     fn working_samples(s: &Store<MemBackend>, now: i64) -> usize {
@@ -1062,7 +1790,10 @@ mod tests {
     fn compacted_past_the_cursor(now: i64) -> (Store<MemBackend>, u64) {
         let (s, _) = worked(5, now);
         s.fold_stays(now, 10_000).unwrap();
-        assert!(stays_cursor_of(&s).get("uncovered").is_none(), "no compaction, no span");
+        assert!(
+            stays_cursor_of(&s).get("uncovered").is_none(),
+            "no compaction, no span"
+        );
         one_stay(&s, "sp-lost", now - 100, now - 40);
         let head = s.contract().head().unwrap();
         s.contract().compact(head).unwrap();
@@ -1075,7 +1806,11 @@ mod tests {
         let now = 1_000_000_000;
         let (s, floor) = compacted_past_the_cursor(now);
         let done = s.fold_stays(now, 10_000).unwrap();
-        assert_eq!((done.skipped_to, done.committed, done.stays), (Some(floor), true, 0), "{done:?}");
+        assert_eq!(
+            (done.skipped_to, done.committed, done.stays),
+            (Some(floor), true, 0),
+            "{done:?}"
+        );
         let cursor = stays_cursor_of(&s);
         assert_eq!(cursor["rev"], floor);
         assert_eq!(cursor["uncovered"], json!([now - 100, now]));
@@ -1083,7 +1818,11 @@ mod tests {
         let next = s.fold_stays(now, 10_000).unwrap();
         assert_eq!(next.skipped_to, None);
         assert_eq!(working_samples(&s, now), 6);
-        assert_eq!(stays_cursor_of(&s)["uncovered"], cursor["uncovered"], "an ordinary fold keeps the span");
+        assert_eq!(
+            stays_cursor_of(&s)["uncovered"],
+            cursor["uncovered"],
+            "an ordinary fold keeps the span"
+        );
     }
 
     #[test_id(tee6xt0)]
@@ -1095,7 +1834,10 @@ mod tests {
         one_stay(&s, "sp-lost-again", now + 20, now + 40);
         s.contract().compact(s.contract().head().unwrap()).unwrap();
         s.fold_stays(now + 60, 10_000).unwrap();
-        assert_eq!(stays_cursor_of(&s)["uncovered"], json!([now - 100, now + 60]));
+        assert_eq!(
+            stays_cursor_of(&s)["uncovered"],
+            json!([now - 100, now + 60])
+        );
     }
 
     #[test_id(t7addrr)]
@@ -1106,8 +1848,15 @@ mod tests {
         let head = s.contract().head().unwrap();
         s.contract().compact(head).unwrap();
         let done = s.fold_stays(now, 10_000).unwrap();
-        assert_eq!((done.skipped_to, done.committed), (Some(head), true), "{done:?}");
-        assert!(matches!(s.stay_tally(now).unwrap(), StayTally::Ready { .. }));
+        assert_eq!(
+            (done.skipped_to, done.committed),
+            (Some(head), true),
+            "{done:?}"
+        );
+        assert!(matches!(
+            s.stay_tally(now).unwrap(),
+            StayTally::Ready { .. }
+        ));
     }
 
     #[test_id(thikogu)]
@@ -1120,7 +1869,11 @@ mod tests {
             let rows = rows_of(&s, "ops_dwell_p95", at);
             assert!(!rows.is_empty(), "a view with no rows names nothing");
             for r in &rows {
-                assert_eq!((r.get("uncovered_from"), r.get("uncovered_to")), (Some(&from), Some(&to)), "at {at}: {r}");
+                assert_eq!(
+                    (r.get("uncovered_from"), r.get("uncovered_to")),
+                    (Some(&from), Some(&to)),
+                    "at {at}: {r}"
+                );
             }
         };
         let (from, to) = (json!((now - 100).to_string()), json!(now.to_string()));
@@ -1143,13 +1896,28 @@ mod tests {
         let head = s.contract().head().unwrap();
         s.contract().compact(floor).unwrap();
         let done = s.fold_stays(now, 10_000).unwrap();
-        assert_eq!((done.skipped_to, done.committed), (Some(floor), true), "{done:?}");
-        assert_eq!(working_samples(&s, now), 6, "the stay past the floor is folded on the same tick");
-        assert_eq!(stays_cursor_of(&s)["rev"], head, "a floor that keeps rising must not catch the cursor");
+        assert_eq!(
+            (done.skipped_to, done.committed),
+            (Some(floor), true),
+            "{done:?}"
+        );
+        assert_eq!(
+            working_samples(&s, now),
+            6,
+            "the stay past the floor is folded on the same tick"
+        );
+        assert_eq!(
+            stays_cursor_of(&s)["rev"],
+            head,
+            "a floor that keeps rising must not catch the cursor"
+        );
     }
 
     fn landed_keys<B: Backend>(s: &Store<B>) -> Vec<(String, Value)> {
-        let (items, _) = s.contract().list(&["landed/"], &state_store::Selector::Everything).unwrap();
+        let (items, _) = s
+            .contract()
+            .list(&["landed/"], &state_store::Selector::Everything)
+            .unwrap();
         items.into_iter().map(|i| (i.key, i.value.data)).collect()
     }
 
@@ -1160,11 +1928,20 @@ mod tests {
     }
 
     fn keep_record<B: Backend>(s: &Store<B>, id: &str, state: BeadState, since: i64) {
-        use crate::control::{keys, records::{encode, LifecycleRecord}};
+        use crate::control::{
+            keys,
+            records::{encode, LifecycleRecord},
+        };
         let mut rec = LifecycleRecord::born(id, Some("harness"), None, since);
         rec.row.state = state;
         rec.row.since = Some(since);
-        s.contract().create(&keys::lifecycle(id), state_store::Object::new(encode(&rec).unwrap()), &Request::new(&format!("rec-{id}"), "t", "t")).unwrap();
+        s.contract()
+            .create(
+                &keys::lifecycle(id),
+                state_store::Object::new(encode(&rec).unwrap()),
+                &Request::new(&format!("rec-{id}"), "t", "t"),
+            )
+            .unwrap();
     }
 
     #[test_id(tkbb0yt)]
@@ -1175,8 +1952,14 @@ mod tests {
         store.fold_landed(now, 100_000).unwrap();
         the_log_is_there_to_read(&store);
         let rows = rows_of(&store, "ops_recent", now);
-        let ids: Vec<&str> = rows.iter().map(|r| r["bead_id"].as_str().unwrap()).collect();
-        assert_eq!(ids, (20..30).map(|n| format!("sp-{n:05}")).collect::<Vec<_>>());
+        let ids: Vec<&str> = rows
+            .iter()
+            .map(|r| r["bead_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            (20..30).map(|n| format!("sp-{n:05}")).collect::<Vec<_>>()
+        );
         let log = of_the_log(store.contract().backend().take());
         assert!(log.is_empty(), "ops_recent read the log: {log:?}");
     }
@@ -1185,14 +1968,54 @@ mod tests {
     #[test]
     fn the_landed_list_answers_what_a_fold_of_the_days_audits_answers() {
         let now = 1_000_000;
-        let mut other = audit("sp-f", "FastForward", "CERTIFIED", "LANDED", true, "d", now - 50);
+        let mut other = audit(
+            "sp-f",
+            "FastForward",
+            "CERTIFIED",
+            "LANDED",
+            true,
+            "d",
+            now - 50,
+        );
         other.audit.machine = "batch".into();
         let log = [
-            audit("sp-a", "FastForward", "CERTIFIED", "LANDED", true, "d", now - 100),
-            audit("sp-b", "FastForward", "CERTIFIED", "LANDED", true, "d", now - DAY_S - 100),
-            audit("sp-c", "FastForward", "CERTIFIED", "LANDED", true, "d", now - 90),
+            audit(
+                "sp-a",
+                "FastForward",
+                "CERTIFIED",
+                "LANDED",
+                true,
+                "d",
+                now - 100,
+            ),
+            audit(
+                "sp-b",
+                "FastForward",
+                "CERTIFIED",
+                "LANDED",
+                true,
+                "d",
+                now - DAY_S - 100,
+            ),
+            audit(
+                "sp-c",
+                "FastForward",
+                "CERTIFIED",
+                "LANDED",
+                true,
+                "d",
+                now - 90,
+            ),
             audit("sp-c", "Reopen", "LANDED", "REWORK", true, "d", now - 80),
-            audit("sp-d", "FastForward", "CERTIFIED", "LANDED", false, "d", now - 70),
+            audit(
+                "sp-d",
+                "FastForward",
+                "CERTIFIED",
+                "LANDED",
+                false,
+                "d",
+                now - 70,
+            ),
             audit("sp-e", "Touch", "LANDED", "LANDED", true, "d", now - 60),
             other,
         ];
@@ -1205,7 +2028,13 @@ mod tests {
         keep_record(&s, "sp-f", BeadState::Landed, now - 50);
         s.fold_landed(now, 10_000).unwrap();
         let listed = rows_of(&s, "ops_recent", now);
-        assert_eq!(listed.iter().map(|r| r["bead_id"].as_str().unwrap()).collect::<Vec<_>>(), ["sp-a"]);
+        assert_eq!(
+            listed
+                .iter()
+                .map(|r| r["bead_id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["sp-a"]
+        );
         assert_eq!(listed, recent_by_fold(&s, now).unwrap());
     }
 
@@ -1213,11 +2042,26 @@ mod tests {
     #[test]
     fn folding_the_landed_list_twice_or_in_small_steps_gives_the_list_of_one_fold() {
         let now = 1_000_000;
-        let log: Vec<Logged> = (0..10).map(|n| audit(&format!("sp-{n}"), "FastForward", "CERTIFIED", "LANDED", true, "d", now - 100 + n)).collect();
+        let log: Vec<Logged> = (0..10)
+            .map(|n| {
+                audit(
+                    &format!("sp-{n}"),
+                    "FastForward",
+                    "CERTIFIED",
+                    "LANDED",
+                    true,
+                    "d",
+                    now - 100 + n,
+                )
+            })
+            .collect();
         let (whole, stepped) = (logged_store(&log), logged_store(&log));
         whole.fold_landed(now, 10_000).unwrap();
         let again = whole.fold_landed(now, 10_000).unwrap();
-        assert!(!again.committed, "a fold with nothing new writes nothing: {again:?}");
+        assert!(
+            !again.committed,
+            "a fold with nothing new writes nothing: {again:?}"
+        );
         let mut steps = 0;
         loop {
             steps += 1;
@@ -1226,23 +2070,46 @@ mod tests {
             }
         }
         assert!(steps > 2, "{steps}");
-        let keys = |s: &Sqlite| landed_keys(s).into_iter().filter(|(k, _)| k != crate::control::keys::LANDED_CURSOR).collect::<Vec<_>>();
+        let keys = |s: &Sqlite| {
+            landed_keys(s)
+                .into_iter()
+                .filter(|(k, _)| k != crate::control::keys::LANDED_CURSOR)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(keys(&stepped), keys(&whole));
         assert_eq!(keys(&whole).len(), 10);
         stepped.fold_landed(now, 3).unwrap();
-        assert_eq!(keys(&stepped), keys(&whole), "a repeated step changes nothing");
+        assert_eq!(
+            keys(&stepped),
+            keys(&whole),
+            "a repeated step changes nothing"
+        );
     }
 
     #[test_id(tmocnpa)]
     #[test]
     fn while_the_landed_list_fills_ops_recent_cannot_tell() {
         let now = 1_000_000;
-        let s = logged_store(&[audit("sp-a", "FastForward", "CERTIFIED", "LANDED", true, "d", now - 100)]);
+        let s = logged_store(&[audit(
+            "sp-a",
+            "FastForward",
+            "CERTIFIED",
+            "LANDED",
+            true,
+            "d",
+            now - 100,
+        )]);
         let (rc, out) = view_rows(&s, "ops_recent", now);
         assert_eq!(rc, 2, "{out}");
         assert!(out.contains("the landed list is filling: "), "{out}");
         let head = s.contract().head().unwrap();
-        s.contract().create(crate::control::keys::LANDED_CURSOR, state_store::Object::new(json!({ "rev": 0, "filled_from": 0, "fill_to": head })), &Request::new("cur", "t", "t")).unwrap();
+        s.contract()
+            .create(
+                crate::control::keys::LANDED_CURSOR,
+                state_store::Object::new(json!({ "rev": 0, "filled_from": 0, "fill_to": head })),
+                &Request::new("cur", "t", "t"),
+            )
+            .unwrap();
         let (rc, out) = view_rows(&s, "ops_recent", now);
         assert_eq!(rc, 2, "{out}");
         assert!(out.contains("the landed list is filling: "), "{out}");
@@ -1256,18 +2123,47 @@ mod tests {
     fn a_landing_older_than_a_day_is_not_listed_and_the_next_fold_deletes_it() {
         let now = 2_000_000_000;
         let old = now - DAY_S + 30;
-        let s = logged_store(&[audit("sp-old", "FastForward", "CERTIFIED", "LANDED", true, "d", old), audit("sp-a", "FastForward", "CERTIFIED", "LANDED", true, "d", now - 100)]);
+        let s = logged_store(&[
+            audit(
+                "sp-old",
+                "FastForward",
+                "CERTIFIED",
+                "LANDED",
+                true,
+                "d",
+                old,
+            ),
+            audit(
+                "sp-a",
+                "FastForward",
+                "CERTIFIED",
+                "LANDED",
+                true,
+                "d",
+                now - 100,
+            ),
+        ]);
         s.fold_landed(now, 10_000).unwrap();
         let stale = crate::control::keys::landed_entry(old, "sp-old");
-        assert!(landed_keys(&s).iter().any(|(k, _)| *k == stale), "the entry is held while inside the day");
+        assert!(
+            landed_keys(&s).iter().any(|(k, _)| *k == stale),
+            "the entry is held while inside the day"
+        );
         let later = now + 120;
         let listed = || match s.landed_ids(later).unwrap() {
             crate::control::landed::Landed::Ready(ids) => ids,
             other => panic!("{other:?}"),
         };
-        assert_eq!(listed(), ["sp-a"], "an entry older than a day is not listed");
+        assert_eq!(
+            listed(),
+            ["sp-a"],
+            "an entry older than a day is not listed"
+        );
         s.fold_landed(later, 10_000).unwrap();
-        assert!(landed_keys(&s).iter().all(|(k, _)| *k != stale), "the stale entry is deleted by the next fold");
+        assert!(
+            landed_keys(&s).iter().all(|(k, _)| *k != stale),
+            "the stale entry is deleted by the next fold"
+        );
         assert_eq!(listed(), ["sp-a"]);
     }
 
@@ -1294,19 +2190,48 @@ mod tests {
         let page = |argv: &[&str]| -> (i32, String, Vec<(&'static str, String, usize)>) {
             store.contract().backend().take();
             let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
-            let (rc, out) = state::run(&store, &argv, &state::Call { now, request: "r", inputs: &claimable::FIXED });
+            let (rc, out) = state::run(
+                &store,
+                &argv,
+                &state::Call {
+                    now,
+                    request: "r",
+                    inputs: &claimable::FIXED,
+                },
+            );
             let reads = store.contract().backend().take();
             (rc, out, reads)
         };
         let (rc, out, reads) = page(&["list", "--bare", "--limit", "100"]);
         assert_eq!(rc, 0, "{out}");
-        assert_eq!(serde_json::from_str::<Value>(&out).unwrap().as_array().map(|a| a.len()), Some(100), "{out:.200}");
-        let off: Vec<_> = reads.iter().filter(|(_, key, _)| !key.trim_start_matches("locks/").starts_with(keys::LIFECYCLE)).collect();
-        assert!(off.is_empty(), "a bare page read beyond the lifecycle rows: {off:?}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&out)
+                .unwrap()
+                .as_array()
+                .map(|a| a.len()),
+            Some(100),
+            "{out:.200}"
+        );
+        let off: Vec<_> = reads
+            .iter()
+            .filter(|(_, key, _)| {
+                !key.trim_start_matches("locks/")
+                    .starts_with(keys::LIFECYCLE)
+            })
+            .collect();
+        assert!(
+            off.is_empty(),
+            "a bare page read beyond the lifecycle rows: {off:?}"
+        );
 
         let (rc, out, reads) = page(&["list", "--limit", "100"]);
         assert_eq!(rc, 0, "{out:.200}");
-        assert!(reads.iter().any(|(_, key, _)| key.starts_with(keys::READINESS)), "the full page did not read readiness, so the bare page proves nothing");
+        assert!(
+            reads
+                .iter()
+                .any(|(_, key, _)| key.starts_with(keys::READINESS)),
+            "the full page did not read readiness, so the bare page proves nothing"
+        );
     }
 
     #[test_id(tq6yvp2)]
@@ -1334,7 +2259,10 @@ mod tests {
         };
         let a_day = (DAY_S / 60) as usize / crate::control::edges::MINUTES_PAGE + 1;
         let (short, long) = (reads(200), reads(800));
-        assert!(short == long && long <= a_day + 4, "{short} reads for 200 audits and {long} for 800, a day is {a_day} pages");
+        assert!(
+            short == long && long <= a_day + 4,
+            "{short} reads for 200 audits and {long} for 800, a day is {a_day} pages"
+        );
     }
 
     #[test_id(tslxytf)]
@@ -1359,15 +2287,43 @@ mod tests {
         let now = 2_000_000_000;
         let s = open_on(Counting::<MemBackend>::default());
         let entered = now - 20 * DAY_S;
-        s.create("sp-old", Some("harness"), None, entered - 5, &Request::new("c", "t", "t")).unwrap();
-        let claim = BeadEvent { expect: BeadState::Ready, version: 0, kind: BeadEventKind::Claim { holder: "d".into(), lease_until: entered + 3_600, stack: Default::default(), stack_depth: 0, stack_max_depth: 0, persona: None, directed: None, account: None }, actor: "d".into(), at: Some(entered) };
-        s.claim("sp-old", &claim, &Request::new("k", "t", "t")).unwrap();
+        s.create(
+            "sp-old",
+            Some("harness"),
+            None,
+            entered - 5,
+            &Request::new("c", "t", "t"),
+        )
+        .unwrap();
+        let claim = BeadEvent {
+            expect: BeadState::Ready,
+            version: 0,
+            kind: BeadEventKind::Claim {
+                holder: "d".into(),
+                lease_until: entered + 3_600,
+                stack: Default::default(),
+                stack_depth: 0,
+                stack_max_depth: 0,
+                persona: None,
+                directed: None,
+                account: None,
+            },
+            actor: "d".into(),
+            at: Some(entered),
+        };
+        s.claim("sp-old", &claim, &Request::new("k", "t", "t"))
+            .unwrap();
         s.contract().backend().take();
         let (rc, out) = view_rows(&s, "ops_dwell", now);
         assert_eq!(rc, 0, "{out}");
         let rows: Vec<Value> = serde_json::from_str(&out).unwrap();
         assert_eq!(rows[0]["entered_at"], entered.to_string());
-        assert!(s.contract().backend().take().iter().all(|(_, key, _)| !key.starts_with("history/") && !key.starts_with("events/")));
+        assert!(s
+            .contract()
+            .backend()
+            .take()
+            .iter()
+            .all(|(_, key, _)| !key.starts_with("history/") && !key.starts_with("events/")));
     }
 
     #[test_id(tjipoph)]
@@ -1377,19 +2333,34 @@ mod tests {
         let (s, _) = worked(3, now);
         let (rc, out) = view_rows(&s, "ops_dwell_p95", now);
         assert_eq!(rc, 2, "{out}");
-        assert!(out.contains("filling") && out.contains("covered from"), "{out}");
+        assert!(
+            out.contains("filling") && out.contains("covered from"),
+            "{out}"
+        );
         let (rc, out) = view_rows(&s, "ops_dwell", now);
         assert_eq!(rc, 0, "{out}");
         let head = s.contract().head().unwrap();
         let from = now - 3 * DAY_S;
-        s.contract().create(crate::control::keys::STAYS_CURSOR, state_store::Object::new(json!({ "rev": head, "filled_from": from, "fill_to": head })), &Request::new("cur", "t", "t")).unwrap();
+        s.contract()
+            .create(
+                crate::control::keys::STAYS_CURSOR,
+                state_store::Object::new(
+                    json!({ "rev": head, "filled_from": from, "fill_to": head }),
+                ),
+                &Request::new("cur", "t", "t"),
+            )
+            .unwrap();
         let (rc, out) = view_rows(&s, "ops_dwell_p95", now);
         assert_eq!(rc, 2, "{out}");
         assert!(out.contains(&from.to_string()), "{out}");
         let (rc, out) = view_rows(&s, "ops_dwell", now);
         assert_eq!(rc, 0, "{out}");
         let rows: Vec<Value> = serde_json::from_str(&out).unwrap();
-        assert!(rows.iter().all(|r| r["p95_s"].is_null() && r["samples"].is_null()), "{out}");
+        assert!(
+            rows.iter()
+                .all(|r| r["p95_s"].is_null() && r["samples"].is_null()),
+            "{out}"
+        );
     }
 
     #[test_id(t7n34g6)]
@@ -1397,25 +2368,60 @@ mod tests {
     fn a_beads_timeline_carries_its_row_and_the_refused_event_beside_the_applied_one() {
         let s = store();
         assert_eq!(bead_timeline(&s, "sp-none").0, 1);
-        s.create("sp-a", Some("harness"), None, 100, &Request::new("c1", "t", "t")).unwrap();
-        let bad = BeadEvent { expect: lifecycle::bead::BeadState::Working, version: 0, kind: BeadEventKind::Release, actor: "d".into(), at: Some(110) };
-        s.apply("sp-a", &bad, &Request::new("e1", "t", "t")).unwrap();
+        s.create(
+            "sp-a",
+            Some("harness"),
+            None,
+            100,
+            &Request::new("c1", "t", "t"),
+        )
+        .unwrap();
+        let bad = BeadEvent {
+            expect: lifecycle::bead::BeadState::Working,
+            version: 0,
+            kind: BeadEventKind::Release,
+            actor: "d".into(),
+            at: Some(110),
+        };
+        s.apply("sp-a", &bad, &Request::new("e1", "t", "t"))
+            .unwrap();
         let (rc, out) = bead_timeline(&s, "sp-a");
         assert_eq!(rc, 0, "{out}");
         let v: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["bead"]["state"], "READY");
         assert_eq!(v["bead"]["holds"], "[]");
         let events = v["events"].as_array().unwrap();
-        assert!(events.iter().any(|e| e["applied"] == "0" && e["event"] == "Release" && e["refusal"].is_string()), "{out}");
-        assert!(events.iter().all(|e| e["seq"].as_str().unwrap().parse::<u64>().is_ok()));
+        assert!(
+            events.iter().any(|e| e["applied"] == "0"
+                && e["event"] == "Release"
+                && e["refusal"].is_string()),
+            "{out}"
+        );
+        assert!(events
+            .iter()
+            .all(|e| e["seq"].as_str().unwrap().parse::<u64>().is_ok()));
     }
 
     #[test_id(tt9xewe)]
     #[test]
     fn the_live_view_names_what_keeps_a_ready_bead_from_being_claimed() {
         let s = store();
-        s.create("sp-a", Some("harness"), None, 100, &Request::new("c1", "t", "t")).unwrap();
-        s.create("sp-b", Some("harness"), None, 100, &Request::new("c2", "t", "t")).unwrap();
+        s.create(
+            "sp-a",
+            Some("harness"),
+            None,
+            100,
+            &Request::new("c1", "t", "t"),
+        )
+        .unwrap();
+        s.create(
+            "sp-b",
+            Some("harness"),
+            None,
+            100,
+            &Request::new("c2", "t", "t"),
+        )
+        .unwrap();
         let rows = ops_live(&s).unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0]["claimable"], "1");
@@ -1427,11 +2433,20 @@ mod tests {
 
     /// The backend of a store shaped like production: many terminal beads with bulky audits
     /// across a fortnight, a few live ones.
-    fn fortnight_backend(audits: u64) -> (state_store_sqlite::SqliteBackend, i64, testkit::TempDir) {
+    fn fortnight_backend(
+        audits: u64,
+    ) -> (state_store_sqlite::SqliteBackend, i64, testkit::TempDir) {
         use state_store::{events_key, Backend, Object, Rev, Write};
         use state_store_sqlite::{Options, SqliteBackend};
         let dir = testkit::TempDir::new("spira-lc-ops-memory");
-        let b = SqliteBackend::open(&dir.path().join("control.db"), Options { clock: std::sync::Arc::new(VirtualClock::new(0)), ..Options::default() }).unwrap();
+        let b = SqliteBackend::open(
+            &dir.path().join("control.db"),
+            Options {
+                clock: std::sync::Arc::new(VirtualClock::new(0)),
+                ..Options::default()
+            },
+        )
+        .unwrap();
         let now: i64 = 2_000_000_000;
         let bulk = "x".repeat(2_000);
         let states = ["READY", "WORKING", "SUBMITTED", "CERTIFIED"];
@@ -1450,7 +2465,12 @@ mod tests {
             let at = now - 13 * DAY_S + (n as i64) * (13 * DAY_S) / audits as i64;
             let a = json!({ "machine": "bead", "lc_key": format!("sp-{:04}", n % 300), "event": "Claim", "expect": from, "from_state": from, "to_state": to, "applied": true, "refusal": null, "evidence": { "bulk": bulk }, "actor": "a", "at": at });
             let events = json!({ "refused": false, "evidence": { "then": [a] } });
-            let write = Write::Put { key: events_key(head + 1), value: Object::new(events).encode(), create_rev: Rev::new(head + 1, 0), prev: None };
+            let write = Write::Put {
+                key: events_key(head + 1),
+                value: Object::new(events).encode(),
+                create_rev: Rev::new(head + 1, 0),
+                prev: None,
+            };
             head = b.commit(head, &[write]).unwrap();
         }
         (b, now, dir)
@@ -1465,10 +2485,26 @@ mod tests {
     }
 
     fn open_on<B: Backend>(b: B) -> Store<B> {
-        Store::new(Contract::open(b, Ports::virtual_clock(&VirtualClock::new(0)), Config { min_lock_ttl_ms: 1_000 }).unwrap(), 1_000)
+        Store::new(
+            Contract::open(
+                b,
+                Ports::virtual_clock(&VirtualClock::new(0)),
+                Config {
+                    min_lock_ttl_ms: 1_000,
+                },
+            )
+            .unwrap(),
+            1_000,
+        )
     }
 
-    fn fortnight(audits: u64) -> (Store<state_store_sqlite::SqliteBackend>, i64, testkit::TempDir) {
+    fn fortnight(
+        audits: u64,
+    ) -> (
+        Store<state_store_sqlite::SqliteBackend>,
+        i64,
+        testkit::TempDir,
+    ) {
         let (b, now, dir) = fortnight_backend(audits);
         let store = open_on(b);
         store.fold_stays(now, 100_000).unwrap();
@@ -1479,8 +2515,14 @@ mod tests {
 
     /// `fortnight`, plus a quarter as many LANDED records (ten landed in the last day) and a few
     /// live ones: the records grow with the history, the answers to the day's questions do not.
-    fn with_records_on<B: Backend>(wrap: impl FnOnce(state_store_sqlite::SqliteBackend) -> B, audits: u64) -> (Store<B>, i64, testkit::TempDir) {
-        use crate::control::{keys, records::{encode, LifecycleRecord}};
+    fn with_records_on<B: Backend>(
+        wrap: impl FnOnce(state_store_sqlite::SqliteBackend) -> B,
+        audits: u64,
+    ) -> (Store<B>, i64, testkit::TempDir) {
+        use crate::control::{
+            keys,
+            records::{encode, LifecycleRecord},
+        };
         use state_store::{Backend, Object, Rev, Write};
         let (b, now, dir) = fortnight_backend(audits);
         let mut head = b.head().unwrap();
@@ -1489,12 +2531,31 @@ mod tests {
             let a = json!({ "machine": "bead", "lc_key": format!("sp-{n:05}"), "event": "FastForward", "expect": "GREEN", "from_state": "CERTIFIED", "to_state": "LANDED", "applied": true, "refusal": null, "evidence": {}, "actor": "a", "at": at });
             let events = json!({ "refused": false, "evidence": { "then": [a] } });
             head += 1;
-            b.commit(head - 1, &[Write::Put { key: state_store::events_key(head), value: Object::new(events).encode(), create_rev: Rev::new(head, 0), prev: None }]).unwrap();
+            b.commit(
+                head - 1,
+                &[Write::Put {
+                    key: state_store::events_key(head),
+                    value: Object::new(events).encode(),
+                    create_rev: Rev::new(head, 0),
+                    prev: None,
+                }],
+            )
+            .unwrap();
         }
-        let live = [BeadState::Ready, BeadState::Working, BeadState::Submitted, BeadState::Certified];
+        let live = [
+            BeadState::Ready,
+            BeadState::Working,
+            BeadState::Submitted,
+            BeadState::Certified,
+        ];
         let mut writes = Vec::new();
         for n in 0..audits / 4 + 20 {
-            let mut rec = LifecycleRecord::born(&format!("sp-{n:05}"), Some("harness"), None, now - 5 * DAY_S);
+            let mut rec = LifecycleRecord::born(
+                &format!("sp-{n:05}"),
+                Some("harness"),
+                None,
+                now - 5 * DAY_S,
+            );
             if n < 20 {
                 rec.row.state = live[n as usize % 4];
             } else {
@@ -1503,7 +2564,12 @@ mod tests {
                 rec.updated_at = rec.row.since.unwrap();
             }
             head += 1;
-            writes.push(Write::Put { key: keys::lifecycle(&rec.row.bead_id), value: Object::new(encode(&rec).unwrap()).encode(), create_rev: Rev::new(head, 0), prev: None });
+            writes.push(Write::Put {
+                key: keys::lifecycle(&rec.row.bead_id),
+                value: Object::new(encode(&rec).unwrap()).encode(),
+                create_rev: Rev::new(head, 0),
+                prev: None,
+            });
         }
         b.commit(b.head().unwrap(), &writes).unwrap();
         let store = open_on(wrap(b));
@@ -1512,11 +2578,19 @@ mod tests {
             let (request, row) = (format!("r{n}"), format!("s{n}"));
             let effect = json!({ "task": "t", "ekey": format!("k{n}/x"), "request_id": request, "stream": "s", "spec": { "name": "n", "input": "i", "deadline_ms": 5, "key": format!("k{n}") }, "requested_at": n, "deadline_at": n + 5 });
             let schedule = json!({ "id": row, "at": n, "stream": "s", "kind": { "tag": "tick", "body": "b" }, "cause": null, "correlation": "c" });
-            let (resolved, fired) = if n < 5 { (json!([]), json!([])) } else { (json!([request]), json!([row])) };
+            let (resolved, fired) = if n < 5 {
+                (json!([]), json!([]))
+            } else {
+                (json!([request]), json!([row]))
+            };
             let turn = crate::journal::turn_of(&json!({ "effects": [effect], "schedules": [schedule], "resolved": resolved, "fired": fired })).unwrap();
             store.journal_turn(&turn, "runtime").unwrap();
         }
-        let (rc, out) = crate::journal::sweep_until_done(&mut |argv| crate::journal::answer(crate::journal::run(&argv[1..], &store)), false, None);
+        let (rc, out) = crate::journal::sweep_until_done(
+            &mut |argv| crate::journal::answer(crate::journal::run(&argv[1..], &store)),
+            false,
+            None,
+        );
         assert_eq!(rc, 0, "{out}");
         store.fold_stays(now, 100_000).unwrap();
         store.fold_edges(now, 100_000).unwrap();
@@ -1525,19 +2599,53 @@ mod tests {
     }
 
     fn of_the_log(reads: Vec<(&'static str, String, usize)>) -> Vec<(&'static str, String, usize)> {
-        reads.into_iter().filter(|(k, key, _)| (*k == "get" || *k == "range") && (key.starts_with("events/") || key.starts_with("history/"))).collect()
+        reads
+            .into_iter()
+            .filter(|(k, key, _)| {
+                (*k == "get" || *k == "range")
+                    && (key.starts_with("events/") || key.starts_with("history/"))
+            })
+            .collect()
     }
 
     /// Leaves the read counter empty, having proved the fixture has a log and `of_the_log` sees a read of it.
-    fn the_log_is_there_to_read(store: &Store<crate::counting::Counting<state_store_sqlite::SqliteBackend>>) {
+    fn the_log_is_there_to_read(
+        store: &Store<crate::counting::Counting<state_store_sqlite::SqliteBackend>>,
+    ) {
         let head = store.contract().head().unwrap();
         store.contract().backend().take();
-        assert!(!store.contract().backend().range("events/", None, 1, head).unwrap().is_empty(), "the fixture has no log to read");
-        assert!(!store.contract().backend().range("history/", None, 1, head).unwrap().is_empty(), "the fixture has no history to read");
-        assert_eq!(of_the_log(store.contract().backend().take()).len(), 2, "the filter cannot see a read of the log");
+        assert!(
+            !store
+                .contract()
+                .backend()
+                .range("events/", None, 1, head)
+                .unwrap()
+                .is_empty(),
+            "the fixture has no log to read"
+        );
+        assert!(
+            !store
+                .contract()
+                .backend()
+                .range("history/", None, 1, head)
+                .unwrap()
+                .is_empty(),
+            "the fixture has no history to read"
+        );
+        assert_eq!(
+            of_the_log(store.contract().backend().take()).len(),
+            2,
+            "the filter cannot see a read of the log"
+        );
     }
 
-    fn with_records(audits: u64) -> (Store<state_store_sqlite::SqliteBackend>, i64, testkit::TempDir) {
+    fn with_records(
+        audits: u64,
+    ) -> (
+        Store<state_store_sqlite::SqliteBackend>,
+        i64,
+        testkit::TempDir,
+    ) {
         with_records_on(|b| b, audits)
     }
 
@@ -1552,39 +2660,82 @@ mod tests {
         for v in VIEWS {
             out.push((v, Box::new(move |s, now| view_rows(s, v, now))));
         }
-        out.push(("ops-transitions", Box::new(|s, now| match transitions(s, "bead", now) {
-            Ok(e) => (0, json!(e).to_string()),
-            Err(e) => (2, e),
-        })));
-        out.push(("ops-refusals", Box::new(|s, now| {
-            refusals_answer(s, now, DAY_S as u64)
-        })));
+        out.push((
+            "ops-transitions",
+            Box::new(|s, now| match transitions(s, "bead", now) {
+                Ok(e) => (0, json!(e).to_string()),
+                Err(e) => (2, e),
+            }),
+        ));
+        out.push((
+            "ops-refusals",
+            Box::new(|s, now| refusals_answer(s, now, DAY_S as u64)),
+        ));
         for (name, argv) in [
             ("list --live", args(&["list", "--live"])),
-            ("list --ids", args(&["list", "--ids", "sp-00001,sp-00002,sp-00030"])),
+            (
+                "list --ids",
+                args(&["list", "--ids", "sp-00001,sp-00002,sp-00030"]),
+            ),
             ("list --batches", args(&["list", "--batches"])),
             ("show", args(&["show", "sp-00001"])),
         ] {
-            out.push((name, Box::new(move |s, now| state::run(s, &argv, &state::Call { now, request: "r", inputs: &claimable::FIXED }))));
+            out.push((
+                name,
+                Box::new(move |s, now| {
+                    state::run(
+                        s,
+                        &argv,
+                        &state::Call {
+                            now,
+                            request: "r",
+                            inputs: &claimable::FIXED,
+                        },
+                    )
+                }),
+            ));
         }
-        out.push(("claimable", Box::new(|s, now| claimable::run(s, &["claimable".to_string()], &claimable::FIXED, &state::Call { now, request: "r", inputs: &claimable::FIXED }))));
+        out.push((
+            "claimable",
+            Box::new(|s, now| {
+                claimable::run(
+                    s,
+                    &["claimable".to_string()],
+                    &claimable::FIXED,
+                    &state::Call {
+                        now,
+                        request: "r",
+                        inputs: &claimable::FIXED,
+                    },
+                )
+            }),
+        ));
         for (name, argv) in [
             ("dwell", args(&["dwell", "--window", "86400"])),
-            ("watch", args(&["watch", "life/", "--from-rev", "0", "--wait-ms", "0"])),
+            (
+                "watch",
+                args(&["watch", "life/", "--from-rev", "0", "--wait-ms", "0"]),
+            ),
             ("audits", args(&["audits", "--limit", "50"])),
             ("audits --newest", args(&["audits", "--newest"])),
         ] {
-            out.push((name, Box::new(move |s, now| {
-                let mut argv = argv.clone();
-                if argv[0] == "dwell" {
-                    argv.extend(["--now".to_string(), now.to_string()]);
-                }
-                control_verbs::run(s, &argv)
-            })));
+            out.push((
+                name,
+                Box::new(move |s, now| {
+                    let mut argv = argv.clone();
+                    if argv[0] == "dwell" {
+                        argv.extend(["--now".to_string(), now.to_string()]);
+                    }
+                    control_verbs::run(s, &argv)
+                }),
+            ));
         }
         for op in ["state", "open-effects", "due"] {
             let argv = args(&[op]);
-            out.push((Box::leak(format!("journal {op}").into_boxed_str()), Box::new(move |s, _| crate::journal::answer(crate::journal::run(&argv, s)))));
+            out.push((
+                Box::leak(format!("journal {op}").into_boxed_str()),
+                Box::new(move |s, _| crate::journal::answer(crate::journal::run(&argv, s))),
+            ));
         }
         out
     }
@@ -1594,8 +2745,14 @@ mod tests {
     fn ops_recent_lists_the_beads_landed_in_the_last_day_and_no_others() {
         let (store, now, _dir) = with_records(400);
         let rows = ops_recent(&store, now).unwrap();
-        let ids: Vec<&str> = rows.iter().map(|r| r["bead_id"].as_str().unwrap()).collect();
-        assert_eq!(ids, (20..30).map(|n| format!("sp-{n:05}")).collect::<Vec<_>>());
+        let ids: Vec<&str> = rows
+            .iter()
+            .map(|r| r["bead_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            (20..30).map(|n| format!("sp-{n:05}")).collect::<Vec<_>>()
+        );
     }
 
     /// Verbs whose answer is a page of 1_000 audits or more grow with the history below that size; `watch_holds_one_page_of_the_log_however_long_it_is` and `audits_newest_walking_the_whole_window_holds_one_chunk` bound them above it.
@@ -1608,7 +2765,11 @@ mod tests {
         let mut grown = Vec::new();
         let (short_fixture, long_fixture) = (with_records(200), with_records(400));
         for (name, call) in verbs() {
-            let held = |f: &(Store<state_store_sqlite::SqliteBackend>, i64, testkit::TempDir)| {
+            let held = |f: &(
+                Store<state_store_sqlite::SqliteBackend>,
+                i64,
+                testkit::TempDir,
+            )| {
                 let ((rc, out), peak) = crate::peak_alloc::peak_of(|| call(&f.0, f.1));
                 assert!(rc == 0 || rc == 1, "{name}: {rc} {out}");
                 peak
@@ -1619,7 +2780,11 @@ mod tests {
                 grown.push(name);
             }
         }
-        assert!(grown.is_empty(), "peak grows with history for {grown:?}:\n{}", table.join("\n"));
+        assert!(
+            grown.is_empty(),
+            "peak grows with history for {grown:?}:\n{}",
+            table.join("\n")
+        );
         eprintln!("{}", table.join("\n"));
     }
 
@@ -1628,7 +2793,11 @@ mod tests {
     fn the_dwell_views_hold_no_more_memory_for_a_longer_history() {
         let (short_fixture, long_fixture) = (fortnight(200), fortnight(400));
         for view in ["ops_dwell_p95", "ops_edges", "ops_dwell"] {
-            let held = |f: &(Store<state_store_sqlite::SqliteBackend>, i64, testkit::TempDir)| {
+            let held = |f: &(
+                Store<state_store_sqlite::SqliteBackend>,
+                i64,
+                testkit::TempDir,
+            )| {
                 let (store, now, _dir) = f;
                 let ((rc, out), peak) = crate::peak_alloc::peak_of(|| view_rows(store, view, *now));
                 assert_eq!(rc, 0, "{view}: {out}");

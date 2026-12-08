@@ -31,11 +31,18 @@ pub fn closure<'m>(members: &'m [Member], pkgs: &[String]) -> Result<Vec<&'m Mem
 
 /// `rel` lies inside one of `dirs` (or is one), or is a root input.
 pub fn covered(rel: &str, dirs: &[String]) -> bool {
-    ROOT_INPUTS.iter().any(|r| rel == *r || rel.starts_with(&format!("{r}/")))
-        || dirs.iter().any(|d| d.is_empty() || rel == d || rel.starts_with(&format!("{d}/")))
+    ROOT_INPUTS
+        .iter()
+        .any(|r| rel == *r || rel.starts_with(&format!("{r}/")))
+        || dirs
+            .iter()
+            .any(|d| d.is_empty() || rel == d || rel.starts_with(&format!("{d}/")))
 }
 
 /// The first of `changed` that a tool's build reads, if any.
 pub fn first_touched<'c>(changed: &'c [String], dirs: &[String]) -> Option<&'c str> {
-    changed.iter().map(String::as_str).find(|c| covered(c, dirs))
+    changed
+        .iter()
+        .map(String::as_str)
+        .find(|c| covered(c, dirs))
 }

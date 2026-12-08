@@ -58,7 +58,13 @@ impl Calendar {
         if parts.len() == 3 {
             let d = parts[0]
                 .split(',')
-                .map(|n| WEEKDAYS.iter().position(|x| n.eq_ignore_ascii_case(x)).map(|i| i as u64).ok_or_else(|| format!("unsupported weekday {n:?} in OnCalendar={spec:?}")))
+                .map(|n| {
+                    WEEKDAYS
+                        .iter()
+                        .position(|x| n.eq_ignore_ascii_case(x))
+                        .map(|i| i as u64)
+                        .ok_or_else(|| format!("unsupported weekday {n:?} in OnCalendar={spec:?}"))
+                })
                 .collect::<Result<Vec<u64>, String>>()?;
             dows = Some(d);
             parts.remove(0);
@@ -83,7 +89,11 @@ impl Calendar {
         let s0 = ms.div_ceil(1000);
         let mut day = s0 / DAY_S;
         loop {
-            if self.dows.as_ref().is_none_or(|d| d.contains(&weekday_of(day))) {
+            if self
+                .dows
+                .as_ref()
+                .is_none_or(|d| d.contains(&weekday_of(day)))
+            {
                 for h in &self.hours {
                     for m in &self.minutes {
                         for s in &self.seconds {
@@ -118,7 +128,11 @@ mod tests {
 
     /// UTC `y-m-d h:m:s` as epoch milliseconds.
     fn at(y: i64, mo: i64, d: i64, h: u64, mi: u64, s: u64) -> u64 {
-        let (y, mo) = if mo <= 2 { (y - 1, mo + 9) } else { (y, mo - 3) };
+        let (y, mo) = if mo <= 2 {
+            (y - 1, mo + 9)
+        } else {
+            (y, mo - 3)
+        };
         let era = y.div_euclid(400);
         let yoe = y - era * 400;
         let doy = (153 * mo + 2) / 5 + d - 1;
@@ -132,7 +146,11 @@ mod tests {
     fn the_date_helper_agrees_with_the_epoch() {
         assert_eq!(at(1970, 1, 1, 0, 0, 0), 0);
         assert_eq!(at(2026, 11, 3, 0, 0, 0), 1_793_664_000_000);
-        assert_eq!(weekday_of(at(2026, 11, 3, 0, 0, 0) / 1000 / DAY_S), 1, "2026-11-03 is a Tuesday");
+        assert_eq!(
+            weekday_of(at(2026, 11, 3, 0, 0, 0) / 1000 / DAY_S),
+            1,
+            "2026-11-03 is a Tuesday"
+        );
     }
 
     #[test_id(t9s65rw)]
@@ -162,27 +180,62 @@ mod tests {
     #[test]
     fn next_after_is_strict_and_steps_through_milliseconds() {
         let c = Calendar::parse("*-*-* *:07:00").unwrap();
-        assert_eq!(c.next_after(at(2026, 11, 3, 10, 6, 59) + 999), at(2026, 11, 3, 10, 7, 0));
-        assert_eq!(c.next_after(at(2026, 11, 3, 10, 7, 0)), at(2026, 11, 3, 11, 7, 0));
-        assert_eq!(c.at_or_after(at(2026, 11, 3, 10, 7, 0)), at(2026, 11, 3, 10, 7, 0));
+        assert_eq!(
+            c.next_after(at(2026, 11, 3, 10, 6, 59) + 999),
+            at(2026, 11, 3, 10, 7, 0)
+        );
+        assert_eq!(
+            c.next_after(at(2026, 11, 3, 10, 7, 0)),
+            at(2026, 11, 3, 11, 7, 0)
+        );
+        assert_eq!(
+            c.at_or_after(at(2026, 11, 3, 10, 7, 0)),
+            at(2026, 11, 3, 10, 7, 0)
+        );
         let every_five = Calendar::parse("*-*-* *:0/5:00").unwrap();
-        assert_eq!(every_five.next_after(at(2026, 11, 3, 23, 55, 0)), at(2026, 11, 4, 0, 0, 0));
+        assert_eq!(
+            every_five.next_after(at(2026, 11, 3, 23, 55, 0)),
+            at(2026, 11, 4, 0, 0, 0)
+        );
         let weekly = Calendar::parse("weekly").unwrap();
-        assert_eq!(weekly.next_after(at(2026, 11, 9, 0, 0, 0)), at(2026, 11, 16, 0, 0, 0));
+        assert_eq!(
+            weekly.next_after(at(2026, 11, 9, 0, 0, 0)),
+            at(2026, 11, 16, 0, 0, 0)
+        );
     }
 
     #[test_id(tiyn0cn)]
     #[test]
     fn a_step_field_lists_every_step_from_its_start() {
-        assert_eq!(Calendar::parse("*-*-* *:0/5:00").unwrap().minutes, (0..60).step_by(5).collect::<Vec<_>>());
-        assert_eq!(Calendar::parse("*-*-* *:7/30:00").unwrap().minutes, vec![7, 37]);
-        assert_eq!(Calendar::parse("*-*-* *:07,37:00").unwrap(), Calendar::parse("*-*-* *:7/30:00").unwrap());
+        assert_eq!(
+            Calendar::parse("*-*-* *:0/5:00").unwrap().minutes,
+            (0..60).step_by(5).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            Calendar::parse("*-*-* *:7/30:00").unwrap().minutes,
+            vec![7, 37]
+        );
+        assert_eq!(
+            Calendar::parse("*-*-* *:07,37:00").unwrap(),
+            Calendar::parse("*-*-* *:7/30:00").unwrap()
+        );
     }
 
     #[test_id(tggifql)]
     #[test]
     fn specs_outside_the_subset_are_refused() {
-        for spec in ["", "monthly", "*-*-* 25:00:00", "*-*-* *:60:00", "*-*-* *:0/0:00", "Fun *-*-* 01:00:00", "2026-*-* 01:00:00", "*-*-* 01", "*-*-* 1:2:3:4", "*-*-* *:a:00"] {
+        for spec in [
+            "",
+            "monthly",
+            "*-*-* 25:00:00",
+            "*-*-* *:60:00",
+            "*-*-* *:0/0:00",
+            "Fun *-*-* 01:00:00",
+            "2026-*-* 01:00:00",
+            "*-*-* 01",
+            "*-*-* 1:2:3:4",
+            "*-*-* *:a:00",
+        ] {
             assert!(Calendar::parse(spec).is_err(), "{spec:?} parsed");
         }
     }

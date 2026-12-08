@@ -74,7 +74,11 @@ pub struct Targets {
 }
 
 fn layers(spec: &Path) -> Vec<PathBuf> {
-    spec.to_string_lossy().split(':').filter(|p| !p.is_empty()).map(PathBuf::from).collect()
+    spec.to_string_lossy()
+        .split(':')
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .collect()
 }
 
 fn declares(file: &Path, table: &str, name: &str) -> bool {
@@ -89,7 +93,10 @@ fn declares(file: &Path, table: &str, name: &str) -> bool {
 fn write_layer(spec: &Path, table: &str, name: &str) -> PathBuf {
     let all = layers(spec);
     let declaring = all.iter().rev().find(|f| declares(f, table, name));
-    declaring.or(all.last()).cloned().unwrap_or_else(|| spec.to_path_buf())
+    declaring
+        .or(all.last())
+        .cloned()
+        .unwrap_or_else(|| spec.to_path_buf())
 }
 
 /// A layer other than `target` sets `repo.<name>.<key>`, so unsetting it in `target` would
@@ -99,7 +106,12 @@ fn set_in_another_layer(spec: &Path, target: &Path, name: &str, key: &str) -> bo
         std::fs::read_to_string(f)
             .ok()
             .and_then(|t| t.parse::<toml::Value>().ok())
-            .is_some_and(|v| v.get("repo").and_then(|t| t.get(name)).and_then(|t| t.get(key)).is_some())
+            .is_some_and(|v| {
+                v.get("repo")
+                    .and_then(|t| t.get(name))
+                    .and_then(|t| t.get(key))
+                    .is_some()
+            })
     })
 }
 
@@ -126,12 +138,17 @@ fn git_result(args: &[&str], out: std::io::Result<std::process::Output>) -> Resu
 }
 
 fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
-    git_result(args, git_command(crate::bounded::CALL_TIMEOUT_SECS, repo, args).output())
+    git_result(
+        args,
+        git_command(crate::bounded::CALL_TIMEOUT_SECS, repo, args).output(),
+    )
 }
 
 fn git_stdin(repo: &Path, args: &[&str], input: &str) -> Result<String, String> {
     let mut cmd = git_command(crate::bounded::CALL_TIMEOUT_SECS, repo, args);
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let out = cmd.spawn().and_then(|mut child| {
         if let Some(mut pipe) = child.stdin.take() {
             pipe.write_all(input.as_bytes())?;
@@ -158,9 +175,11 @@ fn valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
 }
 
-const GATE_RETIRED: &str = "[repo.*] retired the gate key; the gate lives in the tree under test (gate.steps)";
+const GATE_RETIRED: &str =
+    "[repo.*] retired the gate key; the gate lives in the tree under test (gate.steps)";
 
-const PUBLISH_FLAGS: &str = "--publish <remote>|none [--publish-branch <b>] [--publish-mode pr|push]";
+const PUBLISH_FLAGS: &str =
+    "--publish <remote>|none [--publish-branch <b>] [--publish-mode pr|push]";
 
 /// Refuses every publish mistake before the checkout or the toml is touched, and
 /// returns the `[publish.<name>]` keys that differ from what is stored.
@@ -179,7 +198,10 @@ fn preflight_publish(a: &AddArgs, t: &Targets) -> Result<Vec<(String, String)>, 
         ));
     };
     if remote == repos::NO_PUBLISH && (a.publish_branch.is_some() || a.publish_mode.is_some()) {
-        return Err("repo add: --publish-branch and --publish-mode need a remote, not --publish none".to_string());
+        return Err(
+            "repo add: --publish-branch and --publish-mode need a remote, not --publish none"
+                .to_string(),
+        );
     }
     if let Some(m) = a.publish_mode.as_deref() {
         if !matches!(m, "pr" | "push") {
@@ -190,7 +212,8 @@ fn preflight_publish(a: &AddArgs, t: &Targets) -> Result<Vec<(String, String)>, 
         return Err("repo add: --publish-branch may not be empty".to_string());
     }
     if remote != repos::NO_PUBLISH {
-        let exists = a.path.join(".git").exists() && git_ok(&a.path, &["remote", "get-url", remote]);
+        let exists =
+            a.path.join(".git").exists() && git_ok(&a.path, &["remote", "get-url", remote]);
         if !exists && !(remote == "origin" && a.remote.is_some()) {
             return Err(format!(
                 "repo add: --publish {remote}: the checkout at {} has no remote {remote}",
@@ -211,14 +234,20 @@ fn preflight_publish(a: &AddArgs, t: &Targets) -> Result<Vec<(String, String)>, 
         .toml
         .as_ref()
         .ok_or("repo add: no spira.toml located to carry [publish.<name>]")?;
-    let have = crate::load(toml).ok().and_then(|d| d.publish.get(&a.name).cloned());
+    let have = crate::load(toml)
+        .ok()
+        .and_then(|d| d.publish.get(&a.name).cloned());
     let mut want: Vec<(&str, String, Option<String>)> = vec![(
         "remote",
         remote.to_string(),
         have.as_ref().and_then(|p| p.remote.clone()),
     )];
     if let Some(b) = &a.publish_branch {
-        want.push(("branch", b.clone(), have.as_ref().and_then(|p| p.branch.clone())));
+        want.push((
+            "branch",
+            b.clone(),
+            have.as_ref().and_then(|p| p.branch.clone()),
+        ));
     }
     if let Some(m) = &a.publish_mode {
         want.push((
@@ -335,7 +364,10 @@ pub fn add(a: &AddArgs, t: &Targets) -> Result<Vec<String>, String> {
 
     if !publish_pairs.is_empty() {
         let toml = t.toml.as_ref().expect("preflight_publish required it");
-        let pairs: Vec<(&str, &str)> = publish_pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let pairs: Vec<(&str, &str)> = publish_pairs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
         crate::set_paths_in_file(&write_layer(toml, "publish", &a.name), &pairs)?;
         for (k, v) in &publish_pairs {
             did.push(format!("wrote {k} = {v:?}"));
@@ -381,8 +413,10 @@ fn fetch_publish_target(a: &AddArgs, t: &Targets, did: &mut Vec<String>) -> Resu
     };
     let toml = t.toml.as_ref().expect("preflight_publish required it");
     let doc = crate::load(toml)?;
-    let row = row_of(&doc, &a.name).ok_or_else(|| format!("repo add: {} is not registered", a.name))?;
-    let reg = Registry::new(Some(&repos::row_line(&row)), &BTreeMap::new(), &a.path).with_publish(doc.publish);
+    let row =
+        row_of(&doc, &a.name).ok_or_else(|| format!("repo add: {} is not registered", a.name))?;
+    let reg = Registry::new(Some(&repos::row_line(&row)), &BTreeMap::new(), &a.path)
+        .with_publish(doc.publish);
     let Some(branch) = a
         .publish_branch
         .clone()
@@ -430,10 +464,13 @@ impl Drop for ScratchDir {
 /// checked out has no say in where the commit goes.
 fn seed(a: &AddArgs, land_ref: &str, did: &mut Vec<String>) -> Result<(), String> {
     let repo = a.path.as_path();
-    let mut missing: Vec<(&str, &str)> = [(TESTENV_DECL, TESTENV_TEMPLATE), (UNITS_DECL, UNITS_TEMPLATE)]
-        .into_iter()
-        .filter(|(rel, _)| !in_tree(repo, land_ref, rel))
-        .collect();
+    let mut missing: Vec<(&str, &str)> = [
+        (TESTENV_DECL, TESTENV_TEMPLATE),
+        (UNITS_DECL, UNITS_TEMPLATE),
+    ]
+    .into_iter()
+    .filter(|(rel, _)| !in_tree(repo, land_ref, rel))
+    .collect();
     // A queue.forge landing ref is remote-tracking: its local branch takes the commit.
     let branch = match a.queue {
         Queue::Local => land_ref.to_string(),
@@ -444,9 +481,15 @@ fn seed(a: &AddArgs, land_ref: &str, did: &mut Vec<String>) -> Result<(), String
     if missing.is_empty() {
         return Ok(());
     }
-    let names = missing.iter().map(|(rel, _)| *rel).collect::<Vec<_>>().join(", ");
+    let names = missing
+        .iter()
+        .map(|(rel, _)| *rel)
+        .collect::<Vec<_>>()
+        .join(", ");
     let Ok(old) = git(repo, &["rev-parse", "--verify", "-q", &tip]) else {
-        did.push(format!("did not seed {names}: there is no local branch {branch}"));
+        did.push(format!(
+            "did not seed {names}: there is no local branch {branch}"
+        ));
         return Ok(());
     };
     let scratch = ScratchDir::new()?;
@@ -454,10 +497,22 @@ fn seed(a: &AddArgs, land_ref: &str, did: &mut Vec<String>) -> Result<(), String
     git_indexed(repo, &index, &["read-tree", &old])?;
     for (rel, body) in &missing {
         let blob = git_stdin(repo, &["hash-object", "-w", "--stdin"], body)?;
-        git_indexed(repo, &index, &["update-index", "--add", "--cacheinfo", &format!("100644,{blob},{rel}")])?;
+        git_indexed(
+            repo,
+            &index,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("100644,{blob},{rel}"),
+            ],
+        )?;
     }
     let tree = git_indexed(repo, &index, &["write-tree"])?;
-    let new = git(repo, &["commit-tree", &tree, "-p", &old, "-m", SEED_SUBJECT])?;
+    let new = git(
+        repo,
+        &["commit-tree", &tree, "-p", &old, "-m", SEED_SUBJECT],
+    )?;
     git(repo, &["update-ref", &tip, &new, &old])?;
     did.push(format!("seeded {names}"));
     did.push(format!("committed the seeded files on {branch}"));
@@ -497,7 +552,10 @@ fn follow_head(repo: &Path, rel: &str) -> Result<(), String> {
 }
 
 fn register(a: &AddArgs, land_ref: &str, t: &Targets, did: &mut Vec<String>) -> Result<(), String> {
-    let toml = t.toml.as_ref().ok_or("repo add: no spira.toml located to carry [repo.<name>]")?;
+    let toml = t
+        .toml
+        .as_ref()
+        .ok_or("repo add: no spira.toml located to carry [repo.<name>]")?;
     let doc = crate::load(toml).ok();
     let path_s = a.path.display().to_string();
     if let Some(have) = doc.as_ref().and_then(|d| row_of(d, &a.name)) {
@@ -516,9 +574,15 @@ fn register(a: &AddArgs, land_ref: &str, t: &Targets, did: &mut Vec<String>) -> 
                 have.format
             ));
         }
-        if let Some(choice) = a.existing_issues.filter(|_| stored_existing_issues(&a.name, toml).is_none()) {
+        if let Some(choice) = a
+            .existing_issues
+            .filter(|_| stored_existing_issues(&a.name, toml).is_none())
+        {
             let key = format!("repo.{}.existing_issues", a.name);
-            crate::set_paths_in_file(&write_layer(toml, "repo", &a.name), &[(&key, choice.as_str())])?;
+            crate::set_paths_in_file(
+                &write_layer(toml, "repo", &a.name),
+                &[(&key, choice.as_str())],
+            )?;
             did.push(existing_issues_line(choice));
         }
         return Ok(());
@@ -531,14 +595,19 @@ fn register(a: &AddArgs, land_ref: &str, t: &Targets, did: &mut Vec<String>) -> 
     if let Some(choice) = a.existing_issues {
         table["existing_issues"] = serde_json::Value::String(choice.as_str().to_string());
     }
-    crate::set_paths_in_file(&write_layer(toml, "repo", n), &[(&format!("repo.{n}"), &table.to_string())])?;
+    crate::set_paths_in_file(
+        &write_layer(toml, "repo", n),
+        &[(&format!("repo.{n}"), &table.to_string())],
+    )?;
     did.push(format!("wrote [repo.{n}] to {}", toml.display()));
     did.extend(a.existing_issues.map(existing_issues_line));
     Ok(())
 }
 
 fn row_of(doc: &crate::SpiraToml, name: &str) -> Option<repos::Row> {
-    repos::rows_from_toml(doc).into_iter().find(|r| r.name == name)
+    repos::rows_from_toml(doc)
+        .into_iter()
+        .find(|r| r.name == name)
 }
 
 fn map_rows(t: &Targets) -> Vec<repos::Row> {
@@ -562,22 +631,40 @@ fn map_only(name: &str, t: &Targets) -> bool {
 }
 
 fn not_imported(verb: &str, name: &str, t: &Targets) -> String {
-    let map = t.map.as_ref().map(|m| m.display().to_string()).unwrap_or_default();
+    let map = t
+        .map
+        .as_ref()
+        .map(|m| m.display().to_string())
+        .unwrap_or_default();
     format!("repo {verb}: {name} is only a row in the repo-map {map}; move it into spira.toml with `spira-config repo import`")
 }
 
 /// The toml carrying `[repo.<name>]` and the table as a row; refuses an unregistered name.
-fn registered_table<'a>(verb: &str, name: &str, t: &'a Targets) -> Result<(&'a PathBuf, repos::Row), String> {
-    let toml = t.toml.as_ref().ok_or_else(|| format!("repo {verb}: no spira.toml located to carry [repo.{name}]"))?;
+fn registered_table<'a>(
+    verb: &str,
+    name: &str,
+    t: &'a Targets,
+) -> Result<(&'a PathBuf, repos::Row), String> {
+    let toml = t
+        .toml
+        .as_ref()
+        .ok_or_else(|| format!("repo {verb}: no spira.toml located to carry [repo.{name}]"))?;
     match row_of(&crate::load(toml)?, name) {
         Some(row) => Ok((toml, row)),
         None if map_only(name, t) => Err(not_imported(verb, name, t)),
-        None => Err(format!("repo {verb}: {name} is not registered in {}", toml.display())),
+        None => Err(format!(
+            "repo {verb}: {name} is not registered in {}",
+            toml.display()
+        )),
     }
 }
 
 fn lanes_json(comma_list: &str) -> String {
-    serde_json::json!(comma_list.split(',').filter(|l| !l.is_empty()).collect::<Vec<_>>()).to_string()
+    serde_json::json!(comma_list
+        .split(',')
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>())
+    .to_string()
 }
 
 /// Changes one field of `[repo.<name>]` and returns `(old, new)`. `queue` is the land mode and
@@ -617,21 +704,29 @@ pub fn set(name: &str, field: &str, value: &str, t: &Targets) -> Result<(String,
                 format!("repo set: existing-issues is file or from-now, not {value:?}")
             })?;
             let old = stored_existing_issues(name, toml).map_or("", crate::ExistingIssues::as_str);
-            (old.to_string(), "existing_issues", choice.as_str().to_string())
+            (
+                old.to_string(),
+                "existing_issues",
+                choice.as_str().to_string(),
+            )
         }
         "lanes" => {
             let word = |l: &str| {
-                !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+                !l.is_empty()
+                    && l.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
             };
             if !value.split(',').all(word) {
-                return Err(format!("repo set: lanes must be a comma list of lane names, not {value:?}"));
+                return Err(format!(
+                    "repo set: lanes must be a comma list of lane names, not {value:?}"
+                ));
             }
             (row.lanes, "lanes", lanes_json(value))
         }
         other => {
             return Err(format!(
-                "repo set: unknown field {other:?} (path, queue, land, format, lanes, existing-issues)"
-            ))
+            "repo set: unknown field {other:?} (path, queue, land, format, lanes, existing-issues)"
+        ))
         }
     };
     if matches!(field, "queue" | "land")
@@ -655,11 +750,22 @@ pub fn set(name: &str, field: &str, value: &str, t: &Targets) -> Result<(String,
 /// Moves every repo-map row's path, mode, base, format and lanes into `[repo.<name>]`, keeping
 /// the keys only the toml carries, then regenerates the map. Returns what changed.
 pub fn import(t: &Targets) -> Result<Vec<String>, String> {
-    let map = t.map.as_ref().filter(|m| m.is_file()).ok_or("repo import: no repo-map is in force")?;
-    let toml = t.toml.as_ref().ok_or("repo import: no spira.toml located to import into")?;
+    let map = t
+        .map
+        .as_ref()
+        .filter(|m| m.is_file())
+        .ok_or("repo import: no repo-map is in force")?;
+    let toml = t
+        .toml
+        .as_ref()
+        .ok_or("repo import: no spira.toml located to import into")?;
     let text = std::fs::read_to_string(map).map_err(|e| format!("{}: {e}", map.display()))?;
     let rows = repos::parse(&text);
-    let gated: Vec<&str> = rows.iter().filter(|r| !r.gate.is_empty()).map(|r| r.name.as_str()).collect();
+    let gated: Vec<&str> = rows
+        .iter()
+        .filter(|r| !r.gate.is_empty())
+        .map(|r| r.name.as_str())
+        .collect();
     if !gated.is_empty() {
         return Err(format!(
             "repo import: rows with a gate column in {}: {} — {GATE_RETIRED}; empty the column, then run `spira-config repo import` again",
@@ -669,15 +775,26 @@ pub fn import(t: &Targets) -> Result<Vec<String>, String> {
     }
     let mut names = std::collections::BTreeSet::new();
     if let Some(r) = rows.iter().find(|r| !names.insert(r.name.as_str())) {
-        return Err(format!("repo import: {} has two rows for {}; keep one", map.display(), r.name));
+        return Err(format!(
+            "repo import: {} has two rows for {}; keep one",
+            map.display(),
+            r.name
+        ));
     }
     let mut warnings = ConvertWarnings::default();
-    let sections = repo_sections(&text, &mut warnings).map_err(|e| format!("repo import: {}", e.join("; ")))?;
+    let sections = repo_sections(&text, &mut warnings)
+        .map_err(|e| format!("repo import: {}", e.join("; ")))?;
     if let Some(r) = rows.iter().find(|r| !sections.contains_key(&r.name)) {
-        return Err(format!("repo import: cannot read the {} row: {}", r.name, warnings.0.join("; ")));
+        return Err(format!(
+            "repo import: cannot read the {} row: {}",
+            r.name,
+            warnings.0.join("; ")
+        ));
     }
     let before = crate::load(toml)?;
-    let target = layers(toml).pop().ok_or("repo import: no spira.toml located to import into")?;
+    let target = layers(toml)
+        .pop()
+        .ok_or("repo import: no spira.toml located to import into")?;
     let (mut sets, mut unsets, mut did) = (Vec::new(), Vec::new(), Vec::new());
     for row in &rows {
         let n = &row.name;
@@ -690,7 +807,13 @@ pub fn import(t: &Targets) -> Result<Vec<String>, String> {
         };
         let have = row_of(&before, n);
         let mut doc = crate::SpiraToml::default();
-        doc.repo.insert(n.clone(), crate::RepoSection { lanes, ..sections[n].clone() });
+        doc.repo.insert(
+            n.clone(),
+            crate::RepoSection {
+                lanes,
+                ..sections[n].clone()
+            },
+        );
         let want = row_of(&doc, n).expect("just inserted");
         let fields = [
             ("path", have.as_ref().map(|h| &h.path), &want.path),
@@ -699,7 +822,11 @@ pub fn import(t: &Targets) -> Result<Vec<String>, String> {
             ("format", have.as_ref().map(|h| &h.format), &want.format),
             ("lanes", have.as_ref().map(|h| &h.lanes), &want.lanes),
         ];
-        let changed: Vec<&str> = fields.iter().filter(|(_, h, w)| *h != Some(*w)).map(|f| f.0).collect();
+        let changed: Vec<&str> = fields
+            .iter()
+            .filter(|(_, h, w)| *h != Some(*w))
+            .map(|f| f.0)
+            .collect();
         if changed.is_empty() {
             continue;
         }
@@ -718,7 +845,9 @@ pub fn import(t: &Targets) -> Result<Vec<String>, String> {
             let path = format!("repo.{n}.{key}");
             match *key {
                 "lanes" => sets.push((path, lanes_json(value))),
-                _ if value.is_empty() && !set_in_another_layer(toml, &target, n, key) => unsets.push(path),
+                _ if value.is_empty() && !set_in_another_layer(toml, &target, n, key) => {
+                    unsets.push(path)
+                }
                 _ => sets.push((path, (*value).clone())),
             }
         }
@@ -756,7 +885,12 @@ fn mode_word(m: crate::PublishMode) -> &'static str {
 
 /// `repo set <name> publish-remote|publish-branch|publish-mode`: `[publish.<name>]`, returning
 /// `(old, new)` with an unset key as the empty string.
-fn set_publish(name: &str, key: &str, value: &str, t: &Targets) -> Result<(String, String), String> {
+fn set_publish(
+    name: &str,
+    key: &str,
+    value: &str,
+    t: &Targets,
+) -> Result<(String, String), String> {
     if !matches!(key, "remote" | "branch" | "mode") {
         return Err(format!(
             "repo set: unknown field \"publish-{key}\" (publish-remote, publish-branch, publish-mode)"
@@ -776,7 +910,9 @@ fn set_publish(name: &str, key: &str, value: &str, t: &Targets) -> Result<(Strin
         ));
     }
     if key == "mode" && !value.is_empty() && !matches!(value, "pr" | "push") {
-        return Err(format!("repo set: publish-mode is pr or push, not {value:?}"));
+        return Err(format!(
+            "repo set: publish-mode is pr or push, not {value:?}"
+        ));
     }
     let have = stored_publish(name, t);
     let old = match key {
@@ -809,7 +945,9 @@ pub fn existing_issues_notice(name: &str, t: &Targets) -> Option<String> {
 fn existing_issues_line(choice: crate::ExistingIssues) -> String {
     let meaning = match choice {
         crate::ExistingIssues::File => "intake files the open issues it finds on its first read",
-        crate::ExistingIssues::FromNow => "intake records the open issues on its first read as seen and files none",
+        crate::ExistingIssues::FromNow => {
+            "intake records the open issues on its first read as seen and files none"
+        }
     };
     format!("existing issues: {} — {meaning}", choice.as_str())
 }
@@ -853,7 +991,10 @@ pub fn publish_target(name: &str, t: &Targets) -> Result<serde_json::Value, Stri
 /// Removes `[repo.<name>]` and `[publish.<name>]` in one write, returning the row it removed.
 pub fn rm(name: &str, t: &Targets) -> Result<String, String> {
     let (toml, row) = registered_table("rm", name, t)?;
-    let mut holding: Vec<PathBuf> = layers(toml).into_iter().filter(|f| declares(f, "repo", name) || declares(f, "publish", name)).collect();
+    let mut holding: Vec<PathBuf> = layers(toml)
+        .into_iter()
+        .filter(|f| declares(f, "repo", name) || declares(f, "publish", name))
+        .collect();
     // The removals the repo-map can refuse go first, so a refusal has written nothing.
     holding.sort_by_key(|f| !declares(f, "repo", name));
     for layer in &holding {
@@ -905,7 +1046,9 @@ fn publish_piece(reg: &Registry, name: &str, path: &Path, land: &str) -> Result<
             "deploys from the forge ({DEPLOY_WORKFLOW} on {land}) but publishes nowhere ([publish.{name}] remote = \"none\") — set it with spira-config repo set {name} publish-remote <remote>"
         ));
     }
-    Ok(format!("[publish.{name}] remote = \"none\": publishes nowhere"))
+    Ok(format!(
+        "[publish.{name}] remote = \"none\": publishes nowhere"
+    ))
 }
 
 fn show(repo: &Path, land_ref: &str, rel: &str) -> Option<String> {
@@ -951,7 +1094,11 @@ pub fn check(reg: &Registry, name: &str) -> Vec<Piece> {
     check_cutting_in(reg, name, &worktree_root)
 }
 
-fn check_cutting_in(reg: &Registry, name: &str, tree_root: &dyn Fn() -> Result<PathBuf, String>) -> Vec<Piece> {
+fn check_cutting_in(
+    reg: &Registry,
+    name: &str,
+    tree_root: &dyn Fn() -> Result<PathBuf, String>,
+) -> Vec<Piece> {
     let mut out: Vec<Piece> = Vec::new();
     macro_rules! piece {
         ($n:expr, $r:expr) => {{
@@ -994,7 +1141,12 @@ fn check_cutting_in(reg: &Registry, name: &str, tree_root: &dyn Fn() -> Result<P
             .ok_or_else(|| "the landing ref does not resolve".to_string())
     );
     let land = land.expect("checked");
-    piece!("worktree", tree_root().and_then(|r| probe_worktree_in(&r, &path, &land)).map(|_| format!("cut from {land}")));
+    piece!(
+        "worktree",
+        tree_root()
+            .and_then(|r| probe_worktree_in(&r, &path, &land))
+            .map(|_| format!("cut from {land}"))
+    );
     {
         let v = reg.format(name).unwrap_or_default();
         piece!(
@@ -1049,7 +1201,9 @@ fn check_cutting_in(reg: &Registry, name: &str, tree_root: &dyn Fn() -> Result<P
                 if remote.is_some() {
                     Ok(format!("{land} tracks a remote"))
                 } else {
-                    Err(format!("{needs} needs a remote landing ref, {land} is local"))
+                    Err(format!(
+                        "{needs} needs a remote landing ref, {land} is local"
+                    ))
                 }
             );
         }
@@ -1102,18 +1256,24 @@ fn pid_alive(pid: u32) -> bool {
 }
 
 fn is_dead_or_zombie(pid: u32) -> bool {
-    let Ok(stat) = std::fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC)) else { return false };
+    let Ok(stat) = std::fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC)) else {
+        return false;
+    };
     stat_state_is_gone(&stat)
 }
 
 fn stat_state_is_gone(stat: &str) -> bool {
-    let state = stat.rsplit_once(')').and_then(|(_, r)| r.split_whitespace().next());
+    let state = stat
+        .rsplit_once(')')
+        .and_then(|(_, r)| r.split_whitespace().next());
     matches!(state, Some("Z" | "X"))
 }
 
 /// A killed check leaves its registration locked, and `git worktree prune` skips a locked one.
 fn unlock_registration(tree: &Path) {
-    let Ok(pointer) = std::fs::read_to_string(tree.join(".git")) else { return };
+    let Ok(pointer) = std::fs::read_to_string(tree.join(".git")) else {
+        return;
+    };
     if let Some(admin) = pointer.trim().strip_prefix("gitdir:") {
         let _ = std::fs::remove_file(Path::new(admin.trim()).join("locked"));
     }
@@ -1125,13 +1285,23 @@ pub fn reap_dead_checks(root: &Path, pid_alive: &dyn Fn(u32) -> bool) -> usize {
     reap_dead_checks_reporting(root, pid_alive, &mut |line| eprintln!("{line}"))
 }
 
-fn reap_dead_checks_reporting(root: &Path, pid_alive: &dyn Fn(u32) -> bool, report: &mut dyn FnMut(String)) -> usize {
-    let Ok(rd) = std::fs::read_dir(root) else { return 0 };
+fn reap_dead_checks_reporting(
+    root: &Path,
+    pid_alive: &dyn Fn(u32) -> bool,
+    report: &mut dyn FnMut(String),
+) -> usize {
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return 0;
+    };
     let mut n = 0;
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let Some(rest) = name.strip_prefix(CHECK_PREFIX) else { continue };
-        let Some(pid) = rest.split('-').next().and_then(|p| p.parse::<u32>().ok()) else { continue };
+        let Some(rest) = name.strip_prefix(CHECK_PREFIX) else {
+            continue;
+        };
+        let Some(pid) = rest.split('-').next().and_then(|p| p.parse::<u32>().ok()) else {
+            continue;
+        };
         let path = e.path().display().to_string();
         if pid_alive(pid) {
             report(format!("repo-check: kept {path} (pid {pid} still running)"));
@@ -1163,7 +1333,12 @@ pub fn probe_worktree_in(root: &Path, repo: &Path, land: &str) -> Result<Worktre
     add_worktree_in(root, repo, land, &["--no-checkout"])
 }
 
-fn add_worktree_in(root: &Path, repo: &Path, land: &str, flags: &[&str]) -> Result<Worktree, String> {
+fn add_worktree_in(
+    root: &Path,
+    repo: &Path,
+    land: &str,
+    flags: &[&str],
+) -> Result<Worktree, String> {
     std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
     reap_dead_checks(root, &pid_alive);
     let _ = git(repo, &["worktree", "prune"]);
@@ -1180,7 +1355,10 @@ fn add_worktree_in(root: &Path, repo: &Path, land: &str, flags: &[&str]) -> Resu
         dir,
     };
     let dir = guard.dir.display().to_string();
-    git(repo, &[&["worktree", "add", "-q", "--detach"], flags, &[&dir, land]].concat())
+    git(
+        repo,
+        &[&["worktree", "add", "-q", "--detach"], flags, &[&dir, land]].concat(),
+    )
     .map_err(|e| format!("cannot cut a worktree from {land}: {e}"))?;
     Ok(guard)
 }
@@ -1200,19 +1378,18 @@ mod tests {
         let map = d.path().join("repo-map");
         let toml = d.path().join("spira.toml");
         std::fs::write(&map, "# rows\n").unwrap();
-        std::fs::write(&toml, format!("[spira]\nrepo_map = \"{}\"\n", map.display())).unwrap();
-        Fx {
-            map,
-            toml,
-            _d: d,
-        }
+        std::fs::write(
+            &toml,
+            format!("[spira]\nrepo_map = \"{}\"\n", map.display()),
+        )
+        .unwrap();
+        Fx { map, toml, _d: d }
     }
 
     fn reg(f: &Fx) -> Registry {
         let text = std::fs::read_to_string(&f.map).unwrap();
         let publish = crate::load(&f.toml).map(|d| d.publish).unwrap_or_default();
-        Registry::new(Some(&text), &BTreeMap::new(), Path::new("nonexistent"))
-            .with_publish(publish)
+        Registry::new(Some(&text), &BTreeMap::new(), Path::new("nonexistent")).with_publish(publish)
     }
 
     fn first_failure(f: &Fx) -> Option<&'static str> {
@@ -1241,7 +1418,10 @@ mod tests {
     }
 
     fn files(f: &Fx) -> (String, String) {
-        (std::fs::read_to_string(&f.map).unwrap(), std::fs::read_to_string(&f.toml).unwrap())
+        (
+            std::fs::read_to_string(&f.map).unwrap(),
+            std::fs::read_to_string(&f.toml).unwrap(),
+        )
     }
 
     #[test_id(tjos2d4)]
@@ -1251,8 +1431,14 @@ mod tests {
         let t = registered(&f);
         let (old, new) = set("fixture", "lanes", "plan,incident", &t).unwrap();
         assert_eq!((old.as_str(), new.as_str()), ("plan", "plan,incident"));
-        assert_eq!(crate::load(&f.toml).unwrap().repo["fixture"].lanes, [crate::Lane::Plan, crate::Lane::Incident]);
-        assert_eq!(reg(&f).field("fixture", repos::Column::Lanes).as_deref(), Some("plan,incident"));
+        assert_eq!(
+            crate::load(&f.toml).unwrap().repo["fixture"].lanes,
+            [crate::Lane::Plan, crate::Lane::Incident]
+        );
+        assert_eq!(
+            reg(&f).field("fixture", repos::Column::Lanes).as_deref(),
+            Some("plan,incident")
+        );
         assert_eq!(set("fixture", "format", "", &t).unwrap().0, "fmt");
         assert_eq!(crate::load(&f.toml).unwrap().repo["fixture"].format, None);
         assert_eq!(reg(&f).format("fixture").as_deref(), Some(""));
@@ -1291,7 +1477,9 @@ mod tests {
     fn set_refuses_an_unregistered_name_and_bad_values() {
         let f = fx();
         let t = registered(&f);
-        assert!(set("nope", "format", "", &t).unwrap_err().contains("not registered"));
+        assert!(set("nope", "format", "", &t)
+            .unwrap_err()
+            .contains("not registered"));
         assert!(set("fixture", "path", "rel", &t).is_err());
         assert!(set("fixture", "format", "a|b", &t).is_err());
         assert!(set("fixture", "queue", "sideways", &t).is_err());
@@ -1305,7 +1493,11 @@ mod tests {
     #[test]
     fn a_repository_that_is_only_a_map_row_is_sent_to_import() {
         let f = fx();
-        std::fs::write(&f.map, "fixture | /srv/fx | queue.local | local/main | | | plan\n").unwrap();
+        std::fs::write(
+            &f.map,
+            "fixture | /srv/fx | queue.local | local/main | | | plan\n",
+        )
+        .unwrap();
         let t = both(&f);
         let before = files(&f);
         let repo = local_checkout(f._d.path(), false);
@@ -1333,17 +1525,27 @@ mod tests {
         git(&repo, &["commit", "-q", "--allow-empty", "-m", "c"]).unwrap();
         std::fs::write(
             &f.map,
-            format!("# rows\nfixture | {} | {land} | local/main | | {column} | plan\n", repo.display()),
+            format!(
+                "# rows\nfixture | {} | {land} | local/main | | {column} | plan\n",
+                repo.display()
+            ),
         )
         .unwrap();
         (f, repo)
     }
 
     fn piece(f: &Fx, name: &str) -> Piece {
-        { let all = check_cutting_in(&reg(f), "fixture", &|| Ok(f._d.path().join("wt"))); all.iter().find(|p| p.name == name).cloned().unwrap_or_else(|| panic!("{all:?}")) }
+        {
+            let all = check_cutting_in(&reg(f), "fixture", &|| Ok(f._d.path().join("wt")));
+            all.iter()
+                .find(|p| p.name == name)
+                .cloned()
+                .unwrap_or_else(|| panic!("{all:?}"))
+        }
     }
 
-    const DECL_OK: &str = "ci_entry = \"bash gate.sh\"\ndefault = [\"gate\"]\n[tier.gate]\nargv = [\"true\"]\n";
+    const DECL_OK: &str =
+        "ci_entry = \"bash gate.sh\"\ndefault = [\"gate\"]\n[tier.gate]\nargv = [\"true\"]\n";
     const DECL_NO_ENTRY: &str = "default = [\"gate\"]\n[tier.gate]\nargv = [\"true\"]\n";
 
     #[test_id(tpg1a01)]
@@ -1391,7 +1593,9 @@ mod tests {
         assert_eq!(first_failure(&f), Some("queue-mode"));
         git(&repo, &["remote", "add", "origin", "unused"]).unwrap();
         git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]).unwrap();
-        let map = std::fs::read_to_string(&f.map).unwrap().replace("| local/main |", "| origin/main |");
+        let map = std::fs::read_to_string(&f.map)
+            .unwrap()
+            .replace("| local/main |", "| origin/main |");
         std::fs::write(&f.map, map).unwrap();
         assert_eq!(piece(&f, "landref").detail, "origin/main");
         assert_eq!(first_failure(&f), None);
@@ -1416,7 +1620,11 @@ mod tests {
     #[test_id(tpg1a06)]
     #[test]
     fn a_declaration_that_does_not_parse_fails_the_gate_with_the_parse_error() {
-        let (f, _) = gated_fx("queue.local", "", &[(".spira/testenv.toml", "ci_entry = [")]);
+        let (f, _) = gated_fx(
+            "queue.local",
+            "",
+            &[(".spira/testenv.toml", "ci_entry = [")],
+        );
         let g = piece(&f, "gate");
         assert!(!g.ok && g.detail.contains("does not parse: "), "{g:?}");
     }
@@ -1426,7 +1634,10 @@ mod tests {
     fn the_testenv_gate_names_a_build_tier_and_a_plain_queue_certifies_nothing() {
         let with_build = format!("{DECL_OK}[tier.build]\nargv = [\"true\"]\n");
         let (f, _) = gated_fx("queue.local", "", &[(".spira/testenv.toml", &with_build)]);
-        assert_eq!(piece(&f, "gate").detail, "testenv default tiers: gate, build tier");
+        assert_eq!(
+            piece(&f, "gate").detail,
+            "testenv default tiers: gate, build tier"
+        );
         let (f, _) = gated_fx("queue", "", &[("README", "x")]);
         let g = piece(&f, "gate");
         assert!(g.ok && g.detail.contains("certifies nothing"), "{g:?}");
@@ -1435,7 +1646,14 @@ mod tests {
     #[test_id(tpg1a08)]
     #[test]
     fn a_harness_containerfile_stops_the_declaration_gating_and_a_present_column_passes() {
-        let (f, _) = gated_fx("queue.local", "", &[(".spira/testenv.toml", DECL_OK), (HARNESS_IMAGE, "FROM x\n")]);
+        let (f, _) = gated_fx(
+            "queue.local",
+            "",
+            &[
+                (".spira/testenv.toml", DECL_OK),
+                (HARNESS_IMAGE, "FROM x\n"),
+            ],
+        );
         assert_eq!(first_failure(&f), Some("gate"));
         let (f, _) = gated_fx("queue.local", "git status", &[("README", "x")]);
         let g = piece(&f, "gate");
@@ -1447,7 +1665,11 @@ mod tests {
     fn rm_drops_only_the_named_row() {
         let f = fx();
         let t = registered(&f);
-        crate::set_paths_in_file(&f.toml, &[("repo.other", r#"{"path":"/srv/o","mode":"push"}"#)]).unwrap();
+        crate::set_paths_in_file(
+            &f.toml,
+            &[("repo.other", r#"{"path":"/srv/o","mode":"push"}"#)],
+        )
+        .unwrap();
         rm("fixture", &t).unwrap();
         assert_eq!(reg(&f).names(), vec!["other".to_string()]);
         assert!(rm("fixture", &t).is_err());
@@ -1457,7 +1679,12 @@ mod tests {
     #[test]
     fn reap_dead_checks_removes_only_the_dead_pids_tree() {
         let d = testkit::TempDir::new("repo-check-reap");
-        for n in ["repo-check-111-1", "repo-check-222-2", "repo-check-x-3", "other"] {
+        for n in [
+            "repo-check-111-1",
+            "repo-check-222-2",
+            "repo-check-x-3",
+            "other",
+        ] {
             std::fs::create_dir(d.path().join(n)).unwrap();
         }
         let n = reap_dead_checks(d.path(), &|p| p == 222);
@@ -1483,7 +1710,11 @@ mod tests {
         let repo = repo_with_commit(d.path());
         let root = d.path().join("wt");
         let wt = cut_worktree_in(&root, &repo, "main").unwrap();
-        git(&repo, &["worktree", "lock", &wt.path().display().to_string()]).unwrap();
+        git(
+            &repo,
+            &["worktree", "lock", &wt.path().display().to_string()],
+        )
+        .unwrap();
         drop(wt);
         let listed = git(&repo, &["worktree", "list"]).unwrap();
         assert!(!listed.contains("repo-check-"), "{listed}");
@@ -1499,9 +1730,21 @@ mod tests {
         let tree = wt.path();
         git(&repo, &["worktree", "lock", &tree.display().to_string()]).unwrap();
         std::mem::forget(wt);
-        let dead = tree.file_name().unwrap().to_string_lossy().replace(&std::process::id().to_string(), "1");
+        let dead = tree
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .replace(&std::process::id().to_string(), "1");
         std::fs::rename(&tree, root.join(&dead)).unwrap();
-        git(&repo, &["worktree", "repair", &root.join(&dead).display().to_string()]).unwrap();
+        git(
+            &repo,
+            &[
+                "worktree",
+                "repair",
+                &root.join(&dead).display().to_string(),
+            ],
+        )
+        .unwrap();
         assert_eq!(reap_dead_checks(&root, &|_| false), 1);
         git(&repo, &["worktree", "prune"]).unwrap();
         let listed = git(&repo, &["worktree", "list"]).unwrap();
@@ -1523,14 +1766,21 @@ mod tests {
     #[test_id(ter8gf0)]
     #[test]
     fn the_worktree_piece_passes_a_repository_whose_checkout_fails_and_leaves_none_listed() {
-        let (f, repo) = gated_fx("queue.local", "", &[(".gitattributes", "f filter=x\n"), ("f", "body\n")]);
+        let (f, repo) = gated_fx(
+            "queue.local",
+            "",
+            &[(".gitattributes", "f filter=x\n"), ("f", "body\n")],
+        );
         git(&repo, &["config", "filter.x.smudge", "false"]).unwrap();
         git(&repo, &["config", "filter.x.required", "true"]).unwrap();
         let worktree = piece(&f, "worktree");
         assert!(worktree.ok, "{}", worktree.detail);
         let listed = git(&repo, &["worktree", "list"]).unwrap();
         assert!(!listed.contains("repo-check-"), "{listed}");
-        assert!(cut_worktree_in(&f._d.path().join("wt"), &repo, "local/main").is_err(), "the fixture's checkout does not fail");
+        assert!(
+            cut_worktree_in(&f._d.path().join("wt"), &repo, "local/main").is_err(),
+            "the fixture's checkout does not fail"
+        );
     }
 
     #[test_id(ttf72r7)]
@@ -1577,8 +1827,16 @@ mod tests {
         assert_eq!(n, 0);
         lines.sort();
         assert_eq!(lines.len(), 2, "{lines:?}");
-        assert!(lines[0].starts_with("repo-check: cannot reap ") && lines[0].contains("repo-check-1-1: "), "{lines:?}");
-        assert!(lines[1].starts_with("repo-check: kept ") && lines[1].ends_with("repo-check-222-2 (pid 222 still running)"), "{lines:?}");
+        assert!(
+            lines[0].starts_with("repo-check: cannot reap ")
+                && lines[0].contains("repo-check-1-1: "),
+            "{lines:?}"
+        );
+        assert!(
+            lines[1].starts_with("repo-check: kept ")
+                && lines[1].ends_with("repo-check-222-2 (pid 222 still running)"),
+            "{lines:?}"
+        );
     }
 
     #[test_id(tjfqc12)]
@@ -1617,7 +1875,10 @@ mod tests {
     }
 
     fn both(f: &Fx) -> Targets {
-        Targets { map: Some(f.map.clone()), toml: Some(f.toml.clone()) }
+        Targets {
+            map: Some(f.map.clone()),
+            toml: Some(f.toml.clone()),
+        }
     }
 
     fn snapshot(f: &Fx, repo: &Path) -> (String, String, String) {
@@ -1638,12 +1899,24 @@ mod tests {
     fn add_writes_the_existing_issues_choice_and_says_what_it_means() {
         let f = fx();
         let repo = local_checkout(f._d.path(), false);
-        let a = AddArgs { existing_issues: Some(crate::ExistingIssues::File), ..add_args(&repo, Some("none")) };
+        let a = AddArgs {
+            existing_issues: Some(crate::ExistingIssues::File),
+            ..add_args(&repo, Some("none"))
+        };
         let did = add(&a, &both(&f)).unwrap();
-        assert!(std::fs::read_to_string(&f.toml).unwrap().contains("existing_issues = \"file\""), "{}", std::fs::read_to_string(&f.toml).unwrap());
+        assert!(
+            std::fs::read_to_string(&f.toml)
+                .unwrap()
+                .contains("existing_issues = \"file\""),
+            "{}",
+            std::fs::read_to_string(&f.toml).unwrap()
+        );
         assert_eq!(choice(&f), Some(crate::ExistingIssues::File));
         assert!(did.iter().any(|d| d == "existing issues: file — intake files the open issues it finds on its first read"), "{did:?}");
-        assert!(add(&a, &both(&f)).unwrap().is_empty(), "a rerun changes nothing");
+        assert!(
+            add(&a, &both(&f)).unwrap().is_empty(),
+            "a rerun changes nothing"
+        );
     }
 
     #[test_id(t2h3a8w)]
@@ -1654,12 +1927,30 @@ mod tests {
         let plain = add_args(&repo, Some("none"));
         add(&plain, &both(&f)).unwrap();
         assert_eq!(choice(&f), None);
-        let chosen = AddArgs { existing_issues: Some(crate::ExistingIssues::FromNow), ..plain.clone() };
+        let chosen = AddArgs {
+            existing_issues: Some(crate::ExistingIssues::FromNow),
+            ..plain.clone()
+        };
         let did = add(&chosen, &both(&f)).unwrap();
-        assert!(did.iter().any(|d| d.starts_with("existing issues: from-now — ")), "{did:?}");
+        assert!(
+            did.iter()
+                .any(|d| d.starts_with("existing issues: from-now — ")),
+            "{did:?}"
+        );
         let before = snapshot(&f, &repo);
-        let e = add(&AddArgs { existing_issues: Some(crate::ExistingIssues::File), ..plain }, &both(&f)).unwrap_err();
-        assert!(e.contains("existing_issues") && e.contains("spira-config repo set fixture existing-issues"), "{e}");
+        let e = add(
+            &AddArgs {
+                existing_issues: Some(crate::ExistingIssues::File),
+                ..plain
+            },
+            &both(&f),
+        )
+        .unwrap_err();
+        assert!(
+            e.contains("existing_issues")
+                && e.contains("spira-config repo set fixture existing-issues"),
+            "{e}"
+        );
         assert_eq!(snapshot(&f, &repo), before);
     }
 
@@ -1670,10 +1961,27 @@ mod tests {
         let repo = local_checkout(f._d.path(), false);
         let a = add_args(&repo, Some("none"));
         add(&a, &both(&f)).unwrap();
-        assert_eq!(existing_issues_notice("fixture", &both(&f)), None, "no remote, nothing for intake to read");
-        git(&repo, &["remote", "add", "origin", "https://github.com/acme/widgets.git"]).unwrap();
+        assert_eq!(
+            existing_issues_notice("fixture", &both(&f)),
+            None,
+            "no remote, nothing for intake to read"
+        );
+        git(
+            &repo,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/acme/widgets.git",
+            ],
+        )
+        .unwrap();
         let line = existing_issues_notice("fixture", &both(&f)).unwrap();
-        assert!(line.contains("no existing-issues choice is recorded") && line.contains("spira-config repo set fixture existing-issues <file|from-now>"), "{line}");
+        assert!(
+            line.contains("no existing-issues choice is recorded")
+                && line.contains("spira-config repo set fixture existing-issues <file|from-now>"),
+            "{line}"
+        );
         set("fixture", "existing-issues", "file", &both(&f)).unwrap();
         assert_eq!(existing_issues_notice("fixture", &both(&f)), None);
     }
@@ -1683,12 +1991,21 @@ mod tests {
     fn set_records_the_existing_issues_choice_and_returns_the_old_value() {
         let f = fx();
         let t = registered(&f);
-        assert_eq!(set("fixture", "existing-issues", "from-now", &t).unwrap(), (String::new(), "from-now".to_string()));
+        assert_eq!(
+            set("fixture", "existing-issues", "from-now", &t).unwrap(),
+            (String::new(), "from-now".to_string())
+        );
         assert_eq!(choice(&f), Some(crate::ExistingIssues::FromNow));
-        assert_eq!(set("fixture", "existing-issues", "file", &t).unwrap().0, "from-now");
+        assert_eq!(
+            set("fixture", "existing-issues", "file", &t).unwrap().0,
+            "from-now"
+        );
         let before = files(&f);
         let e = set("fixture", "existing-issues", "later", &t).unwrap_err();
-        assert!(e.contains("file") && e.contains("from-now") && e.contains("later"), "{e}");
+        assert!(
+            e.contains("file") && e.contains("from-now") && e.contains("later"),
+            "{e}"
+        );
         assert_eq!(files(&f), before);
     }
 
@@ -1698,7 +2015,14 @@ mod tests {
         let f = fx();
         let t = registered(&f);
         set("fixture", "existing-issues", "file", &t).unwrap();
-        std::fs::write(&f.map, format!("fixture | {} | queue.local | local/main | other-fmt | | plan\n", fx_checkout(&f))).unwrap();
+        std::fs::write(
+            &f.map,
+            format!(
+                "fixture | {} | queue.local | local/main | other-fmt | | plan\n",
+                fx_checkout(&f)
+            ),
+        )
+        .unwrap();
         let did = import(&t).unwrap();
         assert!(did.iter().any(|d| d.contains("format")), "{did:?}");
         assert_eq!(choice(&f), Some(crate::ExistingIssues::File));
@@ -1709,9 +2033,14 @@ mod tests {
     fn a_choice_this_release_does_not_know_is_an_error_and_an_absent_one_is_no_choice() {
         let f = fx();
         registered(&f);
-        assert_eq!(crate::repo_existing_issues(&crate::load(&f.toml).unwrap(), "fixture"), Ok(None));
+        assert_eq!(
+            crate::repo_existing_issues(&crate::load(&f.toml).unwrap(), "fixture"),
+            Ok(None)
+        );
         crate::set_paths_in_file(&f.toml, &[("repo.fixture.existing_issues", "file")]).unwrap();
-        let text = std::fs::read_to_string(&f.toml).unwrap().replace("\"file\"", "\"later\"");
+        let text = std::fs::read_to_string(&f.toml)
+            .unwrap()
+            .replace("\"file\"", "\"later\"");
         std::fs::write(&f.toml, text).unwrap();
         let e = crate::repo_existing_issues(&crate::load(&f.toml).unwrap(), "fixture").unwrap_err();
         assert!(e.contains("later") && e.contains("file|from-now"), "{e}");
@@ -1723,19 +2052,30 @@ mod tests {
         let f = fx();
         registered(&f);
         let read = |toml: &Path, name: &str| {
-            let env = BTreeMap::from([(crate::process::TOML_ENV.to_string(), toml.display().to_string())]);
+            let env = BTreeMap::from([(
+                crate::process::TOML_ENV.to_string(),
+                toml.display().to_string(),
+            )]);
             repos::existing_issues_of(env, f._d.path(), name)
         };
         assert_eq!(read(&f.toml, "fixture"), Ok(None));
         crate::set_paths_in_file(&f.toml, &[("repo.fixture.existing_issues", "from-now")]).unwrap();
-        assert_eq!(read(&f.toml, "fixture"), Ok(Some(crate::ExistingIssues::FromNow)));
+        assert_eq!(
+            read(&f.toml, "fixture"),
+            Ok(Some(crate::ExistingIssues::FromNow))
+        );
         assert_eq!(read(&f.toml, "unregistered"), Ok(None));
         let e = read(&f._d.path().join("gone.toml"), "fixture").unwrap_err();
         assert!(e.contains("cannot read the repo registry's config"), "{e}");
     }
 
     fn stored(f: &Fx) -> crate::PublishSection {
-        crate::load(&f.toml).unwrap().publish.get("fixture").cloned().unwrap_or_default()
+        crate::load(&f.toml)
+            .unwrap()
+            .publish
+            .get("fixture")
+            .cloned()
+            .unwrap_or_default()
     }
 
     #[test_id(tl3p0aa)]
@@ -1765,7 +2105,11 @@ mod tests {
         let before = snapshot(&f, &repo);
         assert_eq!(add(&a, &both(&f)).unwrap(), Vec::<String>::new());
         assert_eq!(snapshot(&f, &repo), before);
-        git(&repo, &["remote", "add", "other", "https://example.invalid/o.git"]).unwrap();
+        git(
+            &repo,
+            &["remote", "add", "other", "https://example.invalid/o.git"],
+        )
+        .unwrap();
         let before = snapshot(&f, &repo);
         let mut b = a.clone();
         b.publish = Some("other".into());
@@ -1777,7 +2121,11 @@ mod tests {
     fn with_bare_origin(d: &Path, repo: &Path, branch: &str) -> PathBuf {
         let origin = d.join("origin.git");
         git(d, &["init", "-q", "--bare", &origin.display().to_string()]).unwrap();
-        git(repo, &["remote", "add", "origin", &origin.display().to_string()]).unwrap();
+        git(
+            repo,
+            &["remote", "add", "origin", &origin.display().to_string()],
+        )
+        .unwrap();
         git(repo, &["push", "-q", "origin", branch]).unwrap();
         origin
     }
@@ -1791,7 +2139,10 @@ mod tests {
     }
 
     fn assert_seed_commit_on(repo: &Path, land: &str, parent: &str) {
-        assert_eq!(git(repo, &["log", "--format=%s", &format!("{parent}..{land}")]).unwrap(), "spira: seed .spira plumbing");
+        assert_eq!(
+            git(repo, &["log", "--format=%s", &format!("{parent}..{land}")]).unwrap(),
+            "spira: seed .spira plumbing"
+        );
         assert_eq!(
             git(repo, &["diff", "--name-only", parent, land]).unwrap(),
             format!("{TESTENV_DECL}\n{UNITS_DECL}")
@@ -1807,9 +2158,16 @@ mod tests {
         let did = add(&add_args(&repo, Some("none")), &both(&f)).unwrap();
         assert_seed_commit_on(&repo, "local/main", &main);
         assert_eq!(sha(&repo, "main"), main);
-        assert_eq!(git(&repo, &["symbolic-ref", "--short", "HEAD"]).unwrap(), "main");
+        assert_eq!(
+            git(&repo, &["symbolic-ref", "--short", "HEAD"]).unwrap(),
+            "main"
+        );
         assert_eq!(status(&repo), "");
-        assert!(did.iter().any(|d| d == "committed the seeded files on local/main"), "{did:?}");
+        assert!(
+            did.iter()
+                .any(|d| d == "committed the seeded files on local/main"),
+            "{did:?}"
+        );
     }
 
     #[test_id(t5n8aqz)]
@@ -1821,7 +2179,12 @@ mod tests {
         let master = sha(&repo, "master");
         add(&add_args(&repo, Some("none")), &both(&f)).unwrap();
         assert_seed_commit_on(&repo, "local/master", &master);
-        assert_eq!(crate::load(&f.toml).unwrap().repo["fixture"].base.as_deref(), Some("local/master"));
+        assert_eq!(
+            crate::load(&f.toml).unwrap().repo["fixture"]
+                .base
+                .as_deref(),
+            Some("local/master")
+        );
         assert_eq!(sha(&repo, "master"), master);
         assert_eq!(status(&repo), "");
     }
@@ -1833,7 +2196,10 @@ mod tests {
         let repo = f._d.path().join("fresh");
         let a = add_args(&repo, Some("none"));
         add(&a, &both(&f)).unwrap();
-        assert_eq!(git(&repo, &["symbolic-ref", "--short", "HEAD"]).unwrap(), "local/main");
+        assert_eq!(
+            git(&repo, &["symbolic-ref", "--short", "HEAD"]).unwrap(),
+            "local/main"
+        );
         assert_eq!(status(&repo), "");
         assert!(repo.join(TESTENV_DECL).is_file() && repo.join(UNITS_DECL).is_file());
         assert_eq!(add(&a, &both(&f)).unwrap(), Vec::<String>::new());
@@ -1850,7 +2216,10 @@ mod tests {
         let mut a = add_args(&repo, Some("none"));
         a.land_ref = Some("local/main".into());
         add(&a, &both(&f)).unwrap();
-        assert_eq!(std::fs::read_to_string(repo.join(TESTENV_DECL)).unwrap(), "mine\n");
+        assert_eq!(
+            std::fs::read_to_string(repo.join(TESTENV_DECL)).unwrap(),
+            "mine\n"
+        );
         assert_eq!(status(&repo), format!("M {TESTENV_DECL}"));
     }
 
@@ -1878,15 +2247,24 @@ mod tests {
         let a = add_args(&repo, Some("origin"));
         let did = add(&a, &both(&f)).unwrap();
         assert!(fetch_head.is_file(), "{did:?}");
-        assert!(!did.iter().any(|d| d.starts_with("could not fetch")), "{did:?}");
+        assert!(
+            !did.iter().any(|d| d.starts_with("could not fetch")),
+            "{did:?}"
+        );
         std::fs::remove_file(&fetch_head).unwrap();
         assert_eq!(add(&a, &both(&f)).unwrap(), Vec::<String>::new());
         assert!(!fetch_head.exists(), "a rerun fetched again");
         std::fs::remove_dir_all(&origin).unwrap();
         let g = fx();
         let did = add(&a, &both(&g)).unwrap();
-        let line = did.iter().find(|d| d.starts_with("could not fetch origin main: ")).unwrap_or_else(|| panic!("{did:?}"));
-        assert!(line.ends_with("; the backlog watcher reads fixture BLIND until a fetch succeeds"), "{line}");
+        let line = did
+            .iter()
+            .find(|d| d.starts_with("could not fetch origin main: "))
+            .unwrap_or_else(|| panic!("{did:?}"));
+        assert!(
+            line.ends_with("; the backlog watcher reads fixture BLIND until a fetch succeeds"),
+            "{line}"
+        );
     }
 
     #[test_id(tdezoi3)]
@@ -1895,7 +2273,17 @@ mod tests {
         let f = fx();
         let repo = local_checkout(f._d.path(), false);
         let linked = f._d.path().join("linked");
-        git(&repo, &["worktree", "add", "-q", &linked.display().to_string(), "local/main"]).unwrap();
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                &linked.display().to_string(),
+                "local/main",
+            ],
+        )
+        .unwrap();
         add(&add_args(&repo, Some("none")), &both(&f)).unwrap();
         assert_eq!(status(&linked), "");
         assert!(linked.join(TESTENV_DECL).is_file() && linked.join(UNITS_DECL).is_file());
@@ -1910,7 +2298,12 @@ mod tests {
         let repo = local_checkout(f._d.path(), false);
         git(&repo, &["checkout", "-q", "local/main"]).unwrap();
         add(&add_args(&repo, Some("none")), &both(&f)).unwrap();
-        assert_eq!(crate::load(&f.toml).unwrap().repo["fixture"].base.as_deref(), Some("local/main"));
+        assert_eq!(
+            crate::load(&f.toml).unwrap().repo["fixture"]
+                .base
+                .as_deref(),
+            Some("local/main")
+        );
         assert_eq!(status(&repo), "");
     }
 
@@ -1931,7 +2324,10 @@ mod tests {
         assert_seed_commit_on(&repo, "main", &main);
         assert_eq!(sha(&repo, "feature"), main);
         assert_eq!(status(&repo), "");
-        assert!(!git_ok(&repo, &["rev-parse", "--verify", "-q", "refs/heads/origin/main"]));
+        assert!(!git_ok(
+            &repo,
+            &["rev-parse", "--verify", "-q", "refs/heads/origin/main"]
+        ));
     }
 
     #[test_id(txowid8)]
@@ -1942,7 +2338,13 @@ mod tests {
         git(&repo, &["branch", "-m", "trunk"]).unwrap();
         let trunk = sha(&repo, "trunk");
         let did = add(&forge_args(&repo), &both(&f)).unwrap();
-        assert!(did.iter().any(|d| d == &format!("did not seed {TESTENV_DECL}, {UNITS_DECL}: there is no local branch main")), "{did:?}");
+        assert!(
+            did.iter().any(|d| d
+                == &format!(
+                    "did not seed {TESTENV_DECL}, {UNITS_DECL}: there is no local branch main"
+                )),
+            "{did:?}"
+        );
         assert_eq!(sha(&repo, "trunk"), trunk);
         assert_eq!(status(&repo), "");
     }
@@ -1995,7 +2397,10 @@ mod tests {
         crate::set_paths_in_file(&f.toml, &[("publish.fixture.remote", remote)]).unwrap();
         std::fs::write(
             &f.map,
-            format!("fixture | {} | queue.local | local/main | | | plan\n", repo.display()),
+            format!(
+                "fixture | {} | queue.local | local/main | | | plan\n",
+                repo.display()
+            ),
         )
         .unwrap();
         publish_piece(&reg(f), "fixture", repo, "local/main")
@@ -2028,12 +2433,23 @@ mod tests {
     fn set_publish_fields_report_old_and_new_clear_and_refuse_bad_values() {
         let f = fx();
         let t = registered(&f);
-        assert_eq!(set("fixture", "publish-remote", "origin", &t).unwrap(), ("".into(), "origin".into()));
-        assert_eq!(set("fixture", "publish-mode", "push", &t).unwrap().1, "push");
-        assert_eq!(set("fixture", "publish-branch", "main", &t).unwrap().1, "main");
+        assert_eq!(
+            set("fixture", "publish-remote", "origin", &t).unwrap(),
+            ("".into(), "origin".into())
+        );
+        assert_eq!(
+            set("fixture", "publish-mode", "push", &t).unwrap().1,
+            "push"
+        );
+        assert_eq!(
+            set("fixture", "publish-branch", "main", &t).unwrap().1,
+            "main"
+        );
         assert_eq!(set("fixture", "publish-mode", "", &t).unwrap().0, "push");
         assert_eq!(stored(&f).mode, None);
-        assert!(set("fixture", "publish-remote", "", &t).unwrap_err().contains("none"));
+        assert!(set("fixture", "publish-remote", "", &t)
+            .unwrap_err()
+            .contains("none"));
         assert!(set("fixture", "publish-mode", "merge", &t).is_err());
         assert!(set("nope", "publish-remote", "origin", &t).is_err());
     }
@@ -2045,7 +2461,10 @@ mod tests {
         let t = registered(&f);
         crate::set_paths_in_file(
             &f.toml,
-            &[("publish.fixture.remote", "origin"), ("publish.other.remote", "none")],
+            &[
+                ("publish.fixture.remote", "origin"),
+                ("publish.other.remote", "none"),
+            ],
         )
         .unwrap();
         rm("fixture", &t).unwrap();

@@ -7,14 +7,14 @@
 extern crate spira_test_id;
 use std::path::PathBuf;
 
-pub mod telemetry;
 pub mod fork_scan;
 pub mod git;
 pub mod ports;
-pub mod reap;
 pub mod real;
+pub mod reap;
 pub mod stale;
 pub mod sweep;
+pub mod telemetry;
 pub mod terminal;
 pub mod verbs;
 
@@ -28,13 +28,24 @@ use sweep::{Opts, Scope};
 pub fn locate_home(env_home: Option<&str>, env_release: Option<&str>) -> Option<PathBuf> {
     match env_home.filter(|h| !h.is_empty()) {
         Some(h) => Some(PathBuf::from(h)),
-        None => spira_config::release_env::release_root(env_release).ok().map(|r| r.join("spira")),
+        None => spira_config::release_env::release_root(env_release)
+            .ok()
+            .map(|r| r.join("spira")),
     }
 }
 
 /// The sweep's own command line; Err is the usage error to print.
 pub fn parse(args: &[String]) -> Result<(Opts, Option<String>), String> {
-    let mut o = Opts { dry: false, fetch: true, only: None, scope: Scope::All, budget: None, pace: std::time::Duration::from_millis(spira_config::process::cfg_parse::<u64>("SPIRA_HEL_PACE_MS").unwrap_or(0)) };
+    let mut o = Opts {
+        dry: false,
+        fetch: true,
+        only: None,
+        scope: Scope::All,
+        budget: None,
+        pace: std::time::Duration::from_millis(
+            spira_config::process::cfg_parse::<u64>("SPIRA_HEL_PACE_MS").unwrap_or(0),
+        ),
+    };
     let (mut skip, mut qonly, mut status) = (false, false, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -42,9 +53,14 @@ pub fn parse(args: &[String]) -> Result<(Opts, Option<String>), String> {
             "--dry-run" => o.dry = true,
             "--no-fetch" => o.fetch = false,
             "--all" => {}
-            "--status-from" => status = Some(it.next().cloned().ok_or("--status-from needs a file")?),
+            "--status-from" => {
+                status = Some(it.next().cloned().ok_or("--status-from needs a file")?)
+            }
             "--budget-secs" => {
-                let n = it.next().and_then(|n| n.parse::<u64>().ok()).ok_or("--budget-secs needs a whole number of seconds")?;
+                let n = it
+                    .next()
+                    .and_then(|n| n.parse::<u64>().ok())
+                    .ok_or("--budget-secs needs a whole number of seconds")?;
                 o.budget = Some(std::time::Duration::from_secs(n));
             }
             "--skip-queue" => skip = true,

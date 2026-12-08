@@ -3,8 +3,8 @@
 //! overrides tick, and the bead-stage exporter on a reconciler-flow pass. Effects run on the offload
 //! pool, never on the event loop.
 
-use spira_config::bounded::Counted as _;
 use ports::Keep;
+use spira_config::bounded::Counted as _;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -34,15 +34,24 @@ pub fn git_ok_with(program: &Path, dir: &Path, args: &[&str]) -> Result<Vec<u8>,
 /// For reads only. No optional lock: the deadline's SIGKILL would leave `index.lock` behind.
 fn reading(program: &Path, dir: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(program);
-    cmd.env("GIT_OPTIONAL_LOCKS", "0").arg("-C").arg(dir).args(args);
+    cmd.env("GIT_OPTIONAL_LOCKS", "0")
+        .arg("-C")
+        .arg(dir)
+        .args(args);
     cmd
 }
 
 fn ok_or_cause(cmd: Command, deadline: Duration) -> Result<Vec<u8>, String> {
     match bounded(cmd, deadline)? {
         (Some(0), out, _) => Ok(out),
-        (Some(code), _, err) => Err(format!("exit {code}: {}", String::from_utf8_lossy(&err).trim())),
-        (None, _, err) => Err(format!("killed by signal: {}", String::from_utf8_lossy(&err).trim())),
+        (Some(code), _, err) => Err(format!(
+            "exit {code}: {}",
+            String::from_utf8_lossy(&err).trim()
+        )),
+        (None, _, err) => Err(format!(
+            "killed by signal: {}",
+            String::from_utf8_lossy(&err).trim()
+        )),
     }
 }
 
@@ -53,12 +62,19 @@ pub fn tmux(program: &Path, args: &[&str], deadline: Duration) -> Result<String,
     cmd.args(args).env_remove("TMUX");
     match bounded(cmd, deadline)? {
         (Some(0), out, _) => Ok(String::from_utf8_lossy(&out).into_owned()),
-        (code, _, _) => Err(format!("tmux {} exited {code:?}", args.first().unwrap_or(&""))),
+        (code, _, _) => Err(format!(
+            "tmux {} exited {code:?}",
+            args.first().unwrap_or(&"")
+        )),
     }
 }
 
 /// `gh auth token` under `config_dir` (when set); the exit code and stdout.
-pub fn gh_auth_token(gh: &str, config_dir: &str, deadline: Duration) -> Result<(Option<i32>, Vec<u8>), String> {
+pub fn gh_auth_token(
+    gh: &str,
+    config_dir: &str,
+    deadline: Duration,
+) -> Result<(Option<i32>, Vec<u8>), String> {
     let mut cmd = Command::new(gh);
     cmd.args(["auth", "token"]);
     if !config_dir.is_empty() {
@@ -101,7 +117,11 @@ fn apply_with(program: &Path, dir: &Path, now: Option<u64>, held: &Held) -> Resu
         }
     }
     // FORK-EDGE: overrides.sh is 223 lines of shell (over the ~100-line port bound).
-    let ran = spira_config::bounded::bounded(program).arg("apply").stdin(Stdio::null()).output().map_err(|e| format!("overrides.sh: {e}"));
+    let ran = spira_config::bounded::bounded(program)
+        .arg("apply")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("overrides.sh: {e}"));
     let out = match ran {
         Ok(out) => out,
         Err(e) => {
@@ -109,25 +129,40 @@ fn apply_with(program: &Path, dir: &Path, now: Option<u64>, held: &Held) -> Resu
             return Err(e);
         }
     };
-    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     let kept = match (out.status.success(), now, overrides_key(dir)) {
         (true, Some(now), Some(key)) => Some((key, now)),
         _ => None,
     };
     let held_at = kept.as_ref().map(|(_, at)| *at);
     *held.lock().unwrap_or_else(|e| e.into_inner()) = kept;
-    if out.status.success() { Ok(held_line(said.trim(), held_at)) } else { Err(apply_failure(out.status.code(), said.trim())) }
+    if out.status.success() {
+        Ok(held_line(said.trim(), held_at))
+    } else {
+        Err(apply_failure(out.status.code(), said.trim()))
+    }
 }
 
 /// Never empty: a killed or unstartable call prints nothing, so the exit code carries the cause.
 fn apply_failure(code: Option<i32>, said: &str) -> String {
     let what = match code {
-        Some(124) => format!("overrides.sh apply killed at its {}s deadline", spira_config::bounded::CALL_TIMEOUT_SECS),
+        Some(124) => format!(
+            "overrides.sh apply killed at its {}s deadline",
+            spira_config::bounded::CALL_TIMEOUT_SECS
+        ),
         Some(126) => "overrides.sh apply could not start (exit 126: not executable)".to_string(),
         Some(127) => "overrides.sh apply could not start (exit 127: not found)".to_string(),
         code => format!("overrides.sh apply exited {}", code.unwrap_or(-1)),
     };
-    if said.is_empty() { what } else { format!("{what}: {said}") }
+    if said.is_empty() {
+        what
+    } else {
+        format!("{what}: {said}")
+    }
 }
 
 /// What an apply pass depends on: each declared spec, each config layer, the landing ref's sha
@@ -136,10 +171,26 @@ fn overrides_key(dir: &Path) -> Option<String> {
     use std::fmt::Write;
     fn stamp(p: &Path) -> Option<String> {
         let m = std::fs::metadata(p).ok()?;
-        let ns = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+        let ns = m
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_nanos();
         Some(format!("{ns}:{}", m.len()))
     }
-    let mut specs: Vec<_> = std::fs::read_dir(dir).ok()?.collect::<Result<Vec<_>, _>>().ok()?.into_iter().map(|e| e.path()).filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| !n.starts_with('.') && n.ends_with(".override"))).collect();
+    let mut specs: Vec<_> = std::fs::read_dir(dir)
+        .ok()?
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?
+        .into_iter()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| !n.starts_with('.') && n.ends_with(".override"))
+        })
+        .collect();
     specs.sort();
     let mut key = String::new();
     for spec in &specs {
@@ -152,9 +203,21 @@ fn overrides_key(dir: &Path) -> Option<String> {
     let home = spira_config::resolve::locate_home_for_process().ok()?;
     let reg = spira_config::repos::Registry::from_env(std::env::vars().collect(), &home);
     let repo = reg.root(reg.home_repo())?;
-    let landref = if spira_config::git_refs::sha_of(Path::new(&repo), "local/main").is_some() { "local/main".to_string() } else { spira_config::repos::landref(&reg, &repo)? };
-    write!(key, "{landref}={};", spira_config::git_refs::sha_of(Path::new(&repo), &landref)?).ok()?;
-    let release = spira_config::process::fresh(&["SPIRA_RELEASE".to_string()]).ok()?.remove("SPIRA_RELEASE").filter(|r| !r.is_empty())?;
+    let landref = if spira_config::git_refs::sha_of(Path::new(&repo), "local/main").is_some() {
+        "local/main".to_string()
+    } else {
+        spira_config::repos::landref(&reg, &repo)?
+    };
+    write!(
+        key,
+        "{landref}={};",
+        spira_config::git_refs::sha_of(Path::new(&repo), &landref)?
+    )
+    .ok()?;
+    let release = spira_config::process::fresh(&["SPIRA_RELEASE".to_string()])
+        .ok()?
+        .remove("SPIRA_RELEASE")
+        .filter(|r| !r.is_empty())?;
     write!(key, "{}", std::fs::canonicalize(release).ok()?.display()).ok()?;
     Some(key)
 }
@@ -163,11 +226,19 @@ fn overrides_key(dir: &Path) -> Option<String> {
 /// lifecycle log); a failed run names its exit code and what it said on stderr.
 pub fn exporter_run(bin: &str, mode: &str) -> Result<(), String> {
     // FORK-EDGE: sibling binary tsd-lifecycle-export (the bead-stage exporter).
-    let out = spira_config::bounded::bounded(bin).arg(mode).stdin(Stdio::null()).output().map_err(|e| format!("{bin}: {e}"))?;
+    let out = spira_config::bounded::bounded(bin)
+        .arg(mode)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("{bin}: {e}"))?;
     if out.status.success() {
         return Ok(());
     }
-    Err(format!("{bin} {mode}: exit {}: {}", out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stderr).trim()))
+    Err(format!(
+        "{bin} {mode}: exit {}: {}",
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stderr).trim()
+    ))
 }
 
 /// Exit code (none when killed by a signal), stdout, stderr.
@@ -190,13 +261,24 @@ impl Running for std::process::Child {
 }
 
 fn bounded(mut cmd: Command, deadline: Duration) -> Result<Ran, String> {
-    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).counted().spawn().map_err(|e| format!("spawn: {e}"))?;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .counted()
+        .spawn()
+        .map_err(|e| format!("spawn: {e}"))?;
     let out = child.stdout.take().ok_or("no stdout pipe")?;
     let err = child.stderr.take().ok_or("no stderr pipe")?;
     collect(child, out, err, deadline)
 }
 
-fn collect<C: Running>(mut child: C, out: impl Read + Send + 'static, err: impl Read + Send + 'static, deadline: Duration) -> Result<Ran, String> {
+fn collect<C: Running>(
+    mut child: C,
+    out: impl Read + Send + 'static,
+    err: impl Read + Send + 'static,
+    deadline: Duration,
+) -> Result<Ran, String> {
     let drains = ports::drain("spira-runtime-stdout", out, Keep::All)
         .and_then(|o| Ok((o, ports::drain("spira-runtime-stderr", err, Keep::All)?)));
     let (out, err) = match drains {
@@ -212,7 +294,10 @@ fn collect<C: Running>(mut child: C, out: impl Read + Send + 'static, err: impl 
             Some(code) => break code,
             None if started.elapsed() >= deadline => {
                 child.kill_and_reap();
-                return Err(format!("timed out after {} ms (deadline {deadline:?})", started.elapsed().as_millis()));
+                return Err(format!(
+                    "timed out after {} ms (deadline {deadline:?})",
+                    started.elapsed().as_millis()
+                ));
             }
             None => std::thread::sleep(Duration::from_millis(5)),
         }
@@ -234,10 +319,16 @@ mod exporter_tests {
     #[test]
     fn the_exporter_is_run_in_the_mode_asked_and_its_refusal_is_carried() {
         let d = testkit::TempDir::new("exporter-run");
-        let bin = exporter(d.path(), "[ \"$1\" = check ] && { echo 'trails the log' >&2; exit 1; }; exit 0");
+        let bin = exporter(
+            d.path(),
+            "[ \"$1\" = check ] && { echo 'trails the log' >&2; exit 1; }; exit 0",
+        );
         assert!(exporter_run(&bin, "lifecycle").is_ok());
         let e = exporter_run(&bin, "check").unwrap_err();
-        assert!(e.contains("check: exit 1") && e.contains("trails the log"), "{e}");
+        assert!(
+            e.contains("check: exit 1") && e.contains("trails the log"),
+            "{e}"
+        );
     }
 }
 
@@ -259,15 +350,29 @@ mod bounded_tests {
     fn a_process_past_its_deadline_is_reported_with_the_elapsed_milliseconds() {
         let d = testkit::TempDir::new("bounded-timeout");
         let e = bounded(script(d.path(), "sleep 1"), Duration::from_millis(50)).unwrap_err();
-        assert!(e.starts_with("timed out after ") && e.contains(" ms (deadline 50ms)"), "{e}");
-        assert!(e.trim_start_matches("timed out after ").chars().next().unwrap().is_ascii_digit(), "{e}");
+        assert!(
+            e.starts_with("timed out after ") && e.contains(" ms (deadline 50ms)"),
+            "{e}"
+        );
+        assert!(
+            e.trim_start_matches("timed out after ")
+                .chars()
+                .next()
+                .unwrap()
+                .is_ascii_digit(),
+            "{e}"
+        );
     }
 
     #[test_id(tv7i2y3)]
     #[test]
     fn a_program_that_cannot_start_is_reported_as_a_spawn_error() {
         let d = testkit::TempDir::new("bounded-spawn");
-        let e = bounded(Command::new(d.path().join("spira-no-such-program")), Duration::from_secs(1)).unwrap_err();
+        let e = bounded(
+            Command::new(d.path().join("spira-no-such-program")),
+            Duration::from_secs(1),
+        )
+        .unwrap_err();
         assert!(e.starts_with("spawn:"), "{e}");
     }
 
@@ -275,7 +380,11 @@ mod bounded_tests {
 
     impl super::Running for Writer {
         fn try_wait(&mut self) -> std::io::Result<Option<Option<i32>>> {
-            self.0.take().expect("polled after exit").join().expect("writer thread");
+            self.0
+                .take()
+                .expect("polled after exit")
+                .join()
+                .expect("writer thread");
             Ok(Some(Some(3)))
         }
         fn kill_and_reap(&mut self) {}
@@ -286,7 +395,13 @@ mod bounded_tests {
     fn a_chatty_stderr_is_drained_while_the_child_runs_and_is_returned() {
         let (r, mut w) = std::io::pipe().unwrap();
         let writer = std::thread::spawn(move || w.write_all(&[b'x'; 204800]).unwrap());
-        let (code, _, err) = collect(Writer(Some(writer)), std::io::empty(), r, Duration::from_secs(5)).unwrap();
+        let (code, _, err) = collect(
+            Writer(Some(writer)),
+            std::io::empty(),
+            r,
+            Duration::from_secs(5),
+        )
+        .unwrap();
         assert_eq!(code, Some(3));
         assert_eq!(err.len(), 204800);
     }
@@ -297,14 +412,21 @@ mod bounded_tests {
         let d = testkit::TempDir::new("git-ok-exit");
         testkit::git(d.path(), &["init", "-q"]);
         let e = super::super::git_ok(d.path(), &["log", "no-such-ref"]).unwrap_err();
-        assert!(e.starts_with("exit 128: ") && e.contains("unknown revision"), "{e}");
+        assert!(
+            e.starts_with("exit 128: ") && e.contains("unknown revision"),
+            "{e}"
+        );
     }
 
     #[test_id(t4qkwt8)]
     #[test]
     fn a_process_killed_by_a_signal_is_named_with_its_stderr_by_git_ok_s_cause_by_a_signal() {
         let d = testkit::TempDir::new("git-ok-signal");
-        let e = super::super::ok_or_cause(script(d.path(), "echo cut short >&2; kill -9 $$"), Duration::from_secs(5)).unwrap_err();
+        let e = super::super::ok_or_cause(
+            script(d.path(), "echo cut short >&2; kill -9 $$"),
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
         assert_eq!(e, "killed by signal: cut short");
     }
 }
@@ -332,7 +454,10 @@ mod overrides_tests {
     #[test]
     fn a_held_pass_ends_its_answer_with_when_it_was_taken_and_an_unheld_one_does_not() {
         use super::super::held_line;
-        assert_eq!(held_line("applied", Some(7_000)), "applied\nheld-since 7000");
+        assert_eq!(
+            held_line("applied", Some(7_000)),
+            "applied\nheld-since 7000"
+        );
         assert_eq!(held_line("", Some(7_000)), "held-since 7000");
         assert_eq!(held_line("applied", None), "applied");
         let d = testkit::TempDir::new("overrides-unheld");
@@ -340,18 +465,34 @@ mod overrides_tests {
         let bin = d.join("overrides-stub");
         testkit::write_exe(&bin, "#!/bin/sh\necho applied\n");
         let held = Default::default();
-        assert_eq!(super::super::apply_with(&bin, d.path(), Some(7_000), &held).unwrap(), "applied", "a pass whose inputs cannot be read is not held");
+        assert_eq!(
+            super::super::apply_with(&bin, d.path(), Some(7_000), &held).unwrap(),
+            "applied",
+            "a pass whose inputs cannot be read is not held"
+        );
     }
 
     #[test_id(tqg0eom)]
     #[test]
     fn a_killed_or_unstartable_apply_names_the_cause_and_keeps_what_it_said() {
         use super::super::apply_failure;
-        let deadline = format!("overrides.sh apply killed at its {}s deadline", spira_config::bounded::CALL_TIMEOUT_SECS);
+        let deadline = format!(
+            "overrides.sh apply killed at its {}s deadline",
+            spira_config::bounded::CALL_TIMEOUT_SECS
+        );
         assert_eq!(apply_failure(Some(124), ""), deadline);
-        assert_eq!(apply_failure(Some(126), ""), "overrides.sh apply could not start (exit 126: not executable)");
-        assert_eq!(apply_failure(Some(127), "sh: jq: not found"), "overrides.sh apply could not start (exit 127: not found): sh: jq: not found");
-        assert_eq!(apply_failure(Some(1), "override x failed"), "overrides.sh apply exited 1: override x failed");
+        assert_eq!(
+            apply_failure(Some(126), ""),
+            "overrides.sh apply could not start (exit 126: not executable)"
+        );
+        assert_eq!(
+            apply_failure(Some(127), "sh: jq: not found"),
+            "overrides.sh apply could not start (exit 127: not found): sh: jq: not found"
+        );
+        assert_eq!(
+            apply_failure(Some(1), "override x failed"),
+            "overrides.sh apply exited 1: override x failed"
+        );
     }
 
     #[test_id(tuwwq3n)]

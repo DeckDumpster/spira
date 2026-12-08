@@ -6,7 +6,11 @@ pub type Version = (u64, u64, u64);
 
 pub fn parse_version(s: &str) -> Option<Version> {
     let mut p = s.trim().split('.');
-    let v = (p.next()?.parse().ok()?, p.next()?.parse().ok()?, p.next()?.parse().ok()?);
+    let v = (
+        p.next()?.parse().ok()?,
+        p.next()?.parse().ok()?,
+        p.next()?.parse().ok()?,
+    );
     p.next().is_none().then_some(v)
 }
 
@@ -21,7 +25,11 @@ fn partial(s: &str) -> Option<(u64, Option<u64>, Option<u64>)> {
     let mut p = s.trim().split('.');
     let major = part(p.next()).ok()??;
     let minor = part(p.next()).ok()?;
-    let patch = if minor.is_some() { part(p.next()).ok()? } else { None };
+    let patch = if minor.is_some() {
+        part(p.next()).ok()?
+    } else {
+        None
+    };
     Some((major, minor, patch))
 }
 
@@ -30,7 +38,10 @@ fn comparator(c: &str, v: Version) -> Option<bool> {
     if c == "*" {
         return Some(true);
     }
-    let (op, rest) = ["<=", ">=", "<", ">", "=", "~", "^"].iter().find_map(|o| c.strip_prefix(o).map(|r| (*o, r))).unwrap_or(("^", c));
+    let (op, rest) = ["<=", ">=", "<", ">", "=", "~", "^"]
+        .iter()
+        .find_map(|o| c.strip_prefix(o).map(|r| (*o, r)))
+        .unwrap_or(("^", c));
     let (ma, mi, pa) = partial(rest)?;
     let low = (ma, mi.unwrap_or(0), pa.unwrap_or(0));
     let next_of_given = match (mi, pa) {
@@ -44,7 +55,14 @@ fn comparator(c: &str, v: Version) -> Option<bool> {
         ">=" => v >= low,
         "<" => v < low,
         "<=" => v < next_of_given,
-        "~" => v >= low && v < if let Some(mi) = mi { (ma, mi + 1, 0) } else { (ma + 1, 0, 0) },
+        "~" => {
+            v >= low
+                && v < if let Some(mi) = mi {
+                    (ma, mi + 1, 0)
+                } else {
+                    (ma + 1, 0, 0)
+                }
+        }
         _ => {
             let up = match (ma, mi, pa) {
                 (m, _, _) if m > 0 => (m + 1, 0, 0),
@@ -61,5 +79,6 @@ fn comparator(c: &str, v: Version) -> Option<bool> {
 /// `None` when `req` is not a requirement this grammar reads.
 pub fn admits(req: &str, version: &str) -> Option<bool> {
     let v = parse_version(version)?;
-    req.split(',').try_fold(true, |all, c| Some(all & comparator(c, v)?))
+    req.split(',')
+        .try_fold(true, |all, c| Some(all & comparator(c, v)?))
 }

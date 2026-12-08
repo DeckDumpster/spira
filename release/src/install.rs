@@ -12,10 +12,10 @@
 //! active `spira-*.service` unit is restarted rather than only the ones whose `ExecStart`
 //! changed, because a tarball install has no prior release's rendered units to diff against.
 
-use spira_config::bounded::Counted as _;
 use crate::config::Config;
 use crate::fsutil;
 use crate::systemctl::Systemctl;
+use spira_config::bounded::Counted as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -32,7 +32,14 @@ pub struct RealUnpack;
 impl Unpack for RealUnpack {
     fn extract(&self, tarball: &Path, into: &Path) -> Result<(), String> {
         // batch-job: tar runs for as long as its work does
-        let st = Command::new("tar").arg("-xzf").arg(tarball).arg("-C").arg(into).counted().status().map_err(|e| format!("cannot run tar: {e}"))?;
+        let st = Command::new("tar")
+            .arg("-xzf")
+            .arg(tarball)
+            .arg("-C")
+            .arg(into)
+            .counted()
+            .status()
+            .map_err(|e| format!("cannot run tar: {e}"))?;
         if !st.success() {
             return Err(format!("tar -xzf {} failed ({st})", tarball.display()));
         }
@@ -51,7 +58,8 @@ impl Drop for Scratch {
 
 /// `spira/` of the release in `tarball`: the key registry (`conf.d`, `conf.toml.d`) and `runes/` a fresh box's config is read with.
 pub fn tarball_home(tarball: &Path) -> Result<(Scratch, PathBuf), String> {
-    let scratch = Scratch(std::env::temp_dir().join(format!("release-install-home-{}", std::process::id())));
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("release-install-home-{}", std::process::id())));
     std::fs::create_dir_all(&scratch.0).map_err(|e| format!("{}: {e}", scratch.0.display()))?;
     // batch-job: tar reads one directory out of the tarball being installed
     let st = std::process::Command::new("tar")
@@ -59,13 +67,27 @@ pub fn tarball_home(tarball: &Path) -> Result<(Scratch, PathBuf), String> {
         .arg(tarball)
         .arg("-C")
         .arg(&scratch.0)
-        .args(["--wildcards", "*/spira/conf.d/*", "*/spira/conf.toml.d/*", "*/spira/runes/*"])
-        .counted().status()
+        .args([
+            "--wildcards",
+            "*/spira/conf.d/*",
+            "*/spira/conf.toml.d/*",
+            "*/spira/runes/*",
+        ])
+        .counted()
+        .status()
         .map_err(|e| format!("cannot run tar: {e}"))?;
     if !st.success() {
-        return Err(format!("{} carries no spira/conf.d, spira/conf.toml.d or spira/runes ({st})", tarball.display()));
+        return Err(format!(
+            "{} carries no spira/conf.d, spira/conf.toml.d or spira/runes ({st})",
+            tarball.display()
+        ));
     }
-    let top = std::fs::read_dir(&scratch.0).map_err(|e| e.to_string())?.flatten().next().ok_or("empty extraction")?.path();
+    let top = std::fs::read_dir(&scratch.0)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .next()
+        .ok_or("empty extraction")?
+        .path();
     Ok((scratch, top.join("spira")))
 }
 
@@ -93,7 +115,11 @@ pub struct InstallOpts {
 
 impl Default for InstallOpts {
     fn default() -> Self {
-        InstallOpts { dry_run: false, settle: Duration::from_secs(3), skip_restart: false }
+        InstallOpts {
+            dry_run: false,
+            settle: Duration::from_secs(3),
+            skip_restart: false,
+        }
     }
 }
 
@@ -114,10 +140,18 @@ pub struct Installed {
 /// stripped. `activate.sh`'s exact rule — the tarball and the directory it unpacks to name
 /// each other, so a caller passing the wrong file is refused before anything is written.
 pub fn release_name_from_tarball(tarball: &Path) -> Result<String, String> {
-    let base = tarball.file_name().and_then(|n| n.to_str()).ok_or_else(|| format!("not a valid filename: {}", tarball.display()))?;
-    let name = base.strip_suffix(".tar.gz").or_else(|| base.strip_suffix(".tgz")).ok_or_else(|| format!("expected a .tar.gz tarball, got: {base}"))?;
+    let base = tarball
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("not a valid filename: {}", tarball.display()))?;
+    let name = base
+        .strip_suffix(".tar.gz")
+        .or_else(|| base.strip_suffix(".tgz"))
+        .ok_or_else(|| format!("expected a .tar.gz tarball, got: {base}"))?;
     if !name.starts_with("spira-") || name.len() <= "spira-".len() {
-        return Err(format!("tarball must be named spira-<timestamp>.tar.gz, got: {base}"));
+        return Err(format!(
+            "tarball must be named spira-<timestamp>.tar.gz, got: {base}"
+        ));
     }
     Ok(name.to_string())
 }
@@ -134,7 +168,13 @@ impl Drop for Cleanup {
 }
 
 /// `release install-tarball <tarball>`.
-pub fn install(cfg: &Config, sc: &dyn Systemctl, un: &dyn Unpack, tarball: &Path, o: &InstallOpts) -> Result<Installed, String> {
+pub fn install(
+    cfg: &Config,
+    sc: &dyn Systemctl,
+    un: &dyn Unpack,
+    tarball: &Path,
+    o: &InstallOpts,
+) -> Result<Installed, String> {
     if !tarball.is_file() {
         return Err(format!("tarball not found: {}", tarball.display()));
     }
@@ -142,43 +182,68 @@ pub fn install(cfg: &Config, sc: &dyn Systemctl, un: &dyn Unpack, tarball: &Path
     let dir = cfg.releases.join(&name);
 
     if o.dry_run {
-        eprintln!("release: DRY RUN: would unpack {} -> {}", tarball.display(), dir.display());
+        eprintln!(
+            "release: DRY RUN: would unpack {} -> {}",
+            tarball.display(),
+            dir.display()
+        );
         eprintln!("release: DRY RUN: would swap current -> {name}");
         if o.skip_restart {
             eprintln!("release: DRY RUN: would daemon-reload (--skip-restart: the caller's own render restarts what changed)");
         } else {
-            eprintln!("release: DRY RUN: would daemon-reload and restart active spira-*.service units");
+            eprintln!(
+                "release: DRY RUN: would daemon-reload and restart active spira-*.service units"
+            );
         }
-        return Ok(Installed { name, ..Default::default() });
+        return Ok(Installed {
+            name,
+            ..Default::default()
+        });
     }
 
     let fresh = fs::symlink_metadata(&dir).is_err();
     if !fresh {
         eprintln!("release: {name} already present — skipping unpack");
     } else {
-        fs::create_dir_all(&cfg.releases).map_err(|e| format!("cannot create {}: {e}", cfg.releases.display()))?;
+        fs::create_dir_all(&cfg.releases)
+            .map_err(|e| format!("cannot create {}: {e}", cfg.releases.display()))?;
         let pid = std::process::id();
         let unpack_tmp = cfg.releases.join(format!(".unpack-{pid}"));
         let _ = fsutil::remove_tree(&unpack_tmp);
-        fs::create_dir(&unpack_tmp).map_err(|e| format!("cannot create {}: {e}", unpack_tmp.display()))?;
+        fs::create_dir(&unpack_tmp)
+            .map_err(|e| format!("cannot create {}: {e}", unpack_tmp.display()))?;
         let mut guard = Cleanup(Some(unpack_tmp.clone()));
 
-        eprintln!("release: unpacking {}", tarball.file_name().unwrap_or_default().to_string_lossy());
+        eprintln!(
+            "release: unpacking {}",
+            tarball.file_name().unwrap_or_default().to_string_lossy()
+        );
         un.extract(tarball, &unpack_tmp)?;
 
         let produced = unpack_tmp.join(&name);
         if !produced.is_dir() {
-            return Err(format!("{} did not unpack to the expected directory {name}/ (looked in {})", tarball.display(), unpack_tmp.display()));
+            return Err(format!(
+                "{} did not unpack to the expected directory {name}/ (looked in {})",
+                tarball.display(),
+                unpack_tmp.display()
+            ));
         }
         // Move BEFORE marking read-only: renaming a directory across a different parent
         // (`.unpack-<pid>/` -> `cfg.releases/`) rewrites its own `..` entry, which needs
         // write permission on the directory being moved — a read-only `produced` would
         // make every install fail right here. `spira/activate.sh` chmods after its own
         // `mv` for the same reason.
-        fs::rename(&produced, &dir).map_err(|e| format!("cannot move {} to {}: {e}", produced.display(), dir.display()))?;
+        fs::rename(&produced, &dir).map_err(|e| {
+            format!(
+                "cannot move {} to {}: {e}",
+                produced.display(),
+                dir.display()
+            )
+        })?;
         guard.0 = None;
         let _ = fsutil::remove_tree(&unpack_tmp);
-        fsutil::set_readonly(&dir).map_err(|e| format!("could not make {} read-only: {e}", dir.display()))?;
+        fsutil::set_readonly(&dir)
+            .map_err(|e| format!("could not make {} read-only: {e}", dir.display()))?;
     }
 
     // Atomically swap the current symlink via rename(2): a temp symlink beside `current`,
@@ -197,7 +262,9 @@ pub fn install(cfg: &Config, sc: &dyn Systemctl, un: &dyn Unpack, tarball: &Path
         eprintln!("release: --skip-restart — the caller's own render will restart what changed");
     } else {
         match sc.list_active("spira-*.service") {
-            Ok(units) if units.is_empty() => eprintln!("release: no active spira-*.service units to restart"),
+            Ok(units) if units.is_empty() => {
+                eprintln!("release: no active spira-*.service units to restart")
+            }
             Ok(units) => {
                 eprintln!("release: restarting: {}", units.join(" "));
                 for u in units {
@@ -207,27 +274,46 @@ pub fn install(cfg: &Config, sc: &dyn Systemctl, un: &dyn Unpack, tarball: &Path
                     }
                 }
                 if !restart_failed.is_empty() {
-                    eprintln!("release: WARN: some units failed to restart: {}", restart_failed.join("; "));
+                    eprintln!(
+                        "release: WARN: some units failed to restart: {}",
+                        restart_failed.join("; ")
+                    );
                 }
                 for (u, st) in crate::systemctl::await_settled(sc, &restarted, o.settle) {
                     match st {
                         Ok(s) if s.active == "active" => {}
-                        Ok(s) => eprintln!("release: WARN: {u} is {} after restart (Result={})", s.active, s.result),
+                        Ok(s) => eprintln!(
+                            "release: WARN: {u} is {} after restart (Result={})",
+                            s.active, s.result
+                        ),
                         Err(e) => eprintln!("release: WARN: cannot read the state of {u}: {e}"),
                     }
                 }
             }
-            Err(e) => eprintln!("release: WARN: could not list active spira-*.service units — continuing: {e}"),
+            Err(e) => eprintln!(
+                "release: WARN: could not list active spira-*.service units — continuing: {e}"
+            ),
         }
     }
 
     let (pruned, prune_failed) = prune(cfg, &name);
     if !prune_failed.is_empty() {
-        eprintln!("release: WARN: prune encountered an error — release count may exceed {}: {}", cfg.keep, prune_failed.join("; "));
+        eprintln!(
+            "release: WARN: prune encountered an error — release count may exceed {}: {}",
+            cfg.keep,
+            prune_failed.join("; ")
+        );
     }
 
     eprintln!("release: done — {name} is now current");
-    Ok(Installed { name, fresh, restarted, restart_failed, pruned, prune_failed })
+    Ok(Installed {
+        name,
+        fresh,
+        restarted,
+        restart_failed,
+        pruned,
+        prune_failed,
+    })
 }
 
 /// Keep the newest `cfg.keep` timestamp-named (`spira-*`) release directories, newest name
@@ -238,7 +324,11 @@ fn prune(cfg: &Config, current_name: &str) -> (Vec<String>, Vec<String>) {
     let mut names: Vec<String> = match fs::read_dir(&cfg.releases) {
         Ok(rd) => rd
             .flatten()
-            .filter(|e| e.file_name().to_string_lossy().starts_with("spira-") && e.path().is_dir() && !e.file_type().map(|t| t.is_symlink()).unwrap_or(true))
+            .filter(|e| {
+                e.file_name().to_string_lossy().starts_with("spira-")
+                    && e.path().is_dir()
+                    && !e.file_type().map(|t| t.is_symlink()).unwrap_or(true)
+            })
             .map(|e| e.file_name().to_string_lossy().to_string())
             .collect(),
         Err(_) => return (Vec::new(), Vec::new()),

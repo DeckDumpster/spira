@@ -1,8 +1,8 @@
 //! testenv — select suites for a tree, build that tree in place, run the suites in the
 //! fixture container, report the verdict. Contract: DESIGN.md.
 
-use std::process::Command;
 use std::io::Read;
+use std::process::Command;
 use std::process::ExitCode;
 use testenv::build::Cargo;
 use testenv::cli;
@@ -82,10 +82,17 @@ fn main() -> ExitCode {
     testenv::util::drop_activation_env();
     let first = std::env::args().nth(1).unwrap_or_default();
     let op = match first.as_str() {
-        o @ ("lint" | "owed" | "shots" | "ui" | "preflight" | "status" | "testdb" | "wait" | "container" | "warm" | "test-bins" | "session-reap") => o,
+        o @ ("lint" | "owed" | "shots" | "ui" | "preflight" | "status" | "testdb" | "wait"
+        | "container" | "warm" | "test-bins" | "session-reap") => o,
         _ => "run",
     };
-    let meter = spira_otel::metrics::Run::begin(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "testenv", op);
+    let meter = spira_otel::metrics::Run::begin(
+        spira_config::process::cfg("SPIRA_METRICS_ENDPOINT")
+            .ok()
+            .as_deref(),
+        "testenv",
+        op,
+    );
     let code = real_main();
     meter.end(spira_otel::metrics::outcome_of_exit(code));
     code
@@ -120,7 +127,9 @@ fn real_main() -> ExitCode {
         };
         let home = Harness::locate(&env).map(|h| h.root).unwrap_or_default();
         let registry = spira_config::repos::Registry::from_env(std::env::vars().collect(), &home);
-        let rc = testenv::lint::main(&args[1..], &run, &|n| registry.root(n).map(std::path::PathBuf::from));
+        let rc = testenv::lint::main(&args[1..], &run, &|n| {
+            registry.root(n).map(std::path::PathBuf::from)
+        });
         return ExitCode::from(rc.clamp(0, 255) as u8);
     }
     // `testenv session-reap (--bead <id> | --unit <name>)` — remove the containers one builder
@@ -134,7 +143,11 @@ fn real_main() -> ExitCode {
             }
         };
         let scratch_root = testenv::worktree::scratch_root_declared().unwrap_or_default();
-        let rt = Podman { exe: Default::default(), harness: Default::default(), scratch_root };
+        let rt = Podman {
+            exe: Default::default(),
+            harness: Default::default(),
+            scratch_root,
+        };
         let rc = testenv::session_reap::main(&args[1..], &run, &rt);
         return ExitCode::from(rc.clamp(0, 255) as u8);
     }
@@ -144,9 +157,14 @@ fn real_main() -> ExitCode {
         let home = Harness::locate(&env).map(|h| h.root).unwrap_or_default();
         let registry = spira_config::repos::Registry::from_env(std::env::vars().collect(), &home);
         let resolve = |n: &str| {
-            registry
-                .root(n)
-                .map(|p| (std::path::PathBuf::from(p), registry.field(n, spira_config::repos::Column::Base).unwrap_or_default()))
+            registry.root(n).map(|p| {
+                (
+                    std::path::PathBuf::from(p),
+                    registry
+                        .field(n, spira_config::repos::Column::Base)
+                        .unwrap_or_default(),
+                )
+            })
         };
         let rc = testenv::owed::main(&args[1..], &resolve);
         return ExitCode::from(rc.clamp(0, 255) as u8);
@@ -154,7 +172,10 @@ fn real_main() -> ExitCode {
     // `testenv shots …` — viewport captures of a tree's pages, and the submission guard that asks for them.
     if args.first().map(String::as_str) == Some("shots") {
         let env = |k: &str| std::env::var(k).ok();
-        let run = match testenv::settings::Settings::load(&testenv::settings::Source { env: &env }, testenv::batch::now_epoch()) {
+        let run = match testenv::settings::Settings::load(
+            &testenv::settings::Source { env: &env },
+            testenv::batch::now_epoch(),
+        ) {
             Ok(s) => s.run,
             Err(e) => {
                 eprintln!("shots: {e}");
@@ -165,18 +186,38 @@ fn real_main() -> ExitCode {
         let home = harness.clone().unwrap_or_default();
         let registry = spira_config::repos::Registry::from_env(std::env::vars().collect(), &home);
         let resolve = |n: &str| {
-            registry
-                .root(n)
-                .map(|p| (std::path::PathBuf::from(p), registry.field(n, spira_config::repos::Column::Base).unwrap_or_default()))
+            registry.root(n).map(|p| {
+                (
+                    std::path::PathBuf::from(p),
+                    registry
+                        .field(n, spira_config::repos::Column::Base)
+                        .unwrap_or_default(),
+                )
+            })
         };
-        let rt = harness.as_ref().and_then(|h| Some(Podman { exe: std::env::current_exe().ok()?, harness: h.clone(), scratch_root: testenv::worktree::scratch_root_declared().ok()? }));
-        let rc = testenv::shots::main(&args[1..], &run, &resolve, rt.as_ref().map(|r| r as &dyn runtime::ContainerRuntime), harness.as_deref());
+        let rt = harness.as_ref().and_then(|h| {
+            Some(Podman {
+                exe: std::env::current_exe().ok()?,
+                harness: h.clone(),
+                scratch_root: testenv::worktree::scratch_root_declared().ok()?,
+            })
+        });
+        let rc = testenv::shots::main(
+            &args[1..],
+            &run,
+            &resolve,
+            rt.as_ref().map(|r| r as &dyn runtime::ContainerRuntime),
+            harness.as_deref(),
+        );
         return ExitCode::from(rc.clamp(0, 255) as u8);
     }
     // `testenv ui <repo> [spec...]` — a repository's Playwright specs, run in the official browser image.
     if args.first().map(String::as_str) == Some("ui") {
         let env = |k: &str| std::env::var(k).ok();
-        let run = match testenv::settings::Settings::load(&testenv::settings::Source { env: &env }, testenv::batch::now_epoch()) {
+        let run = match testenv::settings::Settings::load(
+            &testenv::settings::Source { env: &env },
+            testenv::batch::now_epoch(),
+        ) {
             Ok(s) => s.run,
             Err(e) => {
                 eprintln!("ui: {e}");
@@ -186,8 +227,19 @@ fn real_main() -> ExitCode {
         let harness = Harness::locate(&env).map(|h| h.root);
         let home = harness.clone().unwrap_or_default();
         let registry = spira_config::repos::Registry::from_env(std::env::vars().collect(), &home);
-        let rt = harness.as_ref().and_then(|h| Some(Podman { exe: std::env::current_exe().ok()?, harness: h.clone(), scratch_root: testenv::worktree::scratch_root_declared().ok()? }));
-        let rc = testenv::ui::main(&args[1..], &run, &|n| registry.root(n).map(std::path::PathBuf::from), rt.as_ref().map(|r| r as &dyn runtime::ContainerRuntime));
+        let rt = harness.as_ref().and_then(|h| {
+            Some(Podman {
+                exe: std::env::current_exe().ok()?,
+                harness: h.clone(),
+                scratch_root: testenv::worktree::scratch_root_declared().ok()?,
+            })
+        });
+        let rc = testenv::ui::main(
+            &args[1..],
+            &run,
+            &|n| registry.root(n).map(std::path::PathBuf::from),
+            rt.as_ref().map(|r| r as &dyn runtime::ContainerRuntime),
+        );
         return ExitCode::from(rc.clamp(0, 255) as u8);
     }
     // `testenv preflight --suites <list>` — the selected suites' host dependencies, before any build.
@@ -319,11 +371,26 @@ fn real_main() -> ExitCode {
         }
     };
     if let Some(cli::Invocation::Run(run_args)) = &inv {
-        let bound = testenv::scope::initial_bound(settings.suite_cap, settings.gate_cap, settings.load_wait, settings.slot_wait, run_args.deadline);
-        match testenv::scope::start(true, settings.run_scope, testenv::scope::confined(), bound, &env) {
+        let bound = testenv::scope::initial_bound(
+            settings.suite_cap,
+            settings.gate_cap,
+            settings.load_wait,
+            settings.slot_wait,
+            run_args.deadline,
+        );
+        match testenv::scope::start(
+            true,
+            settings.run_scope,
+            testenv::scope::confined(),
+            bound,
+            &env,
+        ) {
             testenv::scope::Start::NoScope => {}
             testenv::scope::Start::Reexec(bound) => {
-                eprintln!("batch: cannot start in its own scope, running without one: {}", testenv::scope::confine(&args, bound));
+                eprintln!(
+                    "batch: cannot start in its own scope, running without one: {}",
+                    testenv::scope::confine(&args, bound)
+                );
             }
             testenv::scope::Start::Refuse(why) => {
                 eprintln!("{why}");
@@ -332,14 +399,14 @@ fn real_main() -> ExitCode {
             }
         }
     }
-    let registry = spira_config::repos::Registry::from_env(
-        std::env::vars().collect(),
-        &harness.root,
-    );
+    let registry =
+        spira_config::repos::Registry::from_env(std::env::vars().collect(), &harness.root);
     let repo_root = |name: &str| registry.root(name).map(std::path::PathBuf::from);
     let deps = Deps {
         rt: &rt,
-        tier_host: &testenv::tierhost::RoundVm { round_vm: spira_config::release_env::tool("round-vm").map(std::path::PathBuf::from) },
+        tier_host: &testenv::tierhost::RoundVm {
+            round_vm: spira_config::release_env::tool("round-vm").map(std::path::PathBuf::from),
+        },
         builder: &Cargo,
         harness,
         env: &env,

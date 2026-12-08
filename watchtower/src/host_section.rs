@@ -34,7 +34,11 @@ pub fn free_share(avail_mib: i64, size_mib: i64) -> Option<f64> {
 }
 
 /// The box as `usage` and `read` (a file's text) show it, at the roles' configured paths.
-pub fn sample(cfg: &Cfg, usage: &dyn Fn(&str) -> Option<crate::fsstat::Usage>, read: &dyn Fn(&str) -> Option<String>) -> Sample {
+pub fn sample(
+    cfg: &Cfg,
+    usage: &dyn Fn(&str) -> Option<crate::fsstat::Usage>,
+    read: &dyn Fn(&str) -> Option<String>,
+) -> Sample {
     let share = |path: &str| usage(path).and_then(|u| free_share(u.avail_mib, u.size_mib));
     Sample {
         scratch: share(&cfg.scratch),
@@ -50,7 +54,11 @@ pub fn held(prev: Option<&Section>, s: &Sample) -> Sample {
     let hold = |name: &str, new: Option<f64>, resolution: f64| {
         let new = new?;
         let stored = prev.and_then(|p| p.status.fields.get(name)?.get("value")?.as_f64());
-        Some(stored.filter(|old| (new - old).abs() < resolution).unwrap_or(new))
+        Some(
+            stored
+                .filter(|old| (new - old).abs() < resolution)
+                .unwrap_or(new),
+        )
     };
     Sample {
         scratch: hold(host::SCRATCH, s.scratch, host::SHARE_RESOLUTION),
@@ -71,7 +79,11 @@ pub struct Targets {
 pub fn targets_of(prev: Option<&Section>) -> Option<Targets> {
     let spec = &prev?.spec;
     let of = |k: &str| spec.get(k)?.value.as_f64();
-    Some(Targets { scratch: of(host::SCRATCH_SPEC)?, worktrees: of(host::WORKTREES_SPEC)?, io: of(host::IO_SPEC)? })
+    Some(Targets {
+        scratch: of(host::SCRATCH_SPEC)?,
+        worktrees: of(host::WORKTREES_SPEC)?,
+        io: of(host::IO_SPEC)?,
+    })
 }
 
 /// The section's whole state for one pass.
@@ -89,7 +101,11 @@ pub struct Host {
 /// cannot be read, since a distance over a guess is no distance.
 pub fn distance(s: &Sample, t: &Targets) -> Option<f64> {
     let short = |have: f64, want: f64| (want - have).max(0.0) / want;
-    Some(short(s.scratch?, t.scratch) + short(s.worktrees?, t.worktrees) + (s.io? - t.io).max(0.0) / t.io)
+    Some(
+        short(s.scratch?, t.scratch)
+            + short(s.worktrees?, t.worktrees)
+            + (s.io? - t.io).max(0.0) / t.io,
+    )
 }
 
 fn level(v: f64) -> Value {
@@ -97,9 +113,18 @@ fn level(v: f64) -> Value {
 }
 
 fn condition(prev: Option<&Section>, type_: &str, on: bool, reason: &str, now: u64) -> Value {
-    let want = if on { ConditionStatus::True } else { ConditionStatus::False };
+    let want = if on {
+        ConditionStatus::True
+    } else {
+        ConditionStatus::False
+    };
     let since = prev
-        .and_then(|s| s.status.conditions.iter().find(|c| c.type_ == type_ && c.status == want))
+        .and_then(|s| {
+            s.status
+                .conditions
+                .iter()
+                .find(|c| c.type_ == type_ && c.status == want)
+        })
         .map_or_else(|| format_rfc3339(now), |c| c.last_transition_time.clone());
     json!({ "type": type_, "status": if on { "True" } else { "False" }, "reason": reason, "lastTransitionTime": since })
 }
@@ -108,12 +133,15 @@ fn condition(prev: Option<&Section>, type_: &str, on: bool, reason: &str, now: u
 pub fn status_of(prev: Option<&Section>, h: &Host, now: u64) -> (Value, bool) {
     let t = targets_of(prev);
     let s = &h.sample;
-    let below = |have: Option<f64>, want: Option<f64>| matches!((have, want), (Some(a), Some(b)) if a < b);
+    let below =
+        |have: Option<f64>, want: Option<f64>| matches!((have, want), (Some(a), Some(b)) if a < b);
     let scratch_short = below(s.scratch, t.map(|t| t.scratch));
     let disk_short = below(s.worktrees, t.map(|t| t.worktrees));
     let io_pressure = matches!((s.io, t), (Some(io), Some(t)) if io > t.io);
     let shedding = h.shed_from.is_some_and(|from| h.certify_par < from);
-    let shed = shedding && t.and_then(|t| distance(s, &t)).is_some_and(|d| d < host::CLOSE);
+    let shed = shedding
+        && t.and_then(|t| distance(s, &t))
+            .is_some_and(|d| d < host::CLOSE);
     let mut status = json!({
         "observedGeneration": prev.and_then(|s| s.metadata.generation).unwrap_or(0),
         "conditions": [
@@ -128,7 +156,11 @@ pub fn status_of(prev: Option<&Section>, h: &Host, now: u64) -> (Value, bool) {
         host::STALE_TARGETS: level(h.stale_targets as f64),
     });
     let fields = status.as_object_mut().expect("a status is an object");
-    for (name, v) in [(host::SCRATCH, s.scratch), (host::WORKTREES, s.worktrees), (host::ROOT, s.root)] {
+    for (name, v) in [
+        (host::SCRATCH, s.scratch),
+        (host::WORKTREES, s.worktrees),
+        (host::ROOT, s.root),
+    ] {
         if let Some(v) = v {
             fields.insert(name.into(), level(v));
         }
@@ -140,7 +172,12 @@ pub fn status_of(prev: Option<&Section>, h: &Host, now: u64) -> (Value, bool) {
         fields.insert(host::SHED_FROM.into(), level(from as f64));
     }
     let unchanged = prev.is_some_and(|p| {
-        let kept = p.metadata.observed_at.as_deref().and_then(parse_rfc3339).is_some_and(|t| now.saturating_sub(t) < KEEPALIVE_SECS);
+        let kept = p
+            .metadata
+            .observed_at
+            .as_deref()
+            .and_then(parse_rfc3339)
+            .is_some_and(|t| now.saturating_sub(t) < KEEPALIVE_SECS);
         kept && serde_json::to_value(&p.status).ok().as_ref() == Some(&status)
     });
     (status, unchanged)
@@ -190,7 +227,15 @@ pub struct Report {
 
 /// The terms of the distance the sample could not read.
 pub fn unreadable(s: &Sample) -> Vec<&'static str> {
-    [(host::SCRATCH, s.scratch), (host::WORKTREES, s.worktrees), (host::IO, s.io)].into_iter().filter(|(_, v)| v.is_none()).map(|(n, _)| n).collect()
+    [
+        (host::SCRATCH, s.scratch),
+        (host::WORKTREES, s.worktrees),
+        (host::IO, s.io),
+    ]
+    .into_iter()
+    .filter(|(_, v)| v.is_none())
+    .map(|(n, _)| n)
+    .collect()
 }
 
 fn argv(parts: &[&str]) -> Vec<String> {
@@ -213,7 +258,12 @@ fn previous(snap: &Value) -> Option<Section> {
 }
 
 fn shed_from_of(prev: Option<&Section>) -> Option<u64> {
-    let v = prev?.status.fields.get(host::SHED_FROM)?.get("value")?.as_f64()?;
+    let v = prev?
+        .status
+        .fields
+        .get(host::SHED_FROM)?
+        .get("value")?
+        .as_f64()?;
     Some(v as u64)
 }
 
@@ -225,9 +275,21 @@ pub fn run(p: &Ports, now: u64, sample: &Sample) -> Result<Report, String> {
     let par = p.config.get(host::CERTIFY_PAR_KEY)?;
     // Nothing here sheds: a shed already published is reported until `certify_par` is back.
     let shed_from = shed_from_of(prev.as_ref()).filter(|from| par < *from);
-    let (stale_scratch, stale_targets) = (p.reaper.stale(Stale::Scratch)?, p.reaper.stale(Stale::Targets)?);
-    let h = Host { sample: held(prev.as_ref(), sample), certify_par: par, shed_from, stale_scratch, stale_targets };
-    let mut report = Report { published: false, unreadable: unreadable(sample) };
+    let (stale_scratch, stale_targets) = (
+        p.reaper.stale(Stale::Scratch)?,
+        p.reaper.stale(Stale::Targets)?,
+    );
+    let h = Host {
+        sample: held(prev.as_ref(), sample),
+        certify_par: par,
+        shed_from,
+        stale_scratch,
+        stale_targets,
+    };
+    let mut report = Report {
+        published: false,
+        unreadable: unreadable(sample),
+    };
     if !report.unreadable.is_empty() {
         return Ok(report);
     }
@@ -235,9 +297,24 @@ pub fn run(p: &Ports, now: u64, sample: &Sample) -> Result<Report, String> {
     if unchanged {
         return Ok(report);
     }
-    let rev = prev.and_then(|s| s.metadata.resource_version).unwrap_or_else(|| "0".into());
+    let rev = prev
+        .and_then(|s| s.metadata.resource_version)
+        .unwrap_or_else(|| "0".into());
     let body = section_body(&status, now).to_string();
-    lc_ok(p, "publish Host/host", &argv(&["section", "publish-status", "--actor", host::OWNER, "--expect-rev", &rev, "--json", &body]))?;
+    lc_ok(
+        p,
+        "publish Host/host",
+        &argv(&[
+            "section",
+            "publish-status",
+            "--actor",
+            host::OWNER,
+            "--expect-rev",
+            &rev,
+            "--json",
+            &body,
+        ]),
+    )?;
     report.published = true;
     Ok(report)
 }
@@ -250,7 +327,11 @@ mod tests {
     #[test]
     fn a_free_share_is_a_fraction_of_the_size_and_a_zero_size_has_none() {
         assert_eq!(free_share(1500, 10_000), Some(0.15));
-        assert_eq!(free_share(20_000, 10_000), Some(1.0), "more available than size is clamped");
+        assert_eq!(
+            free_share(20_000, 10_000),
+            Some(1.0),
+            "more available than size is clamped"
+        );
         assert_eq!(free_share(-5, 10_000), Some(0.0));
         assert_eq!(free_share(5, 0), None);
     }
@@ -258,48 +339,135 @@ mod tests {
     #[test_id(tpctmax)]
     #[test]
     fn the_unreadable_terms_are_exactly_the_ones_the_distance_names() {
-        let s = Sample { scratch: None, worktrees: Some(0.5), root: None, io: None };
-        assert_eq!(unreadable(&s), [host::SCRATCH, host::IO], "root is detail, not a term");
-        assert!(unreadable(&Sample { scratch: Some(0.5), worktrees: Some(0.5), root: None, io: Some(1.0) }).is_empty());
+        let s = Sample {
+            scratch: None,
+            worktrees: Some(0.5),
+            root: None,
+            io: None,
+        };
+        assert_eq!(
+            unreadable(&s),
+            [host::SCRATCH, host::IO],
+            "root is detail, not a term"
+        );
+        assert!(unreadable(&Sample {
+            scratch: Some(0.5),
+            worktrees: Some(0.5),
+            root: None,
+            io: Some(1.0)
+        })
+        .is_empty());
     }
 
     #[test_id(tlcyrv7)]
     #[test]
     fn a_reading_inside_its_resolution_holds_the_stored_value_and_one_at_or_over_it_is_taken() {
         let stored = |v: f64| {
-            let h = Host { sample: Sample { scratch: Some(v), worktrees: Some(v), root: Some(v), io: Some(v) }, certify_par: 2, shed_from: None, stale_scratch: 0, stale_targets: 0 };
-            parse_section(&section_body(&status_of(None, &h, 1_793_475_600).0, 1_793_475_600)).unwrap()
+            let h = Host {
+                sample: Sample {
+                    scratch: Some(v),
+                    worktrees: Some(v),
+                    root: Some(v),
+                    io: Some(v),
+                },
+                certify_par: 2,
+                shed_from: None,
+                stale_scratch: 0,
+                stale_targets: 0,
+            };
+            parse_section(&section_body(
+                &status_of(None, &h, 1_793_475_600).0,
+                1_793_475_600,
+            ))
+            .unwrap()
         };
-        let all = |v: Option<f64>| Sample { scratch: v, worktrees: v, root: v, io: v };
+        let all = |v: Option<f64>| Sample {
+            scratch: v,
+            worktrees: v,
+            root: v,
+            io: v,
+        };
         // Stored at zero, so a reading at a resolution is exactly that far from it.
         let prev = stored(0.0);
         for (resolution, field) in [
-            (host::SHARE_RESOLUTION, (|s: &Sample| s.scratch) as fn(&Sample) -> Option<f64>),
+            (
+                host::SHARE_RESOLUTION,
+                (|s: &Sample| s.scratch) as fn(&Sample) -> Option<f64>,
+            ),
             (host::SHARE_RESOLUTION, |s| s.worktrees),
             (host::SHARE_RESOLUTION, |s| s.root),
             (host::IO_RESOLUTION, |s| s.io),
         ] {
-            for (new, want) in [(resolution * 0.5, 0.0), (resolution, resolution), (resolution * 1.5, resolution * 1.5)] {
-                assert_eq!(field(&held(Some(&prev), &all(Some(new)))), Some(want), "{new} against 0 at {resolution}");
+            for (new, want) in [
+                (resolution * 0.5, 0.0),
+                (resolution, resolution),
+                (resolution * 1.5, resolution * 1.5),
+            ] {
+                assert_eq!(
+                    field(&held(Some(&prev), &all(Some(new)))),
+                    Some(want),
+                    "{new} against 0 at {resolution}"
+                );
             }
         }
         let above = stored(1.0);
-        assert_eq!(held(Some(&above), &all(Some(0.999))).io, Some(1.0), "a fall inside the resolution holds too");
+        assert_eq!(
+            held(Some(&above), &all(Some(0.999))).io,
+            Some(1.0),
+            "a fall inside the resolution holds too"
+        );
         assert_eq!(held(Some(&above), &all(Some(0.4))).io, Some(0.4));
-        assert_eq!(held(Some(&prev), &all(None)), all(None), "an unreadable term is never filled in");
-        assert_eq!(held(None, &all(Some(0.3))), all(Some(0.3)), "nothing stored");
-        let h = Host { sample: all(None), certify_par: 2, shed_from: None, stale_scratch: 0, stale_targets: 0 };
-        let blank = parse_section(&section_body(&status_of(None, &h, 1_793_475_600).0, 1_793_475_600)).unwrap();
-        assert_eq!(held(Some(&blank), &all(Some(0.3))), all(Some(0.3)), "a stored status without the field");
+        assert_eq!(
+            held(Some(&prev), &all(None)),
+            all(None),
+            "an unreadable term is never filled in"
+        );
+        assert_eq!(
+            held(None, &all(Some(0.3))),
+            all(Some(0.3)),
+            "nothing stored"
+        );
+        let h = Host {
+            sample: all(None),
+            certify_par: 2,
+            shed_from: None,
+            stale_scratch: 0,
+            stale_targets: 0,
+        };
+        let blank = parse_section(&section_body(
+            &status_of(None, &h, 1_793_475_600).0,
+            1_793_475_600,
+        ))
+        .unwrap();
+        assert_eq!(
+            held(Some(&blank), &all(Some(0.3))),
+            all(Some(0.3)),
+            "a stored status without the field"
+        );
     }
 
     #[test_id(txs75p9)]
     #[test]
     fn with_no_spec_seeded_no_condition_is_raised() {
-        let h = Host { sample: Sample { scratch: Some(0.0), worktrees: Some(0.0), root: Some(0.0), io: Some(99.0) }, certify_par: 2, shed_from: None, stale_scratch: 0, stale_targets: 0 };
+        let h = Host {
+            sample: Sample {
+                scratch: Some(0.0),
+                worktrees: Some(0.0),
+                root: Some(0.0),
+                io: Some(99.0),
+            },
+            certify_par: 2,
+            shed_from: None,
+            stale_scratch: 0,
+            stale_targets: 0,
+        };
         let (status, unchanged) = status_of(None, &h, 1_793_475_600);
         assert!(!unchanged);
-        assert!(status["conditions"].as_array().unwrap().iter().all(|c| c["status"] == "False"));
+        assert!(status["conditions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["status"] == "False"));
         assert_eq!(targets_of(None), None);
     }
 }

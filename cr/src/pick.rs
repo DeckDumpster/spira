@@ -74,7 +74,9 @@ struct Search {
 impl Search {
     fn pairs_in(&self, path: &str) -> Vec<(String, String)> {
         let mut v = self.pairs.clone();
-        if path.starts_with(&format!("{}/src/", self.crate_dir)) && !self.bins.iter().any(|b| b == path) {
+        if path.starts_with(&format!("{}/src/", self.crate_dir))
+            && !self.bins.iter().any(|b| b == path)
+        {
             v.extend(self.own.iter().cloned());
         }
         v
@@ -84,13 +86,25 @@ impl Search {
 fn search(ix: &Index, unit: &Unit) -> Search {
     let mut s = Search::default();
     match unit.kind {
-        Kind::Trait => s.idents.push(unit.id.rsplit("::").next().unwrap_or("").to_string()),
+        Kind::Trait => s
+            .idents
+            .push(unit.id.rsplit("::").next().unwrap_or("").to_string()),
         Kind::Module | Kind::Boundary => {
-            let target = if unit.kind == Kind::Module { &unit.files[0].path } else { &unit.files[1].path };
-            let Some(c) = ix.crate_of(target) else { return s };
+            let target = if unit.kind == Kind::Module {
+                &unit.files[0].path
+            } else {
+                &unit.files[1].path
+            };
+            let Some(c) = ix.crate_of(target) else {
+                return s;
+            };
             s.crate_dir = c.dir.clone();
             s.bins = c.bins.iter().map(|b| b.path.clone()).collect();
-            let names = if *target == crate::index::join_norm(&c.dir, "src/lib.rs") { root_names(ix, target) } else { vec![file_stem(target).to_string()] };
+            let names = if *target == crate::index::join_norm(&c.dir, "src/lib.rs") {
+                root_names(ix, target)
+            } else {
+                vec![file_stem(target).to_string()]
+            };
             for n in names {
                 s.pairs.push((c.lib.clone(), n.clone()));
                 s.own.push(("crate".to_string(), n));
@@ -103,7 +117,11 @@ fn search(ix: &Index, unit: &Unit) -> Search {
 }
 
 fn file_stem(target: &str) -> &str {
-    let stem = target.rsplit('/').next().unwrap_or("").trim_end_matches(".rs");
+    let stem = target
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(".rs");
     if stem == "mod" {
         target.rsplit('/').nth(1).unwrap_or("")
     } else {
@@ -113,32 +131,55 @@ fn file_stem(target: &str) -> &str {
 
 /// A crate root's public names: its own items and what it re-exports.
 fn root_names(ix: &Index, root: &str) -> Vec<String> {
-    let Some(t) = ix.text.get(root) else { return Vec::new() };
+    let Some(t) = ix.text.get(root) else {
+        return Vec::new();
+    };
     let code = rustsrc::code_lines(t);
     let raw: Vec<&str> = t.lines().collect();
     let mut names = rustsrc::pub_names(&raw, &code);
-    names.extend(rustsrc::uses(&code.join("\n")).into_iter().filter(|u| u.public && !u.glob).map(|u| u.alias));
+    names.extend(
+        rustsrc::uses(&code.join("\n"))
+            .into_iter()
+            .filter(|u| u.public && !u.glob)
+            .map(|u| u.alias),
+    );
     names.sort();
     names.dedup();
     names
 }
 
 fn names_word(text: &str, bin: &str) -> bool {
-    text.lines().flat_map(crate::units::command_words).any(|w| w == bin)
+    text.lines()
+        .flat_map(crate::units::command_words)
+        .any(|w| w == bin)
 }
 
 pub fn dependent_files(ix: &Index, unit: &Unit) -> Vec<String> {
     let inside: Vec<&str> = unit.files.iter().map(|f| f.path.as_str()).collect();
     let s = search(ix, unit);
-    let mut out: Vec<String> = s.idents.iter().flat_map(|i| ix.files_naming(i).iter().cloned()).collect();
+    let mut out: Vec<String> = s
+        .idents
+        .iter()
+        .flat_map(|i| ix.files_naming(i).iter().cloned())
+        .collect();
     for (a, b) in &s.pairs {
         out.extend(ix.files_naming_pair(a, b).iter().cloned());
     }
     for (a, b) in &s.own {
-        out.extend(ix.files_naming_pair(a, b).iter().filter(|f| s.pairs_in(f).contains(&(a.clone(), b.clone()))).cloned());
+        out.extend(
+            ix.files_naming_pair(a, b)
+                .iter()
+                .filter(|f| s.pairs_in(f).contains(&(a.clone(), b.clone())))
+                .cloned(),
+        );
     }
     if let Some(bin) = &s.word {
-        out.extend(ix.text.iter().filter(|(p, t)| ext(p) == "sh" && names_word(t, bin)).map(|(p, _)| p.clone()));
+        out.extend(
+            ix.text
+                .iter()
+                .filter(|(p, t)| ext(p) == "sh" && names_word(t, bin))
+                .map(|(p, _)| p.clone()),
+        );
     }
     out.retain(|f| !inside.contains(&f.as_str()));
     out.sort();
@@ -154,8 +195,15 @@ pub fn callers(ix: &Index, unit: &Unit) -> Vec<(String, Option<u32>)> {
         .map(|f| {
             let text = ix.text.get(&f).map_or("", String::as_str);
             let line = match &s.word {
-                Some(bin) => text.lines().position(|l| crate::units::command_words(l).contains(bin)).map(|i| i as u32 + 1),
-                None => rustsrc::first_line_naming(&rustsrc::code_lines(text).join("\n"), &s.pairs_in(&f), &s.idents),
+                Some(bin) => text
+                    .lines()
+                    .position(|l| crate::units::command_words(l).contains(bin))
+                    .map(|i| i as u32 + 1),
+                None => rustsrc::first_line_naming(
+                    &rustsrc::code_lines(text).join("\n"),
+                    &s.pairs_in(&f),
+                    &s.idents,
+                ),
             };
             (f, line)
         })
@@ -168,29 +216,75 @@ pub fn dependents(ix: &Index, unit: &Unit) -> u32 {
 
 /// Scores every unit. `ledger` carries today's paths (`Ledger::at_tree`). A unit whose primary
 /// file is in flight, or was published at today's blob, is dropped.
-pub fn score_all(ix: &Index, tree: &dyn SourceTree, units: Vec<Unit>, cfg: &Config, ledger: &Ledger, now_ms: u64) -> Vec<Scored> {
+pub fn score_all(
+    ix: &Index,
+    tree: &dyn SourceTree,
+    units: Vec<Unit>,
+    cfg: &Config,
+    ledger: &Ledger,
+    now_ms: u64,
+) -> Vec<Scored> {
     let (attention, his_comments) = ledger.attention_by_area();
     let since = now_ms.saturating_sub(u64::from(cfg.churn_days) * DAY_MS);
     units
         .into_iter()
         .filter_map(|unit| {
             let primary = &unit.files[0].path;
-            if ledger.in_flight(primary) || ix.blobs.get(primary).is_some_and(|b| ledger.reviewed(primary).is_some_and(|(r, _)| r == *b)) {
+            if ledger.in_flight(primary)
+                || ix
+                    .blobs
+                    .get(primary)
+                    .is_some_and(|b| ledger.reviewed(primary).is_some_and(|(r, _)| r == *b))
+            {
                 return None;
             }
             let lines: u32 = unit.files.iter().map(|f| ix.lines(&f.path)).sum();
-            let commits: u32 = unit.files.iter().map(|f| tree.history(&f.path, since).commits).sum();
+            let commits: u32 = unit
+                .files
+                .iter()
+                .map(|f| tree.history(&f.path, since).commits)
+                .sum();
             let paths: Vec<&str> = unit.files.iter().map(|f| f.path.as_str()).collect();
-            let reviewed: Vec<(String, String, u64)> = paths.iter().filter_map(|p| ledger.reviewed(p).map(|(b, at)| (p.to_string(), b, at))).collect();
-            let days = reviewed.iter().map(|(_, _, at)| *at).max().map(|at| now_ms.saturating_sub(at) as f64 / DAY_MS as f64);
+            let reviewed: Vec<(String, String, u64)> = paths
+                .iter()
+                .filter_map(|p| ledger.reviewed(p).map(|(b, at)| (p.to_string(), b, at)))
+                .collect();
+            let days = reviewed
+                .iter()
+                .map(|(_, _, at)| *at)
+                .max()
+                .map(|at| now_ms.saturating_sub(at) as f64 / DAY_MS as f64);
             let review_factor = days.map_or(NEVER_REVIEWED_FACTOR, |d| 1.0 + (d / 30.0).min(3.0));
             // A blob the tree cannot diff counts as wholly changed rather than as unchanged.
-            let changed_lines: u32 = reviewed.iter().filter(|(p, b, _)| ix.blobs.get(p) != Some(b)).map(|(p, b, _)| tree.changed_lines(b, p).unwrap_or_else(|| ix.lines(p))).sum();
-            let mut w = Weight { review_factor, days_since_reviewed: days, commits, dependents: dependents(ix, &unit), lines, changed_lines, area: ledger::area_of(primary).to_string(), area_comments: attention.get(ledger::area_of(primary)).copied().unwrap_or(0), his_comments, total: 0.0 };
+            let changed_lines: u32 = reviewed
+                .iter()
+                .filter(|(p, b, _)| ix.blobs.get(p) != Some(b))
+                .map(|(p, b, _)| tree.changed_lines(b, p).unwrap_or_else(|| ix.lines(p)))
+                .sum();
+            let mut w = Weight {
+                review_factor,
+                days_since_reviewed: days,
+                commits,
+                dependents: dependents(ix, &unit),
+                lines,
+                changed_lines,
+                area: ledger::area_of(primary).to_string(),
+                area_comments: attention
+                    .get(ledger::area_of(primary))
+                    .copied()
+                    .unwrap_or(0),
+                his_comments,
+                total: 0.0,
+            };
             w.total = if paths.iter().any(|p| glob::any(&cfg.exclude, p)) {
                 0.0
             } else {
-                review_factor * w.attention_term() * w.changed_term() * w.churn_term() * w.dependents_term() * w.size_term(cfg.size_unit_lines)
+                review_factor
+                    * w.attention_term()
+                    * w.changed_term()
+                    * w.churn_term()
+                    * w.dependents_term()
+                    * w.size_term(cfg.size_unit_lines)
             };
             Some(Scored { unit, weight: w })
         })
@@ -199,11 +293,27 @@ pub fn score_all(ix: &Index, tree: &dyn SourceTree, units: Vec<Unit>, cfg: &Conf
 
 /// The forge's ledger at today's paths, and the scored units that are neither in flight nor
 /// already staged here.
-pub fn candidates(ports: &Ports, ix: &Index, pool: Vec<Unit>, now_ms: u64) -> Result<(Vec<Scored>, Ledger), String> {
+pub fn candidates(
+    ports: &Ports,
+    ix: &Index,
+    pool: Vec<Unit>,
+    now_ms: u64,
+) -> Result<(Vec<Scored>, Ledger), String> {
     let ledger = ledger::load(ports)?;
     let ledger = ledger.at_tree(ports.tree.as_ref())?;
-    let staged: Vec<String> = record::all(&ports.run_dir)?.into_iter().filter(|r| r.state == State::Staged).map(|r| r.unit.id).collect();
-    let mut scored = score_all(ix, ports.tree.as_ref(), pool, &ports.config, &ledger, now_ms);
+    let staged: Vec<String> = record::all(&ports.run_dir)?
+        .into_iter()
+        .filter(|r| r.state == State::Staged)
+        .map(|r| r.unit.id)
+        .collect();
+    let mut scored = score_all(
+        ix,
+        ports.tree.as_ref(),
+        pool,
+        &ports.config,
+        &ledger,
+        now_ms,
+    );
     scored.retain(|s| !staged.contains(&s.unit.id));
     Ok((scored, ledger))
 }
@@ -217,7 +327,10 @@ pub struct Stratum {
 
 /// Kinds in the order they are tried: never sent first, then oldest last-sent; ties in `KINDS` order.
 pub fn kind_order(ledger: &Ledger) -> Vec<(Kind, Option<u64>)> {
-    let mut v: Vec<(Kind, Option<u64>)> = KINDS.iter().map(|k| (*k, ledger.last_opened_of_kind(k.as_str()))).collect();
+    let mut v: Vec<(Kind, Option<u64>)> = KINDS
+        .iter()
+        .map(|k| (*k, ledger.last_opened_of_kind(k.as_str())))
+        .collect();
     v.sort_by_key(|(k, last)| (last.map_or((0, 0), |t| (1, t)), *k));
     v
 }
@@ -225,7 +338,9 @@ pub fn kind_order(ledger: &Ledger) -> Vec<(Kind, Option<u64>)> {
 pub fn draw(cands: &[Scored], ledger: &Ledger, rng: &mut dyn Rng) -> Option<(usize, Stratum)> {
     let mut skipped = Vec::new();
     for (kind, last) in kind_order(ledger) {
-        let idx: Vec<usize> = (0..cands.len()).filter(|i| cands[*i].unit.kind == kind && cands[*i].weight.total > 0.0).collect();
+        let idx: Vec<usize> = (0..cands.len())
+            .filter(|i| cands[*i].unit.kind == kind && cands[*i].weight.total > 0.0)
+            .collect();
         if idx.is_empty() {
             skipped.push(kind);
             continue;
@@ -241,7 +356,14 @@ pub fn draw(cands: &[Scored], ledger: &Ledger, rng: &mut dyn Rng) -> Option<(usi
                 break;
             }
         }
-        return Some((chosen, Stratum { kind, last_sent_ms: last, skipped }));
+        return Some((
+            chosen,
+            Stratum {
+                kind,
+                last_sent_ms: last,
+                skipped,
+            },
+        ));
     }
     None
 }
@@ -274,15 +396,27 @@ pub struct AimMatch {
 /// resolution tried.
 pub fn resolve_aim(ix: &Index, units: &[Unit], aim: &str) -> Result<AimMatch, Vec<String>> {
     let mut tried = Vec::new();
-    let ids = |f: &dyn Fn(&Unit) -> bool| -> Vec<String> { units.iter().filter(|u| f(u)).map(|u| u.id.clone()).collect() };
+    let ids = |f: &dyn Fn(&Unit) -> bool| -> Vec<String> {
+        units
+            .iter()
+            .filter(|u| f(u))
+            .map(|u| u.id.clone())
+            .collect()
+    };
 
     let a = aim.trim_matches('/');
     if ix.has_file(a) {
         let m = ids(&|u| u.files.iter().any(|f| f.path == a));
         if !m.is_empty() {
-            return Ok(AimMatch { resolution: Resolution::Path, unit_ids: m });
+            return Ok(AimMatch {
+                resolution: Resolution::Path,
+                unit_ids: m,
+            });
         }
-        tried.push(format!("path: `{a}` is a file at commit {} but no unit contains it", ix.commit));
+        tried.push(format!(
+            "path: `{a}` is a file at commit {} but no unit contains it",
+            ix.commit
+        ));
     } else {
         tried.push(format!("path: no file `{a}` at commit {}", ix.commit));
     }
@@ -291,11 +425,19 @@ pub fn resolve_aim(ix: &Index, units: &[Unit], aim: &str) -> Result<AimMatch, Ve
         let prefix = format!("{}/", c.dir);
         let m = ids(&|u| u.files.iter().any(|f| f.path.starts_with(&prefix)));
         if !m.is_empty() {
-            return Ok(AimMatch { resolution: Resolution::Crate, unit_ids: m });
+            return Ok(AimMatch {
+                resolution: Resolution::Crate,
+                unit_ids: m,
+            });
         }
-        tried.push(format!("crate: `{aim}` is a workspace member but no unit lies under {}", c.dir));
+        tried.push(format!(
+            "crate: `{aim}` is a workspace member but no unit lies under {}",
+            c.dir
+        ));
     } else {
-        tried.push(format!("crate: `{aim}` is not a workspace member name or directory"));
+        tried.push(format!(
+            "crate: `{aim}` is not a workspace member name or directory"
+        ));
     }
 
     let mut defs: Vec<(String, &'static str)> = Vec::new();
@@ -308,14 +450,24 @@ pub fn resolve_aim(ix: &Index, units: &[Unit], aim: &str) -> Result<AimMatch, Ve
         }
     }
     let m = ids(&|u| match u.kind {
-        Kind::Trait => defs.iter().any(|(f, kw)| *kw == "trait" && u.files[0].path == *f && u.id.ends_with(&format!("::{aim}"))),
-        Kind::Module => defs.iter().any(|(f, kw)| *kw != "trait" && u.files[0].path == *f),
+        Kind::Trait => defs.iter().any(|(f, kw)| {
+            *kw == "trait" && u.files[0].path == *f && u.id.ends_with(&format!("::{aim}"))
+        }),
+        Kind::Module => defs
+            .iter()
+            .any(|(f, kw)| *kw != "trait" && u.files[0].path == *f),
         _ => false,
     });
     if !m.is_empty() {
-        return Ok(AimMatch { resolution: Resolution::Identifier, unit_ids: m });
+        return Ok(AimMatch {
+            resolution: Resolution::Identifier,
+            unit_ids: m,
+        });
     }
-    tried.push(format!("identifier: no `struct|enum|trait|type {aim}` defined at commit {}", ix.commit));
+    tried.push(format!(
+        "identifier: no `struct|enum|trait|type {aim}` defined at commit {}",
+        ix.commit
+    ));
 
     let words: Vec<String> = aim.split_whitespace().map(str::to_lowercase).collect();
     let m = ids(&|u| {
@@ -323,9 +475,14 @@ pub fn resolve_aim(ix: &Index, units: &[Unit], aim: &str) -> Result<AimMatch, Ve
         !words.is_empty() && words.iter().all(|w| hay.contains(w.as_str()))
     });
     if !m.is_empty() {
-        return Ok(AimMatch { resolution: Resolution::Words, unit_ids: m });
+        return Ok(AimMatch {
+            resolution: Resolution::Words,
+            unit_ids: m,
+        });
     }
-    tried.push(format!("words: no unit has every word of {words:?} in its paths or module docs"));
+    tried.push(format!(
+        "words: no unit has every word of {words:?} in its paths or module docs"
+    ));
     Err(tried)
 }
 
@@ -336,7 +493,15 @@ fn unit_haystack(ix: &Index, u: &Unit) -> String {
         hay.push('\n');
         if ext(&f.path) == "rs" {
             if let Some(t) = ix.text.get(&f.path) {
-                let para: Vec<&str> = t.lines().map(str::trim_start).skip_while(|l| !l.starts_with("//!")).take_while(|l| l.starts_with("//!") && l.trim_start_matches("//!").trim() != "").map(|l| l.trim_start_matches("//!").trim()).collect();
+                let para: Vec<&str> = t
+                    .lines()
+                    .map(str::trim_start)
+                    .skip_while(|l| !l.starts_with("//!"))
+                    .take_while(|l| {
+                        l.starts_with("//!") && l.trim_start_matches("//!").trim() != ""
+                    })
+                    .map(|l| l.trim_start_matches("//!").trim())
+                    .collect();
                 hay.push_str(&para.join(" ").to_lowercase());
                 hay.push('\n');
             }

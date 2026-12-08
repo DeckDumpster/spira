@@ -7,7 +7,13 @@ use spira_config::fact_kind::{self, FactKind};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The kinds the folds read.
-const READ: [FactKind; 5] = [fact_kind::REQUEUED, fact_kind::RECLAIMED, fact_kind::RECURRED, fact_kind::LAPSED, fact_kind::REOPEN];
+const READ: [FactKind; 5] = [
+    fact_kind::REQUEUED,
+    fact_kind::RECLAIMED,
+    fact_kind::RECURRED,
+    fact_kind::LAPSED,
+    fact_kind::REOPEN,
+];
 
 /// The `fact list --kinds` filter.
 pub fn kinds() -> String {

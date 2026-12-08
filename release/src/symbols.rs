@@ -9,22 +9,29 @@ const KEEP: &str = "[profile.release] must keep function names (strip = \"debugi
 const SHT_SYMTAB: u32 = 2;
 
 fn u16_at(b: &[u8], o: usize) -> Result<u16, String> {
-    let s = b.get(o..o.checked_add(2).ok_or("offset overflow")?).ok_or("truncated ELF")?;
+    let s = b
+        .get(o..o.checked_add(2).ok_or("offset overflow")?)
+        .ok_or("truncated ELF")?;
     Ok(u16::from_le_bytes([s[0], s[1]]))
 }
 fn u32_at(b: &[u8], o: usize) -> Result<u32, String> {
-    let s = b.get(o..o.checked_add(4).ok_or("offset overflow")?).ok_or("truncated ELF")?;
+    let s = b
+        .get(o..o.checked_add(4).ok_or("offset overflow")?)
+        .ok_or("truncated ELF")?;
     Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 fn u64_at(b: &[u8], o: usize) -> Result<u64, String> {
-    let s = b.get(o..o.checked_add(8).ok_or("offset overflow")?).ok_or("truncated ELF")?;
+    let s = b
+        .get(o..o.checked_add(8).ok_or("offset overflow")?)
+        .ok_or("truncated ELF")?;
     Ok(u64::from_le_bytes(s.try_into().unwrap()))
 }
 fn usize_at(b: &[u8], o: usize) -> Result<usize, String> {
     usize::try_from(u64_at(b, o)?).map_err(|_| "offset overflow".to_string())
 }
 fn slice(b: &[u8], off: usize, len: usize) -> Result<&[u8], String> {
-    b.get(off..off.checked_add(len).ok_or("offset overflow")?).ok_or_else(|| "truncated ELF".to_string())
+    b.get(off..off.checked_add(len).ok_or("offset overflow")?)
+        .ok_or_else(|| "truncated ELF".to_string())
 }
 
 /// The names in every `.symtab` (never `.dynsym`) of an ELF64 little-endian image.
@@ -41,14 +48,27 @@ pub fn symtab_names(elf: &[u8]) -> Result<Vec<String>, String> {
     if shentsize < 64 {
         return Err("section header entries too small".into());
     }
-    let sh = |i: usize| -> Result<&[u8], String> { slice(elf, shoff.checked_add(i.checked_mul(shentsize).ok_or("offset overflow")?).ok_or("offset overflow")?, 64) };
+    let sh = |i: usize| -> Result<&[u8], String> {
+        slice(
+            elf,
+            shoff
+                .checked_add(i.checked_mul(shentsize).ok_or("offset overflow")?)
+                .ok_or("offset overflow")?,
+            64,
+        )
+    };
     let mut names = Vec::new();
     for i in 0..shnum {
         let h = sh(i)?;
         if u32_at(h, 4)? != SHT_SYMTAB {
             continue;
         }
-        let (off, size, link, entsize) = (usize_at(h, 24)?, usize_at(h, 32)?, u32_at(h, 40)? as usize, usize_at(h, 56)?);
+        let (off, size, link, entsize) = (
+            usize_at(h, 24)?,
+            usize_at(h, 32)?,
+            u32_at(h, 40)? as usize,
+            usize_at(h, 56)?,
+        );
         if link >= shnum {
             return Err("symbol table names a missing string table".into());
         }
@@ -58,8 +78,13 @@ pub fn symtab_names(elf: &[u8]) -> Result<Vec<String>, String> {
         let table = slice(elf, off, size)?;
         for ent in table.chunks_exact(entsize) {
             let n = u32_at(ent, 0)? as usize;
-            let rest = strtab.get(n..).ok_or("symbol name outside its string table")?;
-            let end = rest.iter().position(|&c| c == 0).ok_or("unterminated symbol name")?;
+            let rest = strtab
+                .get(n..)
+                .ok_or("symbol name outside its string table")?;
+            let end = rest
+                .iter()
+                .position(|&c| c == 0)
+                .ok_or("unterminated symbol name")?;
             names.push(String::from_utf8_lossy(&rest[..end]).into_owned());
         }
     }
@@ -73,7 +98,9 @@ fn has_symbol(names: &[String], want: &str) -> bool {
         if n == want {
             return true;
         }
-        let Ok(d) = rustc_demangle::try_demangle(n) else { return false };
+        let Ok(d) = rustc_demangle::try_demangle(n) else {
+            return false;
+        };
         let path = format!("{d:#}");
         if want.ends_with("::") {
             path.starts_with(want) || path.starts_with(&format!("<{want}"))
@@ -155,7 +182,13 @@ pub(crate) mod tests {
             h
         };
         b.extend(sec(0, 0, 0, 0, 0));
-        b.extend(sec(if dynamic { 11 } else { SHT_SYMTAB }, symoff, symtab.len() as u64, 2, 24));
+        b.extend(sec(
+            if dynamic { 11 } else { SHT_SYMTAB },
+            symoff,
+            symtab.len() as u64,
+            2,
+            24,
+        ));
         b.extend(sec(3, stroff, strtab.len() as u64, 0, 0));
         b
     }
@@ -173,11 +206,20 @@ pub(crate) mod tests {
     #[test]
     fn a_symtab_with_both_names_reads_back_and_a_main_closure_is_under_the_crate() {
         let names = symtab_names(&elf_image(&[MAIN, "sqlite3_step"], false)).unwrap();
-        assert!(names.contains(&MAIN.to_string()) && names.contains(&"sqlite3_step".to_string()), "{names:?}");
+        assert!(
+            names.contains(&MAIN.to_string()) && names.contains(&"sqlite3_step".to_string()),
+            "{names:?}"
+        );
         assert!(has_symbol(&[MAIN.to_string()], "spira_lc::"));
         assert!(!has_symbol(&["sqlite3_step".to_string()], "spira_lc::"));
-        assert!(!has_symbol(&["_RNvCs1_5other4main".to_string()], "spira_lc::"));
-        assert_eq!(run(&elf_image(&[MAIN, "sqlite3_step"], false)), Vec::<String>::new());
+        assert!(!has_symbol(
+            &["_RNvCs1_5other4main".to_string()],
+            "spira_lc::"
+        ));
+        assert_eq!(
+            run(&elf_image(&[MAIN, "sqlite3_step"], false)),
+            Vec::<String>::new()
+        );
     }
 
     #[test_id(tr60zbl)]
@@ -185,7 +227,10 @@ pub(crate) mod tests {
     fn an_image_with_only_a_dynsym_is_reported_as_carrying_no_symbol_table() {
         let p = run(&elf_image(&["sqlite3_step"], true));
         assert_eq!(p.len(), 1, "{p:?}");
-        assert!(p[0].contains("bin/spira-lc") && p[0].contains("no symbol table"), "{p:?}");
+        assert!(
+            p[0].contains("bin/spira-lc") && p[0].contains("no symbol table"),
+            "{p:?}"
+        );
     }
 
     #[test_id(tloewxz)]
@@ -193,7 +238,10 @@ pub(crate) mod tests {
     fn a_symtab_lacking_sqlite3_step_names_the_binary_and_the_missing_symbol() {
         let p = run(&elf_image(&[MAIN], false));
         assert_eq!(p.len(), 1, "{p:?}");
-        assert!(p[0].contains("bin/spira-lc") && p[0].contains("sqlite3_step"), "{p:?}");
+        assert!(
+            p[0].contains("bin/spira-lc") && p[0].contains("sqlite3_step"),
+            "{p:?}"
+        );
     }
 
     #[test_id(twzg6w1)]
@@ -221,13 +269,18 @@ pub(crate) mod tests {
     #[test_id(tj1xqo1)]
     #[test]
     fn the_workspace_release_profile_keeps_function_names() {
-        assert_eq!(release_strip(include_str!("../../Cargo.toml")), Some(toml::Value::String("debuginfo".into())));
+        assert_eq!(
+            release_strip(include_str!("../../Cargo.toml")),
+            Some(toml::Value::String("debuginfo".into()))
+        );
     }
 
     #[test_id(tc4xw0u)]
     #[test]
     fn the_profile_reader_reads_the_release_table_and_not_another() {
-        let v = release_strip("[profile.release]\nstrip = true\n[profile.dev]\nstrip = \"debuginfo\"\n");
+        let v = release_strip(
+            "[profile.release]\nstrip = true\n[profile.dev]\nstrip = \"debuginfo\"\n",
+        );
         assert_eq!(v, Some(toml::Value::Boolean(true)));
     }
 }

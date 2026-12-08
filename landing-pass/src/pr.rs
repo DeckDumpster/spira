@@ -20,7 +20,12 @@ pub trait PrTools {
     /// Record pr mode's `merged` exit by content proof, as the bead event `ContentOnBase`.
     /// Ok covers the quiet cases (recorded, no row, a bead in a delivery round, no proof in force);
     /// Err is a machine that could not be asked or refused the event. Called only with the switch ON.
-    fn deliver_by_content(&self, repo: &std::path::Path, id: &str, merge_sha: &str) -> Result<(), String>;
+    fn deliver_by_content(
+        &self,
+        repo: &std::path::Path,
+        id: &str,
+        merge_sha: &str,
+    ) -> Result<(), String>;
 }
 
 pub struct PrPass<'a> {
@@ -59,7 +64,11 @@ impl<'a> PrPass<'a> {
             return (0, 0);
         }
         let start = unix_now();
-        let pr: Vec<&RepoRow> = self.repos.iter().filter(|r| r.mode == LandMode::Pr).collect();
+        let pr: Vec<&RepoRow> = self
+            .repos
+            .iter()
+            .filter(|r| r.mode == LandMode::Pr)
+            .collect();
         if pr.is_empty() {
             self.log("landing-pass: no pr-mode repositories in the repository map");
             return (0, 0);
@@ -83,7 +92,10 @@ impl<'a> PrPass<'a> {
     fn repo(&self, r: &RepoRow, graphs: &Graphs, fetched: &mut HashSet<PathBuf>) -> (u64, u64) {
         let name = &r.name;
         if r.path.as_os_str().is_empty() || !r.path.join(".git").exists() {
-            self.log(&format!("landing-pass {name}: {} is not a git checkout — skipped", r.path.display()));
+            self.log(&format!(
+                "landing-pass {name}: {} is not a git checkout — skipped",
+                r.path.display()
+            ));
             return (0, 0);
         }
         let Some(base) = r.landref.clone() else {
@@ -101,13 +113,23 @@ impl<'a> PrPass<'a> {
         if refs.is_empty() {
             return (0, 0);
         }
-        let ids: Vec<String> = refs.iter().map(|(b, _)| b.trim_start_matches("spira/").to_string()).collect();
-        let beads: HashMap<String, BeadRow> =
-            self.beads.show(&ids).map(|v| v.into_iter().map(|b| (b.id.clone(), b)).collect()).unwrap_or_default();
+        let ids: Vec<String> = refs
+            .iter()
+            .map(|(b, _)| b.trim_start_matches("spira/").to_string())
+            .collect();
+        let beads: HashMap<String, BeadRow> = self
+            .beads
+            .show(&ids)
+            .map(|v| v.into_iter().map(|b| (b.id.clone(), b)).collect())
+            .unwrap_or_default();
         let mut sorted = refs.clone();
         sorted.sort_by(|(a, _), (b, _)| {
-            let ka = beads.get(a.trim_start_matches("spira/")).map(|x| (x.priority, x.closed_at.clone()));
-            let kb = beads.get(b.trim_start_matches("spira/")).map(|x| (x.priority, x.closed_at.clone()));
+            let ka = beads
+                .get(a.trim_start_matches("spira/"))
+                .map(|x| (x.priority, x.closed_at.clone()));
+            let kb = beads
+                .get(b.trim_start_matches("spira/"))
+                .map(|x| (x.priority, x.closed_at.clone()));
             let ka = ka.unwrap_or((9999, "9999-99-99".into()));
             let kb = kb.unwrap_or((9999, "9999-99-99".into()));
             ka.cmp(&kb)
@@ -117,11 +139,18 @@ impl<'a> PrPass<'a> {
         for (br, tip) in &sorted {
             let id = br.trim_start_matches("spira/");
             let Some(bead) = beads.get(id) else {
-                self.log(&format!("landing-pass {name}: {id} not in bead db — skipped"));
+                self.log(&format!(
+                    "landing-pass {name}: {id} not in bead db — skipped"
+                ));
                 continue;
             };
-            if !bead.handed_on() && self.land_tools.forge_pr_state(&r.path, br).as_deref() == Some("merged") {
-                let sha = self.git.rev_parse(&r.path, &base_fq).unwrap_or_else(|| base.clone());
+            if !bead.handed_on()
+                && self.land_tools.forge_pr_state(&r.path, br).as_deref() == Some("merged")
+            {
+                let sha = self
+                    .git
+                    .rev_parse(&r.path, &base_fq)
+                    .unwrap_or_else(|| base.clone());
                 if self.lib.deliver_pr_merged(&r.path, id, br, &sha) {
                     self.log(&format!("landing-pass {name}: {id} is {} but {br}'s pull request is merged — recorded LANDED", bead.state));
                     acted += 1;
@@ -129,10 +158,17 @@ impl<'a> PrPass<'a> {
                 }
             }
             if !bead.handed_on() {
-                self.log(&format!("landing-pass {name}: {id} not landed — its bead is {}", bead.state));
+                self.log(&format!(
+                    "landing-pass {name}: {id} not landed — its bead is {}",
+                    bead.state
+                ));
                 continue;
             }
-            let bead_path = self.repos.iter().find(|x| x.name == bead.repo).map(|x| x.path.as_path());
+            let bead_path = self
+                .repos
+                .iter()
+                .find(|x| x.name == bead.repo)
+                .map(|x| x.path.as_path());
             if bead_path != Some(r.path.as_path()) {
                 self.log(&format!(
                     "landing-pass {name}: {id} is in {name} but the bead names repo:{} — not landing it here",
@@ -141,13 +177,21 @@ impl<'a> PrPass<'a> {
                 continue;
             }
             if bead.superseded {
-                self.log(&format!("landing-pass {name}: {id} is superseded — leaving it for the Hel to reap"));
+                self.log(&format!(
+                    "landing-pass {name}: {id} is superseded — leaving it for the Hel to reap"
+                ));
                 continue;
             }
             if self.files.content_settled(br, tip) {
                 continue;
             }
-            let at = Against { files: self.files, git: self.git, name, path: &r.path, base_fq: &base_fq };
+            let at = Against {
+                files: self.files,
+                git: self.git,
+                name,
+                path: &r.path,
+                base_fq: &base_fq,
+            };
             if graphs.content_on_base(at, br, tip) {
                 self.log(&format!("landing-pass {name}: {base} already contains every change on {br} — nothing to land"));
                 // The Delivered event is this mode's close: the branch's PR carries the evidence.
@@ -169,7 +213,9 @@ impl<'a> PrPass<'a> {
                 continue;
             }
             if self.procs.holder_alive(id) {
-                self.log(&format!("landing-pass {name}: a live dwarf still holds {br} — deferring"));
+                self.log(&format!(
+                    "landing-pass {name}: a live dwarf still holds {br} — deferring"
+                ));
                 continue;
             }
             // 0 opened/refreshed; 7 merged, delivered; 8 closed unmerged.
@@ -200,27 +246,49 @@ pub struct RealPrTools<'a> {
 }
 
 impl<'a> PrTools for RealPrTools<'a> {
-    fn deliver_by_content(&self, repo: &std::path::Path, id: &str, merge_sha: &str) -> Result<(), String> {
+    fn deliver_by_content(
+        &self,
+        repo: &std::path::Path,
+        id: &str,
+        merge_sha: &str,
+    ) -> Result<(), String> {
         let lc = crate::lifecycle::client(self.lc.as_ref(), self.s.lc_bin.as_deref())?;
-        deliver_exit(&lc, id, &merged_delivery(repo, &format!("spira/{id}"), merge_sha))
+        deliver_exit(
+            &lc,
+            id,
+            &merged_delivery(repo, &format!("spira/{id}"), merge_sha),
+        )
     }
 }
 
 /// Err keeps the pass from settling the branch, so a row holding an ask is delivered once it is lifted.
-fn deliver_exit(lc: &spira_store::lc_call::LcClient, id: &str, d: &spira_store::lifecycle_row::Delivery) -> Result<(), String> {
+fn deliver_exit(
+    lc: &spira_store::lc_call::LcClient,
+    id: &str,
+    d: &spira_store::lifecycle_row::Delivery,
+) -> Result<(), String> {
     use spira_store::lifecycle_row::{deliver_on, Delivered, NotRecorded};
     match deliver_on(lc, id, d, d.actor())? {
         Delivered::Recorded => eprintln!("landing-pass: {id}: delivered by content proof"),
-        Delivered::NotRecorded(why @ NotRecorded::AwaitingReply) => return Err(format!("{id}: not delivered: {why}")),
+        Delivered::NotRecorded(why @ NotRecorded::AwaitingReply) => {
+            return Err(format!("{id}: not delivered: {why}"))
+        }
         Delivered::NotRecorded(_) => {}
     }
     Ok(())
 }
 
 /// The merged pull request's exit, with its proof read from `repo`.
-pub fn merged_delivery(repo: &std::path::Path, branch: &str, merge_sha: &str) -> spira_store::lifecycle_row::Delivery {
+pub fn merged_delivery(
+    repo: &std::path::Path,
+    branch: &str,
+    merge_sha: &str,
+) -> spira_store::lifecycle_row::Delivery {
     let git = hel::git::Git(repo);
-    spira_store::lifecycle_row::Delivery::PrMerged { merge_sha: merge_sha.to_string(), in_force: git.merged_proof(branch, merge_sha) }
+    spira_store::lifecycle_row::Delivery::PrMerged {
+        merge_sha: merge_sha.to_string(),
+        in_force: git.merged_proof(branch, merge_sha),
+    }
 }
 
 /// `spira-lc show`'s delivery row → (state, version); version may be a string or a number.
@@ -248,14 +316,24 @@ mod tests {
     struct Store(Mutex<Vec<String>>, &'static str);
 
     impl Transport for Store {
-        fn exchange(&self, argv: &[String], _stdin: Option<&str>, _d: std::time::Duration) -> Result<Reply, String> {
+        fn exchange(
+            &self,
+            argv: &[String],
+            _stdin: Option<&str>,
+            _d: std::time::Duration,
+        ) -> Result<Reply, String> {
             self.0.lock().unwrap().push(argv.join(" "));
             let (code, out) = match argv[0].as_str() {
                 "deliver" => (2, "usage: spira-lc show <bead-id> | …".to_string()),
                 "show" => (0, self.1.to_string()),
                 _ => (0, String::new()),
             };
-            Ok(Reply { code, out, err: String::new(), read_ended: false })
+            Ok(Reply {
+                code,
+                out,
+                err: String::new(),
+                read_ended: false,
+            })
         }
     }
 
@@ -264,7 +342,11 @@ mod tests {
         let t = testkit::TempDir::new("pr-deliver");
         let s = Settings::for_run(t.path().to_path_buf());
         let out = Reporter::capture(None);
-        let tools = RealPrTools { s: &s, out: &out, lc: Some(LcClient::over(store.clone(), true)) };
+        let tools = RealPrTools {
+            s: &s,
+            out: &out,
+            lc: Some(LcClient::over(store.clone(), true)),
+        };
         tools.deliver_by_content(t.path(), "sp-a", "abc").unwrap();
         let seen = store.0.lock().unwrap().clone();
         seen
@@ -280,8 +362,14 @@ mod tests {
     #[test_id(tcbej99)]
     #[test]
     fn a_row_holding_an_ask_is_not_delivered_and_is_left_for_the_next_pass() {
-        let store = Arc::new(Store(Mutex::new(Vec::new()), r#"{"bead":{"state":"SUBMITTED","version":4,"holds":["ask"]},"delivery":null}"#));
-        let d = spira_store::lifecycle_row::Delivery::PrMerged { merge_sha: "abc".into(), in_force: Some("merge-tree:abc".into()) };
+        let store = Arc::new(Store(
+            Mutex::new(Vec::new()),
+            r#"{"bead":{"state":"SUBMITTED","version":4,"holds":["ask"]},"delivery":null}"#,
+        ));
+        let d = spira_store::lifecycle_row::Delivery::PrMerged {
+            merge_sha: "abc".into(),
+            in_force: Some("merge-tree:abc".into()),
+        };
         assert!(deliver_exit(&LcClient::over(store.clone(), true), "sp-a", &d).is_err());
         assert_eq!(*store.0.lock().unwrap(), vec!["show sp-a"]);
     }

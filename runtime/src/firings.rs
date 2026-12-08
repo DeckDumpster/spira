@@ -49,7 +49,10 @@ pub struct RunCause {
 
 impl RunCause {
     pub fn new(kind: CauseKind, detail: impl Into<String>) -> Self {
-        RunCause { kind, detail: detail.into() }
+        RunCause {
+            kind,
+            detail: detail.into(),
+        }
     }
 }
 
@@ -76,7 +79,10 @@ pub struct FiringLog {
 
 impl FiringLog {
     pub fn new() -> Self {
-        FiringLog { started: None, runs: BTreeMap::new() }
+        FiringLog {
+            started: None,
+            runs: BTreeMap::new(),
+        }
     }
 
     /// Starts the span the record holds from `at_ms`, the engine's start.
@@ -87,16 +93,25 @@ impl FiringLog {
     pub fn record(&mut self, at_ms: u64, task: &str, cause: &RunCause) {
         self.started.get_or_insert(at_ms);
         let second = at_ms / 1000;
-        *self.runs.entry((second, task.into(), cause.kind, cause.detail.clone())).or_default() += 1;
+        *self
+            .runs
+            .entry((second, task.into(), cause.kind, cause.detail.clone()))
+            .or_default() += 1;
         let oldest = at_ms.saturating_sub(KEEP_MS) / 1000;
-        while self.runs.first_key_value().is_some_and(|(k, _)| k.0 < oldest) {
+        while self
+            .runs
+            .first_key_value()
+            .is_some_and(|(k, _)| k.0 < oldest)
+        {
             self.runs.pop_first();
         }
     }
 
     /// The runs begun in the last `window_ms` before `now_ms`, whole seconds.
     pub fn since(&self, window_ms: u64, now_ms: u64) -> Firings {
-        let held_ms = window_ms.min(KEEP_MS).min(now_ms.saturating_sub(self.started.unwrap_or(now_ms)));
+        let held_ms = window_ms
+            .min(KEEP_MS)
+            .min(now_ms.saturating_sub(self.started.unwrap_or(now_ms)));
         let from = now_ms.saturating_sub(window_ms.min(KEEP_MS)) / 1000;
         let mut tasks: BTreeMap<String, TaskFirings> = BTreeMap::new();
         for ((second, task, kind, detail), n) in &self.runs {
@@ -106,9 +121,15 @@ impl FiringLog {
             let t = tasks.entry(task.clone()).or_default();
             t.total += n;
             *t.by_kind.entry(kind.as_str()).or_default() += n;
-            *t.by_detail.entry((kind.as_str(), detail.clone())).or_default() += n;
+            *t.by_detail
+                .entry((kind.as_str(), detail.clone()))
+                .or_default() += n;
         }
-        Firings { since_ms: window_ms, held_ms, tasks }
+        Firings {
+            since_ms: window_ms,
+            held_ms,
+            tasks,
+        }
     }
 }
 

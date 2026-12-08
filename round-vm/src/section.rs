@@ -34,7 +34,12 @@ pub struct Reading {
 pub fn measure(rows: &[Value], now: u64, slots_in_use: Vec<(String, u64)>) -> Reading {
     let from = now.saturating_sub(HOUR);
     let (mut oldest, mut causes) = (None::<u64>, Vec::<Cause>::new());
-    for (t, cause) in rows.iter().filter_map(|r| Some((ts_of(r).filter(|t| *t > from && *t <= now)?, Cause::parse(text(r, "cause")?).ok()?))) {
+    for (t, cause) in rows.iter().filter_map(|r| {
+        Some((
+            ts_of(r).filter(|t| *t > from && *t <= now)?,
+            Cause::parse(text(r, "cause")?).ok()?,
+        ))
+    }) {
         oldest = Some(oldest.map_or(t, |o| o.min(t)));
         causes.push(cause);
     }
@@ -100,18 +105,41 @@ fn lc_ok(lc: &dyn Lc, what: &str, args: &[String]) -> Result<Value, String> {
 
 /// Publishes the section for this reading, compared on the revision the store holds. A section
 /// that moved under the write, or a refusal, is an `Err`: the next tick measures again.
-pub fn run(lc: &dyn Lc, now: u64, rows: &[Value], slots_in_use: Vec<(String, u64)>) -> Result<Reading, String> {
+pub fn run(
+    lc: &dyn Lc,
+    now: u64,
+    rows: &[Value],
+    slots_in_use: Vec<(String, u64)>,
+) -> Result<Reading, String> {
     let name = format!("{}/{}", kind::NAME, kind::SECTION);
     let (code, v) = lc.call(&argv(&["section", "get", &name]));
     let prev = match code {
-        0 => Some(parse_section(&v["section"]).map_err(|r| format!("{name} is unreadable: {r:?}"))?),
+        0 => {
+            Some(parse_section(&v["section"]).map_err(|r| format!("{name} is unreadable: {r:?}"))?)
+        }
         1 => None,
         _ => return Err(format!("section get {name}: exit {code}: {v}")),
     };
-    let rev = prev.as_ref().and_then(|s| s.metadata.resource_version.clone()).unwrap_or_else(|| "0".into());
+    let rev = prev
+        .as_ref()
+        .and_then(|s| s.metadata.resource_version.clone())
+        .unwrap_or_else(|| "0".into());
     let reading = measure(rows, now, slots_in_use);
     let body = section_body(&status_of(prev.as_ref(), &reading), now).to_string();
-    lc_ok(lc, &format!("publish {name}"), &argv(&["section", "publish-status", "--actor", kind::OWNER, "--expect-rev", &rev, "--json", &body]))?;
+    lc_ok(
+        lc,
+        &format!("publish {name}"),
+        &argv(&[
+            "section",
+            "publish-status",
+            "--actor",
+            kind::OWNER,
+            "--expect-rev",
+            &rev,
+            "--json",
+            &body,
+        ]),
+    )?;
     Ok(reading)
 }
 
@@ -121,7 +149,11 @@ pub struct SpiraLc(pub spira_store::lc_call::LcClient);
 impl Lc for SpiraLc {
     fn call(&self, args: &[String]) -> (i32, Value) {
         match self.0.call(args) {
-            Ok(r) => (r.code, serde_json::from_str(r.out.trim()).unwrap_or_else(|_| json!({ "cannot_tell": r.why() }))),
+            Ok(r) => (
+                r.code,
+                serde_json::from_str(r.out.trim())
+                    .unwrap_or_else(|_| json!({ "cannot_tell": r.why() })),
+            ),
             Err(e) => (-1, json!({ "cannot_tell": e.to_string() })),
         }
     }
@@ -136,7 +168,13 @@ pub fn read(cfg: &Config, now: u64) -> Result<Reading, String> {
 type Inputs = (Vec<Value>, Vec<(String, u64)>);
 
 fn inputs(cfg: &Config, now: u64) -> Result<Inputs, String> {
-    let rows = pass_rows(tsd::query::Source { reader: None, root: &cfg.run_dir }.rows(tsd::pass::FAMILY, now.saturating_sub(HOUR)))?;
+    let rows = pass_rows(
+        tsd::query::Source {
+            reader: None,
+            root: &cfg.run_dir,
+        }
+        .rows(tsd::pass::FAMILY, now.saturating_sub(HOUR)),
+    )?;
     let state = crate::pool::read_state(&crate::cli::pool_for(cfg).state_file())?;
     Ok((rows, slots_by_pool(&state.leases)))
 }
@@ -170,7 +208,12 @@ mod tests {
     fn plant_pass(run: &std::path::Path, lines: &[(u64, &str)]) {
         let path = tsd::family_path(run, tsd::pass::FAMILY);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let text: String = lines.iter().map(|(at, cause)| format!("{}\n", json!({ "ts": format_rfc3339(*at), "cause": cause }))).collect();
+        let text: String = lines
+            .iter()
+            .map(|(at, cause)| {
+                format!("{}\n", json!({ "ts": format_rfc3339(*at), "cause": cause }))
+            })
+            .collect();
         std::fs::write(path, text).unwrap();
     }
 
@@ -182,18 +225,40 @@ mod tests {
         let cfg = crate::config::fixture(dir.path());
         let lc = FakeLc(Mutex::new(vec![]));
         let reading = publish(&cfg, &lc, NOW).unwrap();
-        assert_eq!(reading, Reading { passes: 2, infra_incomplete_share: 0.5, over_cap_share: 0.0, slots_in_use: vec![("proxmox".into(), 0)], oldest_leaves_in: Some(3_000) });
+        assert_eq!(
+            reading,
+            Reading {
+                passes: 2,
+                infra_incomplete_share: 0.5,
+                over_cap_share: 0.0,
+                slots_in_use: vec![("proxmox".into(), 0)],
+                oldest_leaves_in: Some(3_000)
+            }
+        );
         let calls = lc.0.lock().unwrap();
         assert_eq!(calls.len(), 2, "{calls:?}");
         assert_eq!(&calls[0][..2], ["section", "get"]);
-        assert_eq!(calls[1][..6], ["section", "publish-status", "--actor", kind::OWNER, "--expect-rev", "0"]);
+        assert_eq!(
+            calls[1][..6],
+            [
+                "section",
+                "publish-status",
+                "--actor",
+                kind::OWNER,
+                "--expect-rev",
+                "0"
+            ]
+        );
         let body: Value = serde_json::from_str(&calls[1][7]).unwrap();
         assert_eq!(body, section_body(&status_of(None, &reading), NOW));
         assert_eq!(body["kind"], "VmPool");
         assert_eq!(body["metadata"]["name"], "pool");
         assert_eq!(body["metadata"]["max_age"], "30m");
         assert_eq!(body["metadata"]["target_latency"], "5m");
-        assert_eq!(body["status"][kind::SLOTS_IN_USE], json!([{ "pool": "proxmox", "in_use": 0 }]));
+        assert_eq!(
+            body["status"][kind::SLOTS_IN_USE],
+            json!([{ "pool": "proxmox", "in_use": 0 }])
+        );
         assert_eq!(body["status"][kind::PASSES]["value"], 2.0);
         assert_eq!(body["status"][kind::INFRA_INCOMPLETE]["value"], 0.5);
     }
@@ -201,6 +266,9 @@ mod tests {
     #[test_id(trhvrm3)]
     #[test]
     fn the_max_age_seconds_are_the_max_age_the_section_declares() {
-        assert_eq!(MAX_AGE_SECS, MAX_AGE.strip_suffix('m').unwrap().parse::<u64>().unwrap() * 60);
+        assert_eq!(
+            MAX_AGE_SECS,
+            MAX_AGE.strip_suffix('m').unwrap().parse::<u64>().unwrap() * 60
+        );
     }
 }

@@ -43,27 +43,61 @@ fn env(root: &Path) -> Env {
 fn fixture(name: &str) -> (testkit::TempDir, Env) {
     let t = testkit::TempDir::new(name);
     fs::create_dir_all(t.path().join("kinds")).unwrap();
-    fs::write(t.path().join("kinds/note.md"), "---\n---\n\n## Note\n\nsay it\n").unwrap();
-    fs::write(t.path().join("kinds/alert.md"), "---\n---\n\n## Alert\n\nsay it\n").unwrap();
+    fs::write(
+        t.path().join("kinds/note.md"),
+        "---\n---\n\n## Note\n\nsay it\n",
+    )
+    .unwrap();
+    fs::write(
+        t.path().join("kinds/alert.md"),
+        "---\n---\n\n## Alert\n\nsay it\n",
+    )
+    .unwrap();
     let e = env(t.path());
     (t, e)
 }
 
 fn args<'a>(mailbox: &'a str, from: Option<&'a str>, subject: &'a str) -> SendArgs<'a> {
-    SendArgs { mailbox, from, subject, kind: "note", default: "", class: "", bead: "", urgent: false, digest: false, dry_run: false, requested_by: "" }
+    SendArgs {
+        mailbox,
+        from,
+        subject,
+        kind: "note",
+        default: "",
+        class: "",
+        bead: "",
+        urgent: false,
+        digest: false,
+        dry_run: false,
+        requested_by: "",
+    }
 }
 
 /// The one non-ask kind the operator's mailbox takes from this fixture's override.
 fn to_operator<'a>(from: Option<&'a str>, subject: &'a str) -> SendArgs<'a> {
-    SendArgs { kind: "alert", ..args("operator", from, subject) }
+    SendArgs {
+        kind: "alert",
+        ..args("operator", from, subject)
+    }
 }
 
 fn send(e: &Env, a: &SendArgs) -> Result<cmds::SendOutcome, String> {
-    cmds::send(&FakeBd::new(vec![]), e, a, "## Note\nsomething happened\n\n## Alert\nsomething happened\n".into())
+    cmds::send(
+        &FakeBd::new(vec![]),
+        e,
+        a,
+        "## Note\nsomething happened\n\n## Alert\nsomething happened\n".into(),
+    )
 }
 
 fn names(e: &Env, mailbox: &str, sub: &str) -> Vec<String> {
-    let mut v: Vec<String> = fs::read_dir(e.mail_root.join(mailbox).join(sub)).map(|d| d.flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+    let mut v: Vec<String> = fs::read_dir(e.mail_root.join(mailbox).join(sub))
+        .map(|d| {
+            d.flatten()
+                .map(|f| f.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
     v.sort();
     v
 }
@@ -79,7 +113,10 @@ fn a_sent_message_lands_whole_in_new_and_leaves_nothing_in_tmp() {
     assert_eq!(names(&e, "concierge", "new").len(), 1);
     assert!(names(&e, "concierge", "tmp").is_empty());
     let text = fs::read_to_string(out.delivered_path).unwrap();
-    assert!(text.starts_with("From: Gate <gate@spira>\nSubject: gate is red\n"), "{text}");
+    assert!(
+        text.starts_with("From: Gate <gate@spira>\nSubject: gate is red\n"),
+        "{text}"
+    );
     assert!(text.contains("something happened"));
 }
 
@@ -91,9 +128,15 @@ fn read_prints_the_oldest_unread_and_moves_it_from_new_to_cur() {
     send(&e, &args("concierge", FROM, "first")).unwrap();
     send(&e, &args("concierge", FROM, "second")).unwrap();
     let old = names(&e, "concierge", "new")[0].clone();
-    fs::OpenOptions::new().write(true).open(e.mail_root.join("concierge/new").join(&old)).unwrap().set_modified(SystemTime::now() - Duration::from_secs(9000)).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(e.mail_root.join("concierge/new").join(&old))
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(9000))
+        .unwrap();
     let printed = cmds::read_cmd(&e, "concierge", None).unwrap();
-    let want = fs::read_to_string(e.mail_root.join("concierge/cur").join(format!("{old}:2,S"))).unwrap();
+    let want =
+        fs::read_to_string(e.mail_root.join("concierge/cur").join(format!("{old}:2,S"))).unwrap();
     assert_eq!(printed, want);
     assert_eq!(names(&e, "concierge", "new").len(), 1);
     assert_eq!(names(&e, "concierge", "cur"), vec![format!("{old}:2,S")]);
@@ -105,7 +148,11 @@ fn read_prints_the_oldest_unread_and_moves_it_from_new_to_cur() {
 fn a_message_read_is_flagged_seen_so_count_and_tidy_agree_it_was_read() {
     let (_t, e) = fixture("mail-read-seen");
     maildir::mail_ensure(&e.mail_root.join("operator")).unwrap();
-    let failed = SendArgs { kind: "alert", digest: true, ..args("operator", FROM, "DEPLOY FAILED #7 [spira]") };
+    let failed = SendArgs {
+        kind: "alert",
+        digest: true,
+        ..args("operator", FROM, "DEPLOY FAILED #7 [spira]")
+    };
     send(&e, &failed).unwrap();
     let id = names(&e, "operator", "new")[0].clone();
     cmds::read_cmd(&e, "operator", Some(&id)).unwrap();
@@ -114,9 +161,18 @@ fn a_message_read_is_flagged_seen_so_count_and_tidy_agree_it_was_read() {
     assert!(!maildir::is_unread(&read));
     assert_eq!(cmds::count(&e, "operator").unwrap(), 0);
     let seen = crate::tidy::scan(&e.mail_root, "operator").unwrap();
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-    let keep = crate::tidy::keeps(&seen, &|_| false, now, 86_400, &mut |_| false, &mut |_| true);
-    assert_eq!(keep, [false], "a read digest alert leaves inside the fresh window");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let keep = crate::tidy::keeps(&seen, &|_| false, now, 86_400, &mut |_| false, &mut |_| {
+        true
+    });
+    assert_eq!(
+        keep,
+        [false],
+        "a read digest alert leaves inside the fresh window"
+    );
 }
 
 // covers: UC-operator-channel-01
@@ -128,10 +184,18 @@ fn archive_by_hand_moves_one_message_and_records_who_and_why() {
     send(&e, &args("concierge", FROM, "other thing")).unwrap();
     let id = names(&e, "concierge", "new")[0].clone();
     cmds::archive(&e, "concierge", &id, "the condition is gone", "ryan").unwrap();
-    assert_eq!(names(&e, "concierge", "new").len(), 1, "only the named message moved");
+    assert_eq!(
+        names(&e, "concierge", "new").len(),
+        1,
+        "only the named message moved"
+    );
     let text = fs::read_to_string(e.mail_root.join("archive/cur").join(&id)).unwrap();
     let trailer = text.lines().last().unwrap();
-    assert!(trailer.starts_with("-- archived: ") && trailer.ends_with(" by ryan: the condition is gone"), "{trailer}");
+    assert!(
+        trailer.starts_with("-- archived: ")
+            && trailer.ends_with(" by ryan: the condition is gone"),
+        "{trailer}"
+    );
 }
 
 // covers: UC-operator-channel-01
@@ -165,8 +229,14 @@ fn a_hand_action_is_recorded_under_the_sessions_sender_else_the_operator() {
 fn a_sent_alarm_carries_its_condition_header() {
     let (_t, mut e) = fixture("mail-condition-header");
     e.condition = Some("mail-health:concierge".into());
-    let out = send(&e, &args("concierge", FROM, "concierge is not reading its mail")).unwrap();
-    assert!(fs::read_to_string(out.delivered_path).unwrap().contains("\nX-Spira-Condition: mail-health:concierge\n"));
+    let out = send(
+        &e,
+        &args("concierge", FROM, "concierge is not reading its mail"),
+    )
+    .unwrap();
+    assert!(fs::read_to_string(out.delivered_path)
+        .unwrap()
+        .contains("\nX-Spira-Condition: mail-health:concierge\n"));
 }
 
 // covers: UC-operator-channel-01
@@ -184,7 +254,9 @@ fn read_with_nothing_unread_fails_naming_the_mailbox() {
 #[test]
 fn a_read_verb_on_a_missing_mailbox_fails_and_creates_nothing() {
     let (_t, e) = fixture("mail-uc01-missing");
-    assert!(cmds::count(&e, "ghost").unwrap_err().contains("no such mailbox"));
+    assert!(cmds::count(&e, "ghost")
+        .unwrap_err()
+        .contains("no such mailbox"));
     assert!(cmds::list(&e, "ghost", false).is_err());
     assert!(!e.mail_root.join("ghost").exists());
 }
@@ -221,22 +293,38 @@ fn a_cur_message_without_the_seen_flag_is_unread_to_every_reader() {
     let plant = |rel: &str, secs_ago: u64| {
         let path = dir.join(rel);
         fs::write(&path, format!("From: a@h\nSubject: {rel}\n\n{rel}\n")).unwrap();
-        fs::OpenOptions::new().write(true).open(&path).unwrap().set_modified(SystemTime::now() - Duration::from_secs(secs_ago)).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(secs_ago))
+            .unwrap();
     };
-    let files = [("cur/seen:2,S", 9000, false), ("cur/empty:2,", 7000, true), ("cur/flagless", 5000, true), ("new/fresh", 3000, true)];
+    let files = [
+        ("cur/seen:2,S", 9000, false),
+        ("cur/empty:2,", 7000, true),
+        ("cur/flagless", 5000, true),
+        ("new/fresh", 3000, true),
+    ];
     for (rel, secs_ago, unread) in files {
         plant(rel, secs_ago);
         assert_eq!(maildir::is_unread(&dir.join(rel)), unread, "{rel}");
     }
 
     let listed = cmds::list(&e, "concierge", true).unwrap();
-    let ids: Vec<&str> = listed.lines().map(|l| l.split_whitespace().next().unwrap()).collect();
+    let ids: Vec<&str> = listed
+        .lines()
+        .map(|l| l.split_whitespace().next().unwrap())
+        .collect();
     assert_eq!(ids, ["fresh", "empty", "flagless"], "{listed}");
     assert_eq!(cmds::count(&e, "concierge").unwrap(), 3);
 
     let printed = cmds::read_cmd(&e, "concierge", None).unwrap();
     assert!(printed.contains("Subject: cur/empty:2,\n"), "{printed}");
-    assert_eq!(names(&e, "concierge", "cur"), ["empty:2,S", "flagless", "seen:2,S"]);
+    assert_eq!(
+        names(&e, "concierge", "cur"),
+        ["empty:2,S", "flagless", "seen:2,S"]
+    );
 }
 
 // covers: UC-operator-channel-01
@@ -270,7 +358,9 @@ fn an_omitted_from_falls_back_to_the_configured_sender_and_without_one_is_refuse
     assert!(err.contains("missing From"), "{err}");
     e.mail_from = Some("Fallback <fb@spira>".into());
     let out = send(&e, &args("concierge", None, "has sender")).unwrap();
-    assert!(fs::read_to_string(out.delivered_path).unwrap().starts_with("From: Fallback <fb@spira>\n"));
+    assert!(fs::read_to_string(out.delivered_path)
+        .unwrap()
+        .starts_with("From: Fallback <fb@spira>\n"));
 }
 
 // covers: UC-operator-channel-03
@@ -289,11 +379,16 @@ fn a_send_of_an_unknown_kind_is_refused_naming_it_and_delivers_nothing() {
 #[test]
 fn the_lint_override_admits_an_offender_and_records_its_reason_in_a_header() {
     let (_t, mut e) = fixture("mail-uc04-override");
-    assert!(send(&e, &args("concierge", FROM, "sp-abc12")).unwrap_err().contains("bead id"));
+    assert!(send(&e, &args("concierge", FROM, "sp-abc12"))
+        .unwrap_err()
+        .contains("bead id"));
     e.lint_considered = Some("legacy sender".into());
     let out = send(&e, &args("concierge", FROM, "sp-abc12")).unwrap();
     let text = fs::read_to_string(out.delivered_path).unwrap();
-    assert!(text.contains("\nX-Spira-Lint-Override: legacy sender\n"), "{text}");
+    assert!(
+        text.contains("\nX-Spira-Lint-Override: legacy sender\n"),
+        "{text}"
+    );
     assert!(out.steps.contains(&"lint: overridden".to_string()));
 }
 
@@ -304,9 +399,15 @@ fn a_repeat_to_the_operator_within_the_window_is_refused_naming_the_override() {
     let (t, e) = fixture("mail-uc06-repeat");
     send(&e, &to_operator(FROM, "gate red 5 times")).unwrap();
     let err = send(&e, &to_operator(FROM, "gate red 6 times")).unwrap_err();
-    assert!(err.contains("repeat refused") && err.contains("SPIRA_MAIL_REPEAT_CONSIDERED"), "{err}");
+    assert!(
+        err.contains("repeat refused") && err.contains("SPIRA_MAIL_REPEAT_CONSIDERED"),
+        "{err}"
+    );
     assert_eq!(names(&e, "operator", "new").len(), 1);
-    assert!(fs::read_dir(t.path().join("run/mail-repeat")).unwrap().flatten().any(|f| f.file_name().to_string_lossy().ends_with(".refused")));
+    assert!(fs::read_dir(t.path().join("run/mail-repeat"))
+        .unwrap()
+        .flatten()
+        .any(|f| f.file_name().to_string_lossy().ends_with(".refused")));
 }
 
 // covers: UC-operator-channel-06
@@ -329,7 +430,9 @@ fn the_repeat_override_lets_a_repeat_through_with_a_header() {
     send(&e, &to_operator(FROM, "gate red")).unwrap();
     e.repeat_considered = Some("operator asked again".into());
     let out = send(&e, &to_operator(FROM, "gate red")).unwrap();
-    assert!(fs::read_to_string(out.delivered_path).unwrap().contains("\nX-Spira-Repeat-Override: operator asked again\n"));
+    assert!(fs::read_to_string(out.delivered_path)
+        .unwrap()
+        .contains("\nX-Spira-Repeat-Override: operator asked again\n"));
 }
 
 // covers: UC-operator-channel-06
@@ -347,8 +450,16 @@ fn the_repeat_guard_does_not_apply_to_other_mailboxes() {
 #[test]
 fn a_lint_refused_operator_send_writes_no_stamp_so_the_corrected_send_is_not_a_repeat() {
     let (t, e) = fixture("mail-uc06-lint-order");
-    assert!(send(&e, &to_operator(None, "gate red")).unwrap_err().contains("missing From"));
-    let stamps = fs::read_dir(t.path().join("run/mail-repeat")).map(|d| d.flatten().filter(|f| !f.file_name().to_string_lossy().ends_with(".lock")).count()).unwrap_or(0);
+    assert!(send(&e, &to_operator(None, "gate red"))
+        .unwrap_err()
+        .contains("missing From"));
+    let stamps = fs::read_dir(t.path().join("run/mail-repeat"))
+        .map(|d| {
+            d.flatten()
+                .filter(|f| !f.file_name().to_string_lossy().ends_with(".lock"))
+                .count()
+        })
+        .unwrap_or(0);
     assert_eq!(stamps, 0);
     send(&e, &to_operator(FROM, "gate red")).unwrap();
 }
@@ -374,7 +485,9 @@ fn done_on_an_unknown_id_fails_and_flags_nothing() {
     let (_t, e) = fixture("mail-uc07-unknown");
     send(&e, &args("concierge", FROM, "bystander")).unwrap();
     let before = names(&e, "concierge", "new");
-    assert!(cmds::done(&e, "concierge", "no-such-id", None).unwrap_err().contains("not found"));
+    assert!(cmds::done(&e, "concierge", "no-such-id", None)
+        .unwrap_err()
+        .contains("not found"));
     assert_eq!(names(&e, "concierge", "new"), before);
     assert!(names(&e, "concierge", "cur").is_empty());
 }
@@ -395,6 +508,9 @@ fn a_send_to_a_dwarf_with_a_live_mailbox_lands_in_its_new() {
 fn a_send_to_a_dwarf_with_no_mailbox_is_refused_naming_dwarf_and_creates_nothing() {
     let (_t, e) = fixture("mail-uc11-dead");
     let err = send(&e, &args("dwarf:dead", FROM, "Hello")).unwrap_err();
-    assert!(err.contains("dwarf:dead") && err.contains("no live mailbox"), "{err}");
+    assert!(
+        err.contains("dwarf:dead") && err.contains("no live mailbox"),
+        "{err}"
+    );
     assert!(!e.mail_root.join("dwarf-dead").exists());
 }

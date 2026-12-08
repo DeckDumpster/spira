@@ -117,7 +117,11 @@ pub fn halts(events: &[LoopEvent], now: u64) -> Vec<(u64, u64, bool)> {
     let mut stops: Vec<(u64, StopKind)> = events
         .iter()
         .filter_map(|e| match e {
-            LoopEvent::Stop { kind: k @ (StopKind::Halt | StopKind::Release), at, .. } if *at <= now => Some((*at, *k)),
+            LoopEvent::Stop {
+                kind: k @ (StopKind::Halt | StopKind::Release),
+                at,
+                ..
+            } if *at <= now => Some((*at, *k)),
             _ => None,
         })
         .collect();
@@ -169,7 +173,11 @@ impl Window {
             running,
             warming_until: None,
         };
-        let release = halted.iter().rev().find(|&&(from, to, released)| released && to - from >= secs).map(|h| h.1);
+        let release = halted
+            .iter()
+            .rev()
+            .find(|&&(from, to, released)| released && to - from >= secs)
+            .map(|h| h.1);
         if let Some(r) = release.filter(|&r| w.start < r) {
             w.warming_until = Some(now + secs.saturating_sub(w.overlap(r, now)));
         }
@@ -202,7 +210,12 @@ pub enum Scope<'a> {
 }
 
 /// Goodput over `window`. `repo_of` places a bead whose events do not name its repo.
-pub fn goodput(events: &[LoopEvent], window: &Window, scope: Scope, repo_of: &BTreeMap<String, String>) -> Goodput {
+pub fn goodput(
+    events: &[LoopEvent],
+    window: &Window,
+    scope: Scope,
+    repo_of: &BTreeMap<String, String>,
+) -> Goodput {
     let in_scope = |repo: Option<&str>| match scope {
         Scope::All => true,
         Scope::Repo(r) => repo == Some(r),
@@ -212,14 +225,25 @@ pub fn goodput(events: &[LoopEvent], window: &Window, scope: Scope, repo_of: &BT
     let landed: BTreeSet<&str> = events
         .iter()
         .filter_map(|e| match e {
-            LoopEvent::Landed { bead, repo, at, .. } if window.contains(*at) && in_scope(Some(repo)) => Some(bead.as_str()),
+            LoopEvent::Landed { bead, repo, at, .. }
+                if window.contains(*at) && in_scope(Some(repo)) =>
+            {
+                Some(bead.as_str())
+            }
             _ => None,
         })
         .collect();
     let mut revert_of: BTreeMap<&str, u64> = BTreeMap::new();
     let mut landed_at: BTreeMap<&str, (u64, &str)> = BTreeMap::new();
     for e in events {
-        if let LoopEvent::Landed { bead, repo, at, reverts, .. } = e {
+        if let LoopEvent::Landed {
+            bead,
+            repo,
+            at,
+            reverts,
+            ..
+        } = e
+        {
             landed_at.entry(bead).or_insert((*at, repo));
             if let Some(h) = reverts {
                 let t = revert_of.entry(h).or_insert(*at);
@@ -230,30 +254,68 @@ pub fn goodput(events: &[LoopEvent], window: &Window, scope: Scope, repo_of: &BT
     let repeat_ejects: BTreeSet<(&str, &str)> = events
         .iter()
         .filter_map(|e| match e {
-            LoopEvent::Eject { bead, batch, repeat_n, .. } if *repeat_n >= 2 => Some((bead.as_str(), batch.as_str())),
+            LoopEvent::Eject {
+                bead,
+                batch,
+                repeat_n,
+                ..
+            } if *repeat_n >= 2 => Some((bead.as_str(), batch.as_str())),
             _ => None,
         })
         .collect();
 
     let mut charged: BTreeMap<String, Vec<Evidence>> = BTreeMap::new();
-    let mut charge = |bead: &str, ev: Evidence| charged.entry(bead.to_string()).or_default().push(ev);
+    let mut charge =
+        |bead: &str, ev: Evidence| charged.entry(bead.to_string()).or_default().push(ev);
     for (h, &at) in &revert_of {
         let repo = landed_at.get(h).map(|l| l.1).or_else(|| bead_repo(h));
         if window.contains(at) && in_scope(repo) {
-            charge(h, Evidence { signal: Signal::Revert, at, secs: 0, batch: None });
+            charge(
+                h,
+                Evidence {
+                    signal: Signal::Revert,
+                    at,
+                    secs: 0,
+                    batch: None,
+                },
+            );
         }
     }
     for e in events {
         match e {
-            LoopEvent::Stop { kind: StopKind::Pause, repo, bead: Some(h), at, .. } => {
+            LoopEvent::Stop {
+                kind: StopKind::Pause,
+                repo,
+                bead: Some(h),
+                at,
+                ..
+            } => {
                 let repo = repo.as_deref().or_else(|| bead_repo(h));
-                let until = revert_of.get(h.as_str()).copied().filter(|r| r > at).unwrap_or(window.now);
+                let until = revert_of
+                    .get(h.as_str())
+                    .copied()
+                    .filter(|r| r > at)
+                    .unwrap_or(window.now);
                 let secs = window.overlap(*at, until);
                 if secs > 0 && in_scope(repo) {
-                    charge(h, Evidence { signal: Signal::LandingStop, at: *at, secs, batch: None });
+                    charge(
+                        h,
+                        Evidence {
+                            signal: Signal::LandingStop,
+                            at: *at,
+                            secs,
+                            batch: None,
+                        },
+                    );
                 }
             }
-            LoopEvent::RedAttributed { bead, batch, innocent, at, wall_secs } => {
+            LoopEvent::RedAttributed {
+                bead,
+                batch,
+                innocent,
+                at,
+                wall_secs,
+            } => {
                 let signal = if !innocent.is_empty() {
                     Signal::RedWithInnocents
                 } else if repeat_ejects.contains(&(bead.as_str(), batch.as_str())) {
@@ -263,19 +325,41 @@ pub fn goodput(events: &[LoopEvent], window: &Window, scope: Scope, repo_of: &BT
                 };
                 let secs = window.overlap(at.saturating_sub(*wall_secs), *at);
                 if secs > 0 && in_scope(bead_repo(bead)) {
-                    charge(bead, Evidence { signal, at: *at, secs, batch: Some(batch.clone()) });
+                    charge(
+                        bead,
+                        Evidence {
+                            signal,
+                            at: *at,
+                            secs,
+                            batch: Some(batch.clone()),
+                        },
+                    );
                 }
             }
-            LoopEvent::OverCapPass { repo, at, wall_secs } if in_scope(Some(repo)) => {
+            LoopEvent::OverCapPass {
+                repo,
+                at,
+                wall_secs,
+            } if in_scope(Some(repo)) => {
                 let pass = (at.saturating_sub(*wall_secs), *at);
                 for (h, &(landed, h_repo)) in &landed_at {
-                    let Some(&reverted) = revert_of.get(h) else { continue };
+                    let Some(&reverted) = revert_of.get(h) else {
+                        continue;
+                    };
                     if h_repo != repo || *at <= landed || *at > reverted {
                         continue;
                     }
                     let secs = window.overlap(pass.0.max(landed), pass.1);
                     if secs > 0 {
-                        charge(h, Evidence { signal: Signal::OverCap, at: *at, secs, batch: None });
+                        charge(
+                            h,
+                            Evidence {
+                                signal: Signal::OverCap,
+                                at: *at,
+                                secs,
+                                batch: None,
+                            },
+                        );
                     }
                 }
             }
@@ -287,7 +371,11 @@ pub fn goodput(events: &[LoopEvent], window: &Window, scope: Scope, repo_of: &BT
         .into_iter()
         .map(|(bead, evidence)| Harm {
             bead,
-            cost_secs: evidence.iter().map(|e| e.secs).sum::<u64>().min(window.secs),
+            cost_secs: evidence
+                .iter()
+                .map(|e| e.secs)
+                .sum::<u64>()
+                .min(window.secs),
             evidence,
         })
         .collect();
@@ -297,12 +385,23 @@ pub fn goodput(events: &[LoopEvent], window: &Window, scope: Scope, repo_of: &BT
     let (landed_m, ratio, rate) = if warming {
         (Measure::WarmingUp, Measure::WarmingUp, Measure::WarmingUp)
     } else if landed.is_empty() {
-        (Measure::Value(0.0), Measure::Unobservable(NO_LANDINGS), Measure::Value(0.0))
+        (
+            Measure::Value(0.0),
+            Measure::Unobservable(NO_LANDINGS),
+            Measure::Value(0.0),
+        )
     } else {
-        let bad = harmful.iter().filter(|h| landed.contains(h.bead.as_str())).count() as f64;
+        let bad = harmful
+            .iter()
+            .filter(|h| landed.contains(h.bead.as_str()))
+            .count() as f64;
         let cost: u64 = harmful.iter().map(|h| h.cost_secs).sum();
         let r = ((n - bad) / n - cost as f64 / window.secs as f64).clamp(0.0, 1.0);
-        (Measure::Value(n), Measure::Value(r), Measure::Value(n * window.per_day() * r))
+        (
+            Measure::Value(n),
+            Measure::Value(r),
+            Measure::Value(n * window.per_day() * r),
+        )
     };
     Goodput {
         window_secs: window.secs,
@@ -320,7 +419,11 @@ pub fn dwell_p95(stays: &[(u64, u64)], window: &Window) -> Measure {
     if window.warming_until.is_some() {
         return Measure::WarmingUp;
     }
-    let secs: Vec<f64> = stays.iter().filter(|(at, _)| window.contains(*at)).map(|(_, s)| *s as f64).collect();
+    let secs: Vec<f64> = stays
+        .iter()
+        .filter(|(at, _)| window.contains(*at))
+        .map(|(_, s)| *s as f64)
+        .collect();
     match tsd::query::quantile(&secs, 0.95) {
         Some(v) => Measure::Value(v),
         None => Measure::Unobservable(NO_CERTIFIED_EXITS),

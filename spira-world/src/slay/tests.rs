@@ -57,11 +57,17 @@ fn no_bead_at_all_is_refused_as_required() {
 #[test_id(toog7v8)]
 #[test]
 fn every_flag_that_takes_a_value_refuses_to_run_without_one() {
-    for (flag, said) in [("--close", "--close needs a reason"), ("--why", "--why needs text")] {
+    for (flag, said) in [
+        ("--close", "--close needs a reason"),
+        ("--why", "--why needs text"),
+    ] {
         let e = refused(&["--bead", "sp-x", flag]);
         assert!(e.message().contains(said), "{flag}: {}", e.message());
     }
-    assert_eq!(refused(&["--bead"]), ArgError::Usage("--bead needs a bead id".into()));
+    assert_eq!(
+        refused(&["--bead"]),
+        ArgError::Usage("--bead needs a bead id".into())
+    );
 }
 
 // covers: UC-dwarf-execution-26
@@ -70,7 +76,14 @@ fn every_flag_that_takes_a_value_refuses_to_run_without_one() {
 fn help_is_not_a_refusal_and_documents_every_flag_and_the_exit_codes() {
     assert_eq!(parse_args(&argv(&["-h"])), Ok(Parsed::Help));
     assert_eq!(parse_args(&argv(&["--help"])), Ok(Parsed::Help));
-    for f in ["--bead", "--why", "--keep-work", "--close", "--reopen", "EXIT"] {
+    for f in [
+        "--bead",
+        "--why",
+        "--keep-work",
+        "--close",
+        "--reopen",
+        "EXIT",
+    ] {
         assert!(usage_text().contains(f), "-h must document {f}");
     }
 }
@@ -80,22 +93,49 @@ fn help_is_not_a_refusal_and_documents_every_flag_and_the_exit_codes() {
 #[test]
 fn the_default_mode_reopens_with_the_default_reason_and_removes_the_work() {
     let a = parsed(&["--bead", "sp-s1"]);
-    assert_eq!(a, Args { id: "sp-s1".into(), mode: Mode::Reopen, keep: false, why: DEFAULT_WHY.into() });
+    assert_eq!(
+        a,
+        Args {
+            id: "sp-s1".into(),
+            mode: Mode::Reopen,
+            keep: false,
+            why: DEFAULT_WHY.into()
+        }
+    );
 }
 
 // covers: UC-dwarf-execution-26
 #[test_id(tqgrabw)]
 #[test]
 fn close_keep_work_and_why_are_each_read() {
-    let a = parsed(&["--bead", "sp-s2", "--close", "drop it", "--keep-work", "--why", "halted"]);
-    assert_eq!(a, Args { id: "sp-s2".into(), mode: Mode::Close("drop it".into()), keep: true, why: "halted".into() });
+    let a = parsed(&[
+        "--bead",
+        "sp-s2",
+        "--close",
+        "drop it",
+        "--keep-work",
+        "--why",
+        "halted",
+    ]);
+    assert_eq!(
+        a,
+        Args {
+            id: "sp-s2".into(),
+            mode: Mode::Close("drop it".into()),
+            keep: true,
+            why: "halted".into()
+        }
+    );
 }
 
 // covers: UC-dwarf-execution-26
 #[test_id(t46qesg)]
 #[test]
 fn a_later_reopen_overrides_an_earlier_close() {
-    assert_eq!(parsed(&["--bead", "sp-s2", "--close", "r", "--reopen"]).mode, Mode::Reopen);
+    assert_eq!(
+        parsed(&["--bead", "sp-s2", "--close", "r", "--reopen"]).mode,
+        Mode::Reopen
+    );
 }
 
 // ---- the pipeline, against a fake world ---------------------------------------------------
@@ -150,7 +190,12 @@ impl Fake {
             destroy_wt_ok: true,
             destroy_branch: Ok(()),
             branch_survives_destroy: false,
-            stopped: Stopped { name: "dwarf-test".into(), pid: "4242".into(), unit: "spira-dwarf.service".into(), fail: false },
+            stopped: Stopped {
+                name: "dwarf-test".into(),
+                pid: "4242".into(),
+                unit: "spira-dwarf.service".into(),
+                fail: false,
+            },
             pid_alive: false,
             pidfile: false,
             holder: None,
@@ -173,7 +218,10 @@ impl Fake {
         self.calls().iter().any(|c| c.starts_with(prefix))
     }
     fn call(&self, prefix: &str) -> String {
-        self.calls().into_iter().find(|c| c.starts_with(prefix)).unwrap_or_else(|| panic!("no call {prefix}: {:?}", self.calls()))
+        self.calls()
+            .into_iter()
+            .find(|c| c.starts_with(prefix))
+            .unwrap_or_else(|| panic!("no call {prefix}: {:?}", self.calls()))
     }
 }
 
@@ -183,7 +231,10 @@ impl Beads for Fake {
         if self.answers_id.is_empty() {
             return None;
         }
-        Some(BeadView { id: self.answers_id.clone(), labels: self.labels.borrow().clone() })
+        Some(BeadView {
+            id: self.answers_id.clone(),
+            labels: self.labels.borrow().clone(),
+        })
     }
     fn clear_assignee(&self, id: &str) {
         self.log(format!("clear_assignee {id}"));
@@ -324,7 +375,11 @@ impl Containers for Fake {
 
 impl Procs for Fake {
     fn start_of(&self, pid: u32) -> Option<u64> {
-        self.procs.borrow().iter().find(|(p, _)| *p == pid).map(|(_, s)| *s)
+        self.procs
+            .borrow()
+            .iter()
+            .find(|(p, _)| *p == pid)
+            .map(|(_, s)| *s)
     }
     fn ppid_of(&self, _pid: u32) -> Option<u32> {
         None
@@ -341,8 +396,19 @@ fn holder_only(procs: &[(u32, u64)]) -> Fake {
 }
 
 fn run(f: &Fake, a: &[&str]) -> Report {
-    let ports = Ports { git: f, beads: f, lc: f, dwarf: f, containers: f, procs: f };
-    let ctx = Ctx { run: Path::new("run"), submitted_label: "custom-submitted", store: "the-store" };
+    let ports = Ports {
+        git: f,
+        beads: f,
+        lc: f,
+        dwarf: f,
+        containers: f,
+        procs: f,
+    };
+    let ctx = Ctx {
+        run: Path::new("run"),
+        submitted_label: "custom-submitted",
+        store: "the-store",
+    };
     let mut v = vec!["--bead", "sp-s1"];
     v.extend_from_slice(a);
     slay(&ctx, &ports, &parsed(&v))
@@ -372,7 +438,10 @@ fn the_slain_disposition_is_the_first_action_and_precedes_the_stop() {
 fn the_why_is_what_the_disposition_records() {
     let f = Fake::new();
     run(&f, &["--why", "operator halted it"]);
-    assert_eq!(f.call("disposition"), "disposition sp-s1 slain operator halted it");
+    assert_eq!(
+        f.call("disposition"),
+        "disposition sp-s1 slain operator halted it"
+    );
 }
 
 // covers: UC-dwarf-execution-26
@@ -387,7 +456,9 @@ fn default_slay_releases_the_claim_unassigns_and_removes_the_worktree() {
     assert!(f.called("holder_dead sp-s1"));
     assert!(f.called("clear_assignee sp-s1"));
     assert!(f.call("destroy_worktree").contains("run/worktree/sp-s1"));
-    assert!(f.call("destroy_worktree").ends_with("slain: slain by the operator"));
+    assert!(f
+        .call("destroy_worktree")
+        .ends_with("slain: slain by the operator"));
     assert!(f.called("abort_inflight"));
     assert!(!f.called("drop"), "reopen must not drop the bead");
 }
@@ -400,7 +471,9 @@ fn default_slay_keeps_a_branch_with_unlanded_commits_and_does_not_park_or_delete
     let r = run(&f, &[]);
     assert!(said(&r, "kept in refs/heads for the next builder"));
     assert!(!f.called("destroy_branch") && !f.called("park") && !f.called("label_remove"));
-    assert!(f.call("note").contains("branch spira/sp-s1 kept in refs/heads with its commits"));
+    assert!(f
+        .call("note")
+        .contains("branch spira/sp-s1 kept in refs/heads with its commits"));
     assert!(!said(&r, "parked"));
 }
 
@@ -412,7 +485,10 @@ fn slay_with_no_base_to_compare_keeps_the_branch_on_reopen() {
     f.base = None;
     let r = run(&f, &[]);
     assert_eq!(r.code, 0);
-    assert!(said(&r, "no base to compare spira/sp-s1 against — kept in refs/heads"));
+    assert!(said(
+        &r,
+        "no base to compare spira/sp-s1 against — kept in refs/heads"
+    ));
     assert!(!f.called("destroy_branch"));
 }
 
@@ -426,7 +502,10 @@ fn close_drops_the_bead_with_the_reason_and_the_note() {
     let drop = f.call("drop");
     let note = f.call("note");
     assert!(drop.starts_with("drop sp-s1 operator decided to drop this — Slain by the operator: slain by the operator."), "{drop}");
-    assert_eq!(drop.strip_prefix("drop sp-s1 "), note.strip_prefix("note sp-s1 "));
+    assert_eq!(
+        drop.strip_prefix("drop sp-s1 "),
+        note.strip_prefix("note sp-s1 ")
+    );
 }
 
 // covers: UC-dwarf-execution-26 UC-landed-audit-reaping-23
@@ -438,11 +517,20 @@ fn close_parks_unlanded_work_at_refs_slain_then_deletes_the_branch_and_its_label
     assert_eq!(r.code, 0, "{r:?}");
     assert_eq!(f.call("park"), "park refs/slain/sp-s1 spira/sp-s1");
     assert!(said(&r, "parked at refs/slain/sp-s1"));
-    assert!(said(&r, "branch spira/sp-s1 deleted at abc1234, kept at refs/slain/sp-s1"));
+    assert!(said(
+        &r,
+        "branch spira/sp-s1 deleted at abc1234, kept at refs/slain/sp-s1"
+    ));
     let calls = f.calls();
     let at = |p: &str| calls.iter().position(|c| c.starts_with(p)).unwrap();
-    assert!(at("park") < at("destroy_branch") && at("destroy_branch") < at("label_remove"), "{calls:?}");
-    assert_eq!(f.call("label_remove"), "label_remove sp-s1 branch:spira/sp-s1");
+    assert!(
+        at("park") < at("destroy_branch") && at("destroy_branch") < at("label_remove"),
+        "{calls:?}"
+    );
+    assert_eq!(
+        f.call("label_remove"),
+        "label_remove sp-s1 branch:spira/sp-s1"
+    );
 }
 
 // covers: UC-dwarf-execution-26
@@ -453,7 +541,10 @@ fn close_refuses_to_delete_a_branch_it_could_not_park() {
     f.park_ok = false;
     let r = run(&f, &["--close", "drop"]);
     assert_eq!(r.code, 1);
-    assert!(said(&r, "could not park spira/sp-s1 at refs/slain/sp-s1 — REFUSING to delete it"));
+    assert!(said(
+        &r,
+        "could not park spira/sp-s1 at refs/slain/sp-s1 — REFUSING to delete it"
+    ));
     assert!(!f.called("destroy_branch"));
     assert!(said(&r, "slay: INCOMPLETE for sp-s1"));
 }
@@ -490,8 +581,17 @@ fn keep_work_touches_neither_branch_nor_worktree_but_still_releases_the_claim() 
     let f = Fake::new();
     let r = run(&f, &["--keep-work"]);
     assert_eq!(r.code, 0, "{r:?}");
-    assert!(said(&r, "work: kept — branch spira/sp-s1 at abc1234, worktree run/worktree/sp-s1"));
-    for c in ["destroy_worktree", "destroy_branch", "salvage", "park", "abort_inflight"] {
+    assert!(said(
+        &r,
+        "work: kept — branch spira/sp-s1 at abc1234, worktree run/worktree/sp-s1"
+    ));
+    for c in [
+        "destroy_worktree",
+        "destroy_branch",
+        "salvage",
+        "park",
+        "abort_inflight",
+    ] {
         assert!(!f.called(c), "{c} must not run with --keep-work");
     }
     assert!(f.called("holder_dead") && f.called("clear_assignee"));
@@ -504,7 +604,10 @@ fn a_kept_branch_carrying_the_beads_commit_reopens_as_submitted_with_the_configu
     let f = Fake::new();
     let r = run(&f, &["--keep-work"]);
     assert_eq!(f.call("label_add"), "label_add sp-s1 custom-submitted");
-    assert!(said(&r, "already carries a commit of sp-s1 — reopened as submitted"));
+    assert!(said(
+        &r,
+        "already carries a commit of sp-s1 — reopened as submitted"
+    ));
 }
 
 // covers: UC-dwarf-execution-26
@@ -538,10 +641,21 @@ fn a_dirty_worktree_is_salvaged_wip_committed_and_the_branch_stays_in_refs_heads
     let r = run(&f, &["--why", "operator halted it", "--close", "drop"]);
     assert_eq!(r.code, 0, "{r:?}");
     let msg = f.call("commit_all");
-    assert!(msg.contains("wip — salvaged at slay") && msg.contains("sp-s1") && msg.contains("operator halted it"), "{msg}");
-    assert!(said(&r, "uncommitted changes salvaged to run/reaped/sp-s1.1.patch"));
+    assert!(
+        msg.contains("wip — salvaged at slay")
+            && msg.contains("sp-s1")
+            && msg.contains("operator halted it"),
+        "{msg}"
+    );
+    assert!(said(
+        &r,
+        "uncommitted changes salvaged to run/reaped/sp-s1.1.patch"
+    ));
     assert!(said(&r, "wip committed to spira/sp-s1 at abc1234"));
-    assert!(!f.called("park") && !f.called("destroy_branch"), "a wip branch is neither parked nor deleted");
+    assert!(
+        !f.called("park") && !f.called("destroy_branch"),
+        "a wip branch is neither parked nor deleted"
+    );
     assert!(f.call("note").contains("wip committed to spira/sp-s1; branch kept in refs/heads; patch at run/reaped/sp-s1.1.patch"));
 }
 
@@ -554,7 +668,12 @@ fn salvage_runs_before_the_worktree_is_destroyed() {
     run(&f, &[]);
     let calls = f.calls();
     let at = |p: &str| calls.iter().position(|c| c.starts_with(p)).unwrap();
-    assert!(at("abort_inflight") < at("salvage") && at("salvage") < at("commit_all") && at("commit_all") < at("destroy_worktree"), "{calls:?}");
+    assert!(
+        at("abort_inflight") < at("salvage")
+            && at("salvage") < at("commit_all")
+            && at("commit_all") < at("destroy_worktree"),
+        "{calls:?}"
+    );
 }
 
 // covers: UC-dwarf-execution-26
@@ -574,7 +693,10 @@ fn a_failed_wip_commit_says_the_patch_is_the_only_copy_and_carries_on() {
     f.salvage = Ok(Some(PathBuf::from("run/reaped/p.patch")));
     f.commit_ok = false;
     let r = run(&f, &[]);
-    assert!(said(&r, "could not make wip commit — patch is the only copy"));
+    assert!(said(
+        &r,
+        "could not make wip commit — patch is the only copy"
+    ));
     assert!(f.called("destroy_worktree"));
 }
 
@@ -586,7 +708,10 @@ fn a_failed_salvage_leaves_the_worktree_and_branch_alone_and_fails() {
     f.salvage = Err(SalvageFailed);
     let r = run(&f, &["--close", "drop"]);
     assert_eq!(r.code, 1);
-    assert!(said(&r, "could not salvage run/worktree/sp-s1 — leaving it in place"));
+    assert!(said(
+        &r,
+        "could not salvage run/worktree/sp-s1 — leaving it in place"
+    ));
     assert!(!f.called("destroy_worktree") && !f.called("destroy_branch") && !f.called("park"));
     assert!(f.called("drop"), "the bead is still told what happened");
 }
@@ -599,7 +724,10 @@ fn a_worktree_that_will_not_go_fails_and_keeps_the_branch() {
     f.destroy_wt_ok = false;
     let r = run(&f, &["--close", "drop"]);
     assert_eq!(r.code, 1);
-    assert!(said(&r, "could not remove run/worktree/sp-s1 — see run/reap.log"));
+    assert!(said(
+        &r,
+        "could not remove run/worktree/sp-s1 — see run/reap.log"
+    ));
     assert!(!f.called("destroy_branch") && !f.called("park"));
 }
 
@@ -613,7 +741,10 @@ fn a_branch_whose_deletion_is_refused_names_the_refusal_and_fails() {
     let r = run(&f, &[]);
     assert_eq!(r.code, 1);
     assert!(said(&r, "could not delete spira/sp-s1 — certified-queued"));
-    assert!(!f.called("label_remove"), "a branch that was not deleted keeps its label");
+    assert!(
+        !f.called("label_remove"),
+        "a branch that was not deleted keeps its label"
+    );
 }
 
 // covers: UC-dwarf-execution-26
@@ -636,7 +767,10 @@ fn a_bead_that_names_no_repository_has_no_work_to_remove_but_is_still_released()
     f.repo = None;
     let r = run(&f, &["--close", "drop"]);
     assert_eq!(r.code, 0, "{r:?}");
-    assert!(said(&r, "bead names no resolvable repository — nothing to remove"));
+    assert!(said(
+        &r,
+        "bead names no resolvable repository — nothing to remove"
+    ));
     assert!(!f.called("destroy_worktree") && !f.called("destroy_branch"));
     assert!(f.called("drop"));
 }
@@ -650,7 +784,9 @@ fn closing_an_already_closed_bead_adds_a_note_and_releases_no_holder() {
     let r = run(&f, &["--close", "second close"]);
     assert_eq!(r.code, 0, "{r:?}");
     assert!(!f.called("holder_dead"));
-    assert!(f.call("note").contains("second close — Slain by the operator"));
+    assert!(f
+        .call("note")
+        .contains("second close — Slain by the operator"));
     assert!(said(&r, "bead: sp-s1 state=DROPPED labels=spira"));
 }
 
@@ -672,7 +808,11 @@ fn the_note_says_so_when_no_dwarf_was_running() {
     let mut f = Fake::new();
     f.stopped = Stopped::default();
     run(&f, &[]);
-    assert!(f.call("note").contains("Dwarf ? stopped. "), "{}", f.call("note"));
+    assert!(
+        f.call("note").contains("Dwarf ? stopped. "),
+        "{}",
+        f.call("note")
+    );
 }
 
 // ---- refusals: a destructive tool fails closed on a target it never found ---------------
@@ -685,9 +825,16 @@ fn a_bead_id_no_bead_carries_exits_2_and_touches_nothing() {
     f.answers_id = String::new();
     let r = run(&f, &["--why", "probe"]);
     assert_eq!(r.code, 2);
-    assert_eq!(r.err, vec!["slay.sh: no bead sp-s1 in the-store — refusing to act".to_string()]);
+    assert_eq!(
+        r.err,
+        vec!["slay.sh: no bead sp-s1 in the-store — refusing to act".to_string()]
+    );
     assert!(!r.out.iter().any(|l| l.starts_with("slain:")));
-    assert!(f.calls().iter().all(|c| c.starts_with("view")), "{:?}", f.calls());
+    assert!(
+        f.calls().iter().all(|c| c.starts_with("view")),
+        "{:?}",
+        f.calls()
+    );
 }
 
 // covers: UC-dwarf-execution-26
@@ -698,7 +845,10 @@ fn a_store_that_answers_with_a_prefix_matched_child_is_refused_and_says_so() {
     f.answers_id = "sp-s1.1".into();
     let r = run(&f, &[]);
     assert_eq!(r.code, 2);
-    assert!(r.err.iter().any(|l| l.contains("the store answered with sp-s1.1 instead (prefix match)")));
+    assert!(r
+        .err
+        .iter()
+        .any(|l| l.contains("the store answered with sp-s1.1 instead (prefix match)")));
     assert!(f.calls().iter().all(|c| c.starts_with("view")));
 }
 
@@ -753,7 +903,11 @@ fn a_holder_with_no_pid_file_is_stopped_by_its_session_before_the_claim_is_relea
     let f = holder_only(&[(7, 99)]);
     let r = run(&f, &["--keep-work"]);
     assert_eq!(r.code, 0, "{:?}", r.out);
-    assert!(f.called("term 7") && f.called("holder_dead sp-s1"), "{:?}", f.calls());
+    assert!(
+        f.called("term 7") && f.called("holder_dead sp-s1"),
+        "{:?}",
+        f.calls()
+    );
     assert!(said(&r, "slain: sp-s1"));
 }
 
@@ -765,7 +919,11 @@ fn a_holder_that_survives_the_stop_keeps_its_claim_and_is_named() {
     f.survives_term = true;
     let r = run(&f, &["--keep-work"]);
     assert_eq!(r.code, 1);
-    assert!(!f.called("holder_dead") && !f.called("note") && !f.called("clear_assignee"), "{:?}", f.calls());
+    assert!(
+        !f.called("holder_dead") && !f.called("note") && !f.called("clear_assignee"),
+        "{:?}",
+        f.calls()
+    );
     assert!(said(&r, "dwarf-x@7.99"), "{:?}", r.out);
 }
 
@@ -797,8 +955,19 @@ fn placed() -> Placed {
 }
 
 fn run_with(f: &Fake, holds: &Placed, a: &[&str]) -> Report {
-    let ports = Ports { git: f, beads: f, lc: f, dwarf: f, containers: f, procs: f };
-    let ctx = Ctx { run: Path::new("run"), submitted_label: "custom-submitted", store: "the-store" };
+    let ports = Ports {
+        git: f,
+        beads: f,
+        lc: f,
+        dwarf: f,
+        containers: f,
+        procs: f,
+    };
+    let ctx = Ctx {
+        run: Path::new("run"),
+        submitted_label: "custom-submitted",
+        store: "the-store",
+    };
     let mut v = vec!["--bead", "sp-s1"];
     v.extend_from_slice(a);
     match parse_args(&argv(&v)) {
@@ -816,7 +985,10 @@ fn overload_places_exactly_one_hold_naming_the_bead_and_a_plain_slay_places_none
     assert_eq!(r.code, 0, "{r:?}");
     assert_eq!(*holds.0.borrow(), ["sp-s1"]);
     assert!(said(&r, "hold: overload-sp-s1-1 placed"), "{:?}", r.out);
-    assert!(f.called("disposition"), "an overload slay still does everything a slay does");
+    assert!(
+        f.called("disposition"),
+        "an overload slay still does everything a slay does"
+    );
 
     let (f, holds) = (Fake::new(), placed());
     assert_eq!(run_with(&f, &holds, &[]).code, 0);
@@ -829,14 +1001,31 @@ fn the_hold_is_placed_before_the_dwarf_is_stopped() {
     struct Order<'a>(&'a Fake);
     impl Holds for Order<'_> {
         fn place(&self, bead: &str) -> Result<String, String> {
-            assert!(!self.0.called("disposition"), "the slay had already begun: {:?}", self.0.calls());
+            assert!(
+                !self.0.called("disposition"),
+                "the slay had already begun: {:?}",
+                self.0.calls()
+            );
             Ok(format!("overload-{bead}-1"))
         }
     }
     let f = Fake::new();
-    let ports = Ports { git: &f, beads: &f, lc: &f, dwarf: &f, containers: &f, procs: &f };
-    let ctx = Ctx { run: Path::new("run"), submitted_label: "x", store: "s" };
-    let Ok(Parsed::Overload(a)) = parse_args(&argv(&["--bead", "sp-s1", "--overload"])) else { panic!() };
+    let ports = Ports {
+        git: &f,
+        beads: &f,
+        lc: &f,
+        dwarf: &f,
+        containers: &f,
+        procs: &f,
+    };
+    let ctx = Ctx {
+        run: Path::new("run"),
+        submitted_label: "x",
+        store: "s",
+    };
+    let Ok(Parsed::Overload(a)) = parse_args(&argv(&["--bead", "sp-s1", "--overload"])) else {
+        panic!()
+    };
     assert_eq!(slay_with(&ctx, &ports, &Order(&f), &a, true).code, 0);
 }
 
@@ -849,19 +1038,48 @@ fn an_unknown_bead_places_no_hold_and_a_hold_that_cannot_be_placed_slays_nothing
     assert_eq!(run_with(&f, &holds, &["--overload"]).code, 2);
     assert!(holds.0.borrow().is_empty());
 
-    let (f, refusing) = (Fake::new(), Placed(RefCell::new(vec![]), Err("disk full".into())));
+    let (f, refusing) = (
+        Fake::new(),
+        Placed(RefCell::new(vec![]), Err("disk full".into())),
+    );
     let r = run_with(&f, &refusing, &["--overload"]);
     assert_eq!(r.code, 1);
-    assert!(r.err.iter().any(|l| l.contains("disk full") && l.contains("nothing was slain")), "{r:?}");
-    assert!(f.calls().iter().all(|c| c.starts_with("view")), "{:?}", f.calls());
+    assert!(
+        r.err
+            .iter()
+            .any(|l| l.contains("disk full") && l.contains("nothing was slain")),
+        "{r:?}"
+    );
+    assert!(
+        f.calls().iter().all(|c| c.starts_with("view")),
+        "{:?}",
+        f.calls()
+    );
 }
 
 #[test_id(tjrpg8m)]
 #[test]
 fn overload_is_a_documented_flag_that_parses_beside_the_others() {
     assert!(usage_text().contains("--overload"));
-    let Ok(Parsed::Overload(a)) = parse_args(&argv(&["--bead", "sp-s2", "--overload", "--why", "io over", "--keep-work"])) else { panic!("not an overload run") };
-    assert_eq!(a, Args { id: "sp-s2".into(), mode: Mode::Reopen, keep: true, why: "io over".into() });
+    let Ok(Parsed::Overload(a)) = parse_args(&argv(&[
+        "--bead",
+        "sp-s2",
+        "--overload",
+        "--why",
+        "io over",
+        "--keep-work",
+    ])) else {
+        panic!("not an overload run")
+    };
+    assert_eq!(
+        a,
+        Args {
+            id: "sp-s2".into(),
+            mode: Mode::Reopen,
+            keep: true,
+            why: "io over".into()
+        }
+    );
 }
 
 // ---- the session's containers end with it -----------------------------------------------------
@@ -892,7 +1110,12 @@ fn slaying_removes_the_sessions_product_and_batch_containers_and_names_them() {
     host_with_session_containers(&f);
     let r = run(&f, &[]);
     assert_eq!(r.code, 0, "{:?}", r.out);
-    assert!(said(&r, &format!("containers: removed {PRODUCT}")) && said(&r, &format!("containers: removed {BATCH}")), "{:?}", r.out);
+    assert!(
+        said(&r, &format!("containers: removed {PRODUCT}"))
+            && said(&r, &format!("containers: removed {BATCH}")),
+        "{:?}",
+        r.out
+    );
 }
 
 #[test_id(tdundw4)]
@@ -903,7 +1126,10 @@ fn a_dwarf_that_outlives_sixty_seconds_and_is_killed_still_has_its_containers_re
     host_with_session_containers(&f);
     let r = run(&f, &[]);
     assert!(said(&r, "KILL"), "{:?}", r.out);
-    assert_eq!(left_running(&f), ["spira-batch-gate", "spira-warm-0-1-1", "spira-batch-live"]);
+    assert_eq!(
+        left_running(&f),
+        ["spira-batch-gate", "spira-warm-0-1-1", "spira-batch-live"]
+    );
 }
 
 #[test_id(tk6penu)]
@@ -913,7 +1139,10 @@ fn what_no_builder_session_started_and_what_another_live_session_started_survive
     host_with_session_containers(&f);
     run(&f, &["--keep-work"]);
     run(&f, &["--close", "r"]);
-    assert_eq!(left_running(&f), ["spira-batch-gate", "spira-warm-0-1-1", "spira-batch-live"]);
+    assert_eq!(
+        left_running(&f),
+        ["spira-batch-gate", "spira-warm-0-1-1", "spira-batch-live"]
+    );
 }
 
 #[test_id(tk8y1vz)]
@@ -923,8 +1152,16 @@ fn the_containers_are_stopped_before_the_worktree_is_removed() {
     host_with_session_containers(&f);
     run(&f, &[]);
     let calls = f.calls();
-    let at = |p: &str| calls.iter().position(|c| c.starts_with(p)).unwrap_or_else(|| panic!("no {p}: {calls:?}"));
-    assert!(at("stop ") < at("reap_containers") && at("reap_containers") < at("destroy_worktree"), "{calls:?}");
+    let at = |p: &str| {
+        calls
+            .iter()
+            .position(|c| c.starts_with(p))
+            .unwrap_or_else(|| panic!("no {p}: {calls:?}"))
+    };
+    assert!(
+        at("stop ") < at("reap_containers") && at("reap_containers") < at("destroy_worktree"),
+        "{calls:?}"
+    );
 }
 
 #[test_id(tqcoa5n)]
@@ -935,7 +1172,12 @@ fn a_container_that_will_not_go_is_named_and_the_slay_is_incomplete() {
     host_with_session_containers(&f);
     let r = run(&f, &[]);
     assert_eq!(r.code, 1, "{:?}", r.out);
-    assert!(said(&r, &format!("containers: could not remove {BATCH}")) && said(&r, &format!("containers: removed {PRODUCT}")), "{:?}", r.out);
+    assert!(
+        said(&r, &format!("containers: could not remove {BATCH}"))
+            && said(&r, &format!("containers: removed {PRODUCT}")),
+        "{:?}",
+        r.out
+    );
     assert!(said(&r, "slay: INCOMPLETE"), "{:?}", r.out);
 }
 

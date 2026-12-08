@@ -21,7 +21,9 @@ impl OrderRow {
             id,
             branch: branch.to_string(),
             priority: bead.map(|b| b.priority).unwrap_or(9999),
-            closed_at: bead.map(|b| b.closed_at.clone()).unwrap_or_else(|| "9999-99-99".into()),
+            closed_at: bead
+                .map(|b| b.closed_at.clone())
+                .unwrap_or_else(|| "9999-99-99".into()),
             external_ref: bead.and_then(|b| b.external_ref.clone()),
             express: bead.is_some_and(|b| b.express),
         }
@@ -29,7 +31,9 @@ impl OrderRow {
 }
 
 pub fn is_base_fix(external_ref: Option<&str>, name: &str) -> bool {
-    external_ref.map(|r| r.starts_with(&format!("basefail:{name}:"))).unwrap_or(false)
+    external_ref
+        .map(|r| r.starts_with(&format!("basefail:{name}:")))
+        .unwrap_or(false)
 }
 
 fn bucket(r: &OrderRow, name: &str) -> u8 {
@@ -67,7 +71,9 @@ pub fn certify_order(name: &str, rows: &[OrderRow]) -> Vec<String> {
 /// own section names no red suite at all.
 pub fn basefail_fix_decision(external_ref: Option<&str>, name: &str, gate_out: &str) -> bool {
     let Some(r) = external_ref else { return false };
-    let Some(suite) = r.strip_prefix(&format!("basefail:{name}:")) else { return false };
+    let Some(suite) = r.strip_prefix(&format!("basefail:{name}:")) else {
+        return false;
+    };
     if suite.is_empty() {
         return false;
     }
@@ -125,14 +131,33 @@ mod tests {
         let rows = vec![
             row("sp-c", 1, "2026-09-01", None, false),
             row("sp-a", 2, "2026-09-02", None, true),
-            row("sp-b", 3, "2026-09-03", Some("basefail:spira:test-x.sh"), false),
+            row(
+                "sp-b",
+                3,
+                "2026-09-03",
+                Some("basefail:spira:test-x.sh"),
+                false,
+            ),
             row("sp-d", 1, "2026-08-01", None, false),
-            row("sp-e", 0, "2026-09-01", Some("basefail:other:test-x.sh"), false),
+            row(
+                "sp-e",
+                0,
+                "2026-09-01",
+                Some("basefail:other:test-x.sh"),
+                false,
+            ),
             row("sp-f", 1, "2026-09-01", None, true),
         ];
         assert_eq!(
             certify_order("spira", &rows),
-            vec!["spira/sp-b", "spira/sp-f", "spira/sp-a", "spira/sp-e", "spira/sp-d", "spira/sp-c"]
+            vec![
+                "spira/sp-b",
+                "spira/sp-f",
+                "spira/sp-a",
+                "spira/sp-e",
+                "spira/sp-d",
+                "spira/sp-c"
+            ]
         );
     }
 
@@ -140,18 +165,43 @@ mod tests {
     #[test]
     // covers: UC-landing-merge-queue-11
     fn basefix_green_only_for_its_own_repository_and_suite() {
-        let out = "--- base\ntest-x.sh RED\n--- this branch\ntest-y.sh RED\ngate: VERDICT=BASE_FAIL";
-        assert!(basefail_fix_decision(Some("basefail:spira:test-x.sh"), "spira", out));
-        assert!(!basefail_fix_decision(Some("basefail:spira:test-y.sh"), "spira", out));
-        assert!(!basefail_fix_decision(Some("basefail:other:test-x.sh"), "spira", out));
+        let out =
+            "--- base\ntest-x.sh RED\n--- this branch\ntest-y.sh RED\ngate: VERDICT=BASE_FAIL";
+        assert!(basefail_fix_decision(
+            Some("basefail:spira:test-x.sh"),
+            "spira",
+            out
+        ));
+        assert!(!basefail_fix_decision(
+            Some("basefail:spira:test-y.sh"),
+            "spira",
+            out
+        ));
+        assert!(!basefail_fix_decision(
+            Some("basefail:other:test-x.sh"),
+            "spira",
+            out
+        ));
         // the branch section is red (test-y.sh), so a fence-red base-fix is not green either
-        assert!(!basefail_fix_decision(Some("basefail:spira:-"), "spira", out));
+        assert!(!basefail_fix_decision(
+            Some("basefail:spira:-"),
+            "spira",
+            out
+        ));
         assert!(!basefail_fix_decision(None, "spira", out));
         let killed = "--- this branch\ntest-x.sh was killed at 300s\n";
-        assert!(!basefail_fix_decision(Some("basefail:spira:test-x.sh"), "spira", killed));
+        assert!(!basefail_fix_decision(
+            Some("basefail:spira:test-x.sh"),
+            "spira",
+            killed
+        ));
         // a line naming the suite outside the branch section does not count
         let outside = "test-x.sh TIMEOUT\n--- this branch\nall green\n";
-        assert!(basefail_fix_decision(Some("basefail:spira:test-x.sh"), "spira", outside));
+        assert!(basefail_fix_decision(
+            Some("basefail:spira:test-x.sh"),
+            "spira",
+            outside
+        ));
     }
 
     #[test_id(tvjdlv7)]
@@ -161,13 +211,30 @@ mod tests {
         // suite name to re-check, so the fix is a branch whose own section names no red at
         // all, of any suite.
         let clean = "--- base\ninventory.sh FAILED\n--- this branch\ntest-x.sh ok\ntest-y.sh ok\ngate: VERDICT=BASE_FAIL";
-        assert!(basefail_fix_decision(Some("basefail:spira:-"), "spira", clean));
-        let still_red = "--- base\ninventory.sh FAILED\n--- this branch\ntest-x.sh ok\ntest-y.sh RED\n";
-        assert!(!basefail_fix_decision(Some("basefail:spira:-"), "spira", still_red));
+        assert!(basefail_fix_decision(
+            Some("basefail:spira:-"),
+            "spira",
+            clean
+        ));
+        let still_red =
+            "--- base\ninventory.sh FAILED\n--- this branch\ntest-x.sh ok\ntest-y.sh RED\n";
+        assert!(!basefail_fix_decision(
+            Some("basefail:spira:-"),
+            "spira",
+            still_red
+        ));
         let timed_out = "--- this branch\ntest-x.sh was killed at 300s\n";
-        assert!(!basefail_fix_decision(Some("basefail:spira:-"), "spira", timed_out));
+        assert!(!basefail_fix_decision(
+            Some("basefail:spira:-"),
+            "spira",
+            timed_out
+        ));
         // a red suite outside the branch section still does not count
         let outside = "test-x.sh RED\n--- this branch\nall green\n";
-        assert!(basefail_fix_decision(Some("basefail:spira:-"), "spira", outside));
+        assert!(basefail_fix_decision(
+            Some("basefail:spira:-"),
+            "spira",
+            outside
+        ));
     }
 }

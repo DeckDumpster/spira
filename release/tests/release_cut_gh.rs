@@ -14,7 +14,19 @@ fn fixture(dir: &testkit::TempDir) -> PathBuf {
     let repo = dir.join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     let git = |args: &[&str]| {
-        let st = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]).args(args).current_dir(&repo).status().unwrap();
+        let st = Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(&repo)
+            .status()
+            .unwrap();
         assert!(st.success(), "git {args:?}");
     };
     git(&["init", "-q", "-b", "main"]);
@@ -38,10 +50,36 @@ fn cut(dir: &testkit::TempDir, gh_body: &str, gh_timeout: Option<&str>) -> Outpu
     let bin = bin_dir(dir);
     let gh = dir.join("gh");
     testkit::write_exe(&gh, gh_body);
-    let script = testkit::manifest_dir().parent().unwrap().join("spira/release.sh");
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let script = testkit::manifest_dir()
+        .parent()
+        .unwrap()
+        .join("spira/release.sh");
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
     let mut c = Command::new("bash");
-    c.arg(script).arg("cut").arg(&repo).env("PATH", path).env("SPIRA_GH", &gh).env("SPIRA_TOML", spira_config::process::fixture_toml(dir.path(), &[("SPIRA_GH", gh.to_str().unwrap()), ("SPIRA_RUN", dir.join("run").to_str().unwrap())])).env("SPIRA_HOME", spira_config::resolve::locate_home_for_process().unwrap()).current_dir(&repo);
+    c.arg(script)
+        .arg("cut")
+        .arg(&repo)
+        .env("PATH", path)
+        .env("SPIRA_GH", &gh)
+        .env(
+            "SPIRA_TOML",
+            spira_config::process::fixture_toml(
+                dir.path(),
+                &[
+                    ("SPIRA_GH", gh.to_str().unwrap()),
+                    ("SPIRA_RUN", dir.join("run").to_str().unwrap()),
+                ],
+            ),
+        )
+        .env(
+            "SPIRA_HOME",
+            spira_config::resolve::locate_home_for_process().unwrap(),
+        )
+        .current_dir(&repo);
     match gh_timeout {
         Some(t) => c.env("GH_TIMEOUT", t),
         None => c.env_remove("GH_TIMEOUT"),
@@ -57,7 +95,11 @@ fn stderr(o: &Output) -> String {
 #[test]
 fn a_refused_cut_prints_ghs_own_stderr() {
     let dir = testkit::TempDir::new("cut-gh-err");
-    let o = cut(&dir, "#!/bin/sh\necho 'stub: HTTP 502 Bad Gateway' >&2\nexit 1\n", None);
+    let o = cut(
+        &dir,
+        "#!/bin/sh\necho 'stub: HTTP 502 Bad Gateway' >&2\nexit 1\n",
+        None,
+    );
     let e = stderr(&o);
     assert_eq!(o.status.code(), Some(1), "{e}");
     assert!(e.contains("release: cannot list the forge releases"), "{e}");
@@ -72,7 +114,10 @@ fn a_cut_whose_gh_call_times_out_says_so() {
     let o = cut(&dir, gh, Some("1"));
     let e = stderr(&o);
     assert_eq!(o.status.code(), Some(1), "{e}");
-    assert!(e.contains("release: cannot list the acceptance runs"), "{e}");
+    assert!(
+        e.contains("release: cannot list the acceptance runs"),
+        "{e}"
+    );
     assert!(e.contains("release: gh gave no answer within 1 s"), "{e}");
 }
 
@@ -84,5 +129,9 @@ fn a_cut_whose_gh_calls_succeed_tags_the_next_number() {
     let o = cut(&dir, gh, None);
     let e = stderr(&o);
     assert_eq!(o.status.code(), Some(0), "{e}");
-    assert!(String::from_utf8_lossy(&o.stdout).contains("spira-0.1.2"), "{e}{:?}", o.stdout);
+    assert!(
+        String::from_utf8_lossy(&o.stdout).contains("spira-0.1.2"),
+        "{e}{:?}",
+        o.stdout
+    );
 }

@@ -1,5 +1,8 @@
 use super::Cfg;
-use crate::{branch_guard, cpu_throttle, disk_mem, env::Env, failed_units, gate_wait, lapsed, lc, log::fmt_compact, seams};
+use crate::{
+    branch_guard, cpu_throttle, disk_mem, env::Env, failed_units, gate_wait, lapsed, lc,
+    log::fmt_compact, seams,
+};
 pub struct Halt {
     pub since: String,
     pub why: Option<String>,
@@ -157,17 +160,27 @@ impl SweepData {
 fn worst_noverdict(dir: &std::path::Path, now: i64, window_s: i64) -> (i64, Option<String>) {
     let mut worst = 0i64;
     let mut key: Option<String> = None;
-    let Ok(rd) = std::fs::read_dir(dir) else { return (worst, key) };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return (worst, key);
+    };
     for e in rd.flatten() {
         let p = e.path();
         if !p.is_file() || p.extension().map(|x| x == "asked").unwrap_or(false) {
             continue;
         }
-        if window_s > 0 && mtime_secs(&p).map(|m| now.saturating_sub(m) > window_s).unwrap_or(true) {
+        if window_s > 0
+            && mtime_secs(&p)
+                .map(|m| now.saturating_sub(m) > window_s)
+                .unwrap_or(true)
+        {
             continue;
         }
-        let Ok(t) = std::fs::read_to_string(&p) else { continue };
-        let Ok(n) = t.trim().parse::<i64>() else { continue };
+        let Ok(t) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        let Ok(n) = t.trim().parse::<i64>() else {
+            continue;
+        };
         if n > worst {
             worst = n;
             key = p.file_name().and_then(|s| s.to_str()).map(str::to_string);
@@ -178,7 +191,11 @@ fn worst_noverdict(dir: &std::path::Path, now: i64, window_s: i64) -> (i64, Opti
 
 fn mtime_secs(p: &std::path::Path) -> Option<i64> {
     let md = std::fs::metadata(p).ok()?;
-    let d = md.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    let d = md
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
     Some(d.as_secs() as i64)
 }
 
@@ -207,7 +224,11 @@ fn read_halt(run: &std::path::Path) -> Option<Halt> {
     }
     let text = std::fs::read_to_string(&stamp).unwrap_or_default();
     let since = text.lines().next().unwrap_or("").to_string();
-    let why = text.lines().nth(1).and_then(|l| l.strip_prefix("why: ")).map(|s| s.to_string());
+    let why = text
+        .lines()
+        .nth(1)
+        .and_then(|l| l.strip_prefix("why: "))
+        .map(|s| s.to_string());
     Some(Halt { since, why })
 }
 
@@ -227,8 +248,13 @@ fn read_drain(run: &std::path::Path, now: i64) -> Drain {
 
 /// The claimable count the claim view gives, or `?` when it is missing or stale.
 fn claim_ready(view_dir: Option<&std::path::Path>, now: i64) -> String {
-    let claim = view_dir.and_then(|d| cockpit_ops::lcview::read_fresh_claim(d, now, cockpit_ops::lcview::scheduler_writer_age));
-    claim.map(|c| cockpit_ops::lcview::claim_keys(&c)).and_then(|k| k.into_iter().find(|(k, _)| k == "SP_READY")).map_or_else(|| "?".to_string(), |(_, v)| v)
+    let claim = view_dir.and_then(|d| {
+        cockpit_ops::lcview::read_fresh_claim(d, now, cockpit_ops::lcview::scheduler_writer_age)
+    });
+    claim
+        .map(|c| cockpit_ops::lcview::claim_keys(&c))
+        .and_then(|k| k.into_iter().find(|(k, _)| k == "SP_READY"))
+        .map_or_else(|| "?".to_string(), |(_, v)| v)
 }
 
 /// The gates in a day below which the p90 is not judged.
@@ -243,8 +269,11 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
 
     // FAILED UNITS ---------------------------------------------------------------------
     let failed_runs = failed_units::gather_runs(&*cfg.units);
-    let failed_units = failed_runs.as_ref().map(|r| r.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>());
-    let failed_invocations: std::collections::BTreeMap<String, String> = failed_runs.unwrap_or_default().into_iter().collect();
+    let failed_units = failed_runs
+        .as_ref()
+        .map(|r| r.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>());
+    let failed_invocations: std::collections::BTreeMap<String, String> =
+        failed_runs.unwrap_or_default().into_iter().collect();
     let cpu_cfg = cpu_throttle::Cfg {
         units: cfg.cpu_throttle_units.clone(),
         warn_pct: cfg.cpu_throttle_warn_pct,
@@ -253,19 +282,33 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
         manager: cfg.units.clone(),
     };
     let (cpu_rows, cpu_throttle_samples) = cpu_throttle::gather(&cpu_cfg, &cfg.cpu_throttle_prev);
-    let (cpu_throttle_breach, cpu_throttle_disp) = cpu_throttle::summarize(&cpu_rows, cfg.cpu_throttle_warn_pct);
+    let (cpu_throttle_breach, cpu_throttle_disp) =
+        cpu_throttle::summarize(&cpu_rows, cfg.cpu_throttle_warn_pct);
     let failed_unit_names = failed_units.as_deref().unwrap_or(&[]).join(" ");
 
     // COCKPIT.ENV SNAPSHOT ---------------------------------------------------------------
     let mut env = Env::new();
     let envf_a = run.join("cockpit/cockpit.env");
     let envf_b = run.join("cockpit.env");
-    let envf = if envf_a.is_file() { Some(envf_a) } else if envf_b.is_file() { Some(envf_b) } else { None };
+    let envf = if envf_a.is_file() {
+        Some(envf_a)
+    } else if envf_b.is_file() {
+        Some(envf_b)
+    } else {
+        None
+    };
     let (snap_age, no_reply) = read_snapshot(&mut env, envf.as_deref(), &cfg.scheduler_socket, now);
-    env.set("SP_READY", claim_ready(cfg.cockpit_view_dir.as_deref(), now));
-    let snap_age_disp_raw = snap_age.map(|s| s.to_string()).unwrap_or_else(|| "?".into());
+    env.set(
+        "SP_READY",
+        claim_ready(cfg.cockpit_view_dir.as_deref(), now),
+    );
+    let snap_age_disp_raw = snap_age
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "?".into());
     let snap_age_disp = match snap_age {
-        Some(s) if s >= cfg.snap_stale_s => format!("FAULT ({s}s, stale above {}s)", cfg.snap_stale_s),
+        Some(s) if s >= cfg.snap_stale_s => {
+            format!("FAULT ({s}s, stale above {}s)", cfg.snap_stale_s)
+        }
         Some(s) => format!("{s}s"),
         None if no_reply => "FAULT (no last fire from the scheduler)".to_string(),
         None => "?s".to_string(),
@@ -273,7 +316,8 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
 
     let unsent_inflight_disp = match (
         env.raw("SP_UNSENT").and_then(|v| v.parse::<i64>().ok()),
-        env.raw("SP_CLOSED_STRANDED").and_then(|v| v.parse::<i64>().ok()),
+        env.raw("SP_CLOSED_STRANDED")
+            .and_then(|v| v.parse::<i64>().ok()),
     ) {
         (Some(u), Some(c)) => (u - c).to_string(),
         _ => "?".to_string(),
@@ -287,13 +331,25 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
     let gate_log_text = gate_log.unwrap_or_default();
     let gw = gate_wait::compute(&gate_log_text, now, cfg.gate_window_s);
     let gate_win_label = gate_wait::window_label(cfg.gate_window_s);
-    let gate_slow = gate_wait::slow(&gate_log_text, now, 86400, cfg.gate_deadline_s, GATE_SLOW_MIN_ROWS);
+    let gate_slow = gate_wait::slow(
+        &gate_log_text,
+        now,
+        86400,
+        cfg.gate_deadline_s,
+        GATE_SLOW_MIN_ROWS,
+    );
     let gate_slow_judged = gate_wait::judged(&gate_log_text, now, 86400, GATE_SLOW_MIN_ROWS);
     let gate_build_p90 = gate_wait::build_p90(&gate_log_text, now, 86400);
-    let (gate_read, gate_silence, gate_queued) = read_gate_queue(run, &gate_log_text, now, cfg.gate_silence_window_s);
+    let (gate_read, gate_silence, gate_queued) =
+        read_gate_queue(run, &gate_log_text, now, cfg.gate_silence_window_s);
 
     // YIELD ------------------------------------------------------------------------------
-    for (key, value) in strand::yield_report::report(&cfg.yield_dir, &cfg.gate_log(), cfg.yield_window_s.max(0) as u64, now.max(0) as u64) {
+    for (key, value) in strand::yield_report::report(
+        &cfg.yield_dir,
+        &cfg.gate_log(),
+        cfg.yield_window_s.max(0) as u64,
+        now.max(0) as u64,
+    ) {
         env.set(key, value);
     }
     let yield_win_label = win_label(cfg.yield_window_s);
@@ -308,17 +364,27 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
     };
 
     // NO-VERDICT STREAKS -----------------------------------------------------------------
-    let (nv_worst, nv_worst_key) = worst_noverdict(&run.join("noverdict"), now, cfg.noverdict_window_s);
+    let (nv_worst, nv_worst_key) =
+        worst_noverdict(&run.join("noverdict"), now, cfg.noverdict_window_s);
     let nv_win_label = win_label(cfg.noverdict_window_s);
 
     // DWARVES ALIVE / IDLE-WHILE-READY -------------------------------------------------------
     let ledger_path = run.join("dwarf-ledger.log");
     let probe = seams::pipeline_probe(
         &cfg.lib_sh_dir,
-        if ledger_path.is_file() { ledger_path.to_str() } else { None },
+        if ledger_path.is_file() {
+            ledger_path.to_str()
+        } else {
+            None
+        },
     );
     let dwarves_live_disp = match &probe {
-        Some(p) => p.rune_counts.iter().map(|(_, n)| *n as i64).sum::<i64>().to_string(),
+        Some(p) => p
+            .rune_counts
+            .iter()
+            .map(|(_, n)| *n as i64)
+            .sum::<i64>()
+            .to_string(),
         None => "?".to_string(),
     };
     let active_since: Vec<i64> = ["WORKING", "SUBMITTED"]
@@ -327,7 +393,8 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
         .filter_map(|b| b.since)
         .collect();
     let idle_read = probe.is_some() && std::fs::read_to_string(&ledger_path).is_ok();
-    let idle_while_ready = idle_while_ready_hits(&ledger_path, &probe, cfg.idle_while_ready_n, &active_since);
+    let idle_while_ready =
+        idle_while_ready_hits(&ledger_path, &probe, cfg.idle_while_ready_n, &active_since);
 
     // DISK / MEM / TMP ---------------------------------------------------------------------
     let tmp_pct = tmp_pct();
@@ -362,7 +429,10 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
     let czar_block = czar_block(&env);
 
     // LAPSED DWARVES -----------------------------------------------------------------------------
-    let prev_marker = std::fs::read_to_string(cfg.lapsed_marker()).unwrap_or_default().trim().to_string();
+    let prev_marker = std::fs::read_to_string(cfg.lapsed_marker())
+        .unwrap_or_default()
+        .trim()
+        .to_string();
     let lapsed_now = fmt_compact(now);
     let lapsed = lapsed::read(&cfg.lapsed_dir(), &prev_marker);
     let lapsed_count_disp = match &lapsed.count {
@@ -372,8 +442,12 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
 
     // MENU / GUARD -----------------------------------------------------------------------------
     let guard_block = match seams::registry() {
-        Ok(registry) => crate::deadline::call("branch guard", move || branch_guard::block(&branch_guard::check(&registry)))
-            .unwrap_or_else(|| "  (unavailable — the branch guard did not answer within its deadline)".to_string()),
+        Ok(registry) => crate::deadline::call("branch guard", move || {
+            branch_guard::block(&branch_guard::check(&registry))
+        })
+        .unwrap_or_else(|| {
+            "  (unavailable — the branch guard did not answer within its deadline)".to_string()
+        }),
         Err(e) => format!("  (unavailable — {e})"),
     };
 
@@ -392,12 +466,24 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
         drain_warn_mins: cfg.drain_warn_mins,
         unsent_oldest_h: env.raw("SP_UNSENT_OLDEST_H").and_then(|v| v.parse().ok()),
         unsent_warn_h: cfg.unsent_warn_h,
-        closed_oldest_h: env.raw("SP_CLOSED_STRANDED_OLDEST_H").and_then(|v| v.parse().ok()),
+        closed_oldest_h: env
+            .raw("SP_CLOSED_STRANDED_OLDEST_H")
+            .and_then(|v| v.parse().ok()),
         closed_warn_h: cfg.closed_stranded_warn_h,
         gate_queued,
         gate_silence_window_s: cfg.gate_silence_window_s,
-        gate_slow_flips_at: gate_wait::slow_flips_at(&gate_log_text, now, 86400, cfg.gate_deadline_s, GATE_SLOW_MIN_ROWS),
-        noverdict_mtimes: if cfg.noverdict_window_s > 0 { noverdict_mtimes(&run.join("noverdict")) } else { vec![] },
+        gate_slow_flips_at: gate_wait::slow_flips_at(
+            &gate_log_text,
+            now,
+            86400,
+            cfg.gate_deadline_s,
+            GATE_SLOW_MIN_ROWS,
+        ),
+        noverdict_mtimes: if cfg.noverdict_window_s > 0 {
+            noverdict_mtimes(&run.join("noverdict"))
+        } else {
+            vec![]
+        },
         noverdict_window_s: cfg.noverdict_window_s,
     });
 
@@ -451,19 +537,38 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
 
 /// `pending()` answers empty for a missing directory, so the queue counts as read only when
 /// its inbox exists.
-fn read_gate_queue(run: &std::path::Path, gate_log_text: &str, now: i64, window_s: i64) -> (bool, Option<gate_wait::Silence>, Vec<i64>) {
+fn read_gate_queue(
+    run: &std::path::Path,
+    gate_log_text: &str,
+    now: i64,
+    window_s: i64,
+) -> (bool, Option<gate_wait::Silence>, Vec<i64>) {
     if !run.join("gate-worker").join("inbox").is_dir() {
         return (false, None, vec![]);
     }
     let pending = landing_pass::gateq::GateQueue::new(run).pending();
-    let queued = pending.iter().filter(|(w, _)| matches!(w, landing_pass::gateq::Where::Inbox)).map(|(_, j)| (j.queued / 1_000_000_000) as i64).collect();
-    (true, gate_wait::silence(&pending, gate_wait::last_gate(gate_log_text), now, window_s), queued)
+    let queued = pending
+        .iter()
+        .filter(|(w, _)| matches!(w, landing_pass::gateq::Where::Inbox))
+        .map(|(_, j)| (j.queued / 1_000_000_000) as i64)
+        .collect();
+    (
+        true,
+        gate_wait::silence(&pending, gate_wait::last_gate(gate_log_text), now, window_s),
+        queued,
+    )
 }
 
 /// The modification times of the counters `worst_noverdict` reads.
 fn noverdict_mtimes(dir: &std::path::Path) -> Vec<i64> {
-    let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
-    rd.flatten().map(|e| e.path()).filter(|p| p.is_file() && p.extension().map(|x| x != "asked").unwrap_or(true)).filter_map(|p| mtime_secs(&p)).collect()
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return vec![];
+    };
+    rd.flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().map(|x| x != "asked").unwrap_or(true))
+        .filter_map(|p| mtime_secs(&p))
+        .collect()
 }
 
 /// Minutes since the newest `LANDED` record and the bead it names; `?` and no bead when the
@@ -488,7 +593,8 @@ fn extract_kv(line: &str, key: &str) -> Option<String> {
 
 /// `/tmp`'s Use% as `df /tmp` printed it (`83%`), `?` when it cannot be read.
 fn tmp_pct() -> String {
-    crate::fsstat::usage(system_paths::TMP).map_or_else(|| "?".to_string(), |u| format!("{}%", u.used_pct))
+    crate::fsstat::usage(system_paths::TMP)
+        .map_or_else(|| "?".to_string(), |u| format!("{}%", u.used_pct))
 }
 
 fn czar_row(env: &Env, label: &str, tag: &str) -> String {
@@ -506,7 +612,10 @@ fn czar_row(env: &Env, label: &str, tag: &str) -> String {
 /// assert each class renders `?` throughout when unset and is untouched by another
 /// class's keys.
 pub(super) fn czar_block(env: &Env) -> String {
-    let mut s = format!("  {:<22} {:<22} {:<12} {}\n", "class", "last fired", "handled by", "outcome");
+    let mut s = format!(
+        "  {:<22} {:<22} {:<12} {}\n",
+        "class", "last fired", "handled by", "outcome"
+    );
     s += &czar_row(env, "deadlock", "DEADLOCK");
     s += &czar_row(env, "attribution-failed", "ATTRIB");
     s += &czar_row(env, "sort-failed", "SORT");
@@ -562,14 +671,21 @@ fn idle_while_ready_hits(
         if p.rune_counts.iter().any(|(f, c)| f == rune && *c > 0) {
             continue;
         }
-        let window_start = last_n[0].split_whitespace().next().and_then(crate::log::parse_iso_utc);
+        let window_start = last_n[0]
+            .split_whitespace()
+            .next()
+            .and_then(crate::log::parse_iso_utc);
         if let Some(start) = window_start {
             if active_since.iter().any(|at| *at >= start) {
                 continue;
             }
         }
         if reasons.iter().all(|r| r == "idle") {
-            out.push((rune.clone(), *ready, reasons.last().cloned().unwrap_or_default()));
+            out.push((
+                rune.clone(),
+                *ready,
+                reasons.last().cloned().unwrap_or_default(),
+            ));
         }
     }
     out
@@ -578,9 +694,24 @@ fn idle_while_ready_hits(
 /// Reads the snapshot at `file` into `env`, every stored time as its age at `now`. Answers the
 /// snapshot's age, which is the cockpit writer's (`None` with no snapshot or no answer), and
 /// whether a snapshot was there that the scheduler gave no answer for.
-fn read_snapshot(env: &mut Env, file: Option<&std::path::Path>, scheduler_socket: &std::path::Path, now: i64) -> (Option<i64>, bool) {
-    let Some(text) = file.and_then(|f| std::fs::read_to_string(f).ok()) else { return (None, false) };
-    let reply = (!scheduler_socket.as_os_str().is_empty()).then(|| spira_config::scheduler_link::tasks(scheduler_socket, &cockpit_ops::health::ages::reply_tasks()).ok()).flatten();
+fn read_snapshot(
+    env: &mut Env,
+    file: Option<&std::path::Path>,
+    scheduler_socket: &std::path::Path,
+    now: i64,
+) -> (Option<i64>, bool) {
+    let Some(text) = file.and_then(|f| std::fs::read_to_string(f).ok()) else {
+        return (None, false);
+    };
+    let reply = (!scheduler_socket.as_os_str().is_empty())
+        .then(|| {
+            spira_config::scheduler_link::tasks(
+                scheduler_socket,
+                &cockpit_ops::health::ages::reply_tasks(),
+            )
+            .ok()
+        })
+        .flatten();
     let (content, age) = cockpit_ops::health::ages::with_scheduler(&text, reply.as_deref(), now);
     env.merge_lines(&content, "SP_");
     env.age_forms(now);
@@ -597,24 +728,65 @@ mod tests {
         const NOW: i64 = 1_900_000_000;
         let d = testkit::TempDir::new("wt-snap");
         let file = d.path().join("cockpit.env");
-        std::fs::write(&file, format!("SP_AT='1000000000'
+        std::fs::write(
+            &file,
+            format!(
+                "SP_AT='1000000000'
 SP_AWAITING_AGE='{}'
 SP_UNSENT_OLDEST_H='{}'
-", NOW - 7_200, NOW - 90_000)).unwrap();
+",
+                NOW - 7_200,
+                NOW - 90_000
+            ),
+        )
+        .unwrap();
         let socket = d.path().join("c.sock");
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        let fired = |task: &str, ago: i64| format!(r#"{{"name":"{task}","last_fired_at":{}}}"#, (NOW - ago) * 1000);
-        let due = |task: &str, ago: i64| format!(r#"{{"name":"{task}","next_due_at":{}}}"#, (NOW - ago) * 1000);
-        let reply = format!(r#"{{"tasks":[{},{}]}}"#, due("cockpit-tier-5s", 4), fired("sentinel-pass", 33));
+        let fired = |task: &str, ago: i64| {
+            format!(
+                r#"{{"name":"{task}","last_fired_at":{}}}"#,
+                (NOW - ago) * 1000
+            )
+        };
+        let due = |task: &str, ago: i64| {
+            format!(
+                r#"{{"name":"{task}","next_due_at":{}}}"#,
+                (NOW - ago) * 1000
+            )
+        };
+        let reply = format!(
+            r#"{{"tasks":[{},{}]}}"#,
+            due("cockpit-tier-5s", 4),
+            fired("sentinel-pass", 33)
+        );
         std::thread::spawn(move || runtime::socket::answer(&listener, &|_| Ok(reply.clone())));
 
         let mut env = Env::new();
-        assert_eq!(read_snapshot(&mut env, Some(&file), &socket, NOW), (Some(4), false), "fresh by the writer, however old SP_AT is");
-        assert_eq!((env.g("SP_AWAITING_AGE"), env.g("SP_UNSENT_OLDEST_H"), env.g("SP_SENTINEL_AGE"), env.g("SP_OPS_AGE")), ("2h", "25", "33", "?"));
+        assert_eq!(
+            read_snapshot(&mut env, Some(&file), &socket, NOW),
+            (Some(4), false),
+            "fresh by the writer, however old SP_AT is"
+        );
+        assert_eq!(
+            (
+                env.g("SP_AWAITING_AGE"),
+                env.g("SP_UNSENT_OLDEST_H"),
+                env.g("SP_SENTINEL_AGE"),
+                env.g("SP_OPS_AGE")
+            ),
+            ("2h", "25", "33", "?")
+        );
 
         let mut env = Env::new();
-        assert_eq!(read_snapshot(&mut env, Some(&file), &d.path().join("no.sock"), NOW), (None, true), "no reply is stale");
-        assert_eq!((env.g("SP_UNSENT_OLDEST_H"), env.g("SP_SENTINEL_AGE")), ("25", "?"));
+        assert_eq!(
+            read_snapshot(&mut env, Some(&file), &d.path().join("no.sock"), NOW),
+            (None, true),
+            "no reply is stale"
+        );
+        assert_eq!(
+            (env.g("SP_UNSENT_OLDEST_H"), env.g("SP_SENTINEL_AGE")),
+            ("25", "?")
+        );
     }
 
     /// A counter whose branch never passed is never cleared, so the directory keeps it forever.
@@ -632,20 +804,34 @@ SP_UNSENT_OLDEST_H='{}'
             let f = dir.join(name);
             std::fs::write(&f, format!("{n}\n")).unwrap();
             let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs((now - age) as u64);
-            std::fs::File::options().write(true).open(&f).unwrap().set_modified(at).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&f)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
         };
 
         plant("spira-sp-dead-conflict", 98, 46 * 86400);
         plant("spira-sp-live-deadline", 3, 600);
-        assert_eq!(worst_noverdict(&dir, now, 172800), (3, Some("spira-sp-live-deadline".into())));
+        assert_eq!(
+            worst_noverdict(&dir, now, 172800),
+            (3, Some("spira-sp-live-deadline".into()))
+        );
 
         // POSITIVE CONTROL: the same 98, written now, is still the worst streak.
         plant("spira-sp-fresh-conflict", 98, 600);
-        assert_eq!(worst_noverdict(&dir, now, 172800), (98, Some("spira-sp-fresh-conflict".into())));
+        assert_eq!(
+            worst_noverdict(&dir, now, 172800),
+            (98, Some("spira-sp-fresh-conflict".into()))
+        );
 
         // The window off keeps the all-time reading this bead was filed about.
         std::fs::remove_file(dir.join("spira-sp-fresh-conflict")).unwrap();
-        assert_eq!(worst_noverdict(&dir, now, 0), (98, Some("spira-sp-dead-conflict".into())));
+        assert_eq!(
+            worst_noverdict(&dir, now, 0),
+            (98, Some("spira-sp-dead-conflict".into()))
+        );
     }
 
     /// A class with no `SP_CZAR_*` keys set renders `?` throughout, a fired class carries who
@@ -656,18 +842,42 @@ SP_UNSENT_OLDEST_H='{}'
     fn the_sweep_carries_the_yield_columns_and_a_missing_record_reaches_ops_as_a_question_mark() {
         let mut d = SweepData::fixture_nominal(1_700_000_000);
         d.env = Env::new();
-        for (k, v) in [("YIELD_REDS", "4"), ("YIELD_DEFECT", "1"), ("YIELD_FAULT", "2"), ("YIELD_UNKNOWN", "1"), ("YIELD_SOLO_MED", "60"), ("YIELD_CONC_MED", "95")] {
+        for (k, v) in [
+            ("YIELD_REDS", "4"),
+            ("YIELD_DEFECT", "1"),
+            ("YIELD_FAULT", "2"),
+            ("YIELD_UNKNOWN", "1"),
+            ("YIELD_SOLO_MED", "60"),
+            ("YIELD_CONC_MED", "95"),
+        ] {
             d.env.set(k, v);
         }
         let fed = crate::sweep::render::render(&d);
-        for want in ["gate reds, last 1d", "the branch really was wrong", "the gate's own fault", "never classified", "another gate overlapping"] {
+        for want in [
+            "gate reds, last 1d",
+            "the branch really was wrong",
+            "the gate's own fault",
+            "never classified",
+            "another gate overlapping",
+        ] {
             assert!(fed.contains(want), "{want} in:\n{fed}");
         }
-        assert!(fed.lines().any(|l| l.starts_with("  gate reds, last 1d") && l.trim_end().ends_with('4')), "{fed}");
+        assert!(
+            fed.lines()
+                .any(|l| l.starts_with("  gate reds, last 1d") && l.trim_end().ends_with('4')),
+            "{fed}"
+        );
         d.env = Env::new();
         let none = crate::sweep::render::render(&d);
-        assert!(none.lines().any(|l| l.starts_with("  gate reds, last 1d") && l.trim_end().ends_with('?')), "a missing record is ?, never a clean sheet:\n{none}");
-        assert!(!none.contains("?s median"), "an unreadable cost carries no unit:\n{none}");
+        assert!(
+            none.lines()
+                .any(|l| l.starts_with("  gate reds, last 1d") && l.trim_end().ends_with('?')),
+            "a missing record is ?, never a clean sheet:\n{none}"
+        );
+        assert!(
+            !none.contains("?s median"),
+            "an unreadable cost carries no unit:\n{none}"
+        );
     }
 
     #[test_id(tvtw5mi)]
@@ -675,7 +885,12 @@ SP_UNSENT_OLDEST_H='{}'
     fn czar_block_renders_unset_classes_as_unknown_throughout() {
         let env = Env::new();
         let block = czar_block(&env);
-        let row: Vec<&str> = block.lines().find(|l| l.contains("deadlock")).unwrap().split_whitespace().collect();
+        let row: Vec<&str> = block
+            .lines()
+            .find(|l| l.contains("deadlock"))
+            .unwrap()
+            .split_whitespace()
+            .collect();
         assert_eq!(row, vec!["deadlock", "?", "?", "?"]);
     }
 
@@ -688,10 +903,23 @@ SP_UNSENT_OLDEST_H='{}'
         env.set("SP_CZAR_DEADLOCK_OUTCOME", "pending");
         let block = czar_block(&env);
 
-        let deadlock: Vec<&str> = block.lines().find(|l| l.contains("deadlock")).unwrap().split_whitespace().collect();
-        assert_eq!(deadlock, vec!["deadlock", "2026-09-20T10:00Z", "dwarf-fake", "pending"]);
+        let deadlock: Vec<&str> = block
+            .lines()
+            .find(|l| l.contains("deadlock"))
+            .unwrap()
+            .split_whitespace()
+            .collect();
+        assert_eq!(
+            deadlock,
+            vec!["deadlock", "2026-09-20T10:00Z", "dwarf-fake", "pending"]
+        );
 
-        let stalled: Vec<&str> = block.lines().find(|l| l.contains("loop-stalled")).unwrap().split_whitespace().collect();
+        let stalled: Vec<&str> = block
+            .lines()
+            .find(|l| l.contains("loop-stalled"))
+            .unwrap()
+            .split_whitespace()
+            .collect();
         assert_eq!(stalled, vec!["loop-stalled", "?", "?", "?"]);
     }
 
@@ -699,16 +927,42 @@ SP_UNSENT_OLDEST_H='{}'
     #[test]
     fn the_ready_count_is_the_claim_views_and_a_stale_or_absent_view_is_unknown() {
         let d = testkit::TempDir::new("wt-claim");
-        let row = |id: &str| cockpit_ops::lcview::Row { id: id.into(), state: "READY".into(), claim: Some(cockpit_ops::lcview::ClaimView { verdict: cockpit_ops::lcview::Kind::Claimable, blocker: None, runes: vec!["builder".into()] }), ..Default::default() };
-        let mut snap = cockpit_ops::lcview::Snapshot { now: 5_000, rows: vec![row("sp-a"), row("sp-b"), row("sp-c")], ..Default::default() };
+        let row = |id: &str| cockpit_ops::lcview::Row {
+            id: id.into(),
+            state: "READY".into(),
+            claim: Some(cockpit_ops::lcview::ClaimView {
+                verdict: cockpit_ops::lcview::Kind::Claimable,
+                blocker: None,
+                runes: vec!["builder".into()],
+            }),
+            ..Default::default()
+        };
+        let mut snap = cockpit_ops::lcview::Snapshot {
+            now: 5_000,
+            rows: vec![row("sp-a"), row("sp-b"), row("sp-c")],
+            ..Default::default()
+        };
         cockpit_ops::lcview::apply_claim_views(&mut snap);
         let path = cockpit_ops::lcview::document_path(d.path());
         std::fs::write(&path, serde_json::to_string(&snap).unwrap()).unwrap();
-        std::fs::File::open(&path).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(5_000)).unwrap();
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(5_000))
+            .unwrap();
         assert_eq!(claim_ready(Some(d.path()), 5_001), "3");
-        assert_eq!(claim_ready(Some(d.path()), 5_000 + cockpit_ops::lcview::CLAIM_STALE_S + 1), "?");
+        assert_eq!(
+            claim_ready(
+                Some(d.path()),
+                5_000 + cockpit_ops::lcview::CLAIM_STALE_S + 1
+            ),
+            "?"
+        );
         assert_eq!(claim_ready(Some(&d.path().join("none")), 5_001), "?");
-        assert_eq!(claim_ready(None, 5_001), "?", "no runtime directory is unknown, not a count");
+        assert_eq!(
+            claim_ready(None, 5_001),
+            "?",
+            "no runtime directory is unknown, not a count"
+        );
     }
 
     fn probe(ready: &[(&str, u32)]) -> Option<seams::PipelineProbe> {
@@ -720,7 +974,11 @@ SP_UNSENT_OLDEST_H='{}'
 
     fn ledger(dir: &std::path::Path, lines: &[&str]) -> std::path::PathBuf {
         let p = dir.join("dwarf-ledger.log");
-        std::fs::write(&p, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        std::fs::write(
+            &p,
+            lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
+        )
+        .unwrap();
         p
     }
 
@@ -730,7 +988,11 @@ SP_UNSENT_OLDEST_H='{}'
     #[test]
     fn a_halt_stamp_reads_its_timestamp_and_its_why_line() {
         let d = testkit::TempDir::new("wt-halt");
-        std::fs::write(d.join("world.halted"), "2026-09-08T01:23:45Z\nwhy: deliberate halt\n").unwrap();
+        std::fs::write(
+            d.join("world.halted"),
+            "2026-09-08T01:23:45Z\nwhy: deliberate halt\n",
+        )
+        .unwrap();
         let h = read_halt(&d).unwrap();
         assert_eq!(h.since, "2026-09-08T01:23:45Z");
         assert_eq!(h.why.as_deref(), Some("deliberate halt"));
@@ -741,7 +1003,11 @@ SP_UNSENT_OLDEST_H='{}'
     fn a_halt_stamp_without_a_why_line_has_none_and_no_stamp_is_no_halt() {
         let d = testkit::TempDir::new("wt-halt-nowhy");
         assert!(read_halt(&d).is_none());
-        std::fs::write(d.join("world.halted"), "2026-09-08T01:23:45Z\nsomething else\n").unwrap();
+        std::fs::write(
+            d.join("world.halted"),
+            "2026-09-08T01:23:45Z\nsomething else\n",
+        )
+        .unwrap();
         let h = read_halt(&d).unwrap();
         assert_eq!(h.since, "2026-09-08T01:23:45Z");
         assert!(h.why.is_none());
@@ -751,7 +1017,12 @@ SP_UNSENT_OLDEST_H='{}'
         let stamp = d.join("world.draining");
         std::fs::write(&stamp, text).unwrap();
         let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs((now - age_s) as u64);
-        std::fs::File::options().write(true).open(&stamp).unwrap().set_modified(at).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&stamp)
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
         read_drain(d, now)
     }
 
@@ -759,7 +1030,12 @@ SP_UNSENT_OLDEST_H='{}'
     #[test]
     fn a_drain_stamp_reads_its_first_line_and_its_age_in_whole_minutes() {
         let d = testkit::TempDir::new("wt-drain");
-        match drain_at(&d, "2026-09-08 20:02:00 UTC\ncalls gated.\n", 1230, 1_800_000_000) {
+        match drain_at(
+            &d,
+            "2026-09-08 20:02:00 UTC\ncalls gated.\n",
+            1230,
+            1_800_000_000,
+        ) {
             Drain::Draining { since, mins } => {
                 assert_eq!(since, "2026-09-08 20:02:00 UTC");
                 assert_eq!(mins, Some(20));
@@ -824,8 +1100,14 @@ SP_UNSENT_OLDEST_H='{}'
         let l = ledger(&d, &lines);
         assert!(idle_while_ready_hits(&l, &probe(&[("builder", 1)]), 5, &[]).is_empty());
         assert!(idle_while_ready_hits(&l, &None, 4, &[]).is_empty());
-        assert!(idle_while_ready_hits(&d.join("absent.log"), &probe(&[("builder", 1)]), 4, &[]).is_empty());
-        assert_eq!(idle_while_ready_hits(&l, &probe(&[("builder", 1)]), 4, &[]).len(), 1);
+        assert!(
+            idle_while_ready_hits(&d.join("absent.log"), &probe(&[("builder", 1)]), 4, &[])
+                .is_empty()
+        );
+        assert_eq!(
+            idle_while_ready_hits(&l, &probe(&[("builder", 1)]), 4, &[]).len(),
+            1
+        );
     }
 
     fn live_probe(rune: &str, ready: u32, live: u32) -> Option<seams::PipelineProbe> {
@@ -842,7 +1124,10 @@ SP_UNSENT_OLDEST_H='{}'
         let l = ledger(&d, &[IDLE; 5]);
         let start = crate::log::parse_iso_utc("2026-01-01T00:00:01Z").unwrap();
         assert!(idle_while_ready_hits(&l, &probe(&[("builder", 1)]), 5, &[start + 60]).is_empty());
-        assert_eq!(idle_while_ready_hits(&l, &probe(&[("builder", 1)]), 5, &[start - 60]).len(), 1);
+        assert_eq!(
+            idle_while_ready_hits(&l, &probe(&[("builder", 1)]), 5, &[start - 60]).len(),
+            1
+        );
     }
 
     #[test_id(th4egz5)]
@@ -851,7 +1136,10 @@ SP_UNSENT_OLDEST_H='{}'
         let d = testkit::TempDir::new("wt-iwr-live");
         let l = ledger(&d, &[IDLE; 5]);
         assert!(idle_while_ready_hits(&l, &live_probe("builder", 1, 1), 5, &[]).is_empty());
-        assert_eq!(idle_while_ready_hits(&l, &live_probe("builder", 1, 0), 5, &[]).len(), 1);
+        assert_eq!(
+            idle_while_ready_hits(&l, &live_probe("builder", 1, 0), 5, &[]).len(),
+            1
+        );
     }
 
     use crate::lc::scripted::scripted_by;
@@ -860,9 +1148,20 @@ SP_UNSENT_OLDEST_H='{}'
     #[test_id(tr1agj4)]
     #[test]
     fn the_landing_field_is_the_newest_landed_audit_never_a_bead_that_has_not_landed() {
-        let (t, lc) = scripted_by(&[("audits --newest --to-state LANDED", 0, r#"{"newest_at":9400,"lc_key":"sp-land"}"#)]);
-        assert_eq!(landing_field(&lc, 10_000), ("10".to_string(), Some("sp-land".to_string())));
-        assert_eq!(t.seen.lock().unwrap().len(), 1, "one question, not a listing of every landing");
+        let (t, lc) = scripted_by(&[(
+            "audits --newest --to-state LANDED",
+            0,
+            r#"{"newest_at":9400,"lc_key":"sp-land"}"#,
+        )]);
+        assert_eq!(
+            landing_field(&lc, 10_000),
+            ("10".to_string(), Some("sp-land".to_string()))
+        );
+        assert_eq!(
+            t.seen.lock().unwrap().len(),
+            1,
+            "one question, not a listing of every landing"
+        );
     }
 
     // covers: UC-ops-detection-remediation-26
@@ -870,11 +1169,35 @@ SP_UNSENT_OLDEST_H='{}'
     #[test]
     fn a_landing_that_cannot_be_read_is_a_question_mark_not_zero() {
         let none = |lc| landing_field(&lc, 10_000);
-        assert_eq!(none(scripted_by(&[("audits", 0, r#"{"newest_at":null}"#)]).1), ("?".to_string(), None), "no landing recorded");
-        assert_eq!(none(scripted_by(&[("audits", 0, r#"{"newest_at":"soon","lc_key":"sp-a"}"#)]).1), ("?".to_string(), None), "a record with no time is not credited");
-        assert_eq!(none(scripted_by(&[("audits", 0, "not json")]).1), ("?".to_string(), None), "a malformed answer");
-        assert_eq!(none(scripted_by(&[("audits", 2, "cannot tell")]).1), ("?".to_string(), None), "an unreachable store");
-        assert_eq!(landing_field(&scripted_by(&[("audits", 0, r#"{"newest_at":10000,"lc_key":"sp-now"}"#)]).1, 10_000).0, "0", "0 only for a true zero");
+        assert_eq!(
+            none(scripted_by(&[("audits", 0, r#"{"newest_at":null}"#)]).1),
+            ("?".to_string(), None),
+            "no landing recorded"
+        );
+        assert_eq!(
+            none(scripted_by(&[("audits", 0, r#"{"newest_at":"soon","lc_key":"sp-a"}"#)]).1),
+            ("?".to_string(), None),
+            "a record with no time is not credited"
+        );
+        assert_eq!(
+            none(scripted_by(&[("audits", 0, "not json")]).1),
+            ("?".to_string(), None),
+            "a malformed answer"
+        );
+        assert_eq!(
+            none(scripted_by(&[("audits", 2, "cannot tell")]).1),
+            ("?".to_string(), None),
+            "an unreachable store"
+        );
+        assert_eq!(
+            landing_field(
+                &scripted_by(&[("audits", 0, r#"{"newest_at":10000,"lc_key":"sp-now"}"#)]).1,
+                10_000
+            )
+            .0,
+            "0",
+            "0 only for a true zero"
+        );
     }
 
     #[test_id(tlqnxon)]
@@ -886,7 +1209,10 @@ SP_UNSENT_OLDEST_H='{}'
         assert!(!read && silence.is_none(), "no inbox is an unread queue");
         std::fs::create_dir_all(run.join("gate-worker/inbox")).unwrap();
         let (read, silence, _) = read_gate_queue(&run, "", 1_700_100_000, 3600);
-        assert!(read && silence.is_none(), "an empty inbox is a healthy read");
+        assert!(
+            read && silence.is_none(),
+            "an empty inbox is a healthy read"
+        );
     }
 
     #[test_id(tf1ca4f)]
@@ -902,7 +1228,10 @@ SP_UNSENT_OLDEST_H='{}'
         let (read, silence, _) = read_gate_queue(tmp.path(), "", now, 3600);
         let waiting = silence.expect("the unclaimed job is silence").waiting;
         assert!(read);
-        assert_eq!(waiting, vec![("sp-old".to_string(), "spira".to_string(), 7200)]);
+        assert_eq!(
+            waiting,
+            vec![("sp-old".to_string(), "spira".to_string(), 7200)]
+        );
         let (_, silence, _) = read_gate_queue(tmp.path(), "", now - 7000, 3600);
         assert!(silence.is_none(), "inside the window it is only waiting");
     }

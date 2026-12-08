@@ -17,8 +17,18 @@ impl Handler for Task {
     fn handle(&self, _: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
         if ev.kind.tag == "start" {
             vec![
-                Command::Effect(EffectSpec { name: "write".into(), input: ev.kind.body.clone(), deadline_ms: 1000, key: "write".into() }),
-                Command::Probe(EffectSpec { name: "read".into(), input: String::new(), deadline_ms: 1000, key: "read".into() }),
+                Command::Effect(EffectSpec {
+                    name: "write".into(),
+                    input: ev.kind.body.clone(),
+                    deadline_ms: 1000,
+                    key: "write".into(),
+                }),
+                Command::Probe(EffectSpec {
+                    name: "read".into(),
+                    input: String::new(),
+                    deadline_ms: 1000,
+                    key: "read".into(),
+                }),
             ]
         } else {
             vec![Command::Emit(EventKind::new("observed", &ev.kind.body))]
@@ -52,14 +62,25 @@ impl Handler for QuietTask {
         &["start"]
     }
     fn handle(&self, _: &Ctx, _: &Projection, _: &Event) -> Vec<Command> {
-        vec![Command::Quiet(EffectSpec { name: "touch".into(), input: String::new(), deadline_ms: 1000, key: "touch".into() })]
+        vec![Command::Quiet(EffectSpec {
+            name: "touch".into(),
+            input: String::new(),
+            deadline_ms: 1000,
+            key: "touch".into(),
+        })]
     }
 }
 
 /// The memory-only writes pending after one `start` under `mode`, halted or not, and what was journaled of them.
 fn quiet_writes(mode: Mode, halted: bool) -> (usize, usize) {
     let (j, clock) = (MemJournal::new(), VirtualClock::new(0));
-    let mut e = Engine::open(j.clone(), Arc::new(clock), vec![Registration::new("task", QuietTask).with_mode(mode)], 1).unwrap();
+    let mut e = Engine::open(
+        j.clone(),
+        Arc::new(clock),
+        vec![Registration::new("task", QuietTask).with_mode(mode)],
+        1,
+    )
+    .unwrap();
     if halted {
         e.halt_at_boot("a halt").unwrap();
         e.run_until_idle().unwrap();
@@ -68,7 +89,10 @@ fn quiet_writes(mode: Mode, halted: bool) -> (usize, usize) {
     e.submit("s1", "s", EventKind::new("start", "p")).unwrap();
     e.run_until_idle().unwrap();
     use runtime::Executor;
-    (e.pending_effects().len(), count(&*j, EFFECT_REQUESTED) + count(&*j, EFFECT_SHADOWED))
+    (
+        e.pending_effects().len(),
+        count(&*j, EFFECT_REQUESTED) + count(&*j, EFFECT_SHADOWED),
+    )
 }
 
 #[test_id(tclu1j7)]
@@ -88,4 +112,3 @@ fn a_quiet_write_does_not_run_under_observe() {
 fn a_quiet_write_does_not_run_while_a_halt_holds_its_plane() {
     assert_eq!(quiet_writes(Mode::Act, true), (0, 0));
 }
-

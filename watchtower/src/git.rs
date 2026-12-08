@@ -1,7 +1,6 @@
 //! The handful of read-only git calls the checks need. Each mirrors one bash line exactly
 //! (`git [-C repo] rev-parse --verify --quiet <ref>`, `merge-base --is-ancestor`) — no repo library, because the bash never used one either.
 
-
 fn git(repo: Option<&str>, args: &[&str]) -> std::process::Output {
     let mut cmd = spira_config::bounded::bounded("git");
     if let Some(r) = repo {
@@ -34,6 +33,8 @@ pub fn is_ancestor(repo: Option<&str>, tip: &str, onto: &str) -> bool {
 /// [`crate::seams::registry`] (sp-k6lku, "wave 4.13") and `spira_config::repos::landref`;
 /// was `. "$SPIRA_HOME/lib.sh"; spira_landref "$repo"`.
 pub fn spira_landref(repo: &str) -> Option<String> {
-    let reg = crate::seams::registry().map_err(|e| crate::log::log(&format!("watchtower: no landing ref for {repo} — {e}"))).ok()?;
+    let reg = crate::seams::registry()
+        .map_err(|e| crate::log::log(&format!("watchtower: no landing ref for {repo} — {e}")))
+        .ok()?;
     spira_config::repos::landref(&reg, repo)
 }

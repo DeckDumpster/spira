@@ -18,7 +18,10 @@ pub struct Letter<'a> {
 
 /// Send `letter` with `bd` and `env`, lint acknowledged as the old child's environment did.
 pub fn send(bd: &dyn Bd, env: &Env, letter: &Letter) -> bool {
-    let env = Env { lint_considered: Some("1".into()), ..env.clone() };
+    let env = Env {
+        lint_considered: Some("1".into()),
+        ..env.clone()
+    };
     let args = SendArgs {
         mailbox: letter.mailbox,
         from: Some(FROM),
@@ -33,7 +36,9 @@ pub fn send(bd: &dyn Bd, env: &Env, letter: &Letter) -> bool {
         requested_by: "",
     };
     let result = mail::cmds::send(bd, &env, &args, letter.body.to_string());
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
     if let Some(a) = mail::cmds::attempt_of_send(&args, letter.body, &result, now) {
         let _ = a.write(&env.run_dir, &tsd::default_host());
     }
@@ -43,7 +48,9 @@ pub fn send(bd: &dyn Bd, env: &Env, letter: &Letter) -> bool {
 /// [`send`] with the configured store and environment, as the `mail` binary builds them.
 pub fn send_configured(letter: &Letter) -> bool {
     let Ok(env) = Env::load() else { return false };
-    let Ok(bd) = mail::bead::BdCli::configured(env.bd_conn_retries) else { return false };
+    let Ok(bd) = mail::bead::BdCli::configured(env.bd_conn_retries) else {
+        return false;
+    };
     send(&bd, &env, letter)
 }
 
@@ -103,11 +110,22 @@ mod tests {
         let tmp = testkit::TempDir::new("world-mail");
         std::fs::create_dir_all(tmp.path().join("run")).unwrap();
         std::fs::create_dir_all(tmp.path().join("mail/dwarf-sp-a/new")).unwrap();
-        let letter = Letter { mailbox: "dwarf-sp-a", subject: "Deadline: wrap up or checkpoint", kind: "", body: "wrap up\n" };
+        let letter = Letter {
+            mailbox: "dwarf-sp-a",
+            subject: "Deadline: wrap up or checkpoint",
+            kind: "",
+            body: "wrap up\n",
+        };
         assert!(send(&NoStore, &env(tmp.path()), &letter));
-        let files: Vec<_> = std::fs::read_dir(tmp.path().join("mail/dwarf-sp-a/new")).unwrap().flatten().collect();
+        let files: Vec<_> = std::fs::read_dir(tmp.path().join("mail/dwarf-sp-a/new"))
+            .unwrap()
+            .flatten()
+            .collect();
         assert_eq!(files.len(), 1);
         let text = std::fs::read_to_string(files[0].path()).unwrap();
-        assert!(text.contains("From: world <world@spira>") && text.contains("wrap up"), "{text}");
+        assert!(
+            text.contains("From: world <world@spira>") && text.contains("wrap up"),
+            "{text}"
+        );
     }
 }

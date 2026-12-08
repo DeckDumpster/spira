@@ -41,7 +41,8 @@ fn field(text: &str, key: &str) -> Option<String> {
 /// without spawning anything.
 pub fn parse(text: &str) -> RoundVmStatus {
     RoundVmStatus {
-        provisioning_pid: field(text, "provisioning:").map(|p| p.trim_start_matches("pid ").to_string()),
+        provisioning_pid: field(text, "provisioning:")
+            .map(|p| p.trim_start_matches("pid ").to_string()),
         outage: field(text, "outage:"),
     }
 }
@@ -49,7 +50,9 @@ pub fn parse(text: &str) -> RoundVmStatus {
 /// A one-line description of the in-flight round, or `None` if `round-vm status` shows
 /// nothing provisioning right now.
 pub fn in_flight_description(s: &RoundVmStatus) -> Option<String> {
-    s.provisioning_pid.as_ref().map(|pid| format!("round-vm: provisioning under pid {pid} (a round is using the VM pool)"))
+    s.provisioning_pid
+        .as_ref()
+        .map(|pid| format!("round-vm: provisioning under pid {pid} (a round is using the VM pool)"))
 }
 
 /// Run `round-vm status` and parse it. `None` if the binary is not on PATH or refused —
@@ -57,7 +60,11 @@ pub fn in_flight_description(s: &RoundVmStatus) -> Option<String> {
 pub fn read() -> Option<RoundVmStatus> {
     // FORK-EDGE: sibling binary round-vm (its pool state is not a library this crate links).
     // batch-job: round-vm runs for as long as its work does
-    let out = Command::new(spira_config::release_env::tool("round-vm").ok()?).arg("status").counted().output().ok()?;
+    let out = Command::new(spira_config::release_env::tool("round-vm").ok()?)
+        .arg("status")
+        .counted()
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -141,9 +148,21 @@ mod tests {
         use std::time::Instant;
         let t0 = Instant::now();
         let mut sleeps = 0;
-        let ok = wait_for_clear(Duration::from_secs(5), Duration::from_millis(0), |_| sleeps += 1, move || t0, || None);
-        assert!(ok, "a reader with nothing in flight must not hang a drain forever");
-        assert_eq!(sleeps, 0, "the first read already clears; no poll should be needed");
+        let ok = wait_for_clear(
+            Duration::from_secs(5),
+            Duration::from_millis(0),
+            |_| sleeps += 1,
+            move || t0,
+            || None,
+        );
+        assert!(
+            ok,
+            "a reader with nothing in flight must not hang a drain forever"
+        );
+        assert_eq!(
+            sleeps, 0,
+            "the first read already clears; no poll should be needed"
+        );
     }
 
     /// The positive control the single-read test above cannot give: a reader that reports
@@ -160,9 +179,21 @@ mod tests {
             reads += 1;
             (reads <= 3).then(|| parse("provisioning: pid 1\noutage: none\n"))
         };
-        let ok = wait_for_clear(Duration::from_secs(5), Duration::from_millis(0), |_| sleeps += 1, move || t0, reader);
-        assert!(ok, "a reader that eventually clears must return true, not time out");
-        assert_eq!(sleeps, 3, "one sleep per in-flight read before the clearing read");
+        let ok = wait_for_clear(
+            Duration::from_secs(5),
+            Duration::from_millis(0),
+            |_| sleeps += 1,
+            move || t0,
+            reader,
+        );
+        assert!(
+            ok,
+            "a reader that eventually clears must return true, not time out"
+        );
+        assert_eq!(
+            sleeps, 3,
+            "one sleep per in-flight read before the clearing read"
+        );
     }
 
     /// The other side of the same contract: a reader that NEVER clears must time out
@@ -180,11 +211,22 @@ mod tests {
             // Called once to set the deadline, then once per loop iteration to check it —
             // answer past the deadline from the second call on, so this terminates without
             // a real sleep.
-            if now_calls == 1 { t0 } else { t0 + D::from_secs(10) }
+            if now_calls == 1 {
+                t0
+            } else {
+                t0 + D::from_secs(10)
+            }
         };
-        let ok = wait_for_clear(Duration::from_secs(5), Duration::from_millis(0), |_| {}, now, || {
-            Some(parse("provisioning: pid 1\noutage: none\n"))
-        });
-        assert!(!ok, "a reader that never clears before the deadline must time out, not hang or lie");
+        let ok = wait_for_clear(
+            Duration::from_secs(5),
+            Duration::from_millis(0),
+            |_| {},
+            now,
+            || Some(parse("provisioning: pid 1\noutage: none\n")),
+        );
+        assert!(
+            !ok,
+            "a reader that never clears before the deadline must time out, not hang or lie"
+        );
     }
 }

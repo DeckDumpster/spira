@@ -177,7 +177,12 @@ impl TriggerReason {
 
 /// The comma-joined reason clause for the bead title/description, in the order the bash
 /// builds it: elapsed, then landings, then invalid-closed rows.
-pub fn reason_text(r: &TriggerReason, elapsed: i64, landing_count: u64, invalid_closed_n: usize) -> String {
+pub fn reason_text(
+    r: &TriggerReason,
+    elapsed: i64,
+    landing_count: u64,
+    invalid_closed_n: usize,
+) -> String {
     let mut parts = Vec::new();
     if r.time {
         parts.push(format!("{elapsed}s elapsed"));
@@ -216,7 +221,10 @@ mod tests {
     #[test_id(tci1nj8)]
     #[test]
     fn landing_id_spira_land_form() {
-        assert_eq!(landing_id("spira: land sp-herv0"), Some("sp-herv0".to_string()));
+        assert_eq!(
+            landing_id("spira: land sp-herv0"),
+            Some("sp-herv0".to_string())
+        );
     }
 
     #[test_id(tsssu7d)]
@@ -265,7 +273,10 @@ mod tests {
     fn landing_id_spira_land_precedence_over_prefix() {
         // A subject matching both the "spira: land " prefix and looking prefix-colon-shaped
         // must take the land-form branch (awk's `next` after the first match).
-        assert_eq!(landing_id("spira: land sp-abcde"), Some("sp-abcde".to_string()));
+        assert_eq!(
+            landing_id("spira: land sp-abcde"),
+            Some("sp-abcde".to_string())
+        );
     }
 
     #[test_id(trryynt)]
@@ -300,7 +311,9 @@ spira: land sp-s0e1k
 ";
         assert_eq!(
             parse_landing_ids(subjects),
-            vec!["sp-herv0", "sp-k6m1m", "sp-z61hj", "sp-htrqk", "sp-ak7qm", "sp-uy2gd", "sp-s0e1k"]
+            vec![
+                "sp-herv0", "sp-k6m1m", "sp-z61hj", "sp-htrqk", "sp-ak7qm", "sp-uy2gd", "sp-s0e1k"
+            ]
         );
     }
 
@@ -321,7 +334,10 @@ spira: land sp-s0e1k
     #[test]
     fn parse_repo_map_trims_whitespace() {
         let text = "  brain   |   path/to/brain   | push\n";
-        assert_eq!(parse_repo_map(text), vec![("brain".to_string(), "path/to/brain".to_string())]);
+        assert_eq!(
+            parse_repo_map(text),
+            vec![("brain".to_string(), "path/to/brain".to_string())]
+        );
     }
 
     #[test_id(t9ybzkk)]
@@ -355,7 +371,10 @@ spira: land sp-s0e1k
     #[test]
     fn invalid_closed_rows_empty_on_no_rows() {
         assert_eq!(invalid_closed_rows(""), Vec::<String>::new());
-        assert_eq!(invalid_closed_rows("ALLOWED-IC sp-aaa — quoted\n"), Vec::<String>::new());
+        assert_eq!(
+            invalid_closed_rows("ALLOWED-IC sp-aaa — quoted\n"),
+            Vec::<String>::new()
+        );
     }
 
     #[test_id(t4dgobt)]
@@ -363,28 +382,50 @@ spira: land sp-s0e1k
     fn trigger_labels_with_and_without_scope() {
         // literal-ok: test fixture values, not a config default read at runtime.
         assert_eq!(trigger_labels("", "mimir-sweep"), "mimir-sweep");
-        assert_eq!(trigger_labels("spira", "mimir-sweep"), "spira,mimir-sweep"); // literal-ok: test fixture value, not a config default read at runtime.
+        assert_eq!(trigger_labels("spira", "mimir-sweep"), "spira,mimir-sweep");
+        // literal-ok: test fixture value, not a config default read at runtime.
     }
 
     #[test_id(thxub30)]
     #[test]
     fn reason_text_orders_time_landing_invalid_closed() {
-        let r = TriggerReason { time: true, landing: true, invalid_closed: true };
-        assert_eq!(reason_text(&r, 11000, 30, 2), "11000s elapsed, 30 landings, 2 invalid-closed row(s)");
+        let r = TriggerReason {
+            time: true,
+            landing: true,
+            invalid_closed: true,
+        };
+        assert_eq!(
+            reason_text(&r, 11000, 30, 2),
+            "11000s elapsed, 30 landings, 2 invalid-closed row(s)"
+        );
     }
 
     #[test_id(tr309o1)]
     #[test]
     fn reason_text_only_landing() {
-        let r = TriggerReason { time: false, landing: true, invalid_closed: false };
+        let r = TriggerReason {
+            time: false,
+            landing: true,
+            invalid_closed: false,
+        };
         assert_eq!(reason_text(&r, 0, 30, 0), "30 landings");
     }
 
     #[test_id(tb46plj)]
     #[test]
     fn trigger_reason_any() {
-        assert!(!TriggerReason { time: false, landing: false, invalid_closed: false }.any());
-        assert!(TriggerReason { time: true, landing: false, invalid_closed: false }.any());
+        assert!(!TriggerReason {
+            time: false,
+            landing: false,
+            invalid_closed: false
+        }
+        .any());
+        assert!(TriggerReason {
+            time: true,
+            landing: false,
+            invalid_closed: false
+        }
+        .any());
     }
 
     #[test_id(tzuv8u4)]
@@ -400,7 +441,15 @@ spira: land sp-s0e1k
     #[test_id(tfpsrfy)]
     #[test]
     fn description_with_invalid_closed_rows() {
-        let d = description(3, "2 invalid-closed row(s)", 100, 50, Some("INVALID-CLOSED sp-bbb — x"));
-        assert!(d.contains("Closed-record rows (detect_invalid_closed output):\nINVALID-CLOSED sp-bbb — x"));
+        let d = description(
+            3,
+            "2 invalid-closed row(s)",
+            100,
+            50,
+            Some("INVALID-CLOSED sp-bbb — x"),
+        );
+        assert!(d.contains(
+            "Closed-record rows (detect_invalid_closed output):\nINVALID-CLOSED sp-bbb — x"
+        ));
     }
 }

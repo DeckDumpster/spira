@@ -6,8 +6,8 @@
 //! whole-workspace build on the VM, just before the unit tier, only competes with it. A runner takes this list (law-a-runner-takes-a-list); nothing else decides
 //! which fences a round runs.
 
-use spira_config::bounded::Counted as _;
 use crate::def::{Bin, Def};
+use spira_config::bounded::Counted as _;
 use std::fs::File;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
@@ -33,7 +33,10 @@ pub(crate) fn reads(step: &str, b: &Bin) -> bool {
 }
 
 fn file_name_ok(n: &str) -> bool {
-    !n.is_empty() && !n.starts_with('.') && n.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    !n.is_empty()
+        && !n.starts_with('.')
+        && n.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
 }
 
 /// The step's name: the bin package of a `$VAR` step, else its script's basename without the
@@ -47,13 +50,20 @@ fn name_of(d: &Def, step: &str) -> Result<String, String> {
         Some(b) => b.package.clone(),
         None => match crate::parse::bash_paths(step).first() {
             Some(p) => stem(p),
-            None => stem(step.split_whitespace().next().unwrap_or("").trim_matches('"')),
+            None => stem(
+                step.split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .trim_matches('"'),
+            ),
         },
     };
     if file_name_ok(&name) {
         Ok(name)
     } else {
-        Err(format!("step `{step}` names no fence a result file can carry (got {name:?})"))
+        Err(format!(
+            "step `{step}` names no fence a result file can carry (got {name:?})"
+        ))
     }
 }
 
@@ -61,22 +71,34 @@ fn name_of(d: &Def, step: &str) -> Result<String, String> {
 /// reads as `<bin_dir>/<package>`, the tree's own build of it.
 pub fn list(d: &Def, bin_dir: Option<&str>) -> Result<Vec<Fence>, String> {
     if let Some(dir) = bin_dir {
-        if dir.is_empty() || !dir.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c)) {
+        if dir.is_empty()
+            || !dir
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c))
+        {
             return Err(format!("--bin-dir {dir:?} is not a plain path"));
         }
     }
     let mut out: Vec<Fence> = Vec::new();
-    for step in d.steps.iter().filter(|s| !crate::compose::is_suites_step(s) && s.as_str() != crate::compose::BUILD_FENCE_STEP) {
+    for step in d.steps.iter().filter(|s| {
+        !crate::compose::is_suites_step(s) && s.as_str() != crate::compose::BUILD_FENCE_STEP
+    }) {
         let bins: Vec<&Bin> = d.bins.iter().filter(|b| reads(step, b)).collect();
         if bins.iter().any(|b| b.package == LINT_PACKAGE) {
             continue;
         }
         let name = name_of(d, step)?;
         if out.iter().any(|f| f.name == name) {
-            return Err(format!("two steps are both the fence {name:?}; their results would collide"));
+            return Err(format!(
+                "two steps are both the fence {name:?}; their results would collide"
+            ));
         }
         let command = match bin_dir {
-            Some(dir) => bins.iter().fold(String::new(), |acc, b| acc + &format!("export {}={dir}/{}; ", b.var, b.package)) + step,
+            Some(dir) => {
+                bins.iter().fold(String::new(), |acc, b| {
+                    acc + &format!("export {}={dir}/{}; ", b.var, b.package)
+                }) + step
+            }
             None => step.clone(),
         };
         out.push(Fence { name, command });
@@ -86,7 +108,10 @@ pub fn list(d: &Def, bin_dir: Option<&str>) -> Result<Vec<Fence>, String> {
 
 /// `name<TAB>command` lines, one per fence.
 pub fn render(fences: &[Fence]) -> String {
-    fences.iter().map(|f| format!("{}\t{}\n", f.name, f.command)).collect()
+    fences
+        .iter()
+        .map(|f| format!("{}\t{}\n", f.name, f.command))
+        .collect()
 }
 
 /// The subcommand: reads `<tree>/gate.steps` and prints its fences. A tree whose definition is
@@ -202,15 +227,36 @@ impl Checkout {
             if out.status.success() {
                 Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
             } else {
-                Err(format!("git {}: {} {}", args.join(" "), out.status, String::from_utf8_lossy(&out.stderr).trim()))
+                Err(format!(
+                    "git {}: {} {}",
+                    args.join(" "),
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ))
             }
         };
         // Resolved in the caller's repository: `HEAD` names something else in the clone.
-        let sha = git(&["-C", repo, "rev-parse", "--verify", &format!("{tip}^{{commit}}")])?;
+        let sha = git(&[
+            "-C",
+            repo,
+            "rev-parse",
+            "--verify",
+            &format!("{tip}^{{commit}}"),
+        ])?;
         // A mirror, so a fence finds every ref under the name the repository gives it.
         git(&["clone", "-q", "--shared", "--mirror", repo, &git_dir])?;
         git(&["--git-dir", &git_dir, "config", "core.bare", "false"])?;
-        git(&["--git-dir", &git_dir, "--work-tree", &tree, "checkout", "-q", "-f", "--detach", &sha])?;
+        git(&[
+            "--git-dir",
+            &git_dir,
+            "--work-tree",
+            &tree,
+            "checkout",
+            "-q",
+            "-f",
+            "--detach",
+            &sha,
+        ])?;
         Ok(checkout)
     }
 }
@@ -238,7 +284,8 @@ fn claim(tree: &Path) -> std::io::Result<File> {
         std::fs::create_dir_all(tree)?;
         let held = File::open(tree)?;
         flock(&held, libc::LOCK_EX)?;
-        if std::fs::metadata(tree).is_ok_and(|m| held.metadata().is_ok_and(|h| h.ino() == m.ino())) {
+        if std::fs::metadata(tree).is_ok_and(|m| held.metadata().is_ok_and(|h| h.ino() == m.ino()))
+        {
             return Ok(held);
         }
     }
@@ -246,9 +293,16 @@ fn claim(tree: &Path) -> std::io::Result<File> {
 
 /// Removes the trees of runs that were killed before they could: those nobody holds locked.
 fn sweep(root: &Path) {
-    let Ok(entries) = std::fs::read_dir(root) else { return };
-    for entry in entries.flatten().filter(|e| e.file_name().to_string_lossy().starts_with(TREE_PREFIX)) {
-        let Ok(held) = File::open(entry.path()) else { continue };
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(TREE_PREFIX))
+    {
+        let Ok(held) = File::open(entry.path()) else {
+            continue;
+        };
         if flock(&held, libc::LOCK_EX | libc::LOCK_NB).is_ok() {
             let _ = std::fs::remove_dir_all(entry.path());
         }
@@ -271,12 +325,26 @@ fn run_in(tree: &std::path::Path, name: &str, base: &str, envs: &[(String, Strin
         .and_then(|t| crate::def::parse(&t))
         .and_then(|d| {
             let prefix = |f: &Fence| {
-                d.bins.iter().filter(|b| f.command.contains(&b.var)).fold(String::new(), |acc, b| {
-                    let bin = if b.package == env!("CARGO_PKG_NAME") { &own } else { &b.package };
-                    acc + &format!("export {}={bin}; ", b.var)
-                })
+                d.bins.iter().filter(|b| f.command.contains(&b.var)).fold(
+                    String::new(),
+                    |acc, b| {
+                        let bin = if b.package == env!("CARGO_PKG_NAME") {
+                            &own
+                        } else {
+                            &b.package
+                        };
+                        acc + &format!("export {}={bin}; ", b.var)
+                    },
+                )
             };
-            list(&d, None).map(|l| l.into_iter().map(|f| Fence { command: prefix(&f) + &f.command, name: f.name }).collect::<Vec<_>>())
+            list(&d, None).map(|l| {
+                l.into_iter()
+                    .map(|f| Fence {
+                        command: prefix(&f) + &f.command,
+                        name: f.name,
+                    })
+                    .collect::<Vec<_>>()
+            })
         });
     let fences = match fences {
         Ok(f) => f,
@@ -287,7 +355,10 @@ fn run_in(tree: &std::path::Path, name: &str, base: &str, envs: &[(String, Strin
     };
     let Some(fence) = fences.iter().find(|f| f.name == name) else {
         let known: Vec<&str> = fences.iter().map(|f| f.name.as_str()).collect();
-        eprintln!("gate fence-run: {name} is not a fence of this tree; its fences: {}", known.join(" "));
+        eprintln!(
+            "gate fence-run: {name} is not a fence of this tree; its fences: {}",
+            known.join(" ")
+        );
         return 2;
     };
     // batch-job: the fence's own command, bounded by the caller's timeout
@@ -298,11 +369,15 @@ fn run_in(tree: &std::path::Path, name: &str, base: &str, envs: &[(String, Strin
         .envs(envs.iter().map(|(k, v)| (k, v)))
         .env_remove("RUSTC_WRAPPER")
         .stdin(std::process::Stdio::null())
-        .counted().status();
+        .counted()
+        .status();
     match status {
         Ok(s) if s.success() => 0,
         Ok(s) if s.code() == Some(crate::engine::NOVERDICT) => {
-            eprintln!("gate fence-run: {name} refused (exit {}); no verdict", crate::engine::NOVERDICT);
+            eprintln!(
+                "gate fence-run: {name} refused (exit {}); no verdict",
+                crate::engine::NOVERDICT
+            );
             2
         }
         Ok(_) => 1,
@@ -327,17 +402,32 @@ mod tests {
         let text = std::fs::read_to_string(root().join(crate::def::PATH)).unwrap();
         let d = crate::def::parse(&text).unwrap();
         let got = list(&d, None).unwrap();
-        let elements = |cmd: &str| crate::compose::chain_steps(cmd).unwrap_or_else(|| vec![cmd.to_string()]);
+        let elements =
+            |cmd: &str| crate::compose::chain_steps(cmd).unwrap_or_else(|| vec![cmd.to_string()]);
         let kept: Vec<String> = elements(&crate::compose::without_suites(&d.command()))
             .into_iter()
             .filter(|s| !s.contains("SPIRA_LINT_BIN") && s != crate::compose::BUILD_FENCE_STEP)
             .collect();
-        assert_eq!(got.iter().flat_map(|f| elements(&f.command)).collect::<Vec<_>>(), kept);
+        assert_eq!(
+            got.iter()
+                .flat_map(|f| elements(&f.command))
+                .collect::<Vec<_>>(),
+            kept
+        );
         let names: Vec<&str> = got.iter().map(|f| f.name.as_str()).collect();
-        assert!(names.contains(&"lifecycle-guard") && names.contains(&"boundary"), "{names:?}");
-        assert!(!names.contains(&LINT_PACKAGE) && !names.contains(&"build-fence"), "{names:?}");
+        assert!(
+            names.contains(&"lifecycle-guard") && names.contains(&"boundary"),
+            "{names:?}"
+        );
+        assert!(
+            !names.contains(&LINT_PACKAGE) && !names.contains(&"build-fence"),
+            "{names:?}"
+        );
         for f in &got {
-            assert!(!f.command.starts_with("bin ") && !f.command.contains("SPIRA_TESTENV_BIN"), "{f:?}");
+            assert!(
+                !f.command.starts_with("bin ") && !f.command.contains("SPIRA_TESTENV_BIN"),
+                "{f:?}"
+            );
         }
     }
 
@@ -358,7 +448,10 @@ mod tests {
         );
         assert!(list(&d, Some("a b")).is_err());
         let dup = crate::def::parse("step bash a/x.sh\nstep bash b/x.sh\n").unwrap();
-        assert!(list(&dup, None).is_err(), "two fences named x would overwrite one result");
+        assert!(
+            list(&dup, None).is_err(),
+            "two fences named x would overwrite one result"
+        );
     }
 
     #[test_id(ty0ji61)]
@@ -381,7 +474,11 @@ mod tests {
         testkit::git(r, &["init", "-q", "-b", "main"]);
         std::fs::write(r.join(crate::def::PATH), steps).unwrap();
         std::fs::create_dir_all(r.join("spira")).unwrap();
-        std::fs::write(r.join("spira/ok.sh"), "echo \"on $SPIRA_GATE_BRANCH vs $SPIRA_GATE_BASE\"\n").unwrap();
+        std::fs::write(
+            r.join("spira/ok.sh"),
+            "echo \"on $SPIRA_GATE_BRANCH vs $SPIRA_GATE_BASE\"\n",
+        )
+        .unwrap();
         std::fs::write(r.join("spira/bad.sh"), "exit 7\n").unwrap();
         std::fs::write(r.join("spira/refuse.sh"), "exit 75\n").unwrap();
         testkit::git(r, &["add", "."]);
@@ -392,22 +489,54 @@ mod tests {
     }
 
     fn fence_run(root: &str, tip: &str, name: &str) -> i32 {
-        run_with(&[name.into(), "--repo".into(), root.into(), "--tip".into(), tip.into(), "--base".into(), "main".into()], &[("PATH".to_string(), std::env::var("PATH").unwrap_or_default())])
+        run_with(
+            &[
+                name.into(),
+                "--repo".into(),
+                root.into(),
+                "--tip".into(),
+                tip.into(),
+                "--base".into(),
+                "main".into(),
+            ],
+            &[(
+                "PATH".to_string(),
+                std::env::var("PATH").unwrap_or_default(),
+            )],
+        )
     }
 
     // Real bash: the shipped step against a gate that predates the subcommand, and one that lists it.
     #[test_id(t395y4d)]
     #[test]
     fn the_shipped_spawn_tally_half_skips_a_gate_that_predates_it_and_runs_one_that_lists_it() {
-        let d = crate::def::parse(&std::fs::read_to_string(root().join(crate::def::PATH)).unwrap()).unwrap();
-        let half = crate::compose::chain_steps(&d.command()).unwrap().into_iter().find(|s| s.contains(" spawn-tally ")).unwrap();
+        let d = crate::def::parse(&std::fs::read_to_string(root().join(crate::def::PATH)).unwrap())
+            .unwrap();
+        let half = crate::compose::chain_steps(&d.command())
+            .unwrap()
+            .into_iter()
+            .find(|s| s.contains(" spawn-tally "))
+            .unwrap();
         let t = testkit::TempDir::new("gate-old-release");
-        let old = crate::USAGE.lines().filter(|l| !l.contains("spawn-tally")).collect::<Vec<_>>().join("\n");
-        assert!(crate::USAGE.contains("gate spawn-tally "), "the running gate lists it");
+        let old = crate::USAGE
+            .lines()
+            .filter(|l| !l.contains("spawn-tally"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            crate::USAGE.contains("gate spawn-tally "),
+            "the running gate lists it"
+        );
         for (name, usage, rc) in [("old", old.as_str(), 0), ("new", crate::USAGE, 1)] {
             let bin = t.path().join(name);
             std::fs::write(bin.with_extension("usage"), usage).unwrap();
-            testkit::write_exe(&bin, &format!("#!{}\n[ \"$1\" = -h ] || exit 1\ncat \"$0.usage\"\n", system_paths::BIN_SH));
+            testkit::write_exe(
+                &bin,
+                &format!(
+                    "#!{}\n[ \"$1\" = -h ] || exit 1\ncat \"$0.usage\"\n",
+                    system_paths::BIN_SH
+                ),
+            );
             let got = std::process::Command::new(system_paths::BIN_BASH)
                 .args(["-c", &half])
                 .env_clear()
@@ -427,22 +556,57 @@ mod tests {
         let own = std::env::current_exe().unwrap().display().to_string();
         let steps = format!("bin SPIRA_FIXTURE_BIN gate\nbin SPIRA_GUARD_BIN lifecycle-guard\nstep test \"$SPIRA_FIXTURE_BIN\" = '{own}'\nstep : \"$SPIRA_GUARD_BIN\" && test \"$SPIRA_GUARD_BIN\" = lifecycle-guard\n");
         let (_t, root, tip) = repo_with_fences("fence-own-bin", &steps);
-        assert_eq!(fence_run(&root, &tip, "gate"), 0, "the installed gate does not know a subcommand this tree adds");
-        assert_eq!(fence_run(&root, &tip, "lifecycle-guard"), 0, "any other bin is the installed one by bare name");
+        assert_eq!(
+            fence_run(&root, &tip, "gate"),
+            0,
+            "the installed gate does not know a subcommand this tree adds"
+        );
+        assert_eq!(
+            fence_run(&root, &tip, "lifecycle-guard"),
+            0,
+            "any other bin is the installed one by bare name"
+        );
     }
 
     // Real bash and git: the contract is how a fence process's own exit status is read.
     #[test_id(tfysag0)]
     #[test]
     fn one_named_fence_runs_at_the_tip_and_its_exit_is_the_answer() {
-        let (_t, root, tip) = repo_with_fences("fence-run", "step bash spira/ok.sh\nstep bash spira/bad.sh\nstep bash spira/refuse.sh\n");
+        let (_t, root, tip) = repo_with_fences(
+            "fence-run",
+            "step bash spira/ok.sh\nstep bash spira/bad.sh\nstep bash spira/refuse.sh\n",
+        );
         assert_eq!(fence_run(&root, &tip, "ok"), 0);
-        assert_eq!(fence_run(&root, &tip, "bad"), 1, "any red exit of the fence is a red");
-        assert_eq!(fence_run(&root, &tip, "refuse"), 2, "a fence's refusal (75) is no verdict, not a red");
-        assert_eq!(fence_run(&root, &tip, "fence-ok"), 2, "the round's `fence-` prefix is not part of the fence's name");
-        assert_eq!(fence_run(&root, &tip, "nonesuch"), 2, "an unknown fence cannot be run, which is not a pass");
-        assert_eq!(fence_run(&root, "0000000000000000000000000000000000000000", "ok"), 2, "a tip the repository lacks cannot be run");
+        assert_eq!(
+            fence_run(&root, &tip, "bad"),
+            1,
+            "any red exit of the fence is a red"
+        );
+        assert_eq!(
+            fence_run(&root, &tip, "refuse"),
+            2,
+            "a fence's refusal (75) is no verdict, not a red"
+        );
+        assert_eq!(
+            fence_run(&root, &tip, "fence-ok"),
+            2,
+            "the round's `fence-` prefix is not part of the fence's name"
+        );
+        assert_eq!(
+            fence_run(&root, &tip, "nonesuch"),
+            2,
+            "an unknown fence cannot be run, which is not a pass"
+        );
+        assert_eq!(
+            fence_run(&root, "0000000000000000000000000000000000000000", "ok"),
+            2,
+            "a tip the repository lacks cannot be run"
+        );
         let trees = testkit::git(std::path::Path::new(&root), &["worktree", "list"]);
-        assert_eq!(trees.lines().count(), 1, "the throwaway checkout is removed: {trees}");
+        assert_eq!(
+            trees.lines().count(),
+            1,
+            "the throwaway checkout is removed: {trees}"
+        );
     }
 }

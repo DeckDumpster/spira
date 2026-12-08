@@ -69,15 +69,22 @@ impl TopicRecord {
         all.mixed |= self.mixed || all.retained != self.retained;
         all.retained = self.retained;
         all.last_seen = all.last_seen.max(self.last_seen);
-        keep(&mut all.publishers, self.publishers.iter().map(String::as_str));
+        keep(
+            &mut all.publishers,
+            self.publishers.iter().map(String::as_str),
+        );
         keep(&mut all.resident, self.resident.iter().map(String::as_str));
         all
     }
 
     /// Whether a store holding `written` has to be told of `self`.
     fn outdates(&self, written: &TopicRecord) -> bool {
-        u128::from(self.last_seen.saturating_sub(written.last_seen)) >= LAST_SEEN_RESOLUTION.as_millis()
-            || TopicRecord { last_seen: written.last_seen, ..self.clone() } != *written
+        u128::from(self.last_seen.saturating_sub(written.last_seen))
+            >= LAST_SEEN_RESOLUTION.as_millis()
+            || TopicRecord {
+                last_seen: written.last_seen,
+                ..self.clone()
+            } != *written
     }
 }
 
@@ -106,40 +113,68 @@ struct Registry {
 }
 
 impl Registry {
-    fn saw(&mut self, topic: &str, retained: bool, publisher: Option<&str>, resident: bool, now_ms: u64) {
+    fn saw(
+        &mut self,
+        topic: &str,
+        retained: bool,
+        publisher: Option<&str>,
+        resident: bool,
+        now_ms: u64,
+    ) {
         let family = topics::family(topic);
         let announced = self.announced(&family);
-        let row = self.rows.entry(family.clone()).or_insert_with(|| TopicRecord {
-            family: family.clone(),
-            retained,
-            mixed: false,
-            first_seen: now_ms,
-            last_seen: now_ms,
-            publishers: BTreeSet::new(),
-            resident: BTreeSet::new(),
-        });
+        let row = self
+            .rows
+            .entry(family.clone())
+            .or_insert_with(|| TopicRecord {
+                family: family.clone(),
+                retained,
+                mixed: false,
+                first_seen: now_ms,
+                last_seen: now_ms,
+                publishers: BTreeSet::new(),
+                resident: BTreeSet::new(),
+            });
         row.mixed |= row.retained != retained;
         row.retained = retained;
         row.last_seen = row.last_seen.max(now_ms);
         keep(&mut row.publishers, publisher);
-        keep(&mut row.resident, publisher.filter(|p| resident && (announced.is_empty() || announced.contains(*p))));
+        keep(
+            &mut row.resident,
+            publisher.filter(|p| resident && (announced.is_empty() || announced.contains(*p))),
+        );
         self.settle(&family, &announced);
     }
 
     /// The up publishers that announced a filter meeting `family`.
     fn announced(&self, family: &str) -> BTreeSet<String> {
-        let meets = |p: &Presence| p.up && p.families.iter().any(|f| topics::filter_meets_family(f, family));
-        self.presence.iter().filter(|(_, p)| meets(p)).map(|(n, _)| n.clone()).collect()
+        let meets = |p: &Presence| {
+            p.up && p
+                .families
+                .iter()
+                .any(|f| topics::filter_meets_family(f, family))
+        };
+        self.presence
+            .iter()
+            .filter(|(_, p)| meets(p))
+            .map(|(n, _)| n.clone())
+            .collect()
     }
 
     /// A family with an announcing publisher is resident to the announcers alone: a name an
     /// earlier release left is superseded.
     fn settle(&mut self, family: &str, announced: &BTreeSet<String>) {
-        let Some(row) = self.rows.get_mut(family) else { return };
+        let Some(row) = self.rows.get_mut(family) else {
+            return;
+        };
         if !announced.is_empty() {
             row.resident = announced.iter().take(NAMES).cloned().collect();
         }
-        if self.written.get(family).is_none_or(|written| row.outdates(written)) {
+        if self
+            .written
+            .get(family)
+            .is_none_or(|written| row.outdates(written))
+        {
             self.changed.insert(family.to_string());
         }
     }
@@ -150,10 +185,31 @@ impl Registry {
         if value.is_null() {
             self.presence.remove(name);
         } else {
-            let families = value["families"].as_array().map(|a| a.iter().filter_map(|f| f.as_str().map(String::from)).collect()).unwrap_or_default();
+            let families = value["families"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|f| f.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
             let up = value["state"] == "up";
-            let gone_since = if up { None } else { self.presence.get(name).and_then(|p| p.gone_since).or_else(|| Some(Instant::now())) };
-            self.presence.insert(name.to_string(), Presence { up, gone_since, families });
+            let gone_since = if up {
+                None
+            } else {
+                self.presence
+                    .get(name)
+                    .and_then(|p| p.gone_since)
+                    .or_else(|| Some(Instant::now()))
+            };
+            self.presence.insert(
+                name.to_string(),
+                Presence {
+                    up,
+                    gone_since,
+                    families,
+                },
+            );
         }
         self.reconcile(now_ms);
     }
@@ -162,18 +218,26 @@ impl Registry {
         if !self.loaded {
             return;
         }
-        let wanted: BTreeSet<String> =
-            self.presence.values().filter(|p| p.up).flat_map(|p| p.families.iter()).filter(|f| topics::family(f) == **f).cloned().collect();
+        let wanted: BTreeSet<String> = self
+            .presence
+            .values()
+            .filter(|p| p.up)
+            .flat_map(|p| p.families.iter())
+            .filter(|f| topics::family(f) == **f)
+            .cloned()
+            .collect();
         for family in wanted {
-            self.rows.entry(family.clone()).or_insert_with(|| TopicRecord {
-                family,
-                retained: true,
-                mixed: false,
-                first_seen: now_ms,
-                last_seen: now_ms,
-                publishers: BTreeSet::new(),
-                resident: BTreeSet::new(),
-            });
+            self.rows
+                .entry(family.clone())
+                .or_insert_with(|| TopicRecord {
+                    family,
+                    retained: true,
+                    mixed: false,
+                    first_seen: now_ms,
+                    last_seen: now_ms,
+                    publishers: BTreeSet::new(),
+                    resident: BTreeSet::new(),
+                });
         }
         for family in self.rows.keys().cloned().collect::<Vec<_>>() {
             let announced = self.announced(&family);
@@ -188,12 +252,15 @@ impl Registry {
         if !self.loaded {
             return Vec::new();
         }
-        let resident: BTreeSet<&String> = self.rows.values().flat_map(|r| r.resident.iter()).collect();
+        let resident: BTreeSet<&String> =
+            self.rows.values().flat_map(|r| r.resident.iter()).collect();
         let held = |p: &Presence| p.gone_since.is_some_and(|since| since.elapsed() >= FLUSH);
         let clears: Vec<String> = self
             .presence
             .iter()
-            .filter(|(n, p)| !p.up && held(p) && !resident.contains(n) && !self.clearing.contains(*n))
+            .filter(|(n, p)| {
+                !p.up && held(p) && !resident.contains(n) && !self.clearing.contains(*n)
+            })
             .map(|(n, _)| n.clone())
             .take(room)
             .collect();
@@ -227,9 +294,13 @@ impl Registry {
     }
 
     fn take_changed(&mut self) -> Vec<TopicRecord> {
-        let taken: Vec<TopicRecord> = std::mem::take(&mut self.changed).iter().filter_map(|f| self.rows.get(f).cloned()).collect();
+        let taken: Vec<TopicRecord> = std::mem::take(&mut self.changed)
+            .iter()
+            .filter_map(|f| self.rows.get(f).cloned())
+            .collect();
         // A failed write leaves its families in `changed`, so recording them here loses nothing.
-        self.written.extend(taken.iter().map(|r| (r.family.clone(), r.clone())));
+        self.written
+            .extend(taken.iter().map(|r| (r.family.clone(), r.clone())));
         taken
     }
 }
@@ -240,37 +311,66 @@ fn lock(registry: &Mutex<Registry>) -> MutexGuard<'_, Registry> {
 
 /// Loads the stored rows once, then writes every changed row in one txn (more only past the
 /// store's txn limit). What could not be written stays changed. `writer` names this process.
-fn flush<B: Backend>(registry: &Mutex<Registry>, contract: &Contract<B>, writer: &str) -> Result<(), String> {
+fn flush<B: Backend>(
+    registry: &Mutex<Registry>,
+    contract: &Contract<B>,
+    writer: &str,
+) -> Result<(), String> {
     if !lock(registry).loaded {
-        let (items, _) = contract.list(&[keys::TOPICS], &Selector::Everything).map_err(|e| format!("the record is unread: {e}"))?;
+        let (items, _) = contract
+            .list(&[keys::TOPICS], &Selector::Everything)
+            .map_err(|e| format!("the record is unread: {e}"))?;
         let stored = items
             .into_iter()
-            .map(|i| serde_json::from_value(i.value.data).map_err(|e| format!("the record is unread: {}: {e}", i.key)))
+            .map(|i| {
+                serde_json::from_value(i.value.data)
+                    .map_err(|e| format!("the record is unread: {}: {e}", i.key))
+            })
             .collect::<Result<_, String>>()?;
         lock(registry).load(stored, contract.wall_ms());
     }
     let changed = lock(registry).take_changed();
     for (n, chunk) in changed.chunks(CHUNK).enumerate() {
         if let Err(e) = write(contract, chunk, writer) {
-            lock(registry).changed.extend(changed[n * CHUNK..].iter().map(|r| r.family.clone()));
+            lock(registry)
+                .changed
+                .extend(changed[n * CHUNK..].iter().map(|r| r.family.clone()));
             return Err(format!("the record is unwritten: {e}"));
         }
     }
     Ok(())
 }
 
-fn write<B: Backend>(contract: &Contract<B>, rows: &[TopicRecord], writer: &str) -> Result<(), String> {
+fn write<B: Backend>(
+    contract: &Contract<B>,
+    rows: &[TopicRecord],
+    writer: &str,
+) -> Result<(), String> {
     let mut txn = Txn::new();
     for row in rows {
-        txn = txn.put(&keys::topic(&row.family), Object::new(serde_json::to_value(row).map_err(|e| e.to_string())?));
+        txn = txn.put(
+            &keys::topic(&row.family),
+            Object::new(serde_json::to_value(row).map_err(|e| e.to_string())?),
+        );
     }
     // The head moves with every commit, so no id that has committed is ever sent again.
     let head = contract.head().map_err(|e| e.to_string())?;
-    contract.txn(&txn, &Request::new(&format!("{writer}/{head}"), "lc-serve", "topic-tap")).map(drop).map_err(|e| e.to_string())
+    contract
+        .txn(
+            &txn,
+            &Request::new(&format!("{writer}/{head}"), "lc-serve", "topic-tap"),
+        )
+        .map(drop)
+        .map_err(|e| e.to_string())
 }
 
 /// Flushes, then pauses [`FLUSH`], for as long as `pause` says to go on.
-fn flush_every<B: Backend>(registry: &Mutex<Registry>, contract: &Contract<B>, writer: &str, mut pause: impl FnMut(Duration) -> bool) {
+fn flush_every<B: Backend>(
+    registry: &Mutex<Registry>,
+    contract: &Contract<B>,
+    writer: &str,
+    mut pause: impl FnMut(Duration) -> bool,
+) {
     let _holder = state_store::phases::holder_scoped("topic-flush", crate::slow::SERVER_CALLER);
     loop {
         if let Err(e) = flush(registry, contract, writer) {
@@ -299,12 +399,24 @@ pub(crate) fn serve<B: Backend + Send + Sync + 'static>(store: &Arc<Store<B>>) {
     }
 }
 
-fn start<B: Backend + Send + Sync + 'static>(store: &Arc<Store<B>>, socket: PathBuf, mut rng: SeededRng) -> Result<(), String> {
+fn start<B: Backend + Send + Sync + 'static>(
+    store: &Arc<Store<B>>,
+    socket: PathBuf,
+    mut rng: SeededRng,
+) -> Result<(), String> {
     let registry = Arc::new(Mutex::new(Registry::default()));
     // The broker drops the older of two clients sharing an id.
-    let client_id = format!("spira-lc-topics-{}-{:016x}", std::process::id(), rng.next_u64());
+    let client_id = format!(
+        "spira-lc-topics-{}-{:016x}",
+        std::process::id(),
+        rng.next_u64()
+    );
     let spawn = |name: &str, body: Box<dyn FnOnce() + Send>| {
-        std::thread::Builder::new().name(name.into()).spawn(body).map(drop).map_err(|e| format!("cannot start {name}: {e}"))
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(body)
+            .map(drop)
+            .map_err(|e| format!("cannot start {name}: {e}"))
     };
     let (flushed, flushing, writer) = (store.clone(), registry.clone(), client_id.clone());
     spawn(
@@ -323,13 +435,30 @@ fn start<B: Backend + Send + Sync + 'static>(store: &Arc<Store<B>>, socket: Path
             let heard_by = registry.clone();
             let heard_now = clocked.clone();
             listen(&socket, &client_id, &registry, |p| {
-                let user = p.properties.as_ref().map_or(&[][..], |p| &p.user_properties);
-                let property = |name: &str| user.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+                let user = p
+                    .properties
+                    .as_ref()
+                    .map_or(&[][..], |p| &p.user_properties);
+                let property = |name: &str| {
+                    user.iter()
+                        .find(|(k, _)| k == name)
+                        .map(|(_, v)| v.as_str())
+                };
                 let topic = String::from_utf8_lossy(&p.topic);
                 let now = clocked.contract().wall_ms();
                 let mut registry = lock(&heard_by);
-                registry.saw(&topic, p.retain, property(PUBLISHER_PROPERTY), property(RESIDENT_PROPERTY) == Some("true"), now);
-                if let Some(name) = topic.strip_prefix(PRESENCE).and_then(|n| n.strip_prefix('/')).filter(|n| !n.contains('/')) {
+                registry.saw(
+                    &topic,
+                    p.retain,
+                    property(PUBLISHER_PROPERTY),
+                    property(RESIDENT_PROPERTY) == Some("true"),
+                    now,
+                );
+                if let Some(name) = topic
+                    .strip_prefix(PRESENCE)
+                    .and_then(|n| n.strip_prefix('/'))
+                    .filter(|n| !n.contains('/'))
+                {
                     registry.heard_presence(name, &p.payload, heard_now.contract().wall_ms());
                 }
             })
@@ -347,7 +476,12 @@ struct Ended {
 
 /// Holds a subscription for as long as there is a broker, waiting for the next one to make its
 /// socket in between.
-fn listen(socket: &Path, client_id: &str, registry: &Mutex<Registry>, mut heard: impl FnMut(&Publish)) {
+fn listen(
+    socket: &Path,
+    client_id: &str,
+    registry: &Mutex<Registry>,
+    mut heard: impl FnMut(&Publish),
+) {
     let mut watch = SocketWatch::new(socket);
     // Whether the broker's socket has just appeared, so a refusal is a not-yet.
     let mut announced = false;
@@ -358,9 +492,14 @@ fn listen(socket: &Path, client_id: &str, registry: &Mutex<Registry>, mut heard:
         watch.drain();
         let attempt = |_| {
             let ended = session(socket, client_id, registry, &mut heard);
-            if ended.refused { Err(ended) } else { Ok(ended) }
+            if ended.refused {
+                Err(ended)
+            } else {
+                Ok(ended)
+            }
         };
-        let ended = wait_out_refusal(announced, CONNECT_DEADLINE, attempt, |_| true).unwrap_or_else(|refused| refused);
+        let ended = wait_out_refusal(announced, CONNECT_DEADLINE, attempt, |_| true)
+            .unwrap_or_else(|refused| refused);
         if ended.connected {
             say(&format!("topic tap: lost the broker: {}", ended.why));
             // Once at once, in case only this connection went.
@@ -369,7 +508,10 @@ fn listen(socket: &Path, client_id: &str, registry: &Mutex<Registry>, mut heard:
         }
         if !std::mem::replace(&mut down, true) {
             let unwatched = armed.err().map(|e| format!(" ({e})")).unwrap_or_default();
-            say(&format!("topic tap: cannot connect: {}{unwatched}", ended.why));
+            say(&format!(
+                "topic tap: cannot connect: {}{unwatched}",
+                ended.why
+            ));
         }
         sleep_until_readable([watch.fd(), None], Some(FLUSH));
         announced = watch.drain();
@@ -377,9 +519,23 @@ fn listen(socket: &Path, client_id: &str, registry: &Mutex<Registry>, mut heard:
 }
 
 /// One connection, from the attempt to its end.
-fn session(socket: &Path, client_id: &str, registry: &Mutex<Registry>, heard: &mut impl FnMut(&Publish)) -> Ended {
-    let unmade = |why: String, refused: bool| Ended { why, connected: false, refused };
-    let Some(path) = socket.to_str() else { return unmade(format!("socket path {} is not UTF-8", socket.display()), false) };
+fn session(
+    socket: &Path,
+    client_id: &str,
+    registry: &Mutex<Registry>,
+    heard: &mut impl FnMut(&Publish),
+) -> Ended {
+    let unmade = |why: String, refused: bool| Ended {
+        why,
+        connected: false,
+        refused,
+    };
+    let Some(path) = socket.to_str() else {
+        return unmade(
+            format!("socket path {} is not UTF-8", socket.display()),
+            false,
+        );
+    };
     let mut options = MqttOptions::new(client_id, path, 0);
     options.set_transport(Transport::Unix);
     options.set_connection_timeout(CONNECT_DEADLINE.as_secs());
@@ -400,7 +556,11 @@ fn session(socket: &Path, client_id: &str, registry: &Mutex<Registry>, heard: &m
     let mut presence = Filter::new(format!("{}/+", PRESENCE), QoS::AtMostOnce);
     presence.preserve_retain = true;
     presence.retain_forward_rule = RetainForwardRule::OnEverySubscribe;
-    let ended = |why: String| Ended { why, connected: true, refused: false };
+    let ended = |why: String| Ended {
+        why,
+        connected: true,
+        refused: false,
+    };
     if let Err(e) = client.try_subscribe_many([everything, presence]) {
         return unmade(format!("cannot subscribe: {e}"), false);
     }
@@ -411,13 +571,17 @@ fn session(socket: &Path, client_id: &str, registry: &Mutex<Registry>, heard: &m
     loop {
         let room = IN_FLIGHT.saturating_sub(queued.len() + unacked.len());
         for topic in lock(registry).take_clears(room) {
-            if let Err(e) = client.try_publish(topic.clone(), QoS::AtLeastOnce, true, Vec::<u8>::new()) {
+            if let Err(e) =
+                client.try_publish(topic.clone(), QoS::AtLeastOnce, true, Vec::<u8>::new())
+            {
                 return ended(format!("cannot clear a retained record: {e}"));
             }
             queued.push_back(topic);
         }
         match connection.recv_timeout(FLUSH) {
-            Ok(Ok(Event::Outgoing(Outgoing::Publish(id)))) => unacked.extend(queued.pop_front().map(|t| (id, t))),
+            Ok(Ok(Event::Outgoing(Outgoing::Publish(id)))) => {
+                unacked.extend(queued.pop_front().map(|t| (id, t)))
+            }
             Ok(Ok(Event::Incoming(Packet::PubAck(ack)))) => {
                 if let Some(topic) = unacked.remove(&ack.pkid) {
                     say(&format!("topic tap: cleared {topic}"));
@@ -426,8 +590,18 @@ fn session(socket: &Path, client_id: &str, registry: &Mutex<Registry>, heard: &m
             }
             Ok(Ok(Event::Incoming(Packet::Publish(p)))) => heard(&p),
             Ok(Ok(Event::Incoming(Packet::SubAck(ack)))) => {
-                if !ack.return_codes.iter().all(|c| matches!(c, SubscribeReasonCode::Success(_))) {
-                    return unmade(format!("the broker refused the subscription: {:?}", ack.return_codes), false);
+                if !ack
+                    .return_codes
+                    .iter()
+                    .all(|c| matches!(c, SubscribeReasonCode::Success(_)))
+                {
+                    return unmade(
+                        format!(
+                            "the broker refused the subscription: {:?}",
+                            ack.return_codes
+                        ),
+                        false,
+                    );
                 }
                 say("topic tap subscribed");
             }
@@ -447,11 +621,26 @@ mod tests {
     use super::*;
 
     fn contract() -> Contract<MemBackend> {
-        Contract::open(MemBackend::new(), Ports::virtual_clock(&VirtualClock::new(0)), Config { min_lock_ttl_ms: 1_000 }).unwrap()
+        Contract::open(
+            MemBackend::new(),
+            Ports::virtual_clock(&VirtualClock::new(0)),
+            Config {
+                min_lock_ttl_ms: 1_000,
+            },
+        )
+        .unwrap()
     }
 
     fn stored(contract: &Contract<MemBackend>, family: &str) -> TopicRecord {
-        serde_json::from_value(contract.get(&keys::topic(family)).unwrap().unwrap().value.data).unwrap()
+        serde_json::from_value(
+            contract
+                .get(&keys::topic(family))
+                .unwrap()
+                .unwrap()
+                .value
+                .data,
+        )
+        .unwrap()
     }
 
     #[test_id(t0bllvw)]
@@ -465,8 +654,14 @@ mod tests {
         again.saw("a/sp-2", false, Some("new"), true, 500);
         flush(&Mutex::new(again), &contract, "second").unwrap();
         let got = stored(&contract, "a/+");
-        assert_eq!((got.retained, got.mixed, got.first_seen, got.last_seen), (false, true, 100, 500));
-        assert_eq!(got.publishers, BTreeSet::from(["new".to_string(), "old".to_string()]));
+        assert_eq!(
+            (got.retained, got.mixed, got.first_seen, got.last_seen),
+            (false, true, 100, 500)
+        );
+        assert_eq!(
+            got.publishers,
+            BTreeSet::from(["new".to_string(), "old".to_string()])
+        );
         assert_eq!(got.resident, BTreeSet::from(["new".to_string()]));
     }
 
@@ -494,10 +689,23 @@ mod tests {
         // Letters only, so each is a family of its own.
         let letter = |n: usize| char::from(b'a' + (n % 26) as u8);
         for n in 0..CHUNK * 2 + 1 {
-            lock(&registry).saw(&format!("f/{}{}", letter(n / 26), letter(n)), true, None, false, 1);
+            lock(&registry).saw(
+                &format!("f/{}{}", letter(n / 26), letter(n)),
+                true,
+                None,
+                false,
+                1,
+            );
         }
         flush(&registry, &contract, "w").unwrap();
-        assert_eq!(contract.list(&[keys::TOPICS], &Selector::Everything).unwrap().0.len(), CHUNK * 2 + 1);
+        assert_eq!(
+            contract
+                .list(&[keys::TOPICS], &Selector::Everything)
+                .unwrap()
+                .0
+                .len(),
+            CHUNK * 2 + 1
+        );
     }
 
     #[test_id(toml48z)]
@@ -509,10 +717,19 @@ mod tests {
         let mut pauses = 0;
         flush_every(&registry, &contract, "w", |pause| {
             assert_eq!(pause, FLUSH);
-            assert!(contract.head().unwrap() <= head + pauses, "more than one write before pause {pauses}");
+            assert!(
+                contract.head().unwrap() <= head + pauses,
+                "more than one write before pause {pauses}"
+            );
             pauses += 1;
             for n in 0..100 {
-                lock(&registry).saw(&format!("a/sp-{n}"), true, None, false, pauses * LAST_SEEN_RESOLUTION.as_millis() as u64 + n);
+                lock(&registry).saw(
+                    &format!("a/sp-{n}"),
+                    true,
+                    None,
+                    false,
+                    pauses * LAST_SEEN_RESOLUTION.as_millis() as u64 + n,
+                );
             }
             pauses < 4
         });
@@ -527,7 +744,13 @@ mod tests {
             label = Some(state_store::phases::holder());
             false
         });
-        assert_eq!(label, Some(("topic-flush".to_string(), crate::slow::SERVER_CALLER.to_string())));
+        assert_eq!(
+            label,
+            Some((
+                "topic-flush".to_string(),
+                crate::slow::SERVER_CALLER.to_string()
+            ))
+        );
     }
 
     #[test_id(thkmxbj)]
@@ -544,7 +767,13 @@ mod tests {
         lock(&registry).saw(&oversize, true, None, false, 1);
         let why = flush(&registry, &contract, "w").unwrap_err();
         assert!(why.contains("unwritten"), "{why}");
-        let written = || contract.list(&[keys::TOPICS], &Selector::Everything).unwrap().0.len();
+        let written = || {
+            contract
+                .list(&[keys::TOPICS], &Selector::Everything)
+                .unwrap()
+                .0
+                .len()
+        };
         assert_eq!(written(), CHUNK, "the first txn committed");
         lock(&registry).rows.remove(&oversize);
         flush(&registry, &contract, "w").unwrap();
@@ -559,16 +788,26 @@ mod tests {
         lock(&before).saw("a/sp-1", true, None, false, 100);
         flush(&before, &contract, "first").unwrap();
         let unreadable = Txn::new().put(&keys::topic("bad"), Object::new(serde_json::json!({})));
-        contract.txn(&unreadable, &Request::new("bad", "t", "t")).unwrap();
+        contract
+            .txn(&unreadable, &Request::new("bad", "t", "t"))
+            .unwrap();
         let again = Mutex::new(Registry::default());
         lock(&again).saw("a/sp-2", true, Some("new"), false, 500);
         let head = contract.head().unwrap();
         let why = flush(&again, &contract, "second").unwrap_err();
         assert!(why.contains("unread"), "{why}");
         assert_eq!(contract.head().unwrap(), head);
-        contract.delete(&keys::topic("bad"), None, &Request::new("mend", "t", "t")).unwrap();
+        contract
+            .delete(&keys::topic("bad"), None, &Request::new("mend", "t", "t"))
+            .unwrap();
         flush(&again, &contract, "second").unwrap();
-        assert_eq!((stored(&contract, "a/+").first_seen, stored(&contract, "a/+").last_seen), (100, 500));
+        assert_eq!(
+            (
+                stored(&contract, "a/+").first_seen,
+                stored(&contract, "a/+").last_seen
+            ),
+            (100, 500)
+        );
     }
 
     #[test_id(t82u68y)]
@@ -581,11 +820,22 @@ mod tests {
         }
         flush(&registry, store.contract(), "w").unwrap();
         let ask = |flags: &[&str]| {
-            let argv: Vec<String> = ["topics"].iter().chain(flags).map(|s| s.to_string()).collect();
+            let argv: Vec<String> = ["topics"]
+                .iter()
+                .chain(flags)
+                .map(|s| s.to_string())
+                .collect();
             crate::control::verbs::run(&store, &argv)
         };
-        let read = |flags: &[&str]| -> serde_json::Value { serde_json::from_str(&ask(flags).1).unwrap() };
-        assert_eq!((read(&["--limit", "2"])["topics"].as_array().unwrap().len(), &read(&["--limit", "2"])["next"]), (2, &serde_json::Value::Null));
+        let read =
+            |flags: &[&str]| -> serde_json::Value { serde_json::from_str(&ask(flags).1).unwrap() };
+        assert_eq!(
+            (
+                read(&["--limit", "2"])["topics"].as_array().unwrap().len(),
+                &read(&["--limit", "2"])["next"]
+            ),
+            (2, &serde_json::Value::Null)
+        );
         assert_eq!(read(&["--limit", "1"])["next"], "a");
         assert_eq!(read(&["--after", "a"])["topics"][0]["family"], "b");
         assert_eq!(read(&["--limit", "10000"])["next"], serde_json::Value::Null);
@@ -620,9 +870,15 @@ mod tests {
     #[test]
     fn a_new_publisher_name_or_a_flipped_retain_flag_is_written_at_the_next_flush() {
         let (writes, got) = two_publishes((true, "p", 1_000), (true, "q", 6_000));
-        assert_eq!((writes, got.publishers, got.last_seen), (2, BTreeSet::from(["p".to_string(), "q".to_string()]), 6_000));
+        assert_eq!(
+            (writes, got.publishers, got.last_seen),
+            (2, BTreeSet::from(["p".to_string(), "q".to_string()]), 6_000)
+        );
         let (writes, got) = two_publishes((true, "p", 1_000), (false, "p", 6_000));
-        assert_eq!((writes, got.retained, got.mixed, got.last_seen), (2, false, true, 6_000));
+        assert_eq!(
+            (writes, got.retained, got.mixed, got.last_seen),
+            (2, false, true, 6_000)
+        );
     }
 
     #[test_id(tep596t)]
@@ -673,23 +929,47 @@ mod tests {
         }
         let row = &registry.rows["a/+"];
         assert_eq!((row.publishers.len(), row.resident.len()), (NAMES, NAMES));
-        assert_eq!(row.publishers.iter().next().map(String::as_str), Some("p04"));
+        assert_eq!(
+            row.publishers.iter().next().map(String::as_str),
+            Some("p04")
+        );
     }
 
     #[test_id(to07vxq)]
     #[test]
     fn an_unacknowledged_clear_keeps_its_name_and_hold_and_is_offered_again_next_session() {
-        let mut registry = Registry { loaded: true, ..Registry::default() };
+        let mut registry = Registry {
+            loaded: true,
+            ..Registry::default()
+        };
         let long_gone = Instant::now() - FLUSH;
         for n in 0..6 {
-            registry.presence.insert(format!("g{n}"), Presence { up: false, gone_since: Some(long_gone), families: Vec::new() });
+            registry.presence.insert(
+                format!("g{n}"),
+                Presence {
+                    up: false,
+                    gone_since: Some(long_gone),
+                    families: Vec::new(),
+                },
+            );
         }
         assert_eq!(registry.take_clears(4).len(), 4);
-        assert_eq!(registry.take_clears(4), ["publisher/g4", "publisher/g5"], "names being cleared are not offered twice");
+        assert_eq!(
+            registry.take_clears(4),
+            ["publisher/g4", "publisher/g5"],
+            "names being cleared are not offered twice"
+        );
         registry.cleared("g0");
         assert!(!registry.presence.contains_key("g0"));
         registry.clearing.clear();
-        assert_eq!(registry.take_clears(10).len(), 5, "the session broke: the five unacknowledged are due again at once");
-        assert!(registry.presence.values().all(|p| p.gone_since == Some(long_gone)));
+        assert_eq!(
+            registry.take_clears(10).len(),
+            5,
+            "the session broke: the five unacknowledged are due again at once"
+        );
+        assert!(registry
+            .presence
+            .values()
+            .all(|p| p.gone_since == Some(long_gone)));
     }
 }

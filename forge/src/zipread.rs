@@ -12,7 +12,12 @@ pub struct Unread;
 
 /// Downloads the run's `batch-results-*` artifact zip to a temp dir; `Ok(None)` if the run
 /// has none. Caller removes the parent dir.
-fn artifact_zip(gh: &dyn Gh, proc: &dyn Proc, repo: &Path, run_id: &str) -> Result<Option<PathBuf>, Unread> {
+fn artifact_zip(
+    gh: &dyn Gh,
+    proc: &dyn Proc,
+    repo: &Path,
+    run_id: &str,
+) -> Result<Option<PathBuf>, Unread> {
     let list = gh.call(
         Some(repo),
         &[
@@ -118,7 +123,12 @@ except Exception:
 /// The run's full red/flaky suite list, or "" if there is no artifact to read. A
 /// `artifact-truncated: n/m` line means the artifact's own count disagrees with what it
 /// holds — the caller must not attribute against a partial list.
-pub fn red_suites_artifact(gh: &dyn Gh, proc: &dyn Proc, repo: &Path, run_id: &str) -> Result<String, Unread> {
+pub fn red_suites_artifact(
+    gh: &dyn Gh,
+    proc: &dyn Proc,
+    repo: &Path,
+    run_id: &str,
+) -> Result<String, Unread> {
     let Some(zip) = artifact_zip(gh, proc, repo, run_id)? else {
         return Ok(String::new());
     };

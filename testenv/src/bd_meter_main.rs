@@ -3,8 +3,8 @@
 //   bd-meter --install <home>     make a suite HOME and link bd / bd-embedded to this binary
 //   bd … | bd-embedded …          (as a link) run the real one, log its wall to $SPIRA_BD_LOG
 
-use std::process::Command;
 use std::path::PathBuf;
+use std::process::Command;
 use std::process::ExitCode;
 use std::time::Instant;
 use testenv::bdmeter;

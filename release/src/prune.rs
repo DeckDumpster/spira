@@ -26,9 +26,13 @@ fn pid_alive(pid: &str) -> bool {
 /// a deleted release fails every commit there, and the dwarf cannot rewrite it.
 fn hook_referenced(cfg: &Config) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    let Some(run) = cfg.run.as_ref() else { return out };
+    let Some(run) = cfg.run.as_ref() else {
+        return out;
+    };
     let prefix = format!("{}/", cfg.releases.display());
-    let Ok(rd) = fs::read_dir(run.join("worktree")) else { return out };
+    let Ok(rd) = fs::read_dir(run.join("worktree")) else {
+        return out;
+    };
     for e in rd.flatten() {
         // Stale worktrees (untouched for STALE_WORKTREE_SECS) no longer pin releases (sp-doweq).
         let fresh = e
@@ -41,11 +45,19 @@ fn hook_referenced(cfg: &Config) -> BTreeSet<String> {
         if !fresh {
             continue;
         }
-        let Ok(dotgit) = fs::read_to_string(e.path().join(".git")) else { continue };
-        let Some(gitdir) = dotgit.trim().strip_prefix("gitdir:") else { continue };
-        let Ok(hooks) = fs::read_dir(Path::new(gitdir.trim()).join("hooks")) else { continue };
+        let Ok(dotgit) = fs::read_to_string(e.path().join(".git")) else {
+            continue;
+        };
+        let Some(gitdir) = dotgit.trim().strip_prefix("gitdir:") else {
+            continue;
+        };
+        let Ok(hooks) = fs::read_dir(Path::new(gitdir.trim()).join("hooks")) else {
+            continue;
+        };
         for h in hooks.flatten() {
-            let Ok(text) = fs::read_to_string(h.path()) else { continue };
+            let Ok(text) = fs::read_to_string(h.path()) else {
+                continue;
+            };
             shas_after(&text, &prefix, &mut out);
         }
     }
@@ -54,7 +66,10 @@ fn hook_referenced(cfg: &Config) -> BTreeSet<String> {
 
 fn shas_after(text: &str, prefix: &str, out: &mut BTreeSet<String>) {
     for part in text.split(prefix).skip(1) {
-        let sha: String = part.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+        let sha: String = part
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .collect();
         if crate::is_sha(&sha) {
             out.insert(sha);
         }
@@ -66,7 +81,9 @@ fn shas_after(text: &str, prefix: &str, out: &mut BTreeSet<String>) {
 /// unreadable pin keeps its release and is reported.
 fn pinned_releases(cfg: &Config) -> (BTreeSet<String>, Vec<String>) {
     let (mut kept, mut unreadable) = (BTreeSet::new(), Vec::new());
-    let Ok(rd) = fs::read_dir(&cfg.releases) else { return (kept, unreadable) };
+    let Ok(rd) = fs::read_dir(&cfg.releases) else {
+        return (kept, unreadable);
+    };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         if !crate::is_sha(&name) || !e.path().is_dir() {
@@ -113,14 +130,26 @@ pub fn prune(cfg: &Config) -> Result<Pruned, String> {
         Err(e) => return Err(format!("cannot read {}: {e}", cfg.releases.display())),
     };
     let mut releases = Vec::new();
-    let mut out = Pruned { failed: unreadable, ..Pruned::default() };
+    let mut out = Pruned {
+        failed: unreadable,
+        ..Pruned::default()
+    };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         let path = e.path();
-        if crate::is_sha(&name) && path.is_dir() && !e.file_type().map(|t| t.is_symlink()).unwrap_or(true) {
-            let built = Manifest::load(&path).ok().and_then(|m| m.built).unwrap_or_default();
+        if crate::is_sha(&name)
+            && path.is_dir()
+            && !e.file_type().map(|t| t.is_symlink()).unwrap_or(true)
+        {
+            let built = Manifest::load(&path)
+                .ok()
+                .and_then(|m| m.built)
+                .unwrap_or_default();
             releases.push((built, name));
-        } else if let Some(rest) = name.strip_prefix(".stage-").or_else(|| name.strip_prefix(".target-")) {
+        } else if let Some(rest) = name
+            .strip_prefix(".stage-")
+            .or_else(|| name.strip_prefix(".target-"))
+        {
             let pid = rest.rsplit('-').next().unwrap_or("");
             if !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()) && !pid_alive(pid) {
                 match fsutil::remove_tree(&path) {
@@ -146,9 +175,16 @@ pub fn prune(cfg: &Config) -> Result<Pruned, String> {
 }
 
 /// Activate `sha`, then prune; a prune failure is reported and never fails the activation.
-pub fn activate_and_prune(ctx: &activate::Ctx, sha: &str, hotfix_reason: Option<&str>) -> Result<(activate::Switched, Pruned), String> {
+pub fn activate_and_prune(
+    ctx: &activate::Ctx,
+    sha: &str,
+    hotfix_reason: Option<&str>,
+) -> Result<(activate::Switched, Pruned), String> {
     let switched = activate::activate(ctx, sha, hotfix_reason)?;
-    let pruned = prune(ctx.cfg).unwrap_or_else(|e| Pruned { failed: vec![e], ..Pruned::default() });
+    let pruned = prune(ctx.cfg).unwrap_or_else(|e| Pruned {
+        failed: vec![e],
+        ..Pruned::default()
+    });
     Ok((switched, pruned))
 }
 
@@ -164,11 +200,19 @@ mod tests {
         let shas: Vec<String> = (0..n).map(|i| format!("{i:x}").repeat(40)).collect();
         for (i, sha) in shas.iter().enumerate() {
             fs::create_dir_all(releases.join(sha)).unwrap();
-            fs::write(releases.join(sha).join("MANIFEST"), format!("commit {sha}\nbuilt 2026-01-0{}T00:00:00Z\n", i + 1)).unwrap();
+            fs::write(
+                releases.join(sha).join("MANIFEST"),
+                format!("commit {sha}\nbuilt 2026-01-0{}T00:00:00Z\n", i + 1),
+            )
+            .unwrap();
         }
         let mut env = BTreeMap::new();
         env.insert("HOME".to_string(), t.path().display().to_string());
-        let reg = Registered { releases: releases.display().to_string(), releases_keep: keep.to_string(), ..Default::default() };
+        let reg = Registered {
+            releases: releases.display().to_string(),
+            releases_keep: keep.to_string(),
+            ..Default::default()
+        };
         let cfg = Config::resolve_with(&Flags::default(), &env, None, &reg).unwrap();
         (t, cfg, shas)
     }
@@ -181,10 +225,16 @@ mod tests {
         let guard = spira_config::pin::pin(&oldest).unwrap();
         let out = prune(&cfg).unwrap();
         assert!(oldest.is_dir() && out.kept.contains(&shas[0]), "{out:?}");
-        assert!(out.removed.contains(&shas[1]), "an unpinned release past keep is removed: {out:?}");
+        assert!(
+            out.removed.contains(&shas[1]),
+            "an unpinned release past keep is removed: {out:?}"
+        );
         drop(guard);
         let out = prune(&cfg).unwrap();
-        assert!(!oldest.exists() && out.removed.contains(&shas[0]), "{out:?}");
+        assert!(
+            !oldest.exists() && out.removed.contains(&shas[0]),
+            "{out:?}"
+        );
     }
 
     #[test_id(tquits2)]
@@ -194,21 +244,31 @@ mod tests {
         let before = runtime::ports::thread_read_calls().expect("syscr is readable");
         prune(&cfg).unwrap();
         let reads = runtime::ports::read_calls_since(before).unwrap();
-        assert!(reads <= 6, "three MANIFESTs at two read calls each, and nothing from /proc: {reads}");
+        assert!(
+            reads <= 6,
+            "three MANIFESTs at two read calls each, and nothing from /proc: {reads}"
+        );
     }
 
     #[test_id(tmdsuzl)]
     #[test]
-    fn a_pin_taken_on_an_installed_read_only_release_holds_it_and_one_without_a_pin_file_is_prunable() {
+    fn a_pin_taken_on_an_installed_read_only_release_holds_it_and_one_without_a_pin_file_is_prunable(
+    ) {
         let (_t, cfg, shas) = fixture("release-prune-readonly", 1, 3);
         let (pinned_dir, bare_dir) = (cfg.releases.join(&shas[0]), cfg.releases.join(&shas[1]));
         spira_config::pin::create(&pinned_dir).unwrap();
         crate::fsutil::set_readonly(&pinned_dir).unwrap();
         crate::fsutil::set_readonly(&bare_dir).unwrap();
-        assert!(spira_config::pin::pin(&bare_dir).is_err(), "a read-only release without a pin file cannot be pinned");
+        assert!(
+            spira_config::pin::pin(&bare_dir).is_err(),
+            "a read-only release without a pin file cannot be pinned"
+        );
         let guard = spira_config::pin::pin(&pinned_dir).unwrap();
         let out = prune(&cfg).unwrap();
-        assert!(out.kept.contains(&shas[0]) && out.removed.contains(&shas[1]), "{out:?}");
+        assert!(
+            out.kept.contains(&shas[0]) && out.removed.contains(&shas[1]),
+            "{out:?}"
+        );
         drop(guard);
         crate::fsutil::make_writable(&pinned_dir);
     }
@@ -217,12 +277,20 @@ mod tests {
     #[test]
     fn a_release_whose_pin_cannot_be_read_is_kept_and_named() {
         let (_t, cfg, shas) = fixture("release-prune-unreadable", 1, 3);
-        let pin = cfg.releases.join(&shas[0]).join(spira_config::pin::PIN_FILE);
+        let pin = cfg
+            .releases
+            .join(&shas[0])
+            .join(spira_config::pin::PIN_FILE);
         std::os::unix::fs::symlink("loop", &pin).unwrap();
         std::fs::remove_file(&pin).unwrap();
         std::os::unix::fs::symlink(pin.file_name().unwrap(), &pin).unwrap();
         let out = prune(&cfg).unwrap();
         assert!(out.kept.contains(&shas[0]), "{out:?}");
-        assert!(out.failed.iter().any(|f| f.contains(&shas[0]) && f.contains("cannot read its pin")), "{out:?}");
+        assert!(
+            out.failed
+                .iter()
+                .any(|f| f.contains(&shas[0]) && f.contains("cannot read its pin")),
+            "{out:?}"
+        );
     }
 }

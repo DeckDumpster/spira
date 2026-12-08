@@ -15,7 +15,9 @@ pub struct Real {
 
 fn sorted_glob(dir: &Path, ext: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let Ok(entries) = fs::read_dir(dir) else { return out };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return out;
+    };
     for e in entries.flatten() {
         let p = e.path();
         if p.extension().and_then(|x| x.to_str()) == Some(ext) && p.is_file() {
@@ -28,7 +30,9 @@ fn sorted_glob(dir: &Path, ext: &str) -> Vec<PathBuf> {
 
 fn sorted_subdirs(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let Ok(entries) = fs::read_dir(dir) else { return out };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return out;
+    };
     for e in entries.flatten() {
         let p = e.path();
         if p.is_dir() {
@@ -40,14 +44,25 @@ fn sorted_subdirs(dir: &Path) -> Vec<PathBuf> {
 }
 
 fn to_result_file(p: PathBuf) -> ResultFile {
-    let suite = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+    let suite = p
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_string();
     let out_path = p.with_extension("out");
-    ResultFile { suite, result_path: p, out_path }
+    ResultFile {
+        suite,
+        result_path: p,
+        out_path,
+    }
 }
 
 impl World for Real {
     fn result_files(&self, root: &Path) -> Vec<ResultFile> {
-        let mut out: Vec<ResultFile> = sorted_glob(root, "result").into_iter().map(to_result_file).collect();
+        let mut out: Vec<ResultFile> = sorted_glob(root, "result")
+            .into_iter()
+            .map(to_result_file)
+            .collect();
         for sub in sorted_subdirs(root) {
             out.extend(sorted_glob(&sub, "result").into_iter().map(to_result_file));
         }
@@ -55,7 +70,9 @@ impl World for Real {
     }
 
     fn read_result(&self, p: &Path) -> (String, Option<u64>, Option<i32>) {
-        let Some(text) = fs::read_to_string(p).ok() else { return (String::new(), None, None) };
+        let Some(text) = fs::read_to_string(p).ok() else {
+            return (String::new(), None, None);
+        };
         let fields: Vec<&str> = text.split_whitespace().collect();
         let status = fields.first().copied().unwrap_or("").to_string();
         let secs = fields.get(2).and_then(|s| s.parse::<u64>().ok());
@@ -64,7 +81,9 @@ impl World for Real {
     }
 
     fn read(&self, p: &Path) -> Option<String> {
-        fs::read_to_string(p).ok().map(|s| s.trim_end_matches('\n').to_string())
+        fs::read_to_string(p)
+            .ok()
+            .map(|s| s.trim_end_matches('\n').to_string())
     }
 
     fn suite_source(&self, home: &Path, suite: &str) -> Option<String> {
@@ -78,12 +97,16 @@ impl World for Real {
         }
         let direct = retry.join(format!("{suite}.result"));
         if direct.is_file() {
-            return self.read(&direct).and_then(|s| s.split_whitespace().next().map(String::from));
+            return self
+                .read(&direct)
+                .and_then(|s| s.split_whitespace().next().map(String::from));
         }
         for sub in sorted_subdirs(&retry) {
             let p = sub.join(format!("{suite}.result"));
             if p.is_file() {
-                return self.read(&p).and_then(|s| s.split_whitespace().next().map(String::from));
+                return self
+                    .read(&p)
+                    .and_then(|s| s.split_whitespace().next().map(String::from));
             }
         }
         None
@@ -100,11 +123,15 @@ impl World for Real {
     }
 
     fn github_actions(&self) -> bool {
-        std::env::var("GITHUB_ACTIONS").map(|v| !v.is_empty()).unwrap_or(false)
+        std::env::var("GITHUB_ACTIONS")
+            .map(|v| !v.is_empty())
+            .unwrap_or(false)
     }
 
     fn step_summary_path(&self) -> Option<PathBuf> {
-        std::env::var_os("GITHUB_STEP_SUMMARY").filter(|v| !v.is_empty()).map(PathBuf::from)
+        std::env::var_os("GITHUB_STEP_SUMMARY")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
     }
 
     fn batch_tail_lines(&self) -> usize {

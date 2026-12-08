@@ -9,7 +9,16 @@ fn render(case: &Case) -> String {
         .claims
         .iter()
         .enumerate()
-        .map(|(i, c)| format!("claim {} of {}: held by {}, ended at unix {}\n  note: {}\n", i + 1, case.claims.len(), c.holder, c.ended_at, c.note))
+        .map(|(i, c)| {
+            format!(
+                "claim {} of {}: held by {}, ended at unix {}\n  note: {}\n",
+                i + 1,
+                case.claims.len(),
+                c.holder,
+                c.ended_at,
+                c.note
+            )
+        })
         .collect();
     format!(
         "{} on {} ({}), deadline unix {}\nhold reason: {}\nsession log of every claim (a claim's segment carries its holder's name): {}\n\n{} counted:\n{claims}\nlifecycle history, oldest first:\n{}",
@@ -35,7 +44,9 @@ fn flag<'a>(flags: &[&'a str], name: &str) -> Result<Option<&'a str>, String> {
         if !["--detail", "--default", "--evidence"].contains(f) {
             return Err(format!("hold: unknown flag {f:?}; usage: hold verdict <spec> <split|missing-input|harness|rewrite> --detail <text> [--default <text>] --evidence <text> (diagnosis on stdin)"));
         }
-        let value = it.next().ok_or_else(|| format!("hold: {f} needs a value"))?;
+        let value = it
+            .next()
+            .ok_or_else(|| format!("hold: {f} needs a value"))?;
         if *f == name {
             found = Some(*value);
         }
@@ -75,7 +86,11 @@ mod tests {
             reason: "4 claims".into(),
             transcript: "run/sp-a.log".into(),
             done: vec![],
-            claims: vec![Claim { ended_at: 5, note: "needs the schema".into(), holder: "dwarf-nordri".into() }],
+            claims: vec![Claim {
+                ended_at: 5,
+                note: "needs the schema".into(),
+                holder: "dwarf-nordri".into(),
+            }],
             history: "  #1 Claim\n".into(),
             session: String::new(),
         }
@@ -88,7 +103,13 @@ mod tests {
         let path = diagnosis::case_path(t.path(), "sp-a", "breaker", "9");
         diagnosis::write_case(&path, &case()).unwrap();
         let out = run(&["read", &path.display().to_string()], 20, "").unwrap();
-        assert!(out.contains("needs the schema") && out.contains("dwarf-nordri") && out.contains("run/sp-a.log") && out.contains("#1 Claim"), "{out}");
+        assert!(
+            out.contains("needs the schema")
+                && out.contains("dwarf-nordri")
+                && out.contains("run/sp-a.log")
+                && out.contains("#1 Claim"),
+            "{out}"
+        );
     }
 
     #[test_id(tn6quw2)]
@@ -98,11 +119,58 @@ mod tests {
         let path = diagnosis::case_path(t.path(), "sp-a", "breaker", "9");
         diagnosis::write_case(&path, &case()).unwrap();
         let spec = path.display().to_string();
-        assert!(run(&["verdict", &spec, "split", "--detail", "two items"], 20, "why").unwrap_err().contains("evidence"));
-        assert!(run(&["verdict", &spec, "maybe", "--detail", "x", "--evidence", "y"], 20, "why").is_err());
+        assert!(run(
+            &["verdict", &spec, "split", "--detail", "two items"],
+            20,
+            "why"
+        )
+        .unwrap_err()
+        .contains("evidence"));
+        assert!(run(
+            &[
+                "verdict",
+                &spec,
+                "maybe",
+                "--detail",
+                "x",
+                "--evidence",
+                "y"
+            ],
+            20,
+            "why"
+        )
+        .is_err());
         assert!(run(&["verdict", &spec, "split", "--bogus", "x"], 20, "why").is_err());
-        run(&["verdict", &spec, "missing-input", "--detail", "which schema?", "--default", "drop it", "--evidence", "the notes"], 20, "needs input").unwrap();
+        run(
+            &[
+                "verdict",
+                &spec,
+                "missing-input",
+                "--detail",
+                "which schema?",
+                "--default",
+                "drop it",
+                "--evidence",
+                "the notes",
+            ],
+            20,
+            "needs input",
+        )
+        .unwrap();
         let a = diagnosis::read_answer(&path).unwrap().unwrap();
-        assert_eq!((a.kind, a.detail.as_str(), a.default.as_str(), a.diagnosis.as_str()), (Kind::MissingInput, "which schema?", "drop it", "needs input"));
+        assert_eq!(
+            (
+                a.kind,
+                a.detail.as_str(),
+                a.default.as_str(),
+                a.diagnosis.as_str()
+            ),
+            (
+                Kind::MissingInput,
+                "which schema?",
+                "drop it",
+                "needs input"
+            )
+        );
     }
 }

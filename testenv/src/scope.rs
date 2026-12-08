@@ -22,7 +22,13 @@ pub fn elapsed() -> Duration {
 
 /// The flat bound a run with no waits behind it gets: its cap, a suite run's load wait, the slot
 /// wait and the grace.
-pub fn initial_bound(suite_cap: u64, gate_cap: u64, load_wait: u64, slot_wait: u64, deadline: Option<u64>) -> u64 {
+pub fn initial_bound(
+    suite_cap: u64,
+    gate_cap: u64,
+    load_wait: u64,
+    slot_wait: u64,
+    deadline: Option<u64>,
+) -> u64 {
     let cap = crate::cap::limit(suite_cap, gate_cap, deadline).secs;
     cap + if deadline.is_some() { 0 } else { load_wait } + slot_wait + crate::cap::GRACE
 }
@@ -36,13 +42,22 @@ pub struct Quota {
 
 fn cpu_percent(cpu_max: &str) -> Option<u64> {
     let mut f = cpu_max.split_whitespace();
-    let (quota, period) = (f.next()?.parse::<u64>().ok()?, f.next()?.parse::<u64>().ok()?);
-    (period > 0 && quota > 0).then(|| quota * 100 / period).filter(|p| *p > 0)
+    let (quota, period) = (
+        f.next()?.parse::<u64>().ok()?,
+        f.next()?.parse::<u64>().ok()?,
+    );
+    (period > 0 && quota > 0)
+        .then(|| quota * 100 / period)
+        .filter(|p| *p > 0)
 }
 
 /// Reads `cpu.max` and `memory.max` in `dir`; `max` and unreadable files mean no limit.
 pub fn quota_in(dir: &Path) -> Quota {
-    let read = |f: &str| std::fs::read_to_string(dir.join(f)).ok().map(|t| t.trim().to_string());
+    let read = |f: &str| {
+        std::fs::read_to_string(dir.join(f))
+            .ok()
+            .map(|t| t.trim().to_string())
+    };
     Quota {
         cpu_percent: read("cpu.max").and_then(|t| cpu_percent(&t)),
         memory_max: read("memory.max").filter(|m| m.parse::<u64>().is_ok()),
@@ -64,9 +79,21 @@ pub fn own_quota() -> Quota {
         .unwrap_or_default()
 }
 
-pub fn scope_argv(pid: u32, exe: &Path, args: &[String], bound_secs: u64, quota: &Quota) -> Vec<String> {
-    let mut v: Vec<String> = ["systemd-run", "--user", "--scope", "--collect", "--quiet"].iter().map(|s| s.to_string()).collect();
-    v.push(format!("--unit={}", ::runtime::units::testenv_run_scope_unit(pid)));
+pub fn scope_argv(
+    pid: u32,
+    exe: &Path,
+    args: &[String],
+    bound_secs: u64,
+    quota: &Quota,
+) -> Vec<String> {
+    let mut v: Vec<String> = ["systemd-run", "--user", "--scope", "--collect", "--quiet"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    v.push(format!(
+        "--unit={}",
+        ::runtime::units::testenv_run_scope_unit(pid)
+    ));
     v.push(format!("--property=RuntimeMaxSec={bound_secs}s"));
     if let Some(p) = quota.cpu_percent {
         v.push(format!("--property=CPUQuota={p}%"));
@@ -114,7 +141,13 @@ pub fn set_limit(unit: &str, secs: Option<u64>) {
     set_limit_via("systemctl", unit, secs, &SET_FAILED, &|m| eprintln!("{m}"));
 }
 
-fn set_limit_via(program: &str, unit: &str, secs: Option<u64>, said: &AtomicBool, say: &dyn Fn(&str)) {
+fn set_limit_via(
+    program: &str,
+    unit: &str,
+    secs: Option<u64>,
+    said: &AtomicBool,
+    say: &dyn Fn(&str),
+) {
     let value = secs.map_or("infinity".to_string(), |s| format!("{s}s"));
     let out = spira_config::bounded::bounded(program)
         .args(["--user", "set-property", "--runtime", unit])
@@ -126,7 +159,9 @@ fn set_limit_via(program: &str, unit: &str, secs: Option<u64>, said: &AtomicBool
         Err(e) => e.to_string(),
     };
     if !said.swap(true, Ordering::SeqCst) {
-        say(&format!("testenv: cannot set RuntimeMaxSec on {unit}: {why}; the in-run cap still holds"));
+        say(&format!(
+            "testenv: cannot set RuntimeMaxSec on {unit}: {why}; the in-run cap still holds"
+        ));
     }
 }
 
@@ -145,11 +180,20 @@ pub enum Start {
 }
 
 /// The decision `main` makes before the re-exec; a missing user bus refuses rather than runs unscoped.
-pub fn start(is_run: bool, key_on: bool, guard_set: bool, bound: u64, env: &dyn Fn(&str) -> Option<String>) -> Start {
+pub fn start(
+    is_run: bool,
+    key_on: bool,
+    guard_set: bool,
+    bound: u64,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Start {
     if !wanted(is_run, key_on, guard_set) {
         return Start::NoScope;
     }
-    let missing: Vec<&str> = BUS_VARS.into_iter().filter(|k| env(k).is_none_or(|v| v.is_empty())).collect();
+    let missing: Vec<&str> = BUS_VARS
+        .into_iter()
+        .filter(|k| env(k).is_none_or(|v| v.is_empty()))
+        .collect();
     if missing.is_empty() {
         return Start::Reexec(bound);
     }
@@ -165,7 +209,13 @@ mod tests {
 
     fn argv(deadline: Option<u64>, quota: &Quota) -> Vec<String> {
         let bound = initial_bound(900, 300, 240, 600, deadline);
-        scope_argv(4242, Path::new("bin/testenv"), &["--mode".into(), "serial".into(), "b".into()], bound, quota)
+        scope_argv(
+            4242,
+            Path::new("bin/testenv"),
+            &["--mode".into(), "serial".into(), "b".into()],
+            bound,
+            quota,
+        )
     }
 
     #[test_id(tksu6j3)]
@@ -173,17 +223,39 @@ mod tests {
     fn a_suite_run_scope_is_bounded_by_cap_load_wait_slot_wait_and_grace() {
         let got = argv(None, &Quota::default());
         assert!(got.contains(&"--scope".to_string()));
-        assert!(got.contains(&"--unit=spira-testenv-4242".to_string()), "{got:?}");
-        assert!(got.contains(&format!("--property=RuntimeMaxSec={}s", 900 + 240 + 600 + 60)), "{got:?}");
-        assert_eq!(&got[got.len() - 4..], ["bin/testenv", "--mode", "serial", "b"]);
-        assert!(!got.iter().any(|a| a.contains("CPUQuota") || a.contains("MemoryMax")), "{got:?}");
+        assert!(
+            got.contains(&"--unit=spira-testenv-4242".to_string()),
+            "{got:?}"
+        );
+        assert!(
+            got.contains(&format!(
+                "--property=RuntimeMaxSec={}s",
+                900 + 240 + 600 + 60
+            )),
+            "{got:?}"
+        );
+        assert_eq!(
+            &got[got.len() - 4..],
+            ["bin/testenv", "--mode", "serial", "b"]
+        );
+        assert!(
+            !got.iter()
+                .any(|a| a.contains("CPUQuota") || a.contains("MemoryMax")),
+            "{got:?}"
+        );
     }
 
     #[test_id(twmodvt)]
     #[test]
     fn a_deadline_run_scope_gets_the_gate_cap_and_no_load_wait() {
         let got = argv(Some(120), &Quota::default());
-        assert!(got.contains(&format!("--property=RuntimeMaxSec={}s", 300 + crate::cap::SETTLE + 600 + 60)), "{got:?}");
+        assert!(
+            got.contains(&format!(
+                "--property=RuntimeMaxSec={}s",
+                300 + crate::cap::SETTLE + 600 + 60
+            )),
+            "{got:?}"
+        );
     }
 
     #[test_id(tduk12r)]
@@ -193,8 +265,14 @@ mod tests {
         std::fs::write(dir.path().join("cpu.max"), "160000 100000\n").unwrap();
         std::fs::write(dir.path().join("memory.max"), "2147483648\n").unwrap();
         let got = argv(None, &quota_in(dir.path()));
-        assert!(got.contains(&"--property=CPUQuota=160%".to_string()), "{got:?}");
-        assert!(got.contains(&"--property=MemoryMax=2147483648".to_string()), "{got:?}");
+        assert!(
+            got.contains(&"--property=CPUQuota=160%".to_string()),
+            "{got:?}"
+        );
+        assert!(
+            got.contains(&"--property=MemoryMax=2147483648".to_string()),
+            "{got:?}"
+        );
     }
 
     #[test_id(t8gr7hx)]
@@ -204,7 +282,10 @@ mod tests {
         std::fs::write(dir.path().join("cpu.max"), "max 100000\n").unwrap();
         std::fs::write(dir.path().join("memory.max"), "max\n").unwrap();
         assert_eq!(quota_in(dir.path()), Quota::default());
-        assert_eq!(cgroup_dir("0::/user.slice/x.scope\n", Path::new("root")), Some(PathBuf::from("root/user.slice/x.scope")));
+        assert_eq!(
+            cgroup_dir("0::/user.slice/x.scope\n", Path::new("root")),
+            Some(PathBuf::from("root/user.slice/x.scope"))
+        );
     }
 
     #[test_id(tmo9lsq)]
@@ -213,7 +294,10 @@ mod tests {
         assert!(wanted(true, true, false));
         assert!(!wanted(false, true, false), "a subcommand is never scoped");
         assert!(!wanted(true, false, false), "the key is off");
-        assert!(!wanted(true, true, true), "the guard stops a second re-exec");
+        assert!(
+            !wanted(true, true, true),
+            "the guard stops a second re-exec"
+        );
     }
 
     #[test_id(t1sotep)]
@@ -233,19 +317,48 @@ mod tests {
     }
 
     fn env_of<'a>(set: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
-        move |k| set.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+        move |k| {
+            set.iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| v.to_string())
+        }
     }
 
     #[test_id(t1y8oxc)]
     #[test]
-    fn a_wanted_scope_without_the_user_bus_refuses_naming_the_missing_variables_and_the_way_through() {
-        let Start::Refuse(both) = start(true, true, false, 7, &env_of(&[])) else { panic!("no refusal") };
-        assert!(both.contains("XDG_RUNTIME_DIR") && both.contains("DBUS_SESSION_BUS_ADDRESS"), "{both}");
-        assert!(both.contains("no user bus") && both.contains("dwarf session or a login shell"), "{both}");
-        let Start::Refuse(empty) = start(true, true, false, 7, &env_of(&[("XDG_RUNTIME_DIR", ""), ("DBUS_SESSION_BUS_ADDRESS", "")])) else { panic!("no refusal") };
-        assert!(empty.contains("XDG_RUNTIME_DIR") && empty.contains("DBUS_SESSION_BUS_ADDRESS"), "{empty}");
-        for (have, lack) in [("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"), ("DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR")] {
-            let Start::Refuse(one) = start(true, true, false, 7, &env_of(&[(have, "x")])) else { panic!("no refusal") };
+    fn a_wanted_scope_without_the_user_bus_refuses_naming_the_missing_variables_and_the_way_through(
+    ) {
+        let Start::Refuse(both) = start(true, true, false, 7, &env_of(&[])) else {
+            panic!("no refusal")
+        };
+        assert!(
+            both.contains("XDG_RUNTIME_DIR") && both.contains("DBUS_SESSION_BUS_ADDRESS"),
+            "{both}"
+        );
+        assert!(
+            both.contains("no user bus") && both.contains("dwarf session or a login shell"),
+            "{both}"
+        );
+        let Start::Refuse(empty) = start(
+            true,
+            true,
+            false,
+            7,
+            &env_of(&[("XDG_RUNTIME_DIR", ""), ("DBUS_SESSION_BUS_ADDRESS", "")]),
+        ) else {
+            panic!("no refusal")
+        };
+        assert!(
+            empty.contains("XDG_RUNTIME_DIR") && empty.contains("DBUS_SESSION_BUS_ADDRESS"),
+            "{empty}"
+        );
+        for (have, lack) in [
+            ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"),
+            ("DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"),
+        ] {
+            let Start::Refuse(one) = start(true, true, false, 7, &env_of(&[(have, "x")])) else {
+                panic!("no refusal")
+            };
             assert!(one.contains(lack) && !one.contains(have), "{one}");
         }
     }
@@ -253,7 +366,10 @@ mod tests {
     #[test_id(t4libjl)]
     #[test]
     fn with_the_bus_present_or_no_scope_wanted_the_start_is_as_before() {
-        let bus = [("XDG_RUNTIME_DIR", "runtime-dir"), ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/x")];
+        let bus = [
+            ("XDG_RUNTIME_DIR", "runtime-dir"),
+            ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/x"),
+        ];
         assert_eq!(start(true, true, false, 7, &env_of(&bus)), Start::Reexec(7));
         assert_eq!(start(true, false, false, 7, &env_of(&[])), Start::NoScope);
         assert_eq!(start(true, true, true, 7, &env_of(&[])), Start::NoScope);

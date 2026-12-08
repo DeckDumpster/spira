@@ -10,11 +10,26 @@ struct Rig {
 impl Rig {
     fn new(reads: &'static [&'static str]) -> Rig {
         let clock = runtime::ports::VirtualClock::new(1_000);
-        let contract = Contract::open(MemBackend::new(), Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: 1_000 }).unwrap();
+        let contract = Contract::open(
+            MemBackend::new(),
+            Ports::virtual_clock(&clock),
+            Config {
+                min_lock_ttl_ms: 1_000,
+            },
+        )
+        .unwrap();
         let store = Arc::new(crate::control::store::Store::new(contract, 1_000));
-        let seed = Txn::new().put("lifecycle/sp-1", Object::new(serde_json::json!({}))).put("planning/watermark", Object::new(serde_json::json!({})));
-        store.contract().txn(&seed, &Write::new("seed", "t", "seed")).unwrap();
-        let (served, seen) = (store.clone(), Arc::new(crate::task_reads::TaskReads::default()));
+        let seed = Txn::new()
+            .put("lifecycle/sp-1", Object::new(serde_json::json!({})))
+            .put("planning/watermark", Object::new(serde_json::json!({})));
+        store
+            .contract()
+            .txn(&seed, &Write::new("seed", "t", "seed"))
+            .unwrap();
+        let (served, seen) = (
+            store.clone(),
+            Arc::new(crate::task_reads::TaskReads::default()),
+        );
         let sink: super::TaskReadsSink = Arc::new({
             let served = served.clone();
             move |task, prefixes| seen.note(&served, task, prefixes).unwrap()
@@ -25,7 +40,12 @@ impl Rig {
             }
             crate::callers::Answer::out(0, String::new())
         });
-        let door = super::Door { ledger: super::Ledger::new(std::time::Duration::from_secs(60)), work, deadlines: test_deadlines(), task_reads: Some(sink) };
+        let door = super::Door {
+            ledger: super::Ledger::new(std::time::Duration::from_secs(60)),
+            work,
+            deadlines: test_deadlines(),
+            task_reads: Some(sink),
+        };
         Rig { store, door }
     }
 
@@ -38,14 +58,38 @@ impl Rig {
     }
 
     fn call_argv(&self, task: Option<&str>, argv: &[&str]) {
-        let req = super::Request { argv: argv.iter().map(|a| a.to_string()).collect(), stdin: None, caller: Default::default(), task: task.map(str::to_string), request_id: None };
+        let req = super::Request {
+            argv: argv.iter().map(|a| a.to_string()).collect(),
+            stdin: None,
+            caller: Default::default(),
+            task: task.map(str::to_string),
+            request_id: None,
+        };
         let now = std::time::Instant::now();
-        super::call_request(req, super::Peer { pid: None, uid: None }, &self.door, now, now);
+        super::call_request(
+            req,
+            super::Peer {
+                pid: None,
+                uid: None,
+            },
+            &self.door,
+            now,
+            now,
+        );
     }
 
     fn set(&self, task: &str) -> Option<(Vec<String>, u64)> {
-        let item = self.store.contract().get(&crate::control::keys::task_reads(task)).unwrap()?;
-        let prefixes = item.value.data["prefixes"].as_array().unwrap().iter().map(|p| p.as_str().unwrap().to_string()).collect();
+        let item = self
+            .store
+            .contract()
+            .get(&crate::control::keys::task_reads(task))
+            .unwrap()?;
+        let prefixes = item.value.data["prefixes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p.as_str().unwrap().to_string())
+            .collect();
         Some((prefixes, item.mod_rev.main))
     }
 }
@@ -58,7 +102,11 @@ fn a_tasks_first_read_of_a_prefix_is_written_to_its_set_and_a_repeat_writes_noth
     let (prefixes, rev) = rig.set("t").expect("the first read is written");
     assert_eq!(prefixes, ["lifecycle/", "planning/"]);
     rig.call(Some("t"));
-    assert_eq!(rig.set("t").unwrap().1, rev, "the same read again writes nothing");
+    assert_eq!(
+        rig.set("t").unwrap().1,
+        rev,
+        "the same read again writes nothing"
+    );
 }
 
 #[test_id(t8cwq2e)]
@@ -68,7 +116,15 @@ fn a_request_with_no_task_or_from_the_stores_own_watch_or_the_journal_writes_not
     rig.call(None);
     rig.call(Some("store-watch"));
     rig.call_verb(Some("t"), "journal");
-    assert_eq!(rig.store.contract().list(&["task-reads/"], &state_store::Selector::Everything).unwrap().0.len(), 0);
+    assert_eq!(
+        rig.store
+            .contract()
+            .list(&["task-reads/"], &state_store::Selector::Everything)
+            .unwrap()
+            .0
+            .len(),
+        0
+    );
 }
 
 #[test_id(tb6nimc)]

@@ -17,6 +17,11 @@ pub fn condition_suspended(cause: &str) -> bool {
 /// `units` without the ones the control plane has suspended.
 pub fn without_suspended(units: Vec<String>) -> Vec<String> {
     let Some(data) = load() else { return units };
-    let Ok(inst) = spira_config::process::cfg("SPIRA_INSTANCE") else { return units };
-    units.into_iter().filter(|u| !spira_ctrl::unit_suspended(&data, u, &inst)).collect()
+    let Ok(inst) = spira_config::process::cfg("SPIRA_INSTANCE") else {
+        return units;
+    };
+    units
+        .into_iter()
+        .filter(|u| !spira_ctrl::unit_suspended(&data, u, &inst))
+        .collect()
 }

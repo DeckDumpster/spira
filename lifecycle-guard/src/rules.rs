@@ -1,8 +1,14 @@
 use crate::finding::Class;
 
 /// Verbs that mutate lifecycle state outright, regardless of any flag.
-pub const FORBIDDEN_BARE_VERBS: &[&str] =
-    &["close", "reopen", "claim", "reclaim", "unclaim", "supersede"];
+pub const FORBIDDEN_BARE_VERBS: &[&str] = &[
+    "close",
+    "reopen",
+    "claim",
+    "reclaim",
+    "unclaim",
+    "supersede",
+];
 
 /// `update` is otherwise a metadata edit (title, body, assignee, ...) bd still owns; it only
 /// becomes a lifecycle write when paired with one of these flags.

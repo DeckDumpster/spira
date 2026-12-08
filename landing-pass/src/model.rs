@@ -250,11 +250,19 @@ pub fn handed_on(state: &str) -> bool {
 /// signature for one more caller.
 fn normalize_notes(v: Option<&serde_json::Value>) -> Vec<String> {
     match v {
-        Some(serde_json::Value::String(s)) => s.split('\n').filter(|n| !n.trim().is_empty()).map(str::to_string).collect(),
+        Some(serde_json::Value::String(s)) => s
+            .split('\n')
+            .filter(|n| !n.trim().is_empty())
+            .map(str::to_string)
+            .collect(),
         Some(serde_json::Value::Array(a)) => a
             .iter()
             .map(|n| match n {
-                serde_json::Value::Object(m) => m.get("text").and_then(|t| t.as_str()).unwrap_or_default().to_string(),
+                serde_json::Value::Object(m) => m
+                    .get("text")
+                    .and_then(|t| t.as_str())
+                    .unwrap_or_default()
+                    .to_string(),
                 serde_json::Value::String(s) => s.clone(),
                 x => x.to_string(),
             })
@@ -267,14 +275,22 @@ impl BeadRow {
     /// Parse one element of `bd show --json`: bd's content only. `None` when it carries no
     /// id. The state is `-` until the store's reader joins the lifecycle row onto it.
     pub fn from_json(v: &serde_json::Value, home_repo: &str) -> Option<BeadRow> {
-        let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let id = v
+            .get("id")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
         if id.is_empty() {
             return None;
         }
         let labels: Vec<String> = v
             .get("labels")
             .and_then(|x| x.as_array())
-            .map(|a| a.iter().filter_map(|l| l.as_str().map(String::from)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|l| l.as_str().map(String::from))
+                    .collect()
+            })
             .unwrap_or_default();
         let repo = labels
             .iter()
@@ -286,7 +302,10 @@ impl BeadRow {
             .and_then(|x| x.as_array())
             .map(|deps| {
                 deps.iter().any(|d| {
-                    d.get("dependency_type").or_else(|| d.get("type")).and_then(|t| t.as_str()) == Some("supersedes")
+                    d.get("dependency_type")
+                        .or_else(|| d.get("type"))
+                        .and_then(|t| t.as_str())
+                        == Some("supersedes")
                 })
             })
             .unwrap_or(false);
@@ -302,9 +321,28 @@ impl BeadRow {
             .and_then(|x| x.as_str())
             .filter(|s| !s.is_empty() && *s != "-")
             .map(String::from);
-        let title = v.get("title").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let title = v
+            .get("title")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
         let notes = normalize_notes(v.get("notes"));
-        Some(BeadRow { id, state: no_state(), repo, labels, superseded, closed_at, priority, external_ref, title, notes, express: false, holds: Vec::new(), reason: None, red: None })
+        Some(BeadRow {
+            id,
+            state: no_state(),
+            repo,
+            labels,
+            superseded,
+            closed_at,
+            priority,
+            external_ref,
+            title,
+            notes,
+            express: false,
+            holds: Vec::new(),
+            reason: None,
+            red: None,
+        })
     }
 
     /// The builder has handed this bead on (its lifecycle row is SUBMITTED onward).
@@ -385,7 +423,9 @@ impl GateRun {
         for line in out.split('\n') {
             if let Some(rest) = line.strip_prefix("gate: VERDICT=") {
                 // reason: VERDICT=[A-Z_]* immediately followed by " reason=".
-                let word_end = rest.find(|c: char| !(c.is_ascii_uppercase() || c == '_')).unwrap_or(rest.len());
+                let word_end = rest
+                    .find(|c: char| !(c.is_ascii_uppercase() || c == '_'))
+                    .unwrap_or(rest.len());
                 if let Some(r) = rest[word_end..].strip_prefix(" reason=") {
                     let v: String = r.chars().take_while(|c| *c != ' ').collect();
                     reason = Some(v);
@@ -396,25 +436,42 @@ impl GateRun {
                     suite = Some(v);
                 }
                 if let Some(i) = rest.rfind(" ran=") {
-                    ran = Some(rest[i + 5..].chars().take_while(|c| *c != ' ').collect::<String>());
+                    ran = Some(
+                        rest[i + 5..]
+                            .chars()
+                            .take_while(|c| *c != ' ')
+                            .collect::<String>(),
+                    );
                 }
             }
         }
-        let suite = suite.filter(|s| !s.is_empty()).unwrap_or_else(|| "-".to_string());
+        let suite = suite
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "-".to_string());
         let mut outcome = GateOutcome::of(rc);
         if outcome == GateOutcome::Fail && reason.as_deref() == Some("over-cap") {
             outcome = GateOutcome::NoVerdict;
         }
-        GateRun { rc, outcome, out, reason, suite, ran: ran.filter(|r| !r.is_empty()).unwrap_or_else(dash) }
+        GateRun {
+            rc,
+            outcome,
+            out,
+            reason,
+            suite,
+            ran: ran.filter(|r| !r.is_empty()).unwrap_or_else(dash),
+        }
     }
     /// The gate ended at its cap or was killed before any verdict: a host fault, not the branch's.
     pub fn cap_death(&self) -> bool {
-        self.outcome == GateOutcome::NoVerdict && matches!(self.reason.as_deref(), Some("died" | "over-cap"))
+        self.outcome == GateOutcome::NoVerdict
+            && matches!(self.reason.as_deref(), Some("died" | "over-cap"))
     }
     /// A FAIL that names no reason and printed nothing: the gate was never heard from, so no
     /// verdict was reached.
     pub fn unjudged(&self) -> bool {
-        self.outcome == GateOutcome::Fail && self.reason.as_deref().unwrap_or("").is_empty() && self.out.trim().is_empty()
+        self.outcome == GateOutcome::Fail
+            && self.reason.as_deref().unwrap_or("").is_empty()
+            && self.out.trim().is_empty()
     }
     /// The step a red gate failed at and that step's last output line: the verdict's `suite`
     /// (else the first red `gate-step`), and the last line the gate printed that is not its own
@@ -424,17 +481,29 @@ impl GateRun {
     }
     /// The deny list the gate said it judged under; empty when it resolved none.
     pub fn deny_judged(&self) -> &str {
-        self.out.lines().rev().find_map(|l| l.strip_prefix(spira_config::unit_tier::JUDGED_LINE)).unwrap_or("").trim()
+        self.out
+            .lines()
+            .rev()
+            .find_map(|l| l.strip_prefix(spira_config::unit_tier::JUDGED_LINE))
+            .unwrap_or("")
+            .trim()
     }
     pub fn reason_or(&self, dflt: &str) -> String {
-        self.reason.clone().filter(|r| !r.is_empty()).unwrap_or_else(|| dflt.to_string())
+        self.reason
+            .clone()
+            .filter(|r| !r.is_empty())
+            .unwrap_or_else(|| dflt.to_string())
     }
 }
 
 /// The cause a red gate records. A branch that no longer merges onto a moved base was not
 /// judged, so it must not read as a red that charges an attempt.
 pub fn red_cause(judged: &str, reason: &str) -> String {
-    if reason.starts_with("no-rebase") { "no-rebase".into() } else { judged.into() }
+    if reason.starts_with("no-rebase") {
+        "no-rebase".into()
+    } else {
+        judged.into()
+    }
 }
 
 #[cfg(test)]
@@ -547,7 +616,10 @@ mod gate_run_tests {
     #[test_id(tx7frax)]
     #[test]
     fn the_hard_cap_kill_is_no_verdict_not_red() {
-        let g = GateRun::parse(1, "gate: VERDICT=FAIL reason=over-cap branch=b repo=r suite=- (killed)\n".into());
+        let g = GateRun::parse(
+            1,
+            "gate: VERDICT=FAIL reason=over-cap branch=b repo=r suite=- (killed)\n".into(),
+        );
         assert_eq!(g.outcome, GateOutcome::NoVerdict);
         assert!(!g.outcome.blames_branch());
         assert_eq!(g.reason_or("x"), "over-cap");
@@ -558,15 +630,24 @@ mod gate_run_tests {
     fn a_red_fence_is_named_with_the_line_it_printed() {
         let msg = "gate fixture-config: spira/testlib/complete.toml does not resolve against the landing ref";
         let out = format!("{msg}\ngate-step RED rc=1 :: fixture-config\ngate: VERDICT=FAIL reason=branch-red branch=b repo=r suite=fixture-config\n");
-        assert_eq!(GateRun::parse(1, out).red_at(), ("fixture-config".to_string(), msg.to_string()));
+        assert_eq!(
+            GateRun::parse(1, out).red_at(),
+            ("fixture-config".to_string(), msg.to_string())
+        );
         let unnamed = "boom\ngate-step RED rc=1 :: spira-lint\ngate: VERDICT=FAIL reason=branch-red branch=b repo=r suite=-\n";
-        assert_eq!(GateRun::parse(1, unnamed.into()).red_at(), ("spira-lint".to_string(), "boom".to_string()));
+        assert_eq!(
+            GateRun::parse(1, unnamed.into()).red_at(),
+            ("spira-lint".to_string(), "boom".to_string())
+        );
     }
 
     #[test_id(twz9rzj)]
     #[test]
     fn a_branch_red_stays_red() {
-        let g = GateRun::parse(1, "gate: VERDICT=FAIL reason=branch-red branch=b repo=r suite=s\n".into());
+        let g = GateRun::parse(
+            1,
+            "gate: VERDICT=FAIL reason=branch-red branch=b repo=r suite=s\n".into(),
+        );
         assert_eq!(g.outcome, GateOutcome::Fail);
     }
 }
@@ -580,13 +661,23 @@ mod ran_tests {
     fn the_verdict_line_names_what_the_gate_ran() {
         let g = GateRun::parse(0, "noise\ngate: VERDICT=PASS reason=pass branch=spira/x repo=margin suite=- ran=testenv:gate,ci\n".into());
         assert_eq!(g.ran, "testenv:gate,ci");
-        assert_eq!(GateRun::parse(0, "gate: VERDICT=PASS reason=pass branch=b repo=r suite=-".into()).ran, "-");
+        assert_eq!(
+            GateRun::parse(
+                0,
+                "gate: VERDICT=PASS reason=pass branch=b repo=r suite=-".into()
+            )
+            .ran,
+            "-"
+        );
     }
 
     #[test_id(tgrntk2)]
     #[test]
     fn a_done_file_written_before_ran_existed_still_reads() {
-        let g = GateRun::parse(0, "gate: VERDICT=PASS reason=pass branch=b repo=r suite=- ran=column".into());
+        let g = GateRun::parse(
+            0,
+            "gate: VERDICT=PASS reason=pass branch=b repo=r suite=- ran=column".into(),
+        );
         let mut v = serde_json::to_value(&g).unwrap();
         v.as_object_mut().unwrap().remove("ran");
         let back: GateRun = serde_json::from_value(v).unwrap();

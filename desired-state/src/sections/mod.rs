@@ -56,7 +56,10 @@ impl SectionKind {
     }
 
     pub fn shape(&self, field: &str) -> Option<FieldShape> {
-        self.fields.iter().find(|(f, _)| *f == field).map(|(_, s)| *s)
+        self.fields
+            .iter()
+            .find(|(f, _)| *f == field)
+            .map(|(_, s)| *s)
     }
 }
 
@@ -67,7 +70,16 @@ pub fn typed<T: DeserializeOwned>(v: &Value) -> Result<(), SchemaError> {
         .map_err(|e| (e.path().to_string(), e.inner().to_string()))
 }
 
-static KINDS: &[SectionKind] = &[alarms::KIND, dwarf_fleet::KIND, gate::KIND, host::KIND, lifecycle::KIND, probe::KIND, supply::KIND, vm_pool::KIND];
+static KINDS: &[SectionKind] = &[
+    alarms::KIND,
+    dwarf_fleet::KIND,
+    gate::KIND,
+    host::KIND,
+    lifecycle::KIND,
+    probe::KIND,
+    supply::KIND,
+    vm_pool::KIND,
+];
 
 pub fn registry() -> &'static [SectionKind] {
     KINDS

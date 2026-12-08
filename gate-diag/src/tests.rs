@@ -15,7 +15,10 @@ fn tier1_matches_testlib_fail_shape() {
 #[test]
 fn tier1_matches_fail_colon_and_not_ok() {
     assert_eq!(fail_lines("FAIL: boom\n"), vec!["FAIL: boom".to_string()]);
-    assert_eq!(fail_lines("not ok 3 - thing\n"), vec!["not ok 3 - thing".to_string()]);
+    assert_eq!(
+        fail_lines("not ok 3 - thing\n"),
+        vec!["not ok 3 - thing".to_string()]
+    );
 }
 
 #[test_id(tvj4nr4)]
@@ -23,7 +26,10 @@ fn tier1_matches_fail_colon_and_not_ok() {
 fn tier2_falls_back_when_tier1_matches_nothing() {
     // "FAIL" appears mid-line, not in any of the tight tier-1 shapes.
     let out = "assertion FAILed unexpectedly\n";
-    assert_eq!(fail_lines(out), vec!["assertion FAILed unexpectedly".to_string()]);
+    assert_eq!(
+        fail_lines(out),
+        vec!["assertion FAILed unexpectedly".to_string()]
+    );
 }
 
 #[test_id(tws91di)]
@@ -44,14 +50,20 @@ fn first_fail_uses_first_matching_line_trimmed() {
 #[test_id(tmqqfcg)]
 #[test]
 fn first_fail_reports_no_output_when_empty() {
-    assert_eq!(first_fail("", &[], "137", "600", 600), "(died rc=137 at 600s/600s — no output)");
+    assert_eq!(
+        first_fail("", &[], "137", "600", 600),
+        "(died rc=137 at 600s/600s — no output)"
+    );
 }
 
 #[test_id(tl4qpnp)]
 #[test]
 fn first_fail_reports_last_line_when_no_fail_line_found() {
     let out = "starting up\nstill going\n";
-    assert_eq!(first_fail(out, &[], "124", "300", 300), "(died rc=124 at 300s/300s — last: still going)");
+    assert_eq!(
+        first_fail(out, &[], "124", "300", 300),
+        "(died rc=124 at 300s/300s — last: still going)"
+    );
 }
 
 // -------------------------------------------------------------------------- declared_timeout()
@@ -95,14 +107,20 @@ fn retry_ok_is_flaky() {
 #[test]
 fn retry_red_or_timeout_is_red_red() {
     assert_eq!(classify_retry(Some("red")), (RetryClass::RedRed, "red-red"));
-    assert_eq!(classify_retry(Some("timeout")), (RetryClass::RedRed, "red-red"));
+    assert_eq!(
+        classify_retry(Some("timeout")),
+        (RetryClass::RedRed, "red-red")
+    );
 }
 
 #[test_id(ti6tn7x)]
 #[test]
 fn retry_missing_or_other_is_uncertain_red() {
     assert_eq!(classify_retry(None), (RetryClass::Uncertain, "red"));
-    assert_eq!(classify_retry(Some("quarantined-red")), (RetryClass::Uncertain, "red"));
+    assert_eq!(
+        classify_retry(Some("quarantined-red")),
+        (RetryClass::Uncertain, "red")
+    );
 }
 
 // ------------------------------------------------------------------------------ summary_row()
@@ -192,7 +210,13 @@ fn verdict_rows_one_line_per_suite() {
 // -------------------------------------------------------------------------------- junit_xml()
 
 fn row(suite: &str, case: &str, status: &str, secs: i64, detail: &str) -> TapRow {
-    TapRow { suite: suite.into(), case: case.into(), status: status.into(), seconds: serde_json::Value::from(secs), detail: detail.into() }
+    TapRow {
+        suite: suite.into(),
+        case: case.into(),
+        status: status.into(),
+        seconds: serde_json::Value::from(secs),
+        detail: detail.into(),
+    }
 }
 
 #[test_id(tgcqn1n)]
@@ -204,8 +228,10 @@ fn junit_counts_failures_and_skips_per_suite() {
         row("b.sh", "(suite)", "skip", 0, "not applicable"),
     ];
     let xml = junit_xml(&rows);
-    assert!(xml.contains("<testsuite name=\"a.sh\" tests=\"2\" failures=\"1\" skipped=\"0\" time=\"1\">"));
-    assert!(xml.contains("<testsuite name=\"b.sh\" tests=\"1\" failures=\"0\" skipped=\"1\" time=\"0\">"));
+    assert!(xml
+        .contains("<testsuite name=\"a.sh\" tests=\"2\" failures=\"1\" skipped=\"0\" time=\"1\">"));
+    assert!(xml
+        .contains("<testsuite name=\"b.sh\" tests=\"1\" failures=\"0\" skipped=\"1\" time=\"0\">"));
     assert!(xml.contains("<failure message=\"boom\"></failure>"));
     assert!(xml.contains("<skipped message=\"not applicable\"></skipped>"));
 }
@@ -213,7 +239,13 @@ fn junit_counts_failures_and_skips_per_suite() {
 #[test_id(tklycxp)]
 #[test]
 fn junit_escapes_xml_special_characters_including_quotes() {
-    let rows = vec![row("a.sh", "case \"with\" quotes & <tags>", "fail", 0, "it said \"no\"")];
+    let rows = vec![row(
+        "a.sh",
+        "case \"with\" quotes & <tags>",
+        "fail",
+        0,
+        "it said \"no\"",
+    )];
     let xml = junit_xml(&rows);
     assert!(xml.contains("case &quot;with&quot; quotes &amp; &lt;tags&gt;"));
     assert!(xml.contains("it said &quot;no&quot;"));
@@ -223,7 +255,10 @@ fn junit_escapes_xml_special_characters_including_quotes() {
 #[test]
 fn junit_suites_sorted_and_empty_input_is_still_valid_shape() {
     let xml = junit_xml(&[]);
-    assert_eq!(xml, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites>\n</testsuites>\n");
+    assert_eq!(
+        xml,
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites>\n</testsuites>\n"
+    );
 }
 
 #[test_id(tlgkq9o)]

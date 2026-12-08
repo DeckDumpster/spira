@@ -64,23 +64,45 @@ mod tests {
     }
 
     fn moves(prev: Value, next: Value) -> bool {
-        decision_of(&next).unwrap().moves(&decision_of(&prev).unwrap())
+        decision_of(&next)
+            .unwrap()
+            .moves(&decision_of(&prev).unwrap())
     }
 
     #[test_id(tn4q8vd)]
     #[test]
-    fn a_host_rewrite_that_moves_only_its_observation_and_a_reading_under_its_spec_decides_nothing_new() {
-        assert!(!moves(host(9.4, "2026-12-04T14:00:05Z", "False"), host(6.3, "2026-12-04T14:02:05Z", "False")));
+    fn a_host_rewrite_that_moves_only_its_observation_and_a_reading_under_its_spec_decides_nothing_new(
+    ) {
+        assert!(!moves(
+            host(9.4, "2026-12-04T14:00:05Z", "False"),
+            host(6.3, "2026-12-04T14:02:05Z", "False")
+        ));
     }
 
     #[test_id(tr8c2xk)]
     #[test]
-    fn a_host_reading_that_crosses_its_spec_a_flipped_condition_or_a_lapsed_observation_decides_something_new() {
+    fn a_host_reading_that_crosses_its_spec_a_flipped_condition_or_a_lapsed_observation_decides_something_new(
+    ) {
         let calm = host(9.4, "2026-12-04T14:00:05Z", "False");
-        assert!(moves(calm.clone(), host(60.0, "2026-12-04T14:02:05Z", "False")), "the distance moved");
-        assert!(moves(host(60.0, "2026-12-04T14:00:05Z", "False"), host(70.0, "2026-12-04T14:02:05Z", "False")), "the distance moved again");
-        assert!(moves(calm.clone(), host(9.4, "2026-12-04T14:02:05Z", "True")), "a condition flipped");
-        assert!(moves(calm, host(9.4, "2026-12-04T14:20:05Z", "False")), "it was stale between");
+        assert!(
+            moves(calm.clone(), host(60.0, "2026-12-04T14:02:05Z", "False")),
+            "the distance moved"
+        );
+        assert!(
+            moves(
+                host(60.0, "2026-12-04T14:00:05Z", "False"),
+                host(70.0, "2026-12-04T14:02:05Z", "False")
+            ),
+            "the distance moved again"
+        );
+        assert!(
+            moves(calm.clone(), host(9.4, "2026-12-04T14:02:05Z", "True")),
+            "a condition flipped"
+        );
+        assert!(
+            moves(calm, host(9.4, "2026-12-04T14:20:05Z", "False")),
+            "it was stale between"
+        );
     }
 
     #[test_id(tm1b6ph)]

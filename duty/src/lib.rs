@@ -52,7 +52,11 @@ Exit codes: 0 done; 1 no duty has that id; 2 the arguments are refused; 3 the du
 WITHDRAWN and cannot move; 4 the store did not answer.";
 
 fn refuse(code: i32, line: String) -> Done {
-    Done { code, out: String::new(), err: format!("duty: {line}") }
+    Done {
+        code,
+        out: String::new(),
+        err: format!("duty: {line}"),
+    }
 }
 
 fn bad(line: String) -> Done {
@@ -69,8 +73,16 @@ struct Spec {
 
 fn spec(verb: &str) -> Option<Spec> {
     let (valued, bare, word): (&[&str], &[&str], &str) = match verb {
-        "add" => (&["--text", "--by", "--when", "--item", "--owner"], &[], "--text"),
-        "list" => (&["--owner", "--item", "--state", "--limit", "--after"], &["--overdue", "--json"], "--owner"),
+        "add" => (
+            &["--text", "--by", "--when", "--item", "--owner"],
+            &[],
+            "--text",
+        ),
+        "list" => (
+            &["--owner", "--item", "--state", "--limit", "--after"],
+            &["--overdue", "--json"],
+            "--owner",
+        ),
         "show" => (&["--id"], &[], "--id"),
         "change" => (&["--id", "--by", "--when", "--text"], &[], "--id"),
         "done" => (&["--id", "--did"], &[], "--id"),
@@ -87,7 +99,10 @@ struct Args {
 
 impl Args {
     fn get(&self, flag: &str) -> Option<&str> {
-        self.values.iter().find(|(f, _)| f == flag).map(|(_, v)| v.as_str())
+        self.values
+            .iter()
+            .find(|(f, _)| f == flag)
+            .map(|(_, v)| v.as_str())
     }
     fn has(&self, flag: &str) -> bool {
         self.bare.iter().any(|b| b == flag)
@@ -95,13 +110,19 @@ impl Args {
 }
 
 fn parse_flags(verb: &str, spec: &Spec, rest: &[String]) -> Result<Args, Done> {
-    let mut args = Args { values: Vec::new(), bare: Vec::new() };
+    let mut args = Args {
+        values: Vec::new(),
+        bare: Vec::new(),
+    };
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         if spec.bare.contains(&a.as_str()) {
             args.bare.push(a.clone());
         } else if spec.valued.contains(&a.as_str()) {
-            let Some(v) = it.next().filter(|v| !spec.valued.contains(&v.as_str()) && !spec.bare.contains(&v.as_str())) else {
+            let Some(v) = it
+                .next()
+                .filter(|v| !spec.valued.contains(&v.as_str()) && !spec.bare.contains(&v.as_str()))
+            else {
                 return Err(bad(format!("{verb}: {a} needs a value: {a} <value>")));
             };
             if args.get(a).is_some() {
@@ -109,16 +130,23 @@ fn parse_flags(verb: &str, spec: &Spec, rest: &[String]) -> Result<Args, Done> {
             }
             args.values.push((a.clone(), v.clone()));
         } else if a.starts_with("--") {
-            return Err(bad(format!("{verb}: {a} is not a flag of duty {verb}; `duty -h` lists them")));
+            return Err(bad(format!(
+                "{verb}: {a} is not a flag of duty {verb}; `duty -h` lists them"
+            )));
         } else {
-            return Err(bad(format!("{verb}: bare word {a:?}; every argument is named, e.g. {} {a:?}", spec.word)));
+            return Err(bad(format!(
+                "{verb}: bare word {a:?}; every argument is named, e.g. {} {a:?}",
+                spec.word
+            )));
         }
     }
     Ok(args)
 }
 
 fn need<'a>(verb: &str, a: &'a Args, flag: &str, shape: &str) -> Result<&'a str, Done> {
-    a.get(flag).filter(|v| !v.trim().is_empty()).ok_or_else(|| bad(format!("{verb}: {flag} is required: {flag} {shape}")))
+    a.get(flag)
+        .filter(|v| !v.trim().is_empty())
+        .ok_or_else(|| bad(format!("{verb}: {flag} is required: {flag} {shape}")))
 }
 
 const BY: &str = "<RFC 3339 instant with a zone>";
@@ -131,7 +159,11 @@ fn by(verb: &str, a: &Args) -> Result<Option<i64>, Done> {
 
 fn when(verb: &str, a: &Args, item: Option<&str>) -> Result<Option<String>, Done> {
     a.get("--when")
-        .map(|w| Condition::parse(w, item).map(|c| c.spec()).map_err(|e| bad(format!("{verb}: {e} ({})", CONDITIONS.join(", ")))))
+        .map(|w| {
+            Condition::parse(w, item)
+                .map(|c| c.spec())
+                .map_err(|e| bad(format!("{verb}: {e} ({})", CONDITIONS.join(", "))))
+        })
         .transpose()
 }
 
@@ -142,13 +174,23 @@ pub fn run(argv: &[String], lc: &mut dyn FnMut(&[String]) -> LcAnswer) -> Done {
         return bad("a verb is required: add, list, show, change, done or withdraw; `duty -h` documents them".into());
     };
     if matches!(verb, "-h" | "--help" | "help") {
-        return Done { code: OK, out: HELP.into(), err: String::new() };
+        return Done {
+            code: OK,
+            out: HELP.into(),
+            err: String::new(),
+        };
     }
     let Some(spec) = spec(verb) else {
-        return bad(format!("{verb:?} is not a verb: add, list, show, change, done or withdraw"));
+        return bad(format!(
+            "{verb:?} is not a verb: add, list, show, change, done or withdraw"
+        ));
     };
     if argv[1..].iter().any(|a| a == "-h" || a == "--help") {
-        return Done { code: OK, out: HELP.into(), err: String::new() };
+        return Done {
+            code: OK,
+            out: HELP.into(),
+            err: String::new(),
+        };
     }
     let args = match parse_flags(verb, &spec, &argv[1..]) {
         Ok(a) => a,
@@ -170,7 +212,17 @@ fn build(verb: &str, a: &Args) -> Result<Vec<String>, Done> {
             }
             let deadline = by(verb, a)?.unwrap_or_default();
             let item = a.get("--item");
-            let mut call = vec![s("create-duty"), s("--owner"), s(a.get("--owner").filter(|o| !o.trim().is_empty()).unwrap_or(DEFAULT_OWNER)), s("--deadline"), deadline.to_string(), s("--text"), s(text)];
+            let mut call = vec![
+                s("create-duty"),
+                s("--owner"),
+                s(a.get("--owner")
+                    .filter(|o| !o.trim().is_empty())
+                    .unwrap_or(DEFAULT_OWNER)),
+                s("--deadline"),
+                deadline.to_string(),
+                s("--text"),
+                s(text),
+            ];
             if let Some(i) = item {
                 call.extend([s("--item"), s(i)]);
             }
@@ -188,7 +240,9 @@ fn build(verb: &str, a: &Args) -> Result<Vec<String>, Done> {
             }
             if let Some(n) = a.get("--limit") {
                 if n.parse::<usize>().is_err() {
-                    return Err(bad(format!("list: --limit {n:?} is not a number: --limit N")));
+                    return Err(bad(format!(
+                        "list: --limit {n:?} is not a number: --limit N"
+                    )));
                 }
             }
             for flag in ["--owner", "--item", "--state", "--limit", "--after"] {
@@ -222,20 +276,44 @@ fn build(verb: &str, a: &Args) -> Result<Vec<String>, Done> {
             call
         }
         "done" => close(verb, a, "done", "--did", "\"<what was done>\"")?,
-        _ => close(verb, a, "withdrawn", "--reason", "\"<why it is no longer owed>\"")?,
+        _ => close(
+            verb,
+            a,
+            "withdrawn",
+            "--reason",
+            "\"<why it is no longer owed>\"",
+        )?,
     })
 }
 
 fn close(verb: &str, a: &Args, exit: &str, flag: &str, shape: &str) -> Result<Vec<String>, Done> {
     let id = need(verb, a, "--id", "<id>")?;
     let words = need(verb, a, flag, shape)?;
-    Ok(["close-duty", id, "--exit", exit, "--text", words].map(String::from).to_vec())
+    Ok(["close-duty", id, "--exit", exit, "--text", words]
+        .map(String::from)
+        .to_vec())
 }
 
 fn line(d: &Value) -> String {
     let text = |k: &str| d[k].as_str().unwrap_or("-").to_string();
-    let deadline = d["deadline"].as_i64().map_or_else(|| "-".into(), instant::utc);
-    format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", text("duty_id"), text("owner"), text("state"), if d["overdue"].as_bool() == Some(true) { "overdue" } else { "-" }, text("condition"), deadline, text("item"), text("text"))
+    let deadline = d["deadline"]
+        .as_i64()
+        .map_or_else(|| "-".into(), instant::utc);
+    format!(
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+        text("duty_id"),
+        text("owner"),
+        text("state"),
+        if d["overdue"].as_bool() == Some(true) {
+            "overdue"
+        } else {
+            "-"
+        },
+        text("condition"),
+        deadline,
+        text("item"),
+        text("text")
+    )
 }
 
 fn detail(d: &Value) -> String {
@@ -260,34 +338,72 @@ fn detail(d: &Value) -> String {
 fn answer(verb: &str, a: &Args, reply: LcAnswer) -> Done {
     let (code, text) = match reply {
         Ok(r) => r,
-        Err(e) => return refuse(NO_ANSWER, format!("{verb}: the store did not answer ({e}); try again when `spira-lc` is up")),
+        Err(e) => {
+            return refuse(
+                NO_ANSWER,
+                format!("{verb}: the store did not answer ({e}); try again when `spira-lc` is up"),
+            )
+        }
     };
     let text = text.trim().to_string();
     let id = a.get("--id").unwrap_or_default();
     match code {
         0 => {}
-        1 => return refuse(NO_DUTY, format!("{verb}: no duty {id:?}; `duty list` shows the ids")),
-        3 => return refuse(REFUSED, format!("{verb}: {}", text.trim_start_matches("refused: ").trim_start_matches(&format!("{}: ", store_verb(verb))))),
+        1 => {
+            return refuse(
+                NO_DUTY,
+                format!("{verb}: no duty {id:?}; `duty list` shows the ids"),
+            )
+        }
+        3 => {
+            return refuse(
+                REFUSED,
+                format!(
+                    "{verb}: {}",
+                    text.trim_start_matches("refused: ")
+                        .trim_start_matches(&format!("{}: ", store_verb(verb)))
+                ),
+            )
+        }
         2 => return refuse(BAD_ARGUMENTS, format!("{verb}: {text}")),
-        n => return refuse(NO_ANSWER, format!("{verb}: the store answered exit {n}: {text}")),
+        n => {
+            return refuse(
+                NO_ANSWER,
+                format!("{verb}: the store answered exit {n}: {text}"),
+            )
+        }
     }
     let Ok(v) = serde_json::from_str::<Value>(&text) else {
-        return refuse(NO_ANSWER, format!("{verb}: the store's answer is not JSON: {text}"));
+        return refuse(
+            NO_ANSWER,
+            format!("{verb}: the store's answer is not JSON: {text}"),
+        );
     };
     let out = match verb {
         "add" => v["duty_id"].as_str().unwrap_or_default().to_string(),
         "list" if a.has("--json") => text,
         "list" => {
-            let mut lines: Vec<String> = v["duties"].as_array().map(|r| r.iter().map(line).collect()).unwrap_or_default();
+            let mut lines: Vec<String> = v["duties"]
+                .as_array()
+                .map(|r| r.iter().map(line).collect())
+                .unwrap_or_default();
             if let Some(next) = v["next"].as_str() {
                 lines.push(format!("more: --after {next}"));
             }
             lines.join("\n")
         }
         "show" | "change" => detail(&v),
-        _ => format!("{} {}", v["duty_id"].as_str().unwrap_or_default(), v["state"].as_str().unwrap_or_default()),
+        _ => format!(
+            "{} {}",
+            v["duty_id"].as_str().unwrap_or_default(),
+            v["state"].as_str().unwrap_or_default()
+        ),
     };
-    Done { code: OK, out, err: String::new() }
+    Done {
+        code: OK,
+        out,
+        err: String::new(),
+    }
 }
 
 fn store_verb(verb: &str) -> &'static str {

@@ -9,7 +9,8 @@ use std::process::ExitCode;
 /// The declared harness home (`SPIRA_HOME`, else `$SPIRA_RELEASE/spira`), holding `lib.sh`; a
 /// refusal names what is missing. Never searched for beside the executable.
 fn resolve_home() -> Result<PathBuf, String> {
-    let home = spira_config::resolve::locate_home_for_process().map_err(|e| format!("skew: {e}"))?;
+    let home =
+        spira_config::resolve::locate_home_for_process().map_err(|e| format!("skew: {e}"))?;
     if home.join("lib.sh").is_file() {
         Ok(home)
     } else {

@@ -1,7 +1,6 @@
 //! systemd, behind a trait: the real one runs `systemctl --user` (or `$SPIRA_SYSTEMCTL`);
 //! unit tests use a fake.
 
-
 /// What `systemctl show` says about a unit.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct UnitState {
@@ -20,8 +19,15 @@ pub const MAX_UNIT_WAIT: std::time::Duration = std::time::Duration::from_secs(90
 /// own start budget (`RestartSec` + `TimeoutStartSec`, sp-1fzo3z), never less than `cap`
 /// and never more than [`MAX_UNIT_WAIT`]; a unit still `activating` at that bound is
 /// returned as it stood.
-pub fn await_settled(sc: &dyn Systemctl, units: &[String], cap: std::time::Duration) -> Vec<(String, Result<UnitState, String>)> {
-    await_settled_at(sc, units, cap, &std::time::Instant::now).into_iter().map(|s| (s.unit, s.state)).collect()
+pub fn await_settled(
+    sc: &dyn Systemctl,
+    units: &[String],
+    cap: std::time::Duration,
+) -> Vec<(String, Result<UnitState, String>)> {
+    await_settled_at(sc, units, cap, &std::time::Instant::now)
+        .into_iter()
+        .map(|s| (s.unit, s.state))
+        .collect()
 }
 
 /// One unit's end of [`await_settled_at`].
@@ -36,9 +42,22 @@ pub struct Settled {
 
 /// [`await_settled`], each unit with the instant it was seen settled. Units are polled in
 /// turns, so one slow unit never delays another's instant.
-pub fn await_settled_at(sc: &dyn Systemctl, units: &[String], cap: std::time::Duration, now: &dyn Fn() -> std::time::Instant) -> Vec<Settled> {
+pub fn await_settled_at(
+    sc: &dyn Systemctl,
+    units: &[String],
+    cap: std::time::Duration,
+    now: &dyn Fn() -> std::time::Instant,
+) -> Vec<Settled> {
     let start = now();
-    let budgets: Vec<std::time::Duration> = units.iter().map(|u| sc.start_budget(u).unwrap_or(cap).max(cap).min(MAX_UNIT_WAIT)).collect();
+    let budgets: Vec<std::time::Duration> = units
+        .iter()
+        .map(|u| {
+            sc.start_budget(u)
+                .unwrap_or(cap)
+                .max(cap)
+                .min(MAX_UNIT_WAIT)
+        })
+        .collect();
     let mut out: Vec<Option<Settled>> = units.iter().map(|_| None).collect();
     let mut first_look = true;
     while out.iter().any(Option::is_none) {
@@ -53,14 +72,30 @@ pub fn await_settled_at(sc: &dyn Systemctl, units: &[String], cap: std::time::Du
             };
             let at = now();
             if done || at >= start + budgets[i] {
-                let up_at_first_look = first_look && matches!(&state, Ok(s) if s.active == "active");
-                out[i] = Some(Settled { unit: u.clone(), state, at, up_at_first_look });
+                let up_at_first_look =
+                    first_look && matches!(&state, Ok(s) if s.active == "active");
+                out[i] = Some(Settled {
+                    unit: u.clone(),
+                    state,
+                    at,
+                    up_at_first_look,
+                });
             }
         }
         first_look = false;
         if out.iter().any(Option::is_none) {
-            let pause = budgets.iter().zip(&out).filter(|(_, o)| o.is_none()).map(|(b, _)| *b).min().unwrap_or_default() / 50;
-            std::thread::sleep(pause.clamp(std::time::Duration::from_millis(10), std::time::Duration::from_millis(250)));
+            let pause = budgets
+                .iter()
+                .zip(&out)
+                .filter(|(_, o)| o.is_none())
+                .map(|(b, _)| *b)
+                .min()
+                .unwrap_or_default()
+                / 50;
+            std::thread::sleep(pause.clamp(
+                std::time::Duration::from_millis(10),
+                std::time::Duration::from_millis(250),
+            ));
         }
     }
     out.into_iter().flatten().collect()
@@ -69,7 +104,9 @@ pub fn await_settled_at(sc: &dyn Systemctl, units: &[String], cap: std::time::Du
 /// Where each of `pids` is executing from, as `/proc/<pid>/exe` resolves; a pid that is gone
 /// or unreadable is left out.
 pub fn exes_of(pids: &[u32]) -> Vec<std::path::PathBuf> {
-    pids.iter().filter_map(|p| std::fs::read_link(format!("{}/{p}/exe", system_paths::PROC)).ok()).collect()
+    pids.iter()
+        .filter_map(|p| std::fs::read_link(format!("{}/{p}/exe", system_paths::PROC)).ok())
+        .collect()
 }
 
 pub trait Systemctl {
@@ -136,7 +173,10 @@ pub struct RealSystemctl {
 impl RealSystemctl {
     pub fn from_env() -> RealSystemctl {
         RealSystemctl {
-            program: std::env::var("SPIRA_SYSTEMCTL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "systemctl".into()),
+            program: std::env::var("SPIRA_SYSTEMCTL")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "systemctl".into()),
             call_secs: spira_config::bounded::CALL_TIMEOUT_SECS.into(),
         }
     }
@@ -238,23 +278,46 @@ impl Systemctl for RealSystemctl {
         self.run(&["daemon-reload"]).map(|_| ())
     }
     fn state(&self, unit: &str) -> Result<UnitState, String> {
-        self.run(&["show", unit, "-p", "ActiveState", "-p", "Result", "-p", "Type"]).map(|t| parse_show(&t))
+        self.run(&[
+            "show",
+            unit,
+            "-p",
+            "ActiveState",
+            "-p",
+            "Result",
+            "-p",
+            "Type",
+        ])
+        .map(|t| parse_show(&t))
     }
     fn start_budget(&self, unit: &str) -> Option<std::time::Duration> {
-        self.run(&["show", unit, "-p", "RestartUSec", "-p", "TimeoutStartUSec"]).ok().and_then(|t| budget_from_show(&t))
+        self.run(&["show", unit, "-p", "RestartUSec", "-p", "TimeoutStartUSec"])
+            .ok()
+            .and_then(|t| budget_from_show(&t))
     }
     fn running_exe(&self, unit: &str) -> Option<std::path::PathBuf> {
         main_pid_exe(&self.run(&["show", unit, "-p", "MainPID", "--value"]).ok()?)
     }
     fn executables(&self, unit: &str) -> Vec<std::path::PathBuf> {
-        let show = |p: &str| self.run(&["show", unit, "-p", p, "--value"]).ok().map(|t| t.trim().to_string());
+        let show = |p: &str| {
+            self.run(&["show", unit, "-p", p, "--value"])
+                .ok()
+                .map(|t| t.trim().to_string())
+        };
         let mut pids: Vec<u32> = show("ControlGroup")
             .filter(|g| !g.is_empty())
-            .and_then(|g| std::fs::read_to_string(format!("{}{g}/cgroup.procs", system_paths::SYS_FS_CGROUP)).ok())
+            .and_then(|g| {
+                std::fs::read_to_string(format!("{}{g}/cgroup.procs", system_paths::SYS_FS_CGROUP))
+                    .ok()
+            })
             .map(|t| t.lines().filter_map(|l| l.trim().parse().ok()).collect())
             .unwrap_or_default();
         if pids.is_empty() {
-            pids = show("MainPID").and_then(|p| p.parse().ok()).into_iter().filter(|p| *p > 0).collect();
+            pids = show("MainPID")
+                .and_then(|p| p.parse().ok())
+                .into_iter()
+                .filter(|p| *p > 0)
+                .collect();
         }
         exes_of(&pids)
     }
@@ -263,14 +326,21 @@ impl Systemctl for RealSystemctl {
     }
     fn restart(&self, unit: &str) -> Result<(), String> {
         let budget = self
-            .run(&["show", unit, "-p", "TimeoutStopUSec", "-p", "TimeoutStartUSec"])
+            .run(&[
+                "show",
+                unit,
+                "-p",
+                "TimeoutStopUSec",
+                "-p",
+                "TimeoutStartUSec",
+            ])
             .ok()
             .and_then(|t| restart_budget_from_show(&t))
             .map(|b| b.min(MAX_UNIT_WAIT));
         match budget {
-            Some(b) if b.as_secs_f64() > self.call_secs.parse::<f64>().unwrap_or(0.0) => {
-                self.run_for(&["restart", unit], &format!("{:.1}", b.as_secs_f64())).map(|_| ())
-            }
+            Some(b) if b.as_secs_f64() > self.call_secs.parse::<f64>().unwrap_or(0.0) => self
+                .run_for(&["restart", unit], &format!("{:.1}", b.as_secs_f64()))
+                .map(|_| ()),
             _ => self.run(&["restart", unit]).map(|_| ()),
         }
     }
@@ -287,18 +357,32 @@ impl Systemctl for RealSystemctl {
         self.run(&["reset-failed", unit]).map(|_| ())
     }
     fn list_failed(&self, glob: &str) -> Result<Vec<String>, String> {
-        let out = self.run(&["list-units", "--state=failed", "--no-legend", "--plain", glob])?;
-        Ok(out.lines().filter_map(|l| l.split_whitespace().next()).map(String::from).collect())
+        let out = self.run(&[
+            "list-units",
+            "--state=failed",
+            "--no-legend",
+            "--plain",
+            glob,
+        ])?;
+        Ok(out
+            .lines()
+            .filter_map(|l| l.split_whitespace().next())
+            .map(String::from)
+            .collect())
     }
     fn list_active(&self, glob: &str) -> Result<Vec<String>, String> {
         let out = self.run(&["list-units", "--state=active", "--no-legend", glob])?;
         let mut names = Vec::new();
         for line in out.lines() {
-            let Some(unit) = line.split_whitespace().next() else { continue };
+            let Some(unit) = line.split_whitespace().next() else {
+                continue;
+            };
             // A transient unit (systemd-run, e.g. spira-landing or spira-dwarf-*) has no unit
             // file of its own — restarting it re-execs whatever command line it was launched
             // with, which named files in the release being replaced (sp-hvtdj).
-            let ufs = self.run(&["show", unit, "-p", "UnitFileState", "--value"]).unwrap_or_default();
+            let ufs = self
+                .run(&["show", unit, "-p", "UnitFileState", "--value"])
+                .unwrap_or_default();
             if ufs.trim() != "transient" {
                 names.push(unit.to_string());
             }
@@ -314,7 +398,10 @@ mod main_pid_tests {
     #[test_id(tlkj48g)]
     #[test]
     fn only_a_unit_with_a_main_process_has_a_running_executable() {
-        assert_eq!(main_pid_exe("42\n"), Some(std::path::Path::new(system_paths::PROC).join("42/exe")));
+        assert_eq!(
+            main_pid_exe("42\n"),
+            Some(std::path::Path::new(system_paths::PROC).join("42/exe"))
+        );
         for none in ["0\n", "", "not-a-pid"] {
             assert_eq!(main_pid_exe(none), None, "{none:?}");
         }

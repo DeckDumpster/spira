@@ -38,7 +38,10 @@ pub enum Reading {
     Baseline,
     /// Too few periods advanced for a ratio to mean anything — the unit is idle or unfenced.
     Idle,
-    Measured { periods: i64, throttled: i64 },
+    Measured {
+        periods: i64,
+        throttled: i64,
+    },
 }
 
 pub fn parse_cpu_stat(text: &str) -> Option<Sample> {
@@ -52,12 +55,19 @@ pub fn parse_cpu_stat(text: &str) -> Option<Sample> {
             _ => {}
         }
     }
-    Some(Sample { periods: periods?, throttled: throttled? })
+    Some(Sample {
+        periods: periods?,
+        throttled: throttled?,
+    })
 }
 
 pub fn read(prev: Option<Sample>, now: Option<Sample>, min_periods: i64) -> Reading {
-    let Some(n) = now else { return Reading::Unknown };
-    let Some(p) = prev else { return Reading::Baseline };
+    let Some(n) = now else {
+        return Reading::Unknown;
+    };
+    let Some(p) = prev else {
+        return Reading::Baseline;
+    };
     let dp = n.periods - p.periods;
     let dt = n.throttled - p.throttled;
     if dp < 0 || dt < 0 {
@@ -66,7 +76,10 @@ pub fn read(prev: Option<Sample>, now: Option<Sample>, min_periods: i64) -> Read
     if dp < min_periods {
         return Reading::Idle;
     }
-    Reading::Measured { periods: dp, throttled: dt }
+    Reading::Measured {
+        periods: dp,
+        throttled: dt,
+    }
 }
 
 pub fn breached(r: &Reading, warn_pct: i64) -> bool {
@@ -103,12 +116,21 @@ pub fn parse_state(text: &str) -> BTreeMap<String, Sample> {
 }
 
 pub fn render_state(m: &BTreeMap<String, Sample>) -> String {
-    m.iter().map(|(u, s)| format!("{u} {} {}\n", s.periods, s.throttled)).collect()
+    m.iter()
+        .map(|(u, s)| format!("{u} {} {}\n", s.periods, s.throttled))
+        .collect()
 }
 
 fn unit_sample(cfg: &Cfg, unit: &str) -> Option<Sample> {
-    let cg = cfg.manager.detail(&UnitHandle::named(unit)).ok()?.control_group.filter(|c| !c.is_empty())?;
-    let path = Path::new(&cfg.cgroup_root).join(cg.trim_start_matches('/')).join("cpu.stat");
+    let cg = cfg
+        .manager
+        .detail(&UnitHandle::named(unit))
+        .ok()?
+        .control_group
+        .filter(|c| !c.is_empty())?;
+    let path = Path::new(&cfg.cgroup_root)
+        .join(cg.trim_start_matches('/'))
+        .join("cpu.stat");
     parse_cpu_stat(&std::fs::read_to_string(path).ok()?)
 }
 
@@ -125,7 +147,10 @@ pub fn gather(cfg: &Cfg, prev: &BTreeMap<String, Sample>) -> (Vec<Row>, BTreeMap
     let mut rows = Vec::new();
     for unit in &cfg.units {
         let now = unit_sample(cfg, unit);
-        rows.push(Row { unit: unit.clone(), reading: read(prev.get(unit).copied(), now, cfg.min_periods) });
+        rows.push(Row {
+            unit: unit.clone(),
+            reading: read(prev.get(unit).copied(), now, cfg.min_periods),
+        });
         if let Some(s) = now {
             next.insert(unit.clone(), s);
         }
@@ -137,7 +162,13 @@ pub fn summarize(rows: &[Row], warn_pct: i64) -> (bool, String) {
     let breach = rows.iter().any(|r| breached(&r.reading, warn_pct));
     let line = rows
         .iter()
-        .map(|r| format!("{}={}", r.unit.trim_end_matches(".service"), disp(&r.reading, warn_pct)))
+        .map(|r| {
+            format!(
+                "{}={}",
+                r.unit.trim_end_matches(".service"),
+                disp(&r.reading, warn_pct)
+            )
+        })
         .collect::<Vec<_>>()
         .join(" ");
     (breach, line)
@@ -150,14 +181,21 @@ mod tests {
     #[test_id(tlte8ji)]
     #[test]
     fn the_unit_list_is_the_configured_words_and_nothing_else() {
-        assert_eq!(units_of("dolt-beads.service  spira-runtime.service"), vec!["dolt-beads.service", "spira-runtime.service"]);
+        assert_eq!(
+            units_of("dolt-beads.service  spira-runtime.service"),
+            vec!["dolt-beads.service", "spira-runtime.service"]
+        );
         assert!(units_of("").is_empty());
     }
 
-    const STAT: &str = "usage_usec 100\nnr_periods 1088059\nnr_throttled 657510\nthrottled_usec 5\n";
+    const STAT: &str =
+        "usage_usec 100\nnr_periods 1088059\nnr_throttled 657510\nthrottled_usec 5\n";
 
     fn s(p: i64, t: i64) -> Option<Sample> {
-        Some(Sample { periods: p, throttled: t })
+        Some(Sample {
+            periods: p,
+            throttled: t,
+        })
     }
 
     #[test_id(tnnipii)]
@@ -231,22 +269,59 @@ mod tests {
         let d = testkit::TempDir::new("wt-cpu-cgroup");
         std::fs::create_dir_all(d.join("user.slice/a.service")).unwrap();
         std::fs::write(d.join("user.slice/a.service/cpu.stat"), STAT).unwrap();
-        let manager = Arc::new(runtime::units::ScriptedUnits::new(Arc::new(runtime::ports::VirtualClock::new(0))));
-        manager.install_detail(runtime::units::UnitDetail { name: "a.service".into(), control_group: Some("/user.slice/a.service".into()), ..Default::default() }); // not a path: a cgroup path under the hierarchy root
-        manager.install_detail(runtime::units::UnitDetail { name: "stopped.service".into(), ..Default::default() });
-        let cfg = Cfg { units: vec!["a.service".into(), "stopped.service".into()], warn_pct: 5, min_periods: 100, cgroup_root: d.path().to_string_lossy().into_owned(), manager };
+        let manager = Arc::new(runtime::units::ScriptedUnits::new(Arc::new(
+            runtime::ports::VirtualClock::new(0),
+        )));
+        manager.install_detail(runtime::units::UnitDetail {
+            name: "a.service".into(),
+            control_group: Some("/user.slice/a.service".into()),
+            ..Default::default()
+        }); // not a path: a cgroup path under the hierarchy root
+        manager.install_detail(runtime::units::UnitDetail {
+            name: "stopped.service".into(),
+            ..Default::default()
+        });
+        let cfg = Cfg {
+            units: vec!["a.service".into(), "stopped.service".into()],
+            warn_pct: 5,
+            min_periods: 100,
+            cgroup_root: d.path().to_string_lossy().into_owned(),
+            manager,
+        };
         let (rows, carried) = gather(&cfg, &BTreeMap::new());
         let readings: Vec<Reading> = rows.into_iter().map(|r| r.reading).collect();
         assert_eq!(readings, [Reading::Baseline, Reading::Unknown]);
-        assert_eq!(carried, BTreeMap::from([("a.service".to_string(), Sample { periods: 1088059, throttled: 657510 })]));
-        assert!(!d.join("state").exists() && std::fs::read_dir(d.path()).unwrap().flatten().all(|e| e.file_name() == "user.slice"), "a pass writes no file");
+        assert_eq!(
+            carried,
+            BTreeMap::from([(
+                "a.service".to_string(),
+                Sample {
+                    periods: 1088059,
+                    throttled: 657510
+                }
+            )])
+        );
+        assert!(
+            !d.join("state").exists()
+                && std::fs::read_dir(d.path())
+                    .unwrap()
+                    .flatten()
+                    .all(|e| e.file_name() == "user.slice"),
+            "a pass writes no file"
+        );
     }
 
     #[test_id(tzatiuq)]
     #[test]
     fn state_round_trips_and_skips_junk() {
         let mut m = BTreeMap::new();
-        m.insert("a.service".to_string(), Sample { periods: 3, throttled: 1 });
+        m.insert(
+            "a.service".to_string(),
+            Sample {
+                periods: 3,
+                throttled: 1,
+            },
+        );
         let text = render_state(&m);
         assert_eq!(parse_state(&format!("{text}garbage\nx y z\n")), m);
     }

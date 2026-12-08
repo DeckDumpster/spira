@@ -37,7 +37,9 @@ fn spira_instance() -> String {
 /// `$SPIRA_TOML` (per Ryan 2026-10-05: one source of config). No env read, no fallback: the
 /// registry's own default (`$SPIRA_RUN/control`) is already baked into the resolved value.
 fn ctrl_path() -> PathBuf {
-    spira_config::process::cfg("SPIRA_CTRL").map(PathBuf::from).unwrap_or_else(|e| die(&e))
+    spira_config::process::cfg("SPIRA_CTRL")
+        .map(PathBuf::from)
+        .unwrap_or_else(|e| die(&e))
 }
 
 /// `$SPIRA_SYSTEMCTL` is not a registered config key (no `spira/conf.d/SPIRA_SYSTEMCTL`) —
@@ -58,7 +60,12 @@ fn sc_lines(args: &[&str]) -> Vec<String> {
     spira_config::bounded::bounded(systemctl_bin())
         .args(args)
         .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).lines().map(str::to_string).collect())
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .map(str::to_string)
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -151,10 +158,11 @@ fn cmd_suspend(args: &[String]) -> ExitCode {
     let tz = spira_config::process::cfg("SPIRA_TZ").unwrap_or_else(|e| die(&e));
     let mut data = load_or_die();
     if !force && !ctrl::is_suspended(&data, subject) {
-        let units: Vec<String> = sc_lines(&["--user", "list-unit-files", "--no-legend", "--no-pager"])
-            .iter()
-            .filter_map(|l| l.split_whitespace().next().map(str::to_string))
-            .collect();
+        let units: Vec<String> =
+            sc_lines(&["--user", "list-unit-files", "--no-legend", "--no-pager"])
+                .iter()
+                .filter_map(|l| l.split_whitespace().next().map(str::to_string))
+                .collect();
         if !ctrl::is_consultable(subject, &units, &spira_instance()) {
             eprintln!(
                 "ctrl: refused: nothing consults {subject}. A subject is a unit (its name without extension or instance suffix) or a watchtower condition: {}",
@@ -193,7 +201,11 @@ fn cmd_resume(args: &[String]) -> ExitCode {
         return ExitCode::from(1);
     }
     if was {
-        spira_otel::metrics::process::count("spira_ctrl_state_changes", 1, &[("change", "resumed")]);
+        spira_otel::metrics::process::count(
+            "spira_ctrl_state_changes",
+            1,
+            &[("change", "resumed")],
+        );
         println!("ctrl: resumed {subject}");
     } else {
         println!("ctrl: {subject} was not suspended");
@@ -272,8 +284,24 @@ fn cmd_divergence() -> ExitCode {
         }
     };
     let inst = spira_instance();
-    let unit_files = sc_lines(&["--user", "list-unit-files", "spira*", "--no-legend", "--no-pager"]);
-    let found = ctrl::divergences(&data, &inst, |u| (sc(&["--user", "is-active", u]), sc(&["--user", "is-enabled", u])), &unit_files);
+    let unit_files = sc_lines(&[
+        "--user",
+        "list-unit-files",
+        "spira*",
+        "--no-legend",
+        "--no-pager",
+    ]);
+    let found = ctrl::divergences(
+        &data,
+        &inst,
+        |u| {
+            (
+                sc(&["--user", "is-active", u]),
+                sc(&["--user", "is-enabled", u]),
+            )
+        },
+        &unit_files,
+    );
     for line in &found {
         println!("{line}");
     }
@@ -289,7 +317,11 @@ fn cmd_divergence() -> ExitCode {
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let Some(cmd) = args.first() else { usage() };
-    spira_otel::metrics::process::begin(spira_config::process::metrics_endpoint().as_deref(), "spira-ctrl", cmd);
+    spira_otel::metrics::process::begin(
+        spira_config::process::metrics_endpoint().as_deref(),
+        "spira-ctrl",
+        cmd,
+    );
     spira_otel::metrics::process::finish_exit(dispatch(cmd, &args[1..]))
 }
 

@@ -31,7 +31,12 @@ pub enum Verdict {
 }
 
 /// Pure: the rules in order. `idle` is the worktree's age since its last activity.
-pub fn decide(bead_state: Option<&str>, merged_into: Option<&str>, idle: Duration, idle_secs: u64) -> Verdict {
+pub fn decide(
+    bead_state: Option<&str>,
+    merged_into: Option<&str>,
+    idle: Duration,
+    idle_secs: u64,
+) -> Verdict {
     if let Some(s) = bead_state {
         if matches!(s, "closed" | "LANDED" | "DROPPED") {
             return Verdict::BeadFinished(s.to_string());
@@ -112,12 +117,18 @@ pub struct RepoScan {
 /// is asked of git only where [`decide`] can read it: an unfinished tree on a branch, idle for
 /// at least [`MERGED_GRACE_SECS`]. A repository with no such tree has no merge read, and one with no
 /// tree at all has no land refs either.
-pub fn scan(w: &dyn World, repos: &[Repo], state_of: &dyn Fn(&str) -> Option<String>) -> Vec<RepoScan> {
+pub fn scan(
+    w: &dyn World,
+    repos: &[Repo],
+    state_of: &dyn Fn(&str) -> Option<String>,
+) -> Vec<RepoScan> {
     let root_dir = w.worktrees();
     let run = root_dir.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut out = vec![];
     for r in repos {
-        let Some(root) = r.root.as_deref() else { continue };
+        let Some(root) = r.root.as_deref() else {
+            continue;
+        };
         let g = Git(root);
         let key = spira_config::git_refs::repository_key(root);
         let mine: Vec<(String, PathBuf, Option<String>)> = g
@@ -125,7 +136,13 @@ pub fn scan(w: &dyn World, repos: &[Repo], state_of: &dyn Fn(&str) -> Option<Str
             .unwrap_or_default()
             .into_iter()
             .filter(|(path, _)| path.starts_with(&root_dir) && *path != root_dir)
-            .filter_map(|(path, branch)| Some((path.file_name()?.to_string_lossy().into_owned(), path, branch)))
+            .filter_map(|(path, branch)| {
+                Some((
+                    path.file_name()?.to_string_lossy().into_owned(),
+                    path,
+                    branch,
+                ))
+            })
             .filter(|(id, _, _)| !id.starts_with('.'))
             .collect();
         let mut trees: Vec<TreeScan> = mine
@@ -136,44 +153,97 @@ pub fn scan(w: &dyn World, repos: &[Repo], state_of: &dyn Fn(&str) -> Option<Str
                     (None, 0)
                 } else {
                     let state = state_of(&id);
-                    let idle = last_activity(&path).and_then(|m| SystemTime::now().duration_since(m).ok()).unwrap_or_default();
+                    let idle = last_activity(&path)
+                        .and_then(|m| SystemTime::now().duration_since(m).ok())
+                        .unwrap_or_default();
                     (state, idle.as_secs())
                 };
-                TreeScan { id, path, branch, holder, state, merged_into: None, idle_secs }
+                TreeScan {
+                    id,
+                    path,
+                    branch,
+                    holder,
+                    state,
+                    merged_into: None,
+                    idle_secs,
+                }
             })
             .collect();
-        let landrefs = if trees.is_empty() { vec![] } else { merged_reads(w, &g, root, key.as_deref(), &mut trees) };
-        out.push(RepoScan { name: r.name.clone(), root: root.to_path_buf(), landrefs, trees });
+        let landrefs = if trees.is_empty() {
+            vec![]
+        } else {
+            merged_reads(w, &g, root, key.as_deref(), &mut trees)
+        };
+        out.push(RepoScan {
+            name: r.name.clone(),
+            root: root.to_path_buf(),
+            landrefs,
+            trees,
+        });
     }
     out
 }
 
 fn undecided(t: &TreeScan) -> bool {
-    let finished = t.state.as_deref().is_some_and(|s| s == "closed" || spira_store::lc_state::is_terminal(s));
+    let finished = t
+        .state
+        .as_deref()
+        .is_some_and(|s| s == "closed" || spira_store::lc_state::is_terminal(s));
     t.branch.is_some() && t.holder.is_none() && !finished && t.idle_secs >= MERGED_GRACE_SECS
 }
 
 /// Fills `merged_into` of the undecided trees from one merged read per land ref, and answers
 /// the land refs: empty, and no git asked, when nothing is undecided.
-fn merged_reads(w: &dyn World, g: &Git, root: &Path, key: Option<&str>, trees: &mut [TreeScan]) -> Vec<String> {
+fn merged_reads(
+    w: &dyn World,
+    g: &Git,
+    root: &Path,
+    key: Option<&str>,
+    trees: &mut [TreeScan],
+) -> Vec<String> {
     if !trees.iter().any(undecided) {
         return vec![];
     }
     let landrefs = w.base(root).map(|b| b.landrefs).unwrap_or_default();
-    let merged: Vec<_> = landrefs.iter().map(|lr| (lr, g.held_under(key, &format!("merged {lr}"), || g.try_merged_under(lr, "refs/heads")).unwrap_or_default())).collect();
+    let merged: Vec<_> = landrefs
+        .iter()
+        .map(|lr| {
+            (
+                lr,
+                g.held_under(key, &format!("merged {lr}"), || {
+                    g.try_merged_under(lr, "refs/heads")
+                })
+                .unwrap_or_default(),
+            )
+        })
+        .collect();
     for t in trees.iter_mut().filter(|t| undecided(t)) {
-        t.merged_into = t.branch.as_ref().and_then(|b| merged.iter().find(|(_, set)| set.contains(b))).map(|(lr, _)| (*lr).clone());
+        t.merged_into = t
+            .branch
+            .as_ref()
+            .and_then(|b| merged.iter().find(|(_, set)| set.contains(b)))
+            .map(|(lr, _)| (*lr).clone());
     }
     landrefs
 }
 
 /// A scanned tree's verdict: a holder keeps it; a tree with no bead has the shorter
 /// window; otherwise [`decide`].
-pub fn verdict(state: Option<&str>, merged_into: Option<&str>, idle_secs: u64, live: bool, window_secs: u64) -> Verdict {
+pub fn verdict(
+    state: Option<&str>,
+    merged_into: Option<&str>,
+    idle_secs: u64,
+    live: bool,
+    window_secs: u64,
+) -> Verdict {
     if live {
         return Verdict::Keep;
     }
-    let window = if state.is_none() { window_secs.min(UNBEADED_IDLE_SECS) } else { window_secs };
+    let window = if state.is_none() {
+        window_secs.min(UNBEADED_IDLE_SECS)
+    } else {
+        window_secs
+    };
     decide(state, merged_into, Duration::from_secs(idle_secs), window)
 }
 
@@ -189,8 +259,14 @@ pub fn reason(v: &Verdict) -> Option<String> {
 
 /// The names of the entries under the run's worktree directory, dot-names skipped.
 fn tree_ids(w: &dyn World) -> Vec<String> {
-    let Ok(rd) = std::fs::read_dir(w.worktrees()) else { return vec![] };
-    let mut ids: Vec<String> = rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !n.starts_with('.')).collect();
+    let Ok(rd) = std::fs::read_dir(w.worktrees()) else {
+        return vec![];
+    };
+    let mut ids: Vec<String> = rd
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| !n.starts_with('.'))
+        .collect();
     ids.sort();
     ids
 }
@@ -204,8 +280,14 @@ pub fn run(w: &dyn World, repos: &[Repo], opts: Opts) -> Tally {
     }
     let state_of = |id: &str| {
         w.bead(id).map(|b| {
-            let s = b.get("status").and_then(|s| s.as_str()).unwrap_or_default().to_string();
-            crate::reap::lc_state(id).filter(|l| matches!(l.as_str(), "LANDED" | "DROPPED")).unwrap_or(s)
+            let s = b
+                .get("status")
+                .and_then(|s| s.as_str())
+                .unwrap_or_default()
+                .to_string();
+            crate::reap::lc_state(id)
+                .filter(|l| matches!(l.as_str(), "LANDED" | "DROPPED"))
+                .unwrap_or(s)
         })
     };
     for rs in scan(w, repos, &state_of) {
@@ -216,7 +298,13 @@ pub fn run(w: &dyn World, repos: &[Repo], opts: Opts) -> Tally {
                 t.kept += 1;
                 continue;
             }
-            let Some(why) = reason(&verdict(tr.state.as_deref(), tr.merged_into.as_deref(), tr.idle_secs, false, opts.idle_secs)) else {
+            let Some(why) = reason(&verdict(
+                tr.state.as_deref(),
+                tr.merged_into.as_deref(),
+                tr.idle_secs,
+                false,
+                opts.idle_secs,
+            )) else {
                 t.kept += 1;
                 continue;
             };
@@ -227,7 +315,10 @@ pub fn run(w: &dyn World, repos: &[Repo], opts: Opts) -> Tally {
                 w.emit(&format!("REAPED {id}  {why}"));
                 t.removed += 1;
             } else {
-                w.emit(&format!("FAILED {id}  {why}; not removed, see {}", w.reaplog()));
+                w.emit(&format!(
+                    "FAILED {id}  {why}; not removed, see {}",
+                    w.reaplog()
+                ));
                 t.failed += 1;
             }
         }
@@ -248,28 +339,59 @@ mod tests {
     #[test]
     fn finished_bead_goes_whatever_its_age() {
         for s in ["closed", "LANDED", "DROPPED"] {
-            assert_eq!(decide(Some(s), None, Duration::from_secs(0), 48 * H), Verdict::BeadFinished(s.into()));
+            assert_eq!(
+                decide(Some(s), None, Duration::from_secs(0), 48 * H),
+                Verdict::BeadFinished(s.into())
+            );
         }
     }
 
     #[test_id(trcy6j4)]
     #[test]
     fn open_bead_young_tree_stays() {
-        assert_eq!(decide(Some("open"), None, Duration::from_secs(47 * H), 48 * H), Verdict::Keep);
-        assert_eq!(decide(None, None, Duration::from_secs(1), 48 * H), Verdict::Keep);
+        assert_eq!(
+            decide(Some("open"), None, Duration::from_secs(47 * H), 48 * H),
+            Verdict::Keep
+        );
+        assert_eq!(
+            decide(None, None, Duration::from_secs(1), 48 * H),
+            Verdict::Keep
+        );
     }
 
     #[test_id(t83vldd)]
     #[test]
     fn merged_branch_waits_out_the_grace() {
-        assert_eq!(decide(Some("in_progress"), Some("main"), Duration::from_secs(60), 48 * H), Verdict::Keep);
-        assert_eq!(decide(Some("in_progress"), Some("main"), Duration::from_secs(2 * H), 48 * H), Verdict::BranchMerged("main".into()));
+        assert_eq!(
+            decide(
+                Some("in_progress"),
+                Some("main"),
+                Duration::from_secs(60),
+                48 * H
+            ),
+            Verdict::Keep
+        );
+        assert_eq!(
+            decide(
+                Some("in_progress"),
+                Some("main"),
+                Duration::from_secs(2 * H),
+                48 * H
+            ),
+            Verdict::BranchMerged("main".into())
+        );
     }
 
     #[test_id(tav4zol)]
     #[test]
     fn idle_window_is_the_configured_one() {
-        assert_eq!(decide(Some("open"), None, Duration::from_secs(48 * H), 48 * H), Verdict::Idle(48 * H));
-        assert_eq!(decide(Some("open"), None, Duration::from_secs(5 * H), 4 * H), Verdict::Idle(5 * H));
+        assert_eq!(
+            decide(Some("open"), None, Duration::from_secs(48 * H), 48 * H),
+            Verdict::Idle(48 * H)
+        );
+        assert_eq!(
+            decide(Some("open"), None, Duration::from_secs(5 * H), 4 * H),
+            Verdict::Idle(5 * H)
+        );
     }
 }

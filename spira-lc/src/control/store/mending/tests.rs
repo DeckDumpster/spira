@@ -5,11 +5,11 @@ use runtime::ports::VirtualClock;
 use state_store::{Backend, Config, Contract, MemBackend, Object, Ports, Request, Txn};
 
 use super::Store;
-use crate::control::store::counting::Counting;
-use crate::control::records::encode;
-use crate::control::store::{MendRecord, MendingRecord};
 use crate::control::keys;
+use crate::control::records::encode;
 use crate::control::state::{self, Call};
+use crate::control::store::counting::Counting;
+use crate::control::store::{MendRecord, MendingRecord};
 
 const AT: i64 = 1_767_225_600;
 const T1: &str = "1111111111111111111111111111111111111111";
@@ -53,13 +53,19 @@ impl<B: Backend> Rig<B> {
             &args,
             &Call {
                 now: AT,
-                request: &req.id, inputs: &crate::control::claimable::FIXED,
+                request: &req.id,
+                inputs: &crate::control::claimable::FIXED,
             },
         )
     }
 
     fn row_state_at(&self, pass: u32, suite: &str) -> MendingState {
-        self.s.mending("b-1", pass, suite).unwrap().unwrap().row.state
+        self.s
+            .mending("b-1", pass, suite)
+            .unwrap()
+            .unwrap()
+            .row
+            .state
     }
 
     fn ok(&self, argv: &[&str]) -> String {
@@ -155,7 +161,10 @@ impl<B: Backend> Rig<B> {
         let req = Request::new("seed", "test", "t");
         self.s
             .contract()
-            .txn(&Txn::new().put(&key, Object::new(serde_json::to_value(&m).unwrap())), &req)
+            .txn(
+                &Txn::new().put(&key, Object::new(serde_json::to_value(&m).unwrap())),
+                &req,
+            )
             .unwrap();
     }
 
@@ -339,29 +348,64 @@ fn a_sweep_reads_the_live_rows_through_the_state_index_not_every_row_ever() {
         m.row.awaiting_ask = ask.map(String::from);
         let key = keys::mending(&m.row.key());
         let req = Request::new(&format!("put-{suite}"), "t", "t");
-        r.s.contract().txn(&Txn::new().put(&key, Object::new(encode(&m).unwrap())), &req).unwrap();
+        r.s.contract()
+            .txn(
+                &Txn::new().put(&key, Object::new(encode(&m).unwrap())),
+                &req,
+            )
+            .unwrap();
     };
     for i in 0..300 {
-        put(&format!("old-{i}.sh"), if i % 2 == 0 { Returned } else { MendingState::Mended }, 5, None);
+        put(
+            &format!("old-{i}.sh"),
+            if i % 2 == 0 {
+                Returned
+            } else {
+                MendingState::Mended
+            },
+            5,
+            None,
+        );
     }
     put("late.sh", Mending, AT - 10, None);
     put("asked.sh", Mending, AT - 10, Some("ask-1"));
     put("waiting.sh", Waiting, AT - 10, None);
     r.s.contract().backend().take();
     assert_eq!(r.ok(&["mending", "sweep", "--actor", "sweeper"]), "1");
-    assert_eq!(r.s.mending("b-1", 1, "late.sh").unwrap().unwrap().row.state, Returned);
+    assert_eq!(
+        r.s.mending("b-1", 1, "late.sh").unwrap().unwrap().row.state,
+        Returned
+    );
     let reads = r.s.contract().backend().take();
-    let under = |k: &str| reads.iter().filter(|(kind, p, _)| *kind == k && p.starts_with(keys::MENDINGS)).count();
+    let under = |k: &str| {
+        reads
+            .iter()
+            .filter(|(kind, p, _)| *kind == k && p.starts_with(keys::MENDINGS))
+            .count()
+    };
     assert_eq!(under("range"), 0, "no scan of mendings/: {reads:?}");
     assert!(under("range_in_state") >= 2, "{reads:?}");
     let gets = reads.iter().filter(|(k, _, _)| *k == "get").count();
     assert!(gets <= 6, "{gets} point reads for 3 live rows: {reads:?}");
     r.s.contract().backend().take();
-    r.ok(&["mending", "sweep", "--actor", "sweeper", "--deadline-secs", "60"]);
+    r.ok(&[
+        "mending",
+        "sweep",
+        "--actor",
+        "sweeper",
+        "--deadline-secs",
+        "60",
+    ]);
     r.ok(&["mending", "close-ended", "--actor", "concierge"]);
     let reads = r.s.contract().backend().take();
-    let ranged = reads.iter().filter(|(k, p, _)| *k == "range" && p.starts_with(keys::MENDINGS)).count();
-    assert_eq!(ranged, 0, "no scan of mendings/ on the ask and close-ended paths: {reads:?}");
+    let ranged = reads
+        .iter()
+        .filter(|(k, p, _)| *k == "range" && p.starts_with(keys::MENDINGS))
+        .count();
+    assert_eq!(
+        ranged, 0,
+        "no scan of mendings/ on the ask and close-ended paths: {reads:?}"
+    );
 }
 
 fn hand_facts(evidence_tip: &str) -> String {
@@ -398,12 +442,20 @@ fn a_hand_mend_without_provenance_is_refused_and_leaves_the_failure_waiting() {
     let members = format!("sp-a:{T1}:{T2}");
     let blank = hand_facts("");
     let elsewhere = hand_facts(T1);
-    for (facts, why) in [(FACTS, "no provenance"), (blank.as_str(), "no evidence tip"), (elsewhere.as_str(), "evidence tip not the mended tip")] {
+    for (facts, why) in [
+        (FACTS, "no provenance"),
+        (blank.as_str(), "no evidence tip"),
+        (elsewhere.as_str(), "evidence tip not the mended tip"),
+    ] {
         for actor in ["concierge", "operator"] {
             let (rc, out) = r.mend_as(actor, facts, "test-a.sh", &members);
             assert_eq!(rc, 3, "{actor} {why}: {out}");
             assert!(out.contains("MendRefused"), "{actor} {why}: {out}");
-            assert_eq!(r.row_state("test-a.sh"), MendingState::Waiting, "{actor} {why}");
+            assert_eq!(
+                r.row_state("test-a.sh"),
+                MendingState::Waiting,
+                "{actor} {why}"
+            );
         }
     }
     let (rc, _) = r.mend_as("dwarf-x", &hand_facts(T2), "test-a.sh", &members);
@@ -416,7 +468,12 @@ fn a_hand_mend_without_provenance_is_refused_and_leaves_the_failure_waiting() {
 fn a_resolution_is_a_pass_0_mend_the_round_reads_as_the_beads_tip_and_a_repeat_changes_nothing() {
     let r = Rig::new();
     r.suites();
-    let resolve = || r.ok(&["mending", "resolved", "b-1", "--bead", "sp-a", "--from", T1, "--to", T2, "--actor", "queue"]);
+    let resolve = || {
+        r.ok(&[
+            "mending", "resolved", "b-1", "--bead", "sp-a", "--from", T1, "--to", T2, "--actor",
+            "queue",
+        ])
+    };
     assert_eq!(resolve(), "RESOLVED");
     assert_eq!(
         r.ok(&["mending", "tips", "--batch", "b-1", "--beads", "sp-a"]),
@@ -426,7 +483,10 @@ fn a_resolution_is_a_pass_0_mend_the_round_reads_as_the_beads_tip_and_a_repeat_c
     let moves = r.s.mends_of("sp-a").unwrap();
     assert_eq!(moves.len(), 1);
     assert_eq!((moves[0].pass, moves[0].suite.as_str()), (0, "merge:sp-a"));
-    assert!(r.s.mending("b-1", 0, "merge:sp-a").unwrap().is_none(), "no failure row stands behind it");
+    assert!(
+        r.s.mending("b-1", 0, "merge:sp-a").unwrap().is_none(),
+        "no failure row stands behind it"
+    );
 }
 
 #[test_id(tlgg15u)]
@@ -434,12 +494,36 @@ fn a_resolution_is_a_pass_0_mend_the_round_reads_as_the_beads_tip_and_a_repeat_c
 fn a_merge_hold_opens_a_waiting_pass_0_row_a_mender_can_take_and_a_repeat_changes_nothing() {
     let r = Rig::new();
     r.suites();
-    let hold = || r.lc(&["mending", "hold", "b-1", "--bead", "sp-a", "--actor", "queue"]);
+    let hold = || {
+        r.lc(&[
+            "mending", "hold", "b-1", "--bead", "sp-a", "--actor", "queue",
+        ])
+    };
     assert_eq!(hold(), (0, "HELD".into()));
     assert_eq!(hold(), (0, "UNCHANGED".into()));
     assert_eq!(r.row_state_at(0, "merge:sp-a"), MendingState::Waiting);
-    r.ok(&["mending", "pickup", "b-1", "--pass", "0", "--suite", "merge:sp-a", "--deadline-secs", "300", "--actor", "mender"]);
+    r.ok(&[
+        "mending",
+        "pickup",
+        "b-1",
+        "--pass",
+        "0",
+        "--suite",
+        "merge:sp-a",
+        "--deadline-secs",
+        "300",
+        "--actor",
+        "mender",
+    ]);
     assert_eq!(r.row_state_at(0, "merge:sp-a"), MendingState::Mending);
-    let (rc, out) = r.lc(&["mending", "hold", "no-such-batch", "--bead", "sp-a", "--actor", "queue"]);
+    let (rc, out) = r.lc(&[
+        "mending",
+        "hold",
+        "no-such-batch",
+        "--bead",
+        "sp-a",
+        "--actor",
+        "queue",
+    ]);
     assert_ne!(rc, 0, "{out}");
 }

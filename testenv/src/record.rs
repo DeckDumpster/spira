@@ -155,7 +155,11 @@ impl ResultRecord {
     pub fn skip_as_red(self, quarantined: bool) -> Self {
         match self.status {
             Status::Skip | Status::SkipReq => ResultRecord {
-                status: if quarantined { Status::QuarantinedRed } else { Status::Red },
+                status: if quarantined {
+                    Status::QuarantinedRed
+                } else {
+                    Status::Red
+                },
                 ..self
             },
             _ => self,
@@ -289,14 +293,19 @@ pub fn suite_line(suite: &str, rec: &ResultRecord) -> String {
     let rc = rec.rc.unwrap_or(0);
     let tail = match rec.status {
         Status::Ok if rec.fingerprint.starts_with("resumed:") => {
-            format!("ok      resumed — passed in run/attempt {}", &rec.fingerprint["resumed:".len()..])
+            format!(
+                "ok      resumed — passed in run/attempt {}",
+                &rec.fingerprint["resumed:".len()..]
+            )
         }
         Status::Ok => format!("ok      {}s", rec.secs),
         Status::Skip => "SKIPPED".to_string(),
         Status::Disabled => "DISABLED".to_string(),
         Status::SkipReq => format!("SKIP-REQ {}", rec.fingerprint),
         Status::Timeout => format!("TIMEOUT after {}s", rec.secs),
-        Status::Red if rec.fingerprint.starts_with("skip:") || rec.fingerprint.starts_with("requires:") => {
+        Status::Red
+            if rec.fingerprint.starts_with("skip:") || rec.fingerprint.starts_with("requires:") =>
+        {
             format!("RED     undeclared skip — {}", rec.fingerprint)
         }
         Status::Red => format!("RED     rc={rc} after {}s", rec.secs),
@@ -343,9 +352,7 @@ pub fn red_suite_line(suite: &str, rec: &ResultRecord, output: &str) -> String {
 /// `runtime.rs`'s `Podman::exec` already tries to recover the real status by reading that
 /// same exit file itself before giving up and leaving this signature in `output` at all.
 pub fn is_podman_exec_lost(rc: i32, output: &str) -> bool {
-    rc == 255
-        && output.contains("Error: timed out waiting for file")
-        && output.contains("/exit/")
+    rc == 255 && output.contains("Error: timed out waiting for file") && output.contains("/exit/")
 }
 
 /// bash `$(cat file)` then `printf '%s\n'`: trailing newlines stripped, exactly one added.
@@ -357,7 +364,10 @@ fn norm_rules() -> &'static [(Regex, &'static str); 5] {
     static R: OnceLock<[(Regex, &'static str); 5]> = OnceLock::new();
     R.get_or_init(|| {
         [
-            (Regex::new(&format!("{}/[A-Za-z0-9._-]*", system_paths::TMP)).unwrap(), format!("{}/X", system_paths::TMP).leak()),
+            (
+                Regex::new(&format!("{}/[A-Za-z0-9._-]*", system_paths::TMP)).unwrap(),
+                format!("{}/X", system_paths::TMP).leak(),
+            ),
             (
                 Regex::new(r"/[A-Za-z0-9._/-]*/sptest_[A-Za-z0-9_]*").unwrap(),
                 "/X", // not a path: replacement text
@@ -576,8 +586,14 @@ mod tests {
         assert_eq!(rec.fingerprint, "fault:podman-exec-lost");
         // quarantine never excuses (or claims) a harness fault as the suite's own flake
         let quarantined = ResultRecord::from_exit(
-            255, 246, evidence, "test-strand-reclaim-n.sh", true, Mode::Parallel,
-            Producer::Explicit, 1_790_897_469,
+            255,
+            246,
+            evidence,
+            "test-strand-reclaim-n.sh",
+            true,
+            Mode::Parallel,
+            Producer::Explicit,
+            1_790_897_469,
         );
         assert_eq!(quarantined.status, Status::Fault);
         let line = rec.to_string();
@@ -641,7 +657,14 @@ mod tests {
     #[test]
     fn skip_without_the_tap_convention_gets_a_fixed_unclaimable_fingerprint() {
         let rec = ResultRecord::from_exit(
-            77, 0, "exiting early\n", "s.sh", false, Mode::Serial, Producer::Explicit, 0,
+            77,
+            0,
+            "exiting early\n",
+            "s.sh",
+            false,
+            Mode::Serial,
+            Producer::Explicit,
+            0,
         );
         assert_eq!(rec.fingerprint, "skip:(no_reason_given)");
     }
@@ -660,7 +683,10 @@ mod tests {
         };
         assert_eq!(
             suite_line("test-w.sh", &rec),
-            format!("  {:<32} RED     undeclared skip — skip:no widget available", "test-w.sh")
+            format!(
+                "  {:<32} RED     undeclared skip — skip:no widget available",
+                "test-w.sh"
+            )
         );
         let rec2 = ResultRecord {
             fingerprint: "requires:claude".into(),
@@ -668,7 +694,11 @@ mod tests {
         };
         assert!(suite_line("test-w.sh", &rec2).contains("undeclared skip — requires:claude"));
         // an ordinary assertion red (numeric fingerprint) keeps the rc/secs line
-        let ordinary = ResultRecord { fingerprint: "123456".into(), rc: Some(1), ..rec };
+        let ordinary = ResultRecord {
+            fingerprint: "123456".into(),
+            rc: Some(1),
+            ..rec
+        };
         assert_eq!(
             suite_line("test-w.sh", &ordinary),
             format!("  {:<32} RED     rc=1 after 3s", "test-w.sh")
@@ -690,7 +720,10 @@ mod tests {
     #[test_id(t6nouk8)]
     #[test]
     fn a_skip_or_an_unmet_requirement_is_red_and_keeps_its_fingerprint() {
-        for (status, fp) in [(Status::Skip, "skip:no widget"), (Status::SkipReq, "requires:claude")] {
+        for (status, fp) in [
+            (Status::Skip, "skip:no widget"),
+            (Status::SkipReq, "requires:claude"),
+        ] {
             let red = skip_record(status, fp).skip_as_red(false);
             assert_eq!(red.status, Status::Red);
             assert_eq!(red.fingerprint, fp);
@@ -726,7 +759,10 @@ mod tests {
             producer: Some(Producer::Explicit),
             rc: None,
         };
-        assert_eq!(r.to_string(), "skip-req 9 0 requires:jq parallel explicit -");
+        assert_eq!(
+            r.to_string(),
+            "skip-req 9 0 requires:jq parallel explicit -"
+        );
     }
 
     #[test_id(t9wy99b)]

@@ -56,7 +56,9 @@ pub(crate) fn machine_door() -> &'static Regex {
 /// `line` with every [`machine_door`] span blanked, so what remains is judged as bd's. Offsets
 /// are kept.
 pub(crate) fn without_doors(line: &str) -> String {
-    machine_door().replace_all(line, |c: &regex::Captures<'_>| " ".repeat(c[0].len())).into_owned()
+    machine_door()
+        .replace_all(line, |c: &regex::Captures<'_>| " ".repeat(c[0].len()))
+        .into_owned()
 }
 
 /// Whether the argument vector that `m` (a close or reopen match in `line`) sits in is gh's. A
@@ -65,7 +67,9 @@ pub(crate) fn is_gh(line: &str, m: &regex::Match<'_>) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
     let names = R.get_or_init(|| Regex::new(r#""(?:pr|issue|run)""#).unwrap());
     let vector = if m.as_str().starts_with('[') {
-        let end = line[m.start()..].find(']').map_or(line.len(), |p| m.start() + p);
+        let end = line[m.start()..]
+            .find(']')
+            .map_or(line.len(), |p| m.start() + p);
         &line[m.start()..end]
     } else {
         line
@@ -86,7 +90,11 @@ pub(crate) fn in_scope(rel: &str) -> bool {
 pub fn scan_rust(files: &[PathBuf], root: &Path) -> Vec<Finding> {
     let mut findings = Vec::new();
     for path in files {
-        let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
         if is_test_file(&rel) || !in_scope(&rel) {
             continue;
         }
@@ -128,7 +136,10 @@ pub fn scan_text(rel: &str, text: &str) -> Vec<Finding> {
             continue;
         }
         let judged = without_doors(&without_slice_pattern(&line.text));
-        let Some(m) = close_arg().find_iter(&judged).find(|m| !is_gh(&line.text, m)) else {
+        let Some(m) = close_arg()
+            .find_iter(&judged)
+            .find(|m| !is_gh(&line.text, m))
+        else {
             continue;
         };
         out.push(Finding {
@@ -148,7 +159,10 @@ mod tests {
     use super::*;
 
     fn lines(src: &str) -> Vec<usize> {
-        scan_text("x/src/a.rs", src).into_iter().map(|f| f.line).collect()
+        scan_text("x/src/a.rs", src)
+            .into_iter()
+            .map(|f| f.line)
+            .collect()
     }
 
     /// A bd close is still refused in every shape; the lifecycle machine's own doors — the
@@ -167,7 +181,15 @@ fn b(e: &Effects) { let r = super::lc(e).call_stdin(&["close", j.id.as_str(), "-
 fn c(e: &Effects) { answer(&client(e, ms), &["content", "close", &w.id, "--reason", &w.text]) }
 fn d() { run("spira-lc", &["close", id, "--reason-file", "-"]); }
 "#;
-        assert_eq!(lines(machine), Vec::<usize>::new(), "{:?}", scan_text("x/src/a.rs", machine));
-        assert!(without_doors(r#"x.call(&["close", id])"#).contains("close"), "only call_stdin is the client's");
+        assert_eq!(
+            lines(machine),
+            Vec::<usize>::new(),
+            "{:?}",
+            scan_text("x/src/a.rs", machine)
+        );
+        assert!(
+            without_doors(r#"x.call(&["close", id])"#).contains("close"),
+            "only call_stdin is the client's"
+        );
     }
 }

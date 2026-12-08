@@ -18,22 +18,34 @@ enum Read<'a> {
 /// git saying the object is missing; any other failure says nothing about the object.
 fn read_error(read: Read, repo: &Path, out: &Output) -> String {
     let (asked, missing) = match read {
-        Read::Commit(rev) => (format!("rev-parse {rev}^{{commit}}"), Some((rev, "is not a commit in"))),
+        Read::Commit(rev) => (
+            format!("rev-parse {rev}^{{commit}}"),
+            Some((rev, "is not a commit in")),
+        ),
         Read::Ancestry(a, b) => (format!("merge-base --is-ancestor {a} {b}"), None),
     };
     let repo = repo.display();
     let stderr = String::from_utf8_lossy(&out.stderr);
     let stderr = stderr.trim();
-    let said = if stderr.is_empty() { String::new() } else { format!(": {stderr}") };
+    let said = if stderr.is_empty() {
+        String::new()
+    } else {
+        format!(": {stderr}")
+    };
     match (out.status.code(), missing) {
         (Some(1), Some((what, says))) if stderr.is_empty() => format!("{what} {says} {repo}"),
         (Some(0), _) => format!(
             "git {asked} in {repo} exited 0 but printed no object id: {:?}",
             String::from_utf8_lossy(&out.stdout).trim()
         ),
-        (Some(124), _) => format!("git {asked} in {repo} was cut at its {CALL_TIMEOUT_SECS} s deadline"),
+        (Some(124), _) => {
+            format!("git {asked} in {repo} was cut at its {CALL_TIMEOUT_SECS} s deadline")
+        }
         (Some(126 | 127), _) => {
-            format!("git could not be started or is not executable: git {asked} in {repo} ({}){said}", out.status)
+            format!(
+                "git could not be started or is not executable: git {asked} in {repo} ({}){said}",
+                out.status
+            )
         }
         _ => format!("git {asked} failed in {repo} ({}){said}", out.status),
     }
@@ -73,11 +85,18 @@ impl Git for RealGit {
             .arg(repo)
             .args(["archive", "--format=tar", sha])
             .stdout(Stdio::piped())
-            .counted().spawn()
+            .counted()
+            .spawn()
             .map_err(|e| format!("cannot run git archive: {e}"))?;
         let stdout = git.stdout.take().ok_or("git archive: no stdout")?;
         // batch-job: tar runs for as long as its work does
-        let tar = Command::new("tar").arg("-x").arg("-C").arg(into).stdin(stdout).counted().status();
+        let tar = Command::new("tar")
+            .arg("-x")
+            .arg("-C")
+            .arg(into)
+            .stdin(stdout)
+            .counted()
+            .status();
         let g = git.wait().map_err(|e| format!("git archive: {e}"))?;
         let t = tar.map_err(|e| format!("cannot run tar: {e}"))?;
         if !g.success() {
@@ -115,7 +134,11 @@ mod tests {
     const FATAL: &str = "fatal: not a git repository (or any of the parent directories): .git";
 
     fn said(read: Read, code: i32, stdout: &str, stderr: &str) -> String {
-        let out = Output { status: ExitStatus::from_raw(code << 8), stdout: stdout.into(), stderr: stderr.into() };
+        let out = Output {
+            status: ExitStatus::from_raw(code << 8),
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+        };
         read_error(read, Path::new(REPO), &out)
     }
 
@@ -140,9 +163,15 @@ mod tests {
     #[test_id(trzpojo)]
     #[test]
     fn only_a_silent_exit_1_says_the_object_is_missing() {
-        assert_eq!(said(Read::Commit(SHA), 1, "", ""), format!("{SHA} is not a commit in {REPO}"));
+        assert_eq!(
+            said(Read::Commit(SHA), 1, "", ""),
+            format!("{SHA} is not a commit in {REPO}")
+        );
         let m = said(Read::Commit(SHA), 1, "", "error: object file is empty");
-        assert!(m.contains("object file is empty") && !m.contains("is not a commit"), "{m}");
+        assert!(
+            m.contains("object file is empty") && !m.contains("is not a commit"),
+            "{m}"
+        );
     }
 
     #[test_id(ttf3o12)]
@@ -150,7 +179,10 @@ mod tests {
     fn a_git_that_cannot_be_run_is_reported_as_not_started() {
         for code in [126, 127] {
             let m = said(Read::Commit(SHA), code, "", "");
-            assert!(m.starts_with("git could not be started or is not executable"), "{m}");
+            assert!(
+                m.starts_with("git could not be started or is not executable"),
+                "{m}"
+            );
         }
     }
 
@@ -158,6 +190,9 @@ mod tests {
     #[test]
     fn an_exit_0_without_an_id_quotes_what_git_printed() {
         let m = said(Read::Commit(SHA), 0, "warning: odd\n", "");
-        assert!(m.contains("exited 0") && m.contains("\"warning: odd\""), "{m}");
+        assert!(
+            m.contains("exited 0") && m.contains("\"warning: odd\""),
+            "{m}"
+        );
     }
 }

@@ -196,7 +196,13 @@ pub trait Git {
     fn fork_point(&self, repo: &Path, a: &str, b: &str) -> Result<String, String>;
     /// `grep -l -F <needle>` at `rev`, limited to the files matching the glob pathspec.
     /// Err when git cannot say; a caller for which that is no match says so.
-    fn grep_files(&self, repo: &Path, rev: &str, needle: &str, glob: &str) -> Result<Vec<String>, String>;
+    fn grep_files(
+        &self,
+        repo: &Path,
+        rev: &str,
+        needle: &str,
+        glob: &str,
+    ) -> Result<Vec<String>, String>;
     /// `branch [-f] <name> <sha>`.
     fn branch_set(&self, repo: &Path, name: &str, sha: &str, force: bool) -> bool;
     /// `branch -D <name>`.
@@ -361,7 +367,13 @@ pub trait Lib {
         body: &str,
     ) -> Result<String, NotFiled>;
     /// The fix bead of a test that flipped (`gate::flip::file_bead`) → its id.
-    fn file_flip_fix(&self, run: &Path, repo: &str, title: &str, body: &str) -> Result<String, String>;
+    fn file_flip_fix(
+        &self,
+        run: &Path,
+        repo: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<String, String>;
     /// Append `note` to bead `id` when it is still open: `Ok(false)` when it is closed or
     /// unknown, `Err` when the note did not land — either way the caller then files a new bead.
     fn amend_bug(&self, actor: &str, id: &str, note: &str) -> Result<bool, NotFiled>;
@@ -377,7 +389,15 @@ pub trait Scripts {
     /// `testenv --suites <check> <tip> <repo name>`: one named suite in a container at that tip;
     /// a non-empty `tests` adds `--tests <names>`, so only those tests run;
     /// `deny_list` is the snapshot file testenv reads as `SPIRA_TEST_DENY_LIST`.
-    fn suite_run(&self, check: &str, tip: &str, repo: &str, first_check: bool, tests: &[String], deny_list: &Path) -> (i32, String);
+    fn suite_run(
+        &self,
+        check: &str,
+        tip: &str,
+        repo: &str,
+        first_check: bool,
+        tests: &[String],
+        deny_list: &Path,
+    ) -> (i32, String);
     /// `gate.sh <branch> <repo>` with SPIRA_GATE_BEAD: (rc, output).
     fn gate(&self, branch: &str, repo: &str, bead: &str, lock_wait: &str) -> (i32, String);
     /// `batcher judgement-ci <repo> --suites CSV --members CSV --evidence T --home --run --db`,
@@ -412,7 +432,14 @@ pub trait Scripts {
     /// [`Scripts::release`] started in a transient unit of its own named for `key`, so a restart
     /// of the caller's unit cannot take it down. Waits for the unit to end; its output is read
     /// back from `log`, stdout and stderr together, and its exit is the exit code.
-    fn release_detached(&self, _key: &str, bin: &Path, args: &[String], db: &str, _log: &Path) -> Detached {
+    fn release_detached(
+        &self,
+        _key: &str,
+        bin: &Path,
+        args: &[String],
+        db: &str,
+        _log: &Path,
+    ) -> Detached {
         Detached::Ended(self.release(bin, args, db))
     }
     /// The declared release's own `release` binary (`$SPIRA_RELEASE/bin/release`), for a step with
@@ -420,7 +447,12 @@ pub trait Scripts {
     fn release_tool(&self) -> Result<PathBuf, String>;
     /// Builds the release artifacts a landing ships into `<wt>/target/release`, in a leased build
     /// directory held until the returned guard is dropped. `who` names the lease's holder.
-    fn build_release(&self, wt: &Path, who: &str, repo: &str) -> Result<Box<dyn std::any::Any>, String>;
+    fn build_release(
+        &self,
+        wt: &Path,
+        who: &str,
+        repo: &str,
+    ) -> Result<Box<dyn std::any::Any>, String>;
     /// Stops every live unit and scope the legs of `batch` in `repo` run in and waits for each to
     /// exit: the names it stopped. `Err` when one outlived the wait or the units cannot be read.
     fn stop_round_legs(&self, repo: &str, batch: &str) -> Result<Vec<String>, String>;
@@ -546,7 +578,13 @@ pub trait Forge {
     fn branch_protect(&self, forge: &Path, repo: &Path, branch: &str, checks: &[&str]) -> bool;
     /// `variable-set <repo> <name>`, value on stdin: creates or replaces the repository
     /// variable, or the forge's own error.
-    fn variable_set(&self, forge: &Path, repo: &Path, name: &str, value: &str) -> Result<(), String>;
+    fn variable_set(
+        &self,
+        forge: &Path,
+        repo: &Path,
+        name: &str,
+        value: &str,
+    ) -> Result<(), String>;
     /// `pr-state <repo> <pr>` → `open`, `closed`, `merged` or `unknown`; None when the call failed.
     fn pr_state(&self, forge: &Path, repo: &Path, pr: &str) -> Option<String>;
     /// `check-status <repo> <pr> <branch>` → stdout, or None when the call failed.
@@ -624,7 +662,12 @@ pub trait Lc {
     /// Records on each member's lifecycle record the integration carrying it (`by`), or that none
     /// does. `only_if_unset` leaves a member already carried as it is and answers `kept <id>`.
     /// Ok carries the verb's output; Err the exit code and output.
-    fn set_carrier(&self, members: &[&str], by: Option<&str>, only_if_unset: bool) -> Result<String, (i32, String)>;
+    fn set_carrier(
+        &self,
+        members: &[&str],
+        by: Option<&str>,
+        only_if_unset: bool,
+    ) -> Result<String, (i32, String)>;
     /// `cut` → Ok(version) or Err((rc, output)). `round`: the queue's fields of the round,
     /// written in the cut's own txn (`--round`); only while the rounds are on the store.
     #[allow(clippy::too_many_arguments)]
@@ -761,7 +804,14 @@ pub trait Lc {
     ) -> Result<(), (i32, String)>;
     /// `mending resolved`: the tip a conflict resolution moved `bead` to in `batch`, recorded as a
     /// mend of pass 0 so the round reads one kind of record for a moved member tip.
-    fn record_resolution(&self, batch: &str, bead: &str, from: &str, to: &str, actor: &str) -> Result<(), (i32, String)>;
+    fn record_resolution(
+        &self,
+        batch: &str,
+        bead: &str,
+        from: &str,
+        to: &str,
+        actor: &str,
+    ) -> Result<(), (i32, String)>;
     /// `mending hold`: opens pass 0's `merge:<bead>` row for a conflict the cut leaves to a mender.
     fn hold_merge(&self, batch: &str, bead: &str, actor: &str) -> Result<(), (i32, String)>;
     /// `mending tips`: each bead's latest mended tip, absent when it was never mended.
@@ -777,7 +827,13 @@ pub trait Lc {
         Ok(String::new())
     }
     /// `fact <bead> --kind K --actor A --cause C`: a fact on the bead's lifecycle record.
-    fn fact(&self, bead: &str, kind: FactKind, actor: &str, cause: &str) -> Result<(), (i32, String)>;
+    fn fact(
+        &self,
+        bead: &str,
+        kind: FactKind,
+        actor: &str,
+        cause: &str,
+    ) -> Result<(), (i32, String)>;
     /// `certify <bead> <tip> pass <detail> <actor>`: record a gate pass at `tip`.
     fn certify(
         &self,

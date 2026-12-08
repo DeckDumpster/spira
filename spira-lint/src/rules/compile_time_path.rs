@@ -18,16 +18,40 @@ const NAME: &str = "compile-time-path";
 const OWN_SOURCE: &str = "spira-lint/src/rules/compile_time_path.rs";
 const SYSTEM_PATHS_SOURCE: &str = "system-paths/src/lib.rs";
 const ROOTS: [&str; 22] = [
-    "/home", "/srv", "/root", "/Users", "/proc", "/sys", "/dev", "/tmp", "/var", "/etc", "/run", "/usr", "/bin", "/sbin", "/lib",
-    "/nonexistent", "/workspace", "/work", "/src", "/shots", "/spira-shots", "/.dockerenv",
+    "/home",
+    "/srv",
+    "/root",
+    "/Users",
+    "/proc",
+    "/sys",
+    "/dev",
+    "/tmp",
+    "/var",
+    "/etc",
+    "/run",
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/nonexistent",
+    "/workspace",
+    "/work",
+    "/src",
+    "/shots",
+    "/spira-shots",
+    "/.dockerenv",
 ];
 const LITERAL_MESSAGE: &str = "an absolute path literal: a fixture is relative, or joined to a `testkit::TempDir`; a real system path is a `system_paths` constant";
-const MARKER_MESSAGE: &str = "a `not a path` marker needs a reason and cannot excuse a filesystem root";
+const MARKER_MESSAGE: &str =
+    "a `not a path` marker needs a reason and cannot excuse a filesystem root";
 
 fn env_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r#"\b(?:option_)?env!\s*\(\s*"(CARGO_MANIFEST_DIR|OUT_DIR|CARGO_BIN_EXE_[^"]*)""#).expect("static regex")
+        Regex::new(
+            r#"\b(?:option_)?env!\s*\(\s*"(CARGO_MANIFEST_DIR|OUT_DIR|CARGO_BIN_EXE_[^"]*)""#,
+        )
+        .expect("static regex")
     })
 }
 
@@ -82,12 +106,17 @@ fn literal_text(run: &[u8]) -> Option<&[u8]> {
 }
 
 fn is_candidate(text: &[u8]) -> bool {
-    text.first() == Some(&b'/') && text.get(1).is_some_and(|c| c.is_ascii_alphanumeric() || b"_.~@$-".contains(c))
+    text.first() == Some(&b'/')
+        && text
+            .get(1)
+            .is_some_and(|c| c.is_ascii_alphanumeric() || b"_.~@$-".contains(c))
 }
 
 fn is_root_literal(text: &[u8]) -> bool {
     let t = String::from_utf8_lossy(text);
-    ROOTS.iter().any(|r| t == *r || t.starts_with(&format!("{r}/")) || t.starts_with(&format!("{r}:")))
+    ROOTS
+        .iter()
+        .any(|r| t == *r || t.starts_with(&format!("{r}/")) || t.starts_with(&format!("{r}:")))
 }
 
 /// The last `n` bytes before the indentation and line breaks that precede a literal.
@@ -164,7 +193,12 @@ impl Rule for CompileTimePath {
                 } else {
                     "compile-time path: read the tree at run time: spira_config::resolve::locate_home_for_process() for spira/…, checkout_root_for_process() for the checkout, testkit::manifest_dir() for this crate".to_string()
                 };
-                out.push(Finding { rule: NAME, path: e.path.clone(), line: Some(cl.line_of(m.start())), message });
+                out.push(Finding {
+                    rule: NAME,
+                    path: e.path.clone(),
+                    line: Some(cl.line_of(m.start())),
+                    message,
+                });
             }
             let code = cl.code_only();
             let texts = &text;
@@ -179,23 +213,44 @@ impl Rule for CompileTimePath {
                 while at < src.len() && cl.class[at] == Class::Literal {
                     at += 1;
                 }
-                let Some(text) = literal_text(&src[start..at]) else { continue };
+                let Some(text) = literal_text(&src[start..at]) else {
+                    continue;
+                };
                 let before = &texts[..start];
-                if !is_candidate(text) || after_env_re().is_match(trailing(before, 96)) || not_a_path(&code[..start], text) || skip.iter().any(|(a, b)| *a <= start && start < *b) {
+                if !is_candidate(text)
+                    || after_env_re().is_match(trailing(before, 96))
+                    || not_a_path(&code[..start], text)
+                    || skip.iter().any(|(a, b)| *a <= start && start < *b)
+                {
                     continue;
                 }
                 let line = cl.line_of(start);
-                let line_start = src[..start].iter().rposition(|b| *b == b'\n').map_or(0, |p| p + 1);
-                let line_end = src[start..].iter().position(|b| *b == b'\n').map_or(src.len(), |p| start + p);
+                let line_start = src[..start]
+                    .iter()
+                    .rposition(|b| *b == b'\n')
+                    .map_or(0, |p| p + 1);
+                let line_end = src[start..]
+                    .iter()
+                    .position(|b| *b == b'\n')
+                    .map_or(src.len(), |p| start + p);
                 let marker = marker_re()
                     .captures(&src[line_start..line_end])
                     .or_else(|| covered.by(start).and_then(|c| marker_re().captures(c)));
                 let message = match marker {
-                    Some(c) if c[1].iter().all(u8::is_ascii_whitespace) || is_root_literal(text) => MARKER_MESSAGE,
+                    Some(c)
+                        if c[1].iter().all(u8::is_ascii_whitespace) || is_root_literal(text) =>
+                    {
+                        MARKER_MESSAGE
+                    }
                     Some(_) => continue,
                     None => LITERAL_MESSAGE,
                 };
-                out.push(Finding { rule: NAME, path: e.path.clone(), line: Some(line), message: message.into() });
+                out.push(Finding {
+                    rule: NAME,
+                    path: e.path.clone(),
+                    line: Some(line),
+                    message: message.into(),
+                });
             }
         }
         self.scanned.store(scanned, Ordering::Relaxed);
@@ -204,7 +259,10 @@ impl Rule for CompileTimePath {
     }
 
     fn checked(&self) -> Option<(usize, String)> {
-        Some((self.scanned.load(Ordering::Relaxed), "rust files".to_string()))
+        Some((
+            self.scanned.load(Ordering::Relaxed),
+            "rust files".to_string(),
+        ))
     }
 
     fn hint(&self) -> &'static str {
@@ -231,7 +289,12 @@ mod tests {
         let t = TempDir::new("ctp");
         t.write("a/src/lib.rs", src);
         let tree = Tree::from_paths(t.path(), ["a/src/lib.rs"], std::iter::empty::<&str>());
-        CompileTimePath::default().check(&tree).unwrap().iter().map(|f| f.to_string()).collect()
+        CompileTimePath::default()
+            .check(&tree)
+            .unwrap()
+            .iter()
+            .map(|f| f.to_string())
+            .collect()
     }
 
     #[test_id(t0asp82)]
@@ -251,16 +314,24 @@ mod tests {
             assert_eq!(got.len(), 1, "{src}: {got:?}");
             assert!(got[0].starts_with("compile-time-path: a/src/lib.rs:2: "), "{got:?}");
         }
-        assert!(run("fn f() { env!(\"CARGO_BIN_EXE_x\"); }\n")[0].contains("testkit::bin_exe(name)"));
+        assert!(
+            run("fn f() { env!(\"CARGO_BIN_EXE_x\"); }\n")[0].contains("testkit::bin_exe(name)")
+        );
         assert!(run("fn f() { \"/srv/spira/run/y\"; }\n")[0].contains("an absolute path literal"));
     }
 
     #[test_id(tj29yti)]
     #[test]
     fn the_registry_carries_the_rule_and_fires_it_on_a_planted_violation() {
-        let rule = crate::all_rules().into_iter().find(|r| r.name() == NAME).expect("registered by build.rs");
+        let rule = crate::all_rules()
+            .into_iter()
+            .find(|r| r.name() == NAME)
+            .expect("registered by build.rs");
         let t = TempDir::new("ctp-reg");
-        t.write("a/src/lib.rs", "const B: &str = env!(\"CARGO_MANIFEST_DIR\");\n");
+        t.write(
+            "a/src/lib.rs",
+            "const B: &str = env!(\"CARGO_MANIFEST_DIR\");\n",
+        );
         let tree = Tree::from_paths(t.path(), ["a/src/lib.rs"], std::iter::empty::<&str>());
         assert_eq!(rule.check(&tree).unwrap().len(), 1);
         assert_eq!(rule.checked().map(|c| c.0), Some(1));
@@ -283,10 +354,21 @@ mod tests {
     #[test_id(tm5db9l)]
     #[test]
     fn every_absolute_path_literal_is_a_finding_at_its_line() {
-        for lit in ["\"/r/spira-releases/x\"", "\"/home/x\"", "\"/tmp/w1\"", "r\"/h/spira\"", "b\"/dev/null\"", "r#\"/h/x\"#", "\"/usr/bin:/rel/bin\""] {
+        for lit in [
+            "\"/r/spira-releases/x\"",
+            "\"/home/x\"",
+            "\"/tmp/w1\"",
+            "r\"/h/spira\"",
+            "b\"/dev/null\"",
+            "r#\"/h/x\"#",
+            "\"/usr/bin:/rel/bin\"",
+        ] {
             let got = run(&format!("fn f() {{\n    let _ = {lit};\n}}\n"));
             assert_eq!(got.len(), 1, "{lit}: {got:?}");
-            assert!(got[0].starts_with("compile-time-path: a/src/lib.rs:2: an absolute path literal"), "{got:?}");
+            assert!(
+                got[0].starts_with("compile-time-path: a/src/lib.rs:2: an absolute path literal"),
+                "{got:?}"
+            );
         }
     }
 
@@ -310,16 +392,31 @@ mod tests {
         ] {
             assert_eq!(run(src), Vec::<String>::new(), "{src}");
         }
-        assert_eq!(run("fn f(p: &str) { p.strip_suffix(\"/src/a.rs\"); }\n").len(), 1);
+        assert_eq!(
+            run("fn f(p: &str) { p.strip_suffix(\"/src/a.rs\"); }\n").len(),
+            1
+        );
     }
 
     #[test_id(ttqdd2c)]
     #[test]
     fn a_marker_needs_a_reason_and_cannot_excuse_a_root() {
-        for src in ["const A: &str = \"/u/x\"; // not a path:\n", "const A: &str = \"/u/x\"; // not a path:   \n", "const A: &str = \"/home/x\"; // not a path: url\n", "const A: &str = \"/proc/x\"; // not a path: url\n", "const A: &str = \"/nonexistent\"; // not a path: x\n", "const A: &str = \"/srv/x\"; // not a path: x\n", "const A: &str = \"@U/x\"; // not a path: x\n", "const A: &[u8] = b\"/work/x\"; // not a path: x\n"] {
+        for src in [
+            "const A: &str = \"/u/x\"; // not a path:\n",
+            "const A: &str = \"/u/x\"; // not a path:   \n",
+            "const A: &str = \"/home/x\"; // not a path: url\n",
+            "const A: &str = \"/proc/x\"; // not a path: url\n",
+            "const A: &str = \"/nonexistent\"; // not a path: x\n",
+            "const A: &str = \"/srv/x\"; // not a path: x\n",
+            "const A: &str = \"@U/x\"; // not a path: x\n",
+            "const A: &[u8] = b\"/work/x\"; // not a path: x\n",
+        ] {
             let got = run(src);
             assert_eq!(got.len(), 1, "{src}: {got:?}");
-            assert!(got[0].contains("needs a reason and cannot excuse a filesystem root"), "{got:?}");
+            assert!(
+                got[0].contains("needs a reason and cannot excuse a filesystem root"),
+                "{got:?}"
+            );
         }
     }
 
@@ -330,7 +427,11 @@ mod tests {
         let src = "pub const PROC: &str = \"/proc\";\n";
         t.write("system-paths/src/lib.rs", src);
         t.write("a/src/lib.rs", src);
-        let tree = Tree::from_paths(t.path(), ["system-paths/src/lib.rs", "a/src/lib.rs"], std::iter::empty::<&str>());
+        let tree = Tree::from_paths(
+            t.path(),
+            ["system-paths/src/lib.rs", "a/src/lib.rs"],
+            std::iter::empty::<&str>(),
+        );
         let got = CompileTimePath::default().check(&tree).unwrap();
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(got[0].path, "a/src/lib.rs");
@@ -348,7 +449,11 @@ mod tests {
     #[test]
     fn manifest_dir_message_names_every_run_time_door() {
         let m = &run("fn f() { env!(\"CARGO_MANIFEST_DIR\"); }\n")[0];
-        for door in ["locate_home_for_process()", "checkout_root_for_process()", "testkit::manifest_dir()"] {
+        for door in [
+            "locate_home_for_process()",
+            "checkout_root_for_process()",
+            "testkit::manifest_dir()",
+        ] {
             assert!(m.contains(door), "{m}");
         }
     }
@@ -371,7 +476,10 @@ mod tests {
     #[test_id(toc7ftf)]
     #[test]
     fn a_string_with_a_paren_inside_an_include_does_not_end_the_exemption() {
-        assert_eq!(run("const A: &str = include_str!(concat!(\")\", env!(\"OUT_DIR\")));\n"), Vec::<String>::new());
+        assert_eq!(
+            run("const A: &str = include_str!(concat!(\")\", env!(\"OUT_DIR\")));\n"),
+            Vec::<String>::new()
+        );
     }
 
     #[test_id(ttf0108)]
@@ -382,7 +490,11 @@ mod tests {
         for p in [OWN_SOURCE, "target/x.rs", "b/src/lib.rs"] {
             t.write(p, bad);
         }
-        let tree = Tree::from_paths(t.path(), [OWN_SOURCE, "target/x.rs", "b/src/lib.rs"], std::iter::empty::<&str>());
+        let tree = Tree::from_paths(
+            t.path(),
+            [OWN_SOURCE, "target/x.rs", "b/src/lib.rs"],
+            std::iter::empty::<&str>(),
+        );
         let rule = CompileTimePath::default();
         let got = rule.check(&tree).unwrap();
         assert_eq!(got.len(), 1, "{got:?}");
@@ -395,6 +507,9 @@ mod tests {
         let t = TempDir::new("ctp-empty");
         t.write("a.sh", "x\n");
         let tree = Tree::from_paths(t.path(), ["a.sh"], std::iter::empty::<&str>());
-        assert_eq!(CompileTimePath::default().check(&tree).map(|_| ()), Err(LintError::EmptyScope));
+        assert_eq!(
+            CompileTimePath::default().check(&tree).map(|_| ()),
+            Err(LintError::EmptyScope)
+        );
     }
 }

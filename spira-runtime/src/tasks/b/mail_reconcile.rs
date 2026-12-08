@@ -113,9 +113,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use runtime::event::{Command, EffectSpec, Event, EventKind, EventKindTag, Projection, StreamKey};
-use spira_store::lc_call::LcError;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use spira_store::lc_call::LcError;
 
 use super::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
 use crate::tasks::g::mail_arrived::ARRIVED;
@@ -137,16 +137,46 @@ pub const ANSWER: &str = "mail.answers.answer";
 pub const INBOX: &str = "mail.answers.inbox";
 pub const MARK: &str = "mail.answers.mark";
 pub const PUBLISH: &str = "mail.publish";
-pub const EFFECTS: &[&str] = &[OBSERVE, NOTE, CLOSE, LIFT, ANSWER, INBOX, MARK, PUBLISH, WATCH_PUBLISH];
+pub const EFFECTS: &[&str] = &[
+    OBSERVE,
+    NOTE,
+    CLOSE,
+    LIFT,
+    ANSWER,
+    INBOX,
+    MARK,
+    PUBLISH,
+    WATCH_PUBLISH,
+];
 
 /// `MAX_ATTEMPTS`: a step failing this often is abandoned.
 pub const MAX_ATTEMPTS: u32 = 30;
 
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_MAIL_ANSWERS_SECS";
 pub const READERS_KEY: &str = "SPIRA_MAIL_READERS";
-pub const KEYS: &[&str] = &[CADENCE_KEY, "SPIRA_MAIL", "SPIRA_DB", "SPIRA_RUN", "SPIRA_BDQ_CONN_RETRIES", READERS_KEY];
+pub const KEYS: &[&str] = &[
+    CADENCE_KEY,
+    "SPIRA_MAIL",
+    "SPIRA_DB",
+    "SPIRA_RUN",
+    "SPIRA_BDQ_CONN_RETRIES",
+    READERS_KEY,
+];
 
-pub const SPEC: Spec = Spec { name: NAME, stream: STREAM, tick: TICK, state: STATE, probe: OBSERVE, probe_deadline_ms: 10_000, cadence_key: CADENCE_KEY, calendar: false, effects: EFFECTS, keys: KEYS, probe_input_key: None, jitter_key: None };
+pub const SPEC: Spec = Spec {
+    name: NAME,
+    stream: STREAM,
+    tick: TICK,
+    state: STATE,
+    probe: OBSERVE,
+    probe_deadline_ms: 10_000,
+    cadence_key: CADENCE_KEY,
+    calendar: false,
+    effects: EFFECTS,
+    keys: KEYS,
+    probe_input_key: None,
+    jitter_key: None,
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -238,14 +268,22 @@ fn by_mailbox(published: &BTreeMap<String, Value>) -> Mailboxes {
     let mut out = Mailboxes::new();
     for (key, value) in published {
         if let Some((mailbox, id)) = key.split_once('/') {
-            out.entry(mailbox.to_string()).or_default().insert(id.to_string(), value.clone());
+            out.entry(mailbox.to_string())
+                .or_default()
+                .insert(id.to_string(), value.clone());
         }
     }
     out
 }
 
 fn flat(unread: &Mailboxes) -> BTreeMap<String, Value> {
-    unread.iter().flat_map(|(mailbox, ids)| ids.iter().map(move |(id, v)| (format!("{mailbox}/{id}"), v.clone()))).collect()
+    unread
+        .iter()
+        .flat_map(|(mailbox, ids)| {
+            ids.iter()
+                .map(move |(id, v)| (format!("{mailbox}/{id}"), v.clone()))
+        })
+        .collect()
 }
 
 pub struct MailReconcile {
@@ -274,12 +312,34 @@ pub struct Job {
 
 fn job(r: &Reply, step: &str, text: String, retries: u32) -> Job {
     let o = r.orig.clone().unwrap_or_default();
-    Job { key: r.key.clone(), step: step.into(), bead: o.bead, kind: o.kind, work_bead: o.work_bead, actor: r.actor.clone(), para: r.para.clone(), body: r.body.clone(), subject: o.subject, text, conn_retries: retries }
+    Job {
+        key: r.key.clone(),
+        step: step.into(),
+        bead: o.bead,
+        kind: o.kind,
+        work_bead: o.work_bead,
+        actor: r.actor.clone(),
+        para: r.para.clone(),
+        body: r.body.clone(),
+        subject: o.subject,
+        text,
+        conn_retries: retries,
+    }
 }
 
 fn act(name: &str, j: &Job, deadline_ms: u64) -> Act {
-    let key = if name == MARK { format!("{}/mark/{}", j.key, j.step) } else { format!("{}/{}", j.key, j.step) };
-    Act { name: name.into(), key, input: serde_json::to_string(j).unwrap_or_default(), deadline_ms, probe: false }
+    let key = if name == MARK {
+        format!("{}/mark/{}", j.key, j.step)
+    } else {
+        format!("{}/{}", j.key, j.step)
+    };
+    Act {
+        name: name.into(),
+        key,
+        input: serde_json::to_string(j).unwrap_or_default(),
+        deadline_ms,
+        probe: false,
+    }
 }
 
 const STORE_MS: u64 = 15_000;
@@ -298,11 +358,22 @@ fn publication(published: &Mailboxes, unread: &Mailboxes, seq: u64, now_ms: u64)
     mailboxes
         .into_iter()
         .flat_map(|mailbox| {
-            let (was, is) = (published.get(mailbox).unwrap_or(&none), unread.get(mailbox).unwrap_or(&none));
+            let (was, is) = (
+                published.get(mailbox).unwrap_or(&none),
+                unread.get(mailbox).unwrap_or(&none),
+            );
             let change = Change::<Value> {
                 prefix: mail_prefix(mailbox),
-                set: is.iter().filter(|(id, v)| was.get(*id) != Some(*v)).map(|(id, v)| (id.clone(), v.clone())).collect(),
-                clear: was.keys().filter(|id| !is.contains_key(*id)).cloned().collect(),
+                set: is
+                    .iter()
+                    .filter(|(id, v)| was.get(*id) != Some(*v))
+                    .map(|(id, v)| (id.clone(), v.clone()))
+                    .collect(),
+                clear: was
+                    .keys()
+                    .filter(|id| !is.contains_key(*id))
+                    .cloned()
+                    .collect(),
                 seq,
                 event: None,
             };
@@ -313,7 +384,13 @@ fn publication(published: &Mailboxes, unread: &Mailboxes, seq: u64, now_ms: u64)
         })
         .map(|part| {
             let input = serde_json::to_string(&part).unwrap_or_default();
-            Act { name: PUBLISH.into(), key: watch_topics::key(&part.prefix, &input, now_ms), input, deadline_ms: PUBLISH_MS, probe: false }
+            Act {
+                name: PUBLISH.into(),
+                key: watch_topics::key(&part.prefix, &input, now_ms),
+                input,
+                deadline_ms: PUBLISH_MS,
+                probe: false,
+            }
         })
         .collect()
 }
@@ -321,23 +398,37 @@ fn publication(published: &Mailboxes, unread: &Mailboxes, seq: u64, now_ms: u64)
 /// `carry` with everything the failed publish in `input` touched marked unknown.
 fn unknown(carry: &Carry, input: &str) -> Carry {
     let mut next = carry.clone();
-    let Ok(change) = serde_json::from_str::<Change<Value>>(input) else { return next };
-    let Some(mailbox) = change.prefix.strip_prefix("mail/") else { return next };
+    let Ok(change) = serde_json::from_str::<Change<Value>>(input) else {
+        return next;
+    };
+    let Some(mailbox) = change.prefix.strip_prefix("mail/") else {
+        return next;
+    };
     let ids = change.set.into_keys().chain(change.clear);
-    next.published.extend(ids.map(|id| (format!("{mailbox}/{id}"), Value::Null)));
+    next.published
+        .extend(ids.map(|id| (format!("{mailbox}/{id}"), Value::Null)));
     next
 }
 
 /// A failed publish is handed what it asked, which is what has to be said again.
 fn failure(request: &EffectSpec, body: &str) -> String {
-    if request.name == PUBLISH { request.input.clone() } else { body.to_string() }
+    if request.name == PUBLISH {
+        request.input.clone()
+    } else {
+        body.to_string()
+    }
 }
 
 fn probe_input(cfg: &Cfg, carry: &Carry, mail_only: bool) -> String {
     let mut known = carry.published.clone();
     known.retain(|_, v| !v.is_null());
     let published = by_mailbox(&known);
-    serde_json::to_string(&ObserveIn { mail_only, readers: cfg.get(READERS_KEY).cloned().unwrap_or_default(), published }).unwrap_or_default()
+    serde_json::to_string(&ObserveIn {
+        mail_only,
+        readers: cfg.get(READERS_KEY).cloned().unwrap_or_default(),
+        published,
+    })
+    .unwrap_or_default()
 }
 
 /// The acts one reply still needs, by the branch structure of `mail::reconcile::apply`: each
@@ -346,7 +437,11 @@ pub fn plan(r: &Reply, retries: u32) -> Vec<Act> {
     let Some(o) = &r.orig else { return vec![] };
     let mut acts = vec![];
     let mut abandoned: Vec<&str> = vec![];
-    let mut want = |name: &'static str, step: &'static str, text: String, deadline: u64, acts: &mut Vec<Act>| {
+    let mut want = |name: &'static str,
+                    step: &'static str,
+                    text: String,
+                    deadline: u64,
+                    acts: &mut Vec<Act>| {
         if r.done.contains(step) {
             return;
         }
@@ -359,7 +454,13 @@ pub fn plan(r: &Reply, retries: u32) -> Vec<Act> {
     let tracked = matches!(o.kind.as_str(), "question" | "decision" | "suit");
     let (actor, subject, para) = (&r.actor, &o.subject, &r.body);
     if !o.bead.is_empty() && !tracked {
-        want(NOTE, "note-orig", format!("Reply from {actor} to \"{subject}\": {para}"), STORE_MS, &mut acts);
+        want(
+            NOTE,
+            "note-orig",
+            format!("Reply from {actor} to \"{subject}\": {para}"),
+            STORE_MS,
+            &mut acts,
+        );
     } else if !o.bead.is_empty() && !r.done.contains("close") {
         if r.done.contains("close:refused") {
             if r.done.contains("refused-note") && r.done.contains("refused-inbox") {
@@ -378,7 +479,13 @@ pub fn plan(r: &Reply, retries: u32) -> Vec<Act> {
     }
     if !o.work_bead.is_empty() {
         if o.bead.is_empty() {
-            want(NOTE, "note-work", format!("Answer from {actor} to \"{subject}\": {para}"), STORE_MS, &mut acts);
+            want(
+                NOTE,
+                "note-work",
+                format!("Answer from {actor} to \"{subject}\": {para}"),
+                STORE_MS,
+                &mut acts,
+            );
         }
         want(LIFT, "lift", String::new(), STORE_MS, &mut acts);
     }
@@ -396,11 +503,19 @@ pub fn plan(r: &Reply, retries: u32) -> Vec<Act> {
 /// The report of each inbox row among `acts` whose write has not failed before: a retried row
 /// is not reported again.
 fn reports(r: &Reply, acts: &[Act], now_ms: u64) -> Vec<Act> {
-    let rows = acts.iter().filter(|a| a.name == INBOX).filter_map(|a| serde_json::from_str::<Job>(&a.input).ok());
-    rows.filter(|j| !r.fails.contains_key(&j.step)).map(|j| {
-        let spec = watch_topics::report(NAME, &format!("{}: {}", j.subject, j.text), now_ms);
-        Act::from(runtime::EffectSpec { key: format!("watch/{NAME}/{}/{}", j.key, j.step), ..spec })
-    }).collect()
+    let rows = acts
+        .iter()
+        .filter(|a| a.name == INBOX)
+        .filter_map(|a| serde_json::from_str::<Job>(&a.input).ok());
+    rows.filter(|j| !r.fails.contains_key(&j.step))
+        .map(|j| {
+            let spec = watch_topics::report(NAME, &format!("{}: {}", j.subject, j.text), now_ms);
+            Act::from(runtime::EffectSpec {
+                key: format!("watch/{NAME}/{}/{}", j.key, j.step),
+                ..spec
+            })
+        })
+        .collect()
 }
 
 /// `key/step` from an act's answer: its success body, or the head of its failure.
@@ -414,7 +529,10 @@ fn key_step(body: &str) -> Option<(String, String, String)> {
 /// ledger lacks; a step's outcome is marked in the ledger (`<step>`, `fail:<step>`, or
 /// `close:refused` for a lifecycle refusal). A reply already `complete` is refused.
 pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Decision<Carry> {
-    let retries = cfg.get("SPIRA_BDQ_CONN_RETRIES").and_then(|v| v.trim().parse().ok()).unwrap_or(1);
+    let retries = cfg
+        .get("SPIRA_BDQ_CONN_RETRIES")
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(1);
     match input {
         Input::Fire => Ok((carry.clone(), vec![])),
         Input::Observed(s) => {
@@ -429,12 +547,24 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
                 return Ok((next, acts));
             }
             if let Some(r) = s.replies.iter().find(|r| r.done.contains("complete")) {
-                return Err(format!("{NAME}: reply {} is already in state complete; recording it again is refused", r.key));
+                return Err(format!(
+                    "{NAME}: reply {} is already in state complete; recording it again is refused",
+                    r.key
+                ));
             }
             acts.extend(s.replies.iter().flat_map(|r| {
                 let mut acts = plan(r, retries);
                 if acts.is_empty() {
-                    return vec![act(MARK, &Job { key: r.key.clone(), step: "complete".into(), conn_retries: retries, ..Job::default() }, MARK_MS)];
+                    return vec![act(
+                        MARK,
+                        &Job {
+                            key: r.key.clone(),
+                            step: "complete".into(),
+                            conn_retries: retries,
+                            ..Job::default()
+                        },
+                        MARK_MS,
+                    )];
                 }
                 let told = reports(r, &acts, now_ms);
                 acts.extend(told);
@@ -442,22 +572,43 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
             }));
             Ok((next, acts))
         }
-        Input::Outcome { effect, ok, body } if effect == PUBLISH => Ok((if *ok { carry.clone() } else { unknown(carry, body) }, vec![])),
+        Input::Outcome { effect, ok, body } if effect == PUBLISH => Ok((
+            if *ok {
+                carry.clone()
+            } else {
+                unknown(carry, body)
+            },
+            vec![],
+        )),
         // A lost publish is one not known to have landed. A lost step marks nothing, so the next observe plans it again.
         Input::Lost(a) if a.name == PUBLISH => Ok((unknown(carry, &a.input), vec![])),
         Input::Lost(_) => Ok((carry.clone(), vec![])),
         Input::Outcome { effect, .. } if effect == MARK => Ok((carry.clone(), vec![])),
         Input::Outcome { effect, ok, body } if EFFECTS.contains(&effect.as_str()) => {
-            let Some((key, step, _)) = key_step(body) else { return Ok((carry.clone(), vec![])) };
-            let line = if *ok {
-                step
-            } else {
-                format!("fail:{step}")
+            let Some((key, step, _)) = key_step(body) else {
+                return Ok((carry.clone(), vec![]));
             };
-            Ok((carry.clone(), vec![act(MARK, &Job { key, step: line, conn_retries: retries, ..Job::default() }, MARK_MS)]))
+            let line = if *ok { step } else { format!("fail:{step}") };
+            Ok((
+                carry.clone(),
+                vec![act(
+                    MARK,
+                    &Job {
+                        key,
+                        step: line,
+                        conn_retries: retries,
+                        ..Job::default()
+                    },
+                    MARK_MS,
+                )],
+            ))
         }
-        Input::Outcome { effect, .. } => Err(format!("{NAME}: in state pending no outcome of {effect} is expected")),
-        Input::Ran(r) => Err(format!("{NAME}: in state pending no unit is expected, got {r:?}")),
+        Input::Outcome { effect, .. } => Err(format!(
+            "{NAME}: in state pending no outcome of {effect} is expected"
+        )),
+        Input::Ran(r) => Err(format!(
+            "{NAME}: in state pending no unit is expected, got {r:?}"
+        )),
     }
 }
 
@@ -489,12 +640,22 @@ fn unread(readers: &str, mail_root: &std::path::Path) -> Mailboxes {
 /// The observe: the maildir and the ledger, read in-process. What `input` says was published
 /// is handed to the publisher first, so a restarted process says it again.
 pub fn observe(e: &crate::Effects, input: &str) -> Result<String, String> {
-    let asked: ObserveIn = serde_json::from_str(input).map_err(|err| format!("{OBSERVE}: bad input: {err}"))?;
+    let asked: ObserveIn =
+        serde_json::from_str(input).map_err(|err| format!("{OBSERVE}: bad input: {err}"))?;
     for (mailbox, published) in asked.published {
-        e.watch_track(&watch_topics::carried_under(&mail_prefix(&mailbox), published));
+        e.watch_track(&watch_topics::carried_under(
+            &mail_prefix(&mailbox),
+            published,
+        ));
     }
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let replies = if asked.mail_only { vec![] } else { mail::reconcile::pending(&e.world.mail, &ledger(e), now) };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let replies = if asked.mail_only {
+        vec![]
+    } else {
+        mail::reconcile::pending(&e.world.mail, &ledger(e), now)
+    };
     let snapshot = json!({ "replies": replies, "unread": unread(&asked.readers, &e.world.mail) });
     serde_json::to_string(&snapshot).map_err(|e| e.to_string())
 }
@@ -510,43 +671,97 @@ pub fn run(e: &crate::Effects, spec: &runtime::EffectSpec) -> Result<String, Str
     }
     let j: Job = serde_json::from_str(&spec.input).map_err(|e| e.to_string())?;
     let tag = format!("{}/{}", j.key, j.step);
-    let bd = || -> Result<mail::bead::BdCli, String> { mail::bead::BdCli::configured(j.conn_retries.max(1)) };
+    let bd = || -> Result<mail::bead::BdCli, String> {
+        mail::bead::BdCli::configured(j.conn_retries.max(1))
+    };
     let client = super::lc(e);
-    let lc = mail::lc::Routed { client: Ok(&client), unserved: &mail::lc::LcProgram };
+    let lc = mail::lc::Routed {
+        client: Ok(&client),
+        unserved: &mail::lc::LcProgram,
+    };
     let mut refused = false;
     let out = match spec.name.as_str() {
         MARK => {
             mail::reconcile::mark(&ledger(e), &j.key, &j.step);
             Ok(())
         }
-        NOTE => bd().and_then(|bd| mail::bead::note(&bd, if j.step == "note-work" { &j.work_bead } else { &j.bead }, &j.text)),
-        CLOSE => bd().and_then(|bd| match mail::bead::sendmail_close_bead(&bd, true, &j.bead, &j.kind, &j.para, &j.body) {
-            Ok(_) => Ok(()),
-            Err(_) if mail::bead::bead_status(&bd, true, &j.bead).as_deref() == Some("closed") => Ok(()),
-            Err(LcError::Refused(_)) => {
-                refused = true;
-                Ok(())
-            }
-            Err(e) => Err(e.to_string()),
+        NOTE => bd().and_then(|bd| {
+            mail::bead::note(
+                &bd,
+                if j.step == "note-work" {
+                    &j.work_bead
+                } else {
+                    &j.bead
+                },
+                &j.text,
+            )
         }),
-        LIFT => mail::lc::lift_ask(&lc, &j.work_bead, mail::lc::Lift::Reply { message_id: &j.key }, &j.actor).map_or(Ok(()), Err),
-        ANSWER => mail::lc::answer_ask(&lc, &j.bead, &j.para, &j.actor, "mail", &j.key).map_or(Ok(()), Err),
+        CLOSE => bd().and_then(|bd| {
+            match mail::bead::sendmail_close_bead(&bd, true, &j.bead, &j.kind, &j.para, &j.body) {
+                Ok(_) => Ok(()),
+                Err(_)
+                    if mail::bead::bead_status(&bd, true, &j.bead).as_deref() == Some("closed") =>
+                {
+                    Ok(())
+                }
+                Err(LcError::Refused(_)) => {
+                    refused = true;
+                    Ok(())
+                }
+                Err(e) => Err(e.to_string()),
+            }
+        }),
+        LIFT => mail::lc::lift_ask(
+            &lc,
+            &j.work_bead,
+            mail::lc::Lift::Reply { message_id: &j.key },
+            &j.actor,
+        )
+        .map_or(Ok(()), Err),
+        ANSWER => mail::lc::answer_ask(&lc, &j.bead, &j.para, &j.actor, "mail", &j.key)
+            .map_or(Ok(()), Err),
         INBOX => mail::reconcile::inbox_row(&e.world.mail, &j.subject, &j.text),
         other => Err(format!("{NAME}: no runner for {other}")),
     };
-    out.map(|_| if refused { format!("{}/close:refused", j.key) } else { tag.clone() }).map_err(|why| format!("{tag}: {why}"))
+    out.map(|_| {
+        if refused {
+            format!("{}/close:refused", j.key)
+        } else {
+            tag.clone()
+        }
+    })
+    .map_err(|why| format!("{tag}: {why}"))
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "published", drop: &[] }, runtime::rows::Part::Field("seq")];
+const ROW_PARTS: &[runtime::rows::Part] = &[
+    runtime::rows::Part::Map {
+        name: "published",
+        drop: &[],
+    },
+    runtime::rows::Part::Field("seq"),
+];
 
 /// Every mailbox `new/` and `cur/` under `mail_root` that exists now, and the root itself, so a
 /// mailbox made later wakes the row; the readers' directories are named too.
 pub fn watched(mail_root: &std::path::Path, readers: &str) -> Vec<std::path::PathBuf> {
-    let mut dirs: Vec<std::path::PathBuf> = std::fs::read_dir(mail_root).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
-    dirs.extend(crate::sources::mail::mailboxes(readers, mail_root).into_iter().map(|(_, dir)| dir));
+    let mut dirs: Vec<std::path::PathBuf> = std::fs::read_dir(mail_root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs.extend(
+        crate::sources::mail::mailboxes(readers, mail_root)
+            .into_iter()
+            .map(|(_, dir)| dir),
+    );
     dirs.sort();
     dirs.dedup();
-    let mut out: Vec<std::path::PathBuf> = dirs.iter().flat_map(|d| ["new", "cur"].map(|sub| d.join(sub))).collect();
+    let mut out: Vec<std::path::PathBuf> = dirs
+        .iter()
+        .flat_map(|d| ["new", "cur"].map(|sub| d.join(sub)))
+        .collect();
     out.insert(0, mail_root.to_path_buf());
     out
 }
@@ -555,57 +770,103 @@ pub fn watched(mail_root: &std::path::Path, readers: &str) -> Vec<std::path::Pat
 /// so [`MAX_ATTEMPTS`] of them are that many cadences.
 fn due_on(cfg: &Cfg, _: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
     let cadence_ms = cfg.get(CADENCE_KEY)?.trim().parse::<u64>().ok()? * 1000;
-    let step = |effect: &str| EFFECTS.contains(&effect) && ![OBSERVE, MARK, PUBLISH, WATCH_PUBLISH].contains(&effect);
+    let step = |effect: &str| {
+        EFFECTS.contains(&effect) && ![OBSERVE, MARK, PUBLISH, WATCH_PUBLISH].contains(&effect)
+    };
     match input {
-        Input::Outcome { effect, ok: false, .. } if step(effect) => Some(now_ms + cadence_ms),
+        Input::Outcome {
+            effect, ok: false, ..
+        } if step(effect) => Some(now_ms + cadence_ms),
         Input::Lost(a) if step(&a.name) => Some(now_ms + cadence_ms),
         _ => None,
     }
 }
 
-super::hosted!(MailReconcile, extra = {
-    fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
-        due_on(cfg, carry, input, now_ms)
-    }
-
-    const HEARS: &'static [EventKindTag] = &[ARRIVED, WOKE];
-
-    fn heard(&self, view: &Projection, ev: &Event) -> Vec<Command> {
-        let own = StreamKey(STREAM.into());
-        if ev.kind.tag == ARRIVED {
-            return vec![Command::EmitTo { stream: own, kind: EventKind::new(WOKE, "") }];
+super::hosted!(
+    MailReconcile,
+    extra = {
+        fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
+            due_on(cfg, carry, input, now_ms)
         }
-        if ev.stream != own {
-            return vec![];
-        }
-        let carry = crate::watchers::carried::<Carry>(view, &own, STATE);
-        vec![Command::Probe(EffectSpec::probe(OBSERVE, probe_input(&self.cfg, &carry, true), SPEC.probe_deadline_ms))]
-    }
 
-    fn probe_input(cfg: &Cfg, carry: &Carry) -> String {
-        probe_input(cfg, carry, false)
-    }
-}, failure = failure);
+        const HEARS: &'static [EventKindTag] = &[ARRIVED, WOKE];
+
+        fn heard(&self, view: &Projection, ev: &Event) -> Vec<Command> {
+            let own = StreamKey(STREAM.into());
+            if ev.kind.tag == ARRIVED {
+                return vec![Command::EmitTo {
+                    stream: own,
+                    kind: EventKind::new(WOKE, ""),
+                }];
+            }
+            if ev.stream != own {
+                return vec![];
+            }
+            let carry = crate::watchers::carried::<Carry>(view, &own, STATE);
+            vec![Command::Probe(EffectSpec::probe(
+                OBSERVE,
+                probe_input(&self.cfg, &carry, true),
+                SPEC.probe_deadline_ms,
+            ))]
+        }
+
+        fn probe_input(cfg: &Cfg, carry: &Carry) -> String {
+            probe_input(cfg, carry, false)
+        }
+    },
+    failure = failure
+);
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn reports_of(reply: &Reply) -> Vec<crate::watch_topics::Change> {
-        let snap = Snapshot { replies: vec![reply.clone()], ..Default::default() };
-        let (_, acts) = decide(&Cfg::new(), &Carry::default(), &Input::Observed(snap), 5_000).unwrap();
-        acts.iter().filter(|a| a.name == WATCH_PUBLISH).map(|a| serde_json::from_str(&a.input).unwrap()).collect()
+        let snap = Snapshot {
+            replies: vec![reply.clone()],
+            ..Default::default()
+        };
+        let (_, acts) = decide(
+            &Cfg::new(),
+            &Carry::default(),
+            &Input::Observed(snap),
+            5_000,
+        )
+        .unwrap();
+        acts.iter()
+            .filter(|a| a.name == WATCH_PUBLISH)
+            .map(|a| serde_json::from_str(&a.input).unwrap())
+            .collect()
     }
 
     #[test_id(ta1hju7)]
     #[test]
     fn a_refused_close_publishes_one_event_and_a_retried_row_none() {
-        let orig = Orig { bead: "sp-q".into(), kind: "question".into(), ..Orig::default() };
-        let mut reply = Reply { key: "m1".into(), orig: Some(orig), done: BTreeSet::from(["close:refused".to_string()]), ..Reply::default() };
-        let [change] = &reports_of(&reply)[..] else { panic!("one publish: {:?}", reports_of(&reply)) };
+        let orig = Orig {
+            bead: "sp-q".into(),
+            kind: "question".into(),
+            ..Orig::default()
+        };
+        let mut reply = Reply {
+            key: "m1".into(),
+            orig: Some(orig),
+            done: BTreeSet::from(["close:refused".to_string()]),
+            ..Reply::default()
+        };
+        let [change] = &reports_of(&reply)[..] else {
+            panic!("one publish: {:?}", reports_of(&reply))
+        };
         let event = change.event.as_ref().expect("an event");
-        assert_eq!((change.prefix.as_str(), change.set.len()), ("watch/mail.answers", 0));
-        assert!(event.text.starts_with("Mail reply to sp-q refused as a close: "), "{event:?}");
+        assert_eq!(
+            (change.prefix.as_str(), change.set.len()),
+            ("watch/mail.answers", 0)
+        );
+        assert!(
+            event
+                .text
+                .starts_with("Mail reply to sp-q refused as a close: "),
+            "{event:?}"
+        );
         reply.fails.insert("refused-inbox".into(), 1);
         assert_eq!(reports_of(&reply), vec![]);
     }
@@ -628,22 +889,50 @@ mod body_tests {
             std::fs::write(box_.join("tmp").join(id), raw).unwrap();
             mail::maildir::mail_deliver(&box_, id, false).unwrap();
         }
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-        let pending = mail::reconcile::pending(&d.path().join("mail"), &d.path().join("state"), now);
-        let reply: Reply = serde_json::from_str(&serde_json::to_string(&pending[0]).unwrap()).unwrap();
-        plan(&reply, 1).iter().map(|a| serde_json::from_str(&a.input).unwrap()).collect()
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let pending =
+            mail::reconcile::pending(&d.path().join("mail"), &d.path().join("state"), now);
+        let reply: Reply =
+            serde_json::from_str(&serde_json::to_string(&pending[0]).unwrap()).unwrap();
+        plan(&reply, 1)
+            .iter()
+            .map(|a| serde_json::from_str(&a.input).unwrap())
+            .collect()
     }
 
     fn text_of(jobs: &[Job], step: &str) -> String {
-        jobs.iter().find(|j| j.step == step).unwrap_or_else(|| panic!("no {step} in {jobs:?}")).text.clone()
+        jobs.iter()
+            .find(|j| j.step == step)
+            .unwrap_or_else(|| panic!("no {step} in {jobs:?}"))
+            .text
+            .clone()
     }
 
     #[test_id(t7kib0u)]
     #[test]
     fn a_refused_closes_note_and_inbox_row_carry_the_whole_answer() {
-        let o = Orig { bead: "sp-q".into(), kind: "decision".into(), subject: "S".into(), ..Orig::default() };
-        let r = Reply { key: "m1".into(), actor: "a".into(), para: "one".into(), body: "one\n\ntwo".into(), orig: Some(o), done: BTreeSet::from(["close:refused".to_string()]), ..Reply::default() };
-        let jobs: Vec<Job> = plan(&r, 1).iter().map(|a| serde_json::from_str(&a.input).unwrap()).collect();
+        let o = Orig {
+            bead: "sp-q".into(),
+            kind: "decision".into(),
+            subject: "S".into(),
+            ..Orig::default()
+        };
+        let r = Reply {
+            key: "m1".into(),
+            actor: "a".into(),
+            para: "one".into(),
+            body: "one\n\ntwo".into(),
+            orig: Some(o),
+            done: BTreeSet::from(["close:refused".to_string()]),
+            ..Reply::default()
+        };
+        let jobs: Vec<Job> = plan(&r, 1)
+            .iter()
+            .map(|a| serde_json::from_str(&a.input).unwrap())
+            .collect();
         assert!(text_of(&jobs, "refused-note").ends_with(": one\n\ntwo"));
         assert!(text_of(&jobs, "refused-inbox").ends_with(":\none\n\ntwo"));
     }
@@ -652,14 +941,20 @@ mod body_tests {
     #[test]
     fn a_routed_questions_answer_is_noted_on_the_work_bead_whole() {
         let jobs = planned("question", "X-Spira-Work-Bead: sp-work1\n");
-        assert_eq!(text_of(&jobs, "note-work"), format!("Answer from concierge to \"May I?\": {BODY}"));
+        assert_eq!(
+            text_of(&jobs, "note-work"),
+            format!("Answer from concierge to \"May I?\": {BODY}")
+        );
     }
 
     #[test_id(tblwpve)]
     #[test]
     fn a_notices_reply_is_noted_on_its_bead_whole() {
         let jobs = planned("alert", "X-Spira-Bead: sp-alert1\n");
-        assert_eq!(text_of(&jobs, "note-orig"), format!("Reply from concierge to \"May I?\": {BODY}"));
+        assert_eq!(
+            text_of(&jobs, "note-orig"),
+            format!("Reply from concierge to \"May I?\": {BODY}")
+        );
     }
 
     #[test_id(tmovhl9)]
@@ -667,7 +962,10 @@ mod body_tests {
     fn a_tracked_answer_keeps_its_first_paragraph_for_the_close_and_the_quote() {
         let jobs = planned("decision", "X-Spira-Bead: sp-dec1\n");
         let close = jobs.iter().find(|j| j.step == "close").unwrap();
-        assert_eq!((close.para.as_str(), close.body.as_str()), ("Your default, with two additions.", BODY));
+        assert_eq!(
+            (close.para.as_str(), close.body.as_str()),
+            ("Your default, with two additions.", BODY)
+        );
     }
 }
 
@@ -682,22 +980,48 @@ mod due_tests {
     #[test]
     fn a_step_that_failed_is_planned_again_a_cadence_later() {
         let reply = r#"{"replies":[{"key":"m1","actor":"a","para":"p","orig":{"bead":"sp-q","kind":"note","subject":"s"}}],"unread":{}}"#;
-        let mut rig = booted::<MailReconcile>(by_wake::<MailReconcile>(1, SET).double(OBSERVE, move |_| Ok(reply.into())));
+        let mut rig = booted::<MailReconcile>(
+            by_wake::<MailReconcile>(1, SET).double(OBSERVE, move |_| Ok(reply.into())),
+        );
         rig.advance(59_999).unwrap();
         assert_eq!(fired_at::<MailReconcile>(&rig), [0]);
         rig.advance(1).unwrap();
-        assert_eq!(fired_at::<MailReconcile>(&rig), [0, 60_000], "the note failed at 0 and was planned again at 0 + a cadence");
+        assert_eq!(
+            fired_at::<MailReconcile>(&rig),
+            [0, 60_000],
+            "the note failed at 0 and was planned again at 0 + a cadence"
+        );
     }
 
     #[test_id(tl46ims)]
     #[test]
     fn only_a_failed_or_lost_step_arms_a_time() {
-        let cfg: Cfg = SET.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        let outcome = |effect: &str, ok| Input::Outcome { effect: effect.into(), ok, body: String::new() };
-        assert_eq!(due_on(&cfg, &Carry::default(), &outcome(NOTE, false), 1_000), Some(61_000));
-        assert_eq!(due_on(&cfg, &Carry::default(), &outcome(NOTE, true), 1_000), None);
-        assert_eq!(due_on(&cfg, &Carry::default(), &outcome(MARK, false), 1_000), None, "a ledger mark that failed is not a step");
-        assert_eq!(due_on(&cfg, &Carry::default(), &outcome(PUBLISH, false), 1_000), None);
+        let cfg: Cfg = SET
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let outcome = |effect: &str, ok| Input::Outcome {
+            effect: effect.into(),
+            ok,
+            body: String::new(),
+        };
+        assert_eq!(
+            due_on(&cfg, &Carry::default(), &outcome(NOTE, false), 1_000),
+            Some(61_000)
+        );
+        assert_eq!(
+            due_on(&cfg, &Carry::default(), &outcome(NOTE, true), 1_000),
+            None
+        );
+        assert_eq!(
+            due_on(&cfg, &Carry::default(), &outcome(MARK, false), 1_000),
+            None,
+            "a ledger mark that failed is not a step"
+        );
+        assert_eq!(
+            due_on(&cfg, &Carry::default(), &outcome(PUBLISH, false), 1_000),
+            None
+        );
     }
 
     #[test_id(tpzm6qf)]
@@ -712,16 +1036,34 @@ mod due_tests {
         s.task_config.insert(READERS_KEY.into(), "concierge".into());
         let row = crate::tasks::all().find(|t| t.name == NAME).unwrap();
         let watched = (row.files)(&s);
-        for want in [root.clone(), root.join("other/new"), root.join("other/cur"), root.join("concierge/new")] {
-            assert!(watched.contains(&want), "{want:?} is not watched: {watched:?}");
+        for want in [
+            root.clone(),
+            root.join("other/new"),
+            root.join("other/cur"),
+            root.join("concierge/new"),
+        ] {
+            assert!(
+                watched.contains(&want),
+                "{want:?} is not watched: {watched:?}"
+            );
         }
         let mut rig = row_rig(row, &s);
-        let before = rig.engine().status().tasks[0].runs_by_wake.values().sum::<u64>();
+        let before = rig.engine().status().tasks[0]
+            .runs_by_wake
+            .values()
+            .sum::<u64>();
         let reply = root.join("other/new/m1");
         std::fs::write(&reply, "x").unwrap();
         rig.deliver_files(&[reply.to_str().unwrap()]).unwrap();
         rig.advance(120_000).unwrap();
-        let after = rig.engine().status().tasks[0].runs_by_wake.values().sum::<u64>();
-        assert_eq!(after - before, 1, "a reply in a mailbox outside SPIRA_MAIL_READERS must wake the row once");
+        let after = rig.engine().status().tasks[0]
+            .runs_by_wake
+            .values()
+            .sum::<u64>();
+        assert_eq!(
+            after - before,
+            1,
+            "a reply in a mailbox outside SPIRA_MAIL_READERS must wake the row once"
+        );
     }
 }

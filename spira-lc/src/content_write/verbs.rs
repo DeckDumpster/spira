@@ -4,7 +4,10 @@
 use super::*;
 
 pub(super) fn transact(what: &str, w: &Writer, script: &[String]) -> Result<(), Failure> {
-    w.conn.transaction(|tx| apply(what, script, tx)).and_then(|r| r).map_err(Failure::Store)
+    w.conn
+        .transaction(|tx| apply(what, script, tx))
+        .and_then(|r| r)
+        .map_err(Failure::Store)
 }
 
 fn begin(mut body: Vec<String>) -> Vec<String> {
@@ -26,7 +29,11 @@ pub(super) fn standalone(w: &Writer, m: &Mutation) -> Result<Option<String>, Fai
 }
 
 fn config_set(db: &str, key: &str, value: &str) -> String {
-    format!("REPLACE INTO {db}.config (`key`, value) VALUES ('{}', '{}')", escape(key), escape(value))
+    format!(
+        "REPLACE INTO {db}.config (`key`, value) VALUES ('{}', '{}')",
+        escape(key),
+        escape(value)
+    )
 }
 
 fn config_delete(db: &str, key: &str) -> String {
@@ -34,20 +41,44 @@ fn config_delete(db: &str, key: &str) -> String {
 }
 
 fn config_get(w: &Writer, key: &str) -> Result<Option<String>, Failure> {
-    Ok(rows(w, &format!("SELECT value AS v FROM {}.config WHERE `key` = '{}'", w.db, escape(key)))?.first().map(|r| cell(r, "v")))
+    Ok(rows(
+        w,
+        &format!(
+            "SELECT value AS v FROM {}.config WHERE `key` = '{}'",
+            w.db,
+            escape(key)
+        ),
+    )?
+    .first()
+    .map(|r| cell(r, "v")))
 }
 
 /// bd's `validateKVKey`: a key it would refuse is left to bd to refuse.
 fn kv_key_allowed(key: &str) -> bool {
-    const RESERVED: [&str; 8] = ["kv.", "memory.", "sync.", "conflict.", "federation.", "jira.", "linear.", "export."];
-    !key.trim().is_empty() && !RESERVED.iter().any(|p| key.starts_with(p)) && !key.starts_with("import.")
+    const RESERVED: [&str; 8] = [
+        "kv.",
+        "memory.",
+        "sync.",
+        "conflict.",
+        "federation.",
+        "jira.",
+        "linear.",
+        "export.",
+    ];
+    !key.trim().is_empty()
+        && !RESERVED.iter().any(|p| key.starts_with(p))
+        && !key.starts_with("import.")
 }
 
 fn kv_set(w: &Writer, key: &str, value: &str) -> Result<Option<String>, Failure> {
     if !kv_key_allowed(key) {
         return Ok(None);
     }
-    transact("kv set", w, &begin(vec![config_set(&w.db, &format!("kv.{key}"), value)]))?;
+    transact(
+        "kv set",
+        w,
+        &begin(vec![config_set(&w.db, &format!("kv.{key}"), value)]),
+    )?;
     Ok(Some(format!("Set {key} = {value}\n")))
 }
 
@@ -55,7 +86,11 @@ fn kv_clear(w: &Writer, key: &str) -> Result<Option<String>, Failure> {
     if !kv_key_allowed(key) {
         return Ok(None);
     }
-    transact("kv clear", w, &begin(vec![config_delete(&w.db, &format!("kv.{key}"))]))?;
+    transact(
+        "kv clear",
+        w,
+        &begin(vec![config_delete(&w.db, &format!("kv.{key}"))]),
+    )?;
     Ok(Some(format!("Cleared {key}\n")))
 }
 
@@ -81,28 +116,56 @@ fn remember(w: &Writer, key: &str, text: &str) -> Result<Option<String>, Failure
         return Ok(None);
     }
     let held = config_get(w, &memory_key(key))?.is_some();
-    transact("remember", w, &begin(vec![config_set(&w.db, &memory_key(key), text)]))?;
-    Ok(Some(format!("{} [{key}]: {}\n", if held { "Updated" } else { "Remembered" }, memory_line(text))))
+    transact(
+        "remember",
+        w,
+        &begin(vec![config_set(&w.db, &memory_key(key), text)]),
+    )?;
+    Ok(Some(format!(
+        "{} [{key}]: {}\n",
+        if held { "Updated" } else { "Remembered" },
+        memory_line(text)
+    )))
 }
 
 fn forget(w: &Writer, key: &str) -> Result<Option<String>, Failure> {
-    let Some(held) = config_get(w, &memory_key(key))?.filter(|v| !v.is_empty() && !key.trim().is_empty()) else {
+    let Some(held) =
+        config_get(w, &memory_key(key))?.filter(|v| !v.is_empty() && !key.trim().is_empty())
+    else {
         return Ok(None);
     };
-    transact("forget", w, &begin(vec![config_delete(&w.db, &memory_key(key))]))?;
+    transact(
+        "forget",
+        w,
+        &begin(vec![config_delete(&w.db, &memory_key(key))]),
+    )?;
     Ok(Some(format!("Forgot [{key}]: {}\n", memory_line(&held))))
 }
 
 const RECOMPUTE_PASSES: usize = 8;
 
 fn blocked_flags(w: &Writer) -> Result<Vec<(String, String)>, Failure> {
-    Ok(rows(w, &format!("SELECT id, is_blocked FROM {}.issues ORDER BY id", w.db))?.iter().map(|r| (cell(r, "id"), cell(r, "is_blocked"))).collect())
+    Ok(rows(
+        w,
+        &format!("SELECT id, is_blocked FROM {}.issues ORDER BY id", w.db),
+    )?
+    .iter()
+    .map(|r| (cell(r, "id"), cell(r, "is_blocked")))
+    .collect())
 }
 
 fn recompute_blocked(w: &Writer) -> Result<String, Failure> {
     let before = blocked_flags(w)?;
-    transact("recompute-blocked", w, &begin(blocked_passes(&w.db, None, RECOMPUTE_PASSES)))?;
-    let changed = blocked_flags(w)?.iter().zip(&before).filter(|(a, b)| a != b).count();
+    transact(
+        "recompute-blocked",
+        w,
+        &begin(blocked_passes(&w.db, None, RECOMPUTE_PASSES)),
+    )?;
+    let changed = blocked_flags(w)?
+        .iter()
+        .zip(&before)
+        .filter(|(a, b)| a != b)
+        .count();
     Ok(match changed {
         0 => "is_blocked already consistent — nothing to recompute.\n".to_string(),
         n => format!("Recomputed is_blocked: {n} row(s) corrected.\n"),
@@ -143,9 +206,16 @@ fn gate_check(w: &Writer, kind: &str) -> Result<Option<String>, Failure> {
         "gh" => kind_of.starts_with("gh:"),
         other => kind_of == other,
     };
-    let checked: Vec<&serde_json::Value> = open.iter().filter(|g| wanted(&cell(g, "await_type"))).collect();
+    let checked: Vec<&serde_json::Value> = open
+        .iter()
+        .filter(|g| wanted(&cell(g, "await_type")))
+        .collect();
     if checked.is_empty() {
-        return Ok(Some(if kind.is_empty() { "No open gates found.\n".to_string() } else { format!("No open gates of type '{kind}' found.\n") }));
+        return Ok(Some(if kind.is_empty() {
+            "No open gates found.\n".to_string()
+        } else {
+            format!("No open gates of type '{kind}' found.\n")
+        }));
     }
     let (mut lines, mut closing, mut judged) = (String::new(), Vec::new(), 0);
     for g in checked {
@@ -158,11 +228,15 @@ fn gate_check(w: &Writer, kind: &str) -> Result<Option<String>, Failure> {
                 }
                 let late = cell(g, "age_us").parse::<i128>().unwrap_or(0) * 1000 - timeout;
                 if late > 0 {
-                    let reason = format!("timer expired {} ago", duration_text(round_seconds(late)));
+                    let reason =
+                        format!("timer expired {} ago", duration_text(round_seconds(late)));
                     lines.push_str(&format!("✓ {id}: resolved - {reason}\n"));
                     closing.push((id, reason));
                 } else {
-                    lines.push_str(&format!("○ {id}: pending - expires in {}\n", duration_text(round_seconds(-late))));
+                    lines.push_str(&format!(
+                        "○ {id}: pending - expires in {}\n",
+                        duration_text(round_seconds(-late))
+                    ));
                 }
             }
             "bead" => {
@@ -178,7 +252,10 @@ fn gate_check(w: &Writer, kind: &str) -> Result<Option<String>, Failure> {
                     lines.push_str(&format!("✓ {id}: resolved - {reason}\n"));
                     closing.push((id, reason));
                 } else {
-                    lines.push_str(&format!("○ {id}: pending - bead {target} is {}\n", cell(&held, "status")));
+                    lines.push_str(&format!(
+                        "○ {id}: pending - bead {target} is {}\n",
+                        cell(&held, "status")
+                    ));
                 }
             }
             t if t.starts_with("gh:run") || t.starts_with("gh:pr") => return Ok(None),
@@ -187,27 +264,51 @@ fn gate_check(w: &Writer, kind: &str) -> Result<Option<String>, Failure> {
         judged += 1;
     }
     if judged == 0 {
-        return Ok(Some("\nChecked 0 gates: 0 resolved, 0 escalated, 0 errors\n".to_string()));
+        return Ok(Some(
+            "\nChecked 0 gates: 0 resolved, 0 escalated, 0 errors\n".to_string(),
+        ));
     }
     if !closing.is_empty() {
         let env = env_of(w)?;
         let seeds: Vec<&str> = closing.iter().map(|(id, _)| id.as_str()).collect();
         let reach = reach_of(w, &seeds)?;
-        let script: Vec<String> = closing.iter().flat_map(|(id, reason)| close_sql(db, id, reason, &env, &reach)).collect();
+        let script: Vec<String> = closing
+            .iter()
+            .flat_map(|(id, reason)| close_sql(db, id, reason, &env, &reach))
+            .collect();
         transact("gate check", w, &begin(script))?;
     }
-    Ok(Some(format!("{lines}\nChecked {judged} gates: {} resolved, 0 escalated, 0 errors\n", closing.len())))
+    Ok(Some(format!(
+        "{lines}\nChecked {judged} gates: {} resolved, 0 escalated, 0 errors\n",
+        closing.len()
+    )))
 }
 
 /// `set-state`: a closed event bead under the bead, then the dimension's label swapped, as one
 /// transaction.
-pub(super) fn set_state(w: &Writer, bead: &str, dimension: &str, value: &str) -> Result<Option<String>, Failure> {
+pub(super) fn set_state(
+    w: &Writer,
+    bead: &str,
+    dimension: &str,
+    value: &str,
+) -> Result<Option<String>, Failure> {
     let db = &w.db;
     let prefix = format!("{dimension}:");
-    let labels = rows(w, &format!("SELECT label FROM {db}.labels WHERE issue_id = '{}' ORDER BY label", escape(bead)))?;
-    let old = labels.iter().map(|r| cell(r, "label")).find_map(|l| l.strip_prefix(&prefix).map(str::to_string));
+    let labels = rows(
+        w,
+        &format!(
+            "SELECT label FROM {db}.labels WHERE issue_id = '{}' ORDER BY label",
+            escape(bead)
+        ),
+    )?;
+    let old = labels
+        .iter()
+        .map(|r| cell(r, "label"))
+        .find_map(|l| l.strip_prefix(&prefix).map(str::to_string));
     if old.as_deref() == Some(value) {
-        return Ok(Some(format!("(no change: {dimension} already set to {value})\n")));
+        return Ok(Some(format!(
+            "(no change: {dimension} already set to {value})\n"
+        )));
     }
     let description = match &old {
         Some(was) => format!("Changed {dimension} from {was} to {value}"),
@@ -232,7 +333,15 @@ pub(super) fn set_state(w: &Writer, bead: &str, dimension: &str, value: &str) ->
     for _ in 0..ID_ATTEMPTS {
         let n = next_child(w, bead)?;
         let event_id = format!("{bead}.{n}");
-        let mut script = create_script(db, &env, &event, &event_id, &[], Some(&(bead.to_string(), n)), &[]);
+        let mut script = create_script(
+            db,
+            &env,
+            &event,
+            &event_id,
+            &[],
+            Some(&(bead.to_string(), n)),
+            &[],
+        );
         script.pop();
         if let Some(was) = &old {
             script.extend(label_remove_sql(db, bead, &format!("{prefix}{was}")));
@@ -241,14 +350,26 @@ pub(super) fn set_state(w: &Writer, bead: &str, dimension: &str, value: &str) ->
         script.push("COMMIT".into());
         match transact("set-state", w, &script) {
             Ok(()) => {
-                let previous = old.as_ref().map(|was| format!("  Previous: {was}\n")).unwrap_or_default();
-                return Ok(Some(format!("✓ Set {dimension} = {value} on {bead}\n{previous}  Event: {event_id}\n")));
+                let previous = old
+                    .as_ref()
+                    .map(|was| format!("  Previous: {was}\n"))
+                    .unwrap_or_default();
+                return Ok(Some(format!(
+                    "✓ Set {dimension} = {value} on {bead}\n{previous}  Event: {event_id}\n"
+                )));
             }
-            Err(e) if e.text().to_lowercase().contains("duplicate") || e.text().contains("conflicted with another writer") => continue,
+            Err(e)
+                if e.text().to_lowercase().contains("duplicate")
+                    || e.text().contains("conflicted with another writer") =>
+            {
+                continue
+            }
             Err(e) => return Err(e),
         }
     }
-    Err(Failure::Store("could not allocate an unused event id".into()))
+    Err(Failure::Store(
+        "could not allocate an unused event id".into(),
+    ))
 }
 
 /// The statements that delete `ids` and what hangs on them, then settle the beads that depended
@@ -256,11 +377,21 @@ pub(super) fn set_state(w: &Writer, bead: &str, dimension: &str, value: &str) ->
 fn delete_script(db: &str, env: &Env, ids: &[&str], reach: &[String]) -> Vec<String> {
     let list = in_list(ids);
     let mut s = Vec::new();
-    for (table, column) in [("labels", "issue_id"), ("comments", "issue_id"), ("events", "issue_id"), ("dependencies", "issue_id"), ("child_counters", "parent_id")] {
-        s.push(format!("DELETE FROM {db}.{table} WHERE {column} IN ({list})"));
+    for (table, column) in [
+        ("labels", "issue_id"),
+        ("comments", "issue_id"),
+        ("events", "issue_id"),
+        ("dependencies", "issue_id"),
+        ("child_counters", "parent_id"),
+    ] {
+        s.push(format!(
+            "DELETE FROM {db}.{table} WHERE {column} IN ({list})"
+        ));
     }
     if env.leases {
-        s.push(format!("DELETE FROM {db}.leases WHERE issue_id IN ({list})"));
+        s.push(format!(
+            "DELETE FROM {db}.leases WHERE issue_id IN ({list})"
+        ));
     }
     s.push(format!("DELETE FROM {db}.issues WHERE id IN ({list})"));
     s.extend(settle_blocked(db, reach));
@@ -284,7 +415,11 @@ pub fn delete(ids: &[String]) -> Option<Result<(), String>> {
         COMMITTER.owe();
         Ok(())
     };
-    Some(if named.is_empty() { Ok(()) } else { run().map_err(|f| f.text().to_string()) })
+    Some(if named.is_empty() {
+        Ok(())
+    } else {
+        run().map_err(|f| f.text().to_string())
+    })
 }
 
 #[cfg(test)]
@@ -303,13 +438,30 @@ pub(super) mod tests {
     #[test_id(tg86u3k)]
     #[test]
     fn a_duration_is_written_as_go_writes_it() {
-        assert_eq!([duration_text(0), duration_text(7), duration_text(300), duration_text(7197), duration_text(7200)], ["0s", "7s", "5m0s", "1h59m57s", "2h0m0s"]);
+        assert_eq!(
+            [
+                duration_text(0),
+                duration_text(7),
+                duration_text(300),
+                duration_text(7197),
+                duration_text(7200)
+            ],
+            ["0s", "7s", "5m0s", "1h59m57s", "2h0m0s"]
+        );
     }
 
     #[test_id(tfm8vkd)]
     #[test]
     fn a_duration_rounds_halves_away_from_zero() {
-        assert_eq!([round_seconds(499_999_999), round_seconds(500_000_000), round_seconds(1_500_000_000), round_seconds(-500_000_000)], [0, 1, 2, -1]);
+        assert_eq!(
+            [
+                round_seconds(499_999_999),
+                round_seconds(500_000_000),
+                round_seconds(1_500_000_000),
+                round_seconds(-500_000_000)
+            ],
+            [0, 1, 2, -1]
+        );
     }
 
     #[test_id(tokf2zl)]
@@ -318,23 +470,44 @@ pub(super) mod tests {
         assert_eq!(memory_line("a\nb"), "a b");
         let long = "é".repeat(60);
         let cut = memory_line(&long);
-        assert!(cut.len() <= 80 && cut.ends_with("...") && cut.is_char_boundary(cut.len() - 3), "{cut}");
+        assert!(
+            cut.len() <= 80 && cut.ends_with("...") && cut.is_char_boundary(cut.len() - 3),
+            "{cut}"
+        );
     }
 
     #[test_id(tl2h4iz)]
     #[test]
     fn a_key_bd_would_refuse_is_not_taken() {
-        assert!([" ", "kv.x", "memory.x", "sync.x", "import.x"].iter().all(|k| !kv_key_allowed(k)));
+        assert!([" ", "kv.x", "memory.x", "sync.x", "import.x"]
+            .iter()
+            .all(|k| !kv_key_allowed(k)));
         assert!(kv_key_allowed("spira.watch.sp-a"));
     }
 
     #[test_id(to19f9s)]
     #[test]
     fn a_delete_takes_each_row_that_hangs_on_a_bead_before_the_bead_and_settles_its_dependents() {
-        let s = delete_script("`d`", &Env::default(), &["sp-a", "sp-b"], &["sp-c".to_string()]);
-        let at = |needle: &str| s.iter().position(|q| q.contains(needle)).unwrap_or_else(|| panic!("{needle}: {s:?}"));
-        assert_eq!((s[0].as_str(), s.last().unwrap().as_str()), ("BEGIN", "COMMIT"));
-        assert!(at("`d`.labels") < at("DELETE FROM `d`.issues") && at("`d`.events") < at("DELETE FROM `d`.issues") && at("`d`.leases") < at("DELETE FROM `d`.issues"));
+        let s = delete_script(
+            "`d`",
+            &Env::default(),
+            &["sp-a", "sp-b"],
+            &["sp-c".to_string()],
+        );
+        let at = |needle: &str| {
+            s.iter()
+                .position(|q| q.contains(needle))
+                .unwrap_or_else(|| panic!("{needle}: {s:?}"))
+        };
+        assert_eq!(
+            (s[0].as_str(), s.last().unwrap().as_str()),
+            ("BEGIN", "COMMIT")
+        );
+        assert!(
+            at("`d`.labels") < at("DELETE FROM `d`.issues")
+                && at("`d`.events") < at("DELETE FROM `d`.issues")
+                && at("`d`.leases") < at("DELETE FROM `d`.issues")
+        );
         assert!(at("DELETE FROM `d`.issues") < at("UPDATE `d`.issues i SET i.is_blocked"));
         assert!(s[at("DELETE FROM `d`.issues")].contains("'sp-a', 'sp-b'"));
     }

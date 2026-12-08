@@ -45,7 +45,9 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
         RunOutcome::RefusedLiveDescendants { pid, live } => {
-            eprintln!("rebuild: REFUSING to kill pid {pid} — it still holds {live} live process(es).");
+            eprintln!(
+                "rebuild: REFUSING to kill pid {pid} — it still holds {live} live process(es)."
+            );
             eprintln!("rebuild: that is somebody's unsaved work, not a corpse. Look first:");
             eprintln!("rebuild:     ps --ppid {pid} -o pid,etime,args");
             eprintln!("rebuild: Then re-run with --force if you are sure.");
@@ -63,7 +65,10 @@ fn main() -> ExitCode {
             eprintln!("rebuild: layout up failed");
             ExitCode::from(1)
         }
-        RunOutcome::Ok { verify_fail, output } => {
+        RunOutcome::Ok {
+            verify_fail,
+            output,
+        } => {
             for l in output {
                 println!("{l}");
             }
@@ -72,7 +77,9 @@ fn main() -> ExitCode {
                 println!("cockpit rebuilt. Attach with:  tmux attach -t cockpit");
                 ExitCode::SUCCESS
             } else {
-                eprintln!("rebuild: {verify_fail} check(s) failed — the cockpit is NOT fully rebuilt");
+                eprintln!(
+                    "rebuild: {verify_fail} check(s) failed — the cockpit is NOT fully rebuilt"
+                );
                 ExitCode::from(1)
             }
         }

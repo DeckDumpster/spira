@@ -231,7 +231,10 @@ impl Files {
     /// When the pause was set: the stamp it carries, else (a hand-made file) its mtime.
     /// A `hold:` pause is a person's decision and has no age the batcher acts on.
     pub fn pause_since(&self) -> Option<u64> {
-        if fs::read_to_string(self.pause_file()).unwrap_or_default().starts_with("hold:") {
+        if fs::read_to_string(self.pause_file())
+            .unwrap_or_default()
+            .starts_with("hold:")
+        {
             return None;
         }
         self.pause_set_at()
@@ -255,7 +258,14 @@ impl Files {
                 .map(|d| d.as_secs())
         })
     }
-    fn record_pause_event(&self, line: String, kind: &str, by: &str, fields: Vec<(&str, String)>, now: u64) {
+    fn record_pause_event(
+        &self,
+        line: String,
+        kind: &str,
+        by: &str,
+        fields: Vec<(&str, String)>,
+        now: u64,
+    ) {
         if let Ok(mut f) = fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -287,7 +297,10 @@ impl Files {
         };
         let reason = one_line(reason);
         self.record_pause_event(
-            format!("QUEUE ROUND-PAUSE {now} repo={} by={by} kind={kind} reason={reason}", self.repo),
+            format!(
+                "QUEUE ROUND-PAUSE {now} repo={} by={by} kind={kind} reason={reason}",
+                self.repo
+            ),
             "pause",
             by,
             vec![("pause_kind", kind.to_string()), ("reason", reason)],
@@ -306,10 +319,17 @@ impl Files {
         let held = now.saturating_sub(since);
         let reason = one_line(reason);
         self.record_pause_event(
-            format!("QUEUE ROUND-PAUSE-LIFT {now} repo={} by={by} held_s={held} reason={reason}", self.repo),
+            format!(
+                "QUEUE ROUND-PAUSE-LIFT {now} repo={} by={by} held_s={held} reason={reason}",
+                self.repo
+            ),
             "pause-lift",
             by,
-            vec![("held_s", held.to_string()), ("pause_since", since.to_string()), ("reason", reason)],
+            vec![
+                ("held_s", held.to_string()),
+                ("pause_since", since.to_string()),
+                ("reason", reason),
+            ],
             now,
         );
         Ok(Some(held))
@@ -443,11 +463,19 @@ impl Files {
         self.dir.join("abandon-refused")
     }
     /// Remembers a round whose abandon the queue refused: batch, cause, then the reason.
-    pub fn record_abandon_refused(&self, batch: &str, cause: &str, why: &str) -> Result<(), String> {
+    pub fn record_abandon_refused(
+        &self,
+        batch: &str,
+        cause: &str,
+        why: &str,
+    ) -> Result<(), String> {
         fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
         let why = why.split_whitespace().collect::<Vec<_>>().join(" ");
-        fs::write(self.abandon_refused_path(), format!("{batch}\n{cause}\n{why}\n"))
-            .map_err(|e| format!("rounds-pace abandon-refused: {e}"))
+        fs::write(
+            self.abandon_refused_path(),
+            format!("{batch}\n{cause}\n{why}\n"),
+        )
+        .map_err(|e| format!("rounds-pace abandon-refused: {e}"))
     }
     /// The round (batch, cause, reason) whose abandon was refused and has not since succeeded.
     pub fn abandon_refused(&self) -> Option<(String, String, String)> {
@@ -518,10 +546,17 @@ pub fn paced(
         if let Some(why) = (orphans.stalled)(&id) {
             if (orphans.abandon)(&id, &why) {
                 println!("batcher rounds: {}: round {id} stalled ({why}) — abandoned; the next cut proceeds", sm.repo);
-                files.save(&State { orphan: String::new(), orphan_since: 0, ..st })?;
+                files.save(&State {
+                    orphan: String::new(),
+                    orphan_since: 0,
+                    ..st
+                })?;
                 return Ok(());
             }
-            println!("batcher rounds: {}: round {id} stalled ({why}) — the abandon was refused", sm.repo);
+            println!(
+                "batcher rounds: {}: round {id} stalled ({why}) — the abandon was refused",
+                sm.repo
+            );
         }
         if driven(&id) {
             println!(
@@ -576,7 +611,11 @@ pub fn paced(
     let res = cut();
     let v = verdict();
     let outcome = classify(&res, v.as_ref().map(|(s, at)| (s.as_str(), *at)), sm.now);
-    let detail = res.as_ref().err().map(|e| e.msg.clone()).unwrap_or_default();
+    let detail = res
+        .as_ref()
+        .err()
+        .map(|e| e.msg.clone())
+        .unwrap_or_default();
     let (next, fx) = advance(&st, &outcome);
     st = next;
     if fx.pause {
@@ -746,7 +785,10 @@ mod tests {
         assert!(!f.pause_file().exists());
         let log = landing_log(d);
         assert_eq!(log.matches("QUEUE ROUND-PAUSE-LIFT").count(), 1, "{log}");
-        assert!(log.contains("by=concierge held_s=90 reason=eject done"), "{log}");
+        assert!(
+            log.contains("by=concierge held_s=90 reason=eject done"),
+            "{log}"
+        );
         assert_eq!(event(d, "kind"), [Some("pause-lift".to_string())]);
         assert_eq!(event(d, "by"), [Some("concierge".to_string())]);
         assert_eq!(event(d, "held_s"), [Some("90".to_string())]);
@@ -758,9 +800,11 @@ mod tests {
         let t = dir("set-by-batcher");
         let d = t.path();
         let f = Files::new(d, "a");
-        f.set_pause("red:5\n", PACE_OWNER, "a red round", 5).unwrap();
+        f.set_pause("red:5\n", PACE_OWNER, "a red round", 5)
+            .unwrap();
         assert_eq!(fs::read_to_string(f.pause_file()).unwrap(), "red:5\n");
-        assert!(landing_log(d).contains("QUEUE ROUND-PAUSE 5 repo=a by=batcher kind=red reason=a red round"));
+        assert!(landing_log(d)
+            .contains("QUEUE ROUND-PAUSE 5 repo=a by=batcher kind=red reason=a red round"));
         assert_eq!(event(d, "pause_kind"), [Some("red".to_string())]);
     }
 
@@ -769,7 +813,10 @@ mod tests {
     fn lifting_no_pause_returns_none_and_writes_nothing() {
         let t = dir("lift-none");
         let d = t.path();
-        assert_eq!(Files::new(d, "a").lift_pause("concierge", "x", 9).unwrap(), None);
+        assert_eq!(
+            Files::new(d, "a").lift_pause("concierge", "x", 9).unwrap(),
+            None
+        );
         assert_eq!(landing_log(d), "");
         assert!(event(d, "kind").is_empty());
     }
@@ -781,7 +828,10 @@ mod tests {
         let d = t.path();
         assert!(run(d, "a", 1000, None, Some(("red", 1000)), Ok(())));
         assert!(run(d, "a", 1000 + LIFT, None, None, Ok(())));
-        assert!(landing_log(d).contains(&format!("QUEUE ROUND-PAUSE-LIFT {} repo=a by=batcher held_s={LIFT}", 1000 + LIFT)));
+        assert!(landing_log(d).contains(&format!(
+            "QUEUE ROUND-PAUSE-LIFT {} repo=a by=batcher held_s={LIFT}",
+            1000 + LIFT
+        )));
     }
 
     #[test_id(tpwtttw)]
@@ -790,7 +840,8 @@ mod tests {
         let t = dir("hold-by-hand");
         let d = t.path();
         let f = Files::new(d, "a");
-        f.set_pause("hold:working", "operator", "working", 7).unwrap();
+        f.set_pause("hold:working", "operator", "working", 7)
+            .unwrap();
         assert_eq!(f.pause_since(), None);
         assert!(landing_log(d).contains("by=operator kind=hold"));
         assert!(f.lift_pause("operator", "done", 20).unwrap().is_some());
@@ -1041,12 +1092,25 @@ mod tests {
                 true
             },
         };
-        let sm = Seams { repo: "a", now: 5, redrive_after: WAIT, pause_lift_after: LIFT };
+        let sm = Seams {
+            repo: "a",
+            now: 5,
+            redrive_after: WAIT,
+            pause_lift_after: LIFT,
+        };
         let cut = Cell::new(false);
-        paced(&Files::new(t.path(), "a"), &sm, || Ok(Some("b-1".into())), |_| true, || None, &o, || {
-            cut.set(true);
-            Ok(())
-        })
+        paced(
+            &Files::new(t.path(), "a"),
+            &sm,
+            || Ok(Some("b-1".into())),
+            |_| true,
+            || None,
+            &o,
+            || {
+                cut.set(true);
+                Ok(())
+            },
+        )
         .unwrap();
         assert_eq!(*abandoned.borrow(), ["b-1: b-1 frozen"]);
         assert!(!cut.get());
@@ -1057,7 +1121,12 @@ mod tests {
     fn a_stalled_round_whose_abandon_is_refused_still_gets_the_orphan_handling() {
         let t = dir("stalled-refused");
         let calls = Calls::default();
-        let sm = Seams { repo: "a", now: 5000, redrive_after: 0, pause_lift_after: LIFT };
+        let sm = Seams {
+            repo: "a",
+            now: 5000,
+            redrive_after: 0,
+            pause_lift_after: LIFT,
+        };
         let o = Orphans {
             fit: &|_| Ok(()),
             redrive: &|id| {
@@ -1069,7 +1138,16 @@ mod tests {
             stalled: &|_| Some("frozen".into()),
             abandon: &|_, _| false,
         };
-        paced(&Files::new(t.path(), "a"), &sm, || Ok(Some("b-1".into())), |_| false, || None, &o, || Ok(())).unwrap();
+        paced(
+            &Files::new(t.path(), "a"),
+            &sm,
+            || Ok(Some("b-1".into())),
+            |_| false,
+            || None,
+            &o,
+            || Ok(()),
+        )
+        .unwrap();
         assert_eq!(*calls.borrow(), ["redrive b-1"]);
     }
 
@@ -1289,7 +1367,10 @@ mod tests {
     #[test_id(tp64mbu)]
     #[test]
     fn a_refused_landing_neither_pauses_nor_counts_toward_a_stop() {
-        let st = State { infra: 1, ..State::default() };
+        let st = State {
+            infra: 1,
+            ..State::default()
+        };
         let (next, fx) = advance(&st, &Outcome::LandRefused);
         assert!(!fx.pause && !fx.stop);
         assert_eq!(next, st);

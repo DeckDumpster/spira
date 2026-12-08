@@ -37,7 +37,10 @@ fn expires_at(at: i64) -> i64 {
 
 impl<B: Backend> Store<B> {
     fn landed_cursor(&self) -> Result<Option<(Cursor, Object)>> {
-        Ok(self.contract().get(keys::LANDED_CURSOR)?.and_then(|i| Cursor::read(&i.value.data).map(|c| (c, i.value))))
+        Ok(self
+            .contract()
+            .get(keys::LANDED_CURSOR)?
+            .and_then(|i| Cursor::read(&i.value.data).map(|c| (c, i.value))))
     }
 
     /// Folds the landings of at most `max_revs` revisions past the cursor into the list and
@@ -52,19 +55,50 @@ impl<B: Backend> Store<B> {
             Some(m) => (m.cursor, Some(m.guard), m.stored, m.due),
             None => {
                 let start = self.first_rev_within(floor, head)?;
-                let oldest = self.events_from(0, 1, head)?.first().map(|i| i.mod_rev.main);
-                let filled_from = if oldest.is_none_or(|o| o >= start) { 0 } else { floor };
-                (Cursor { rev: start.saturating_sub(1), filled_from, fill_to: head, uncovered: None }, None, 0, Some(i64::MIN))
+                let oldest = self
+                    .events_from(0, 1, head)?
+                    .first()
+                    .map(|i| i.mod_rev.main);
+                let filled_from = if oldest.is_none_or(|o| o >= start) {
+                    0
+                } else {
+                    floor
+                };
+                (
+                    Cursor {
+                        rev: start.saturating_sub(1),
+                        filled_from,
+                        fill_to: head,
+                        uncovered: None,
+                    },
+                    None,
+                    0,
+                    Some(i64::MIN),
+                )
             }
         };
         let page = self.events_from(cursor.rev + 1, max_revs, head)?;
-        let mut done = Folded { revs: page.len(), ..Folded::default() };
+        let mut done = Folded {
+            revs: page.len(),
+            ..Folded::default()
+        };
         let mut t = Txn::new().when(Compare::Value(keys::LANDED_CURSOR.into(), guard.clone()));
         let mut first_new = None::<i64>;
         for item in &page {
             for a in branch(item) {
-                let Some(m) = move_of(item.mod_rev.main, a).filter(|m| m.machine == "bead" && m.applied && m.to_state == "LANDED" && m.from_state != m.to_state && m.at >= floor) else { continue };
-                t = t.put(&keys::landed_entry(m.at, m.lc_key), Object::new(json!({ "at": m.at })));
+                let Some(m) = move_of(item.mod_rev.main, a).filter(|m| {
+                    m.machine == "bead"
+                        && m.applied
+                        && m.to_state == "LANDED"
+                        && m.from_state != m.to_state
+                        && m.at >= floor
+                }) else {
+                    continue;
+                };
+                t = t.put(
+                    &keys::landed_entry(m.at, m.lc_key),
+                    Object::new(json!({ "at": m.at })),
+                );
                 done.landed += 1;
                 first_new = Some(first_new.map_or(m.at, |at| at.min(m.at)));
             }
@@ -72,23 +106,46 @@ impl<B: Backend> Store<B> {
         let mut due = held_due;
         if due.is_some_and(|d| d <= now) {
             let stale_below = keys::landed_entry(floor, "");
-            let held = self.contract().range_at(keys::LANDED_AT, None, PAGE, head)?;
+            let held = self
+                .contract()
+                .range_at(keys::LANDED_AT, None, PAGE, head)?;
             for stale in held.iter().take_while(|i| i.key < stale_below) {
                 t = t.delete(&stale.key);
                 done.expired += 1;
             }
-            due = if done.expired == PAGE { Some(now) } else { held.get(done.expired).and_then(|i| i.value.data["at"].as_i64()).map(expires_at) };
+            due = if done.expired == PAGE {
+                Some(now)
+            } else {
+                held.get(done.expired)
+                    .and_then(|i| i.value.data["at"].as_i64())
+                    .map(expires_at)
+            };
         }
         let due = due.into_iter().chain(first_new.map(expires_at)).min();
-        cursor.rev = if page.len() < max_revs { head } else { page.last().map_or(head, |i| i.mod_rev.main) };
+        cursor.rev = if page.len() < max_revs {
+            head
+        } else {
+            page.last().map_or(head, |i| i.mod_rev.main)
+        };
         let filling = cursor.rev < cursor.fill_to;
         let lags = cursor.rev.saturating_sub(stored) >= max_revs as u64;
-        if let Some(guard) = guard.clone().filter(|_| done.landed == 0 && done.expired == 0 && page.len() < max_revs && !filling && !lags) {
-            self.idle.landed.keep(Mark { cursor, guard, stored, due });
+        if let Some(guard) = guard.clone().filter(|_| {
+            done.landed == 0 && done.expired == 0 && page.len() < max_revs && !filling && !lags
+        }) {
+            self.idle.landed.keep(Mark {
+                cursor,
+                guard,
+                stored,
+                due,
+            });
             return Ok(done);
         }
         t = t.put(keys::LANDED_CURSOR, Object::new(cursor.stored()));
-        let req = Request::new(&format!("landed-{}-{}", stored, cursor.rev), "spira-lc.landed", "fold-landed");
+        let req = Request::new(
+            &format!("landed-{}-{}", stored, cursor.rev),
+            "spira-lc.landed",
+            "fold-landed",
+        );
         let result = self.contract().txn(&t, &req)?;
         done.committed = result.succeeded;
         if done.committed {
@@ -104,16 +161,24 @@ impl<B: Backend> Store<B> {
         };
         let floor = now - DAY_S;
         if cursor.rev < cursor.fill_to || cursor.filled_from > floor {
-            return Ok(Landed::Filling { covered_from: Some(cursor.filled_from) });
+            return Ok(Landed::Filling {
+                covered_from: Some(cursor.filled_from),
+            });
         }
         let head = self.contract().head()?;
         let mut ids = std::collections::BTreeSet::new();
         let mut after: Option<String> = None;
         loop {
-            let page = self.contract().range_at(keys::LANDED_AT, after.as_deref(), PAGE, head)?;
+            let page = self
+                .contract()
+                .range_at(keys::LANDED_AT, after.as_deref(), PAGE, head)?;
             for i in &page {
                 if i.value.data["at"].as_i64().is_some_and(|at| at >= floor) {
-                    if let Some((_, id)) = i.key.strip_prefix(keys::LANDED_AT).and_then(|k| k.split_once('/')) {
+                    if let Some((_, id)) = i
+                        .key
+                        .strip_prefix(keys::LANDED_AT)
+                        .and_then(|k| k.split_once('/'))
+                    {
                         ids.insert(id.to_string());
                     }
                 }

@@ -6,8 +6,18 @@ extern crate spira_test_id;
 use spira_runtime::tasks::a::queue_step::{self, Carry, Check, PrState, RepoCarry, Snapshot};
 
 fn sh(dir: &std::path::Path, args: &[&str]) {
-    let out = std::process::Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 fn store_socket(path: &std::path::Path, batch: serde_json::Value) {
@@ -16,11 +26,22 @@ fn store_socket(path: &std::path::Path, batch: serde_json::Value) {
     std::thread::spawn(move || {
         for conn in listener.incoming().flatten() {
             let mut line = String::new();
-            if std::io::BufReader::new(&conn).read_line(&mut line).unwrap_or(0) == 0 {
+            if std::io::BufReader::new(&conn)
+                .read_line(&mut line)
+                .unwrap_or(0)
+                == 0
+            {
                 continue;
             }
-            let out = serde_json::json!({ "ok": { "items": [batch.clone()], "list_rev": 5 } }).to_string();
-            let _ = (&conn).write_all(format!("{}\n{out}", serde_json::json!({ "exit_code": 0, "len": out.len() })).as_bytes());
+            let out = serde_json::json!({ "ok": { "items": [batch.clone()], "list_rev": 5 } })
+                .to_string();
+            let _ = (&conn).write_all(
+                format!(
+                    "{}\n{out}",
+                    serde_json::json!({ "exit_code": 0, "len": out.len() })
+                )
+                .as_bytes(),
+            );
         }
     });
 }
@@ -38,12 +59,19 @@ fn observe(owner: &str, input: &str) -> (Snapshot, Vec<String>) {
     sh(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
     sh(&repo, &["branch", "local/main"]);
     let map_path = dir.join("fixture.repos");
-    std::fs::write(&map_path, format!("r|{}|queue|local/main|||\n", repo.display())).unwrap();
+    std::fs::write(
+        &map_path,
+        format!("r|{}|queue|local/main|||\n", repo.display()),
+    )
+    .unwrap();
 
     let calls = dir.join("gh-calls");
     let bin = dir.join("bin");
     std::fs::create_dir(&bin).unwrap();
-    testkit::write_exe(bin.join("gh"), &format!("#!/bin/sh\necho \"$@\" >> {}\necho OPEN\n", calls.display()));
+    testkit::write_exe(
+        bin.join("gh"),
+        &format!("#!/bin/sh\necho \"$@\" >> {}\necho OPEN\n", calls.display()),
+    );
     let gh = text(&bin.join("gh"));
 
     let batch = serde_json::json!({
@@ -58,20 +86,64 @@ fn observe(owner: &str, input: &str) -> (Snapshot, Vec<String>) {
     let sock = dir.join("lc.sock");
     store_socket(&sock, batch);
     let (run_s, map_s, sock_s) = (text(&run), text(&map_path), text(&sock));
-    let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_RUN", &run_s), ("SPIRA_REPO_MAP", &map_s), ("SPIRA_HOME_REPO", "r"), ("SPIRA_LC_SOCKET", &sock_s), ("SPIRA_LC_LIFECYCLE_ON_STORE", "1"), ("SPIRA_FORGE", ""), ("SPIRA_GH", &gh)]);
+    let toml = spira_config::process::fixture_toml(
+        dir.path(),
+        &[
+            ("SPIRA_RUN", &run_s),
+            ("SPIRA_REPO_MAP", &map_s),
+            ("SPIRA_HOME_REPO", "r"),
+            ("SPIRA_LC_SOCKET", &sock_s),
+            ("SPIRA_LC_LIFECYCLE_ON_STORE", "1"),
+            ("SPIRA_FORGE", ""),
+            ("SPIRA_GH", &gh),
+        ],
+    );
     let home = spira_config::process::fixture_home();
-    let _env = testkit::env(&[("SPIRA_TOML", Some(&text(&toml))), ("SPIRA_HOME", Some(&text(&home))), ("SPIRA_RUN", Some(&run_s)), ("SPIRA_REPO_MAP", None), ("SPIRA_HOME_REPO", None)]);
+    let _env = testkit::env(&[
+        ("SPIRA_TOML", Some(&text(&toml))),
+        ("SPIRA_HOME", Some(&text(&home))),
+        ("SPIRA_RUN", Some(&run_s)),
+        ("SPIRA_REPO_MAP", None),
+        ("SPIRA_HOME_REPO", None),
+    ]);
 
-    let e = spira_runtime::Effects { world: spira_runtime::world::World { run_dir: run.clone(), queue_dir: dir.join("queue"), repo_map: map_path.clone(), home_repo: "r".into(), lc_socket: sock.clone(), ..Default::default() }, ..Default::default() };
+    let e = spira_runtime::Effects {
+        world: spira_runtime::world::World {
+            run_dir: run.clone(),
+            queue_dir: dir.join("queue"),
+            repo_map: map_path.clone(),
+            home_repo: "r".into(),
+            lc_socket: sock.clone(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
     let spec = runtime::EffectSpec::probe(queue_step::OBSERVE, input, 1000);
-    let runner = spira_runtime::tasks::all().find(|t| t.name == queue_step::NAME).unwrap().runners.iter().find(|r| r.0 == queue_step::OBSERVE).unwrap().1;
-    let out = spira_config::process::with_fresh(|| runner(&e, queue_step::OBSERVE, &spec)).unwrap().expect("the observe answers");
-    let asked = std::fs::read_to_string(&calls).unwrap_or_default().lines().map(String::from).collect();
+    let runner = spira_runtime::tasks::all()
+        .find(|t| t.name == queue_step::NAME)
+        .unwrap()
+        .runners
+        .iter()
+        .find(|r| r.0 == queue_step::OBSERVE)
+        .unwrap()
+        .1;
+    let out = spira_config::process::with_fresh(|| runner(&e, queue_step::OBSERVE, &spec))
+        .unwrap()
+        .expect("the observe answers");
+    let asked = std::fs::read_to_string(&calls)
+        .unwrap_or_default()
+        .lines()
+        .map(String::from)
+        .collect();
     (serde_json::from_str(&out).unwrap(), asked)
 }
 
 fn carry(rc: RepoCarry) -> String {
-    serde_json::to_string(&Carry { repos: [("r".to_string(), rc)].into(), ..Carry::default() }).unwrap()
+    serde_json::to_string(&Carry {
+        repos: [("r".to_string(), rc)].into(),
+        ..Carry::default()
+    })
+    .unwrap()
 }
 
 fn pr_views(asked: &[String]) -> usize {
@@ -81,7 +153,11 @@ fn pr_views(asked: &[String]) -> usize {
 #[test_id(tq0c9rz)]
 #[test]
 fn a_batch_the_carry_records_as_ended_is_answered_with_its_end_state_and_the_forge_is_not_asked() {
-    let rc = RepoCarry { ended: Some("b1:1".into()), ended_state: PrState::Merged, ..RepoCarry::default() };
+    let rc = RepoCarry {
+        ended: Some("b1:1".into()),
+        ended_state: PrState::Merged,
+        ..RepoCarry::default()
+    };
     let (snap, asked) = observe("batcher", &carry(rc));
     assert_eq!(snap.repos["r"].pr_state, PrState::Merged);
     assert!(asked.is_empty(), "the forge was asked: {asked:?}");
@@ -90,9 +166,15 @@ fn a_batch_the_carry_records_as_ended_is_answered_with_its_end_state_and_the_for
 #[test_id(tw5k1nd)]
 #[test]
 fn a_held_batch_is_answered_with_the_check_the_carry_holds_and_no_check_is_read() {
-    let rc = RepoCarry { held_check: Some(("b1:1".into(), Check::Red)), ..RepoCarry::default() };
+    let rc = RepoCarry {
+        held_check: Some(("b1:1".into(), Check::Red)),
+        ..RepoCarry::default()
+    };
     let (snap, asked) = observe("ops", &carry(rc));
-    assert_eq!((snap.repos["r"].pr_state, snap.repos["r"].check), (PrState::Open, Check::Red));
+    assert_eq!(
+        (snap.repos["r"].pr_state, snap.repos["r"].check),
+        (PrState::Open, Check::Red)
+    );
     assert_eq!(pr_views(&asked), 1, "{asked:?}");
     assert_eq!(asked.len(), 1, "a check was read: {asked:?}");
 }

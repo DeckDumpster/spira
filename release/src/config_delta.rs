@@ -6,9 +6,9 @@
 //! schema that knows a new key is the new release's, and the one that knows a dropped key is
 //! the old release's, so neither can be trusted to round-trip the other's file.
 
-use spira_config::bounded::Counted as _;
 use crate::config::Config;
 use crate::fsutil;
+use spira_config::bounded::Counted as _;
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -49,14 +49,28 @@ pub const MERGED_LIST_KEYS: &[&str] = &["SPIRA_TASK_MODES"];
 /// `live` with every entry of `default` whose name it lacks appended, in the default's order;
 /// `None` when `live` already names every one.
 fn merge_list(live: &str, default: &str) -> Option<String> {
-    let entries = |v: &str| v.split(|c: char| c == ',' || c.is_whitespace()).filter(|e| !e.is_empty()).map(str::to_string).collect::<Vec<_>>();
+    let entries = |v: &str| {
+        v.split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|e| !e.is_empty())
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
     let name = |e: &str| e.split_once('=').map_or(e, |x| x.0).to_string();
     let have: std::collections::BTreeSet<String> = entries(live).iter().map(|e| name(e)).collect();
-    let missing: Vec<String> = entries(default).into_iter().filter(|e| !have.contains(&name(e))).collect();
+    let missing: Vec<String> = entries(default)
+        .into_iter()
+        .filter(|e| !have.contains(&name(e)))
+        .collect();
     if missing.is_empty() {
         return None;
     }
-    Some(entries(live).into_iter().chain(missing).collect::<Vec<_>>().join(" "))
+    Some(
+        entries(live)
+            .into_iter()
+            .chain(missing)
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
 }
 
 fn entry_name(e: &str) -> &str {
@@ -64,15 +78,29 @@ fn entry_name(e: &str) -> &str {
 }
 
 fn original_live(layers: &[Table], path: &str) -> String {
-    layers.iter().rev().find_map(|t| get(t, path)).and_then(Value::as_str).unwrap_or_default().to_string()
+    layers
+        .iter()
+        .rev()
+        .find_map(|t| get(t, path))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// `live` without the entries for tasks the release's `default` no longer names, when the
 /// release declares them removed; any other entry the default lacks refuses, since the new
 /// scheduler would not start with it.
 fn drop_removed_tasks(live: &str, default: &str, removed: &[String]) -> Result<String, String> {
-    let split = |v: &str| v.split(|c: char| c == ',' || c.is_whitespace()).filter(|e| !e.is_empty()).map(str::to_string).collect::<Vec<_>>();
-    let registered: std::collections::BTreeSet<String> = split(default).iter().map(|e| entry_name(e).to_string()).collect();
+    let split = |v: &str| {
+        v.split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|e| !e.is_empty())
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    let registered: std::collections::BTreeSet<String> = split(default)
+        .iter()
+        .map(|e| entry_name(e).to_string())
+        .collect();
     let mut kept = Vec::new();
     let mut stray = Vec::new();
     for e in split(live) {
@@ -91,12 +119,20 @@ fn drop_removed_tasks(live: &str, default: &str, removed: &[String]) -> Result<S
             stray.join(", ")
         ));
     }
-    Ok(if kept.len() == split(live).len() { live.to_string() } else { kept.join(" ") })
+    Ok(if kept.len() == split(live).len() {
+        live.to_string()
+    } else {
+        kept.join(" ")
+    })
 }
 
 impl Delta {
     pub fn is_empty(&self) -> bool {
-        self.added.is_empty() && self.removed.is_empty() && self.removed_tasks.is_empty() && self.renamed.is_empty() && self.replaced.is_empty()
+        self.added.is_empty()
+            && self.removed.is_empty()
+            && self.removed_tasks.is_empty()
+            && self.renamed.is_empty()
+            && self.replaced.is_empty()
     }
 
     pub fn parse(text: &str) -> Result<Delta, String> {
@@ -116,19 +152,25 @@ impl Delta {
             match (k.as_str(), v) {
                 ("removed", Value::Array(a)) => {
                     for item in a {
-                        let Value::String(s) = item else { return Err("removed must list key paths as strings".into()) };
+                        let Value::String(s) = item else {
+                            return Err("removed must list key paths as strings".into());
+                        };
                         d.removed.push(s);
                     }
                 }
                 ("removed_tasks", Value::Array(a)) => {
                     for item in a {
-                        let Value::String(s) = item else { return Err("removed_tasks must list task names as strings".into()) };
+                        let Value::String(s) = item else {
+                            return Err("removed_tasks must list task names as strings".into());
+                        };
                         d.removed_tasks.push(s);
                     }
                 }
                 ("renamed", Value::Table(t)) => {
                     for (from, to) in t {
-                        let Value::String(to) = to else { return Err("renamed must map key paths to key paths as strings".into()) };
+                        let Value::String(to) = to else {
+                            return Err("renamed must map key paths to key paths as strings".into());
+                        };
                         match (is_spira_key(&from), is_spira_key(&to)) {
                             (true, true) => {}
                             (false, false) => {
@@ -143,7 +185,9 @@ impl Delta {
                 _ => {}
             }
         }
-        d.added = spira_config::leaf_paths(&spira_config::delta_added(text)?).into_iter().collect();
+        d.added = spira_config::leaf_paths(&spira_config::delta_added(text)?)
+            .into_iter()
+            .collect();
         spira_config::placeholder_paths(d.added.iter().map(|(k, v)| (k.as_str(), v)))?;
         for k in d.added.keys().chain(d.removed.iter()) {
             if k.split('.').any(str::is_empty) {
@@ -175,13 +219,33 @@ impl Delta {
     pub fn render(&self) -> String {
         let mut top = Table::new();
         if !self.removed.is_empty() {
-            top.insert("removed".into(), Value::Array(self.removed.iter().cloned().map(Value::String).collect()));
+            top.insert(
+                "removed".into(),
+                Value::Array(self.removed.iter().cloned().map(Value::String).collect()),
+            );
         }
         if !self.removed_tasks.is_empty() {
-            top.insert("removed_tasks".into(), Value::Array(self.removed_tasks.iter().cloned().map(Value::String).collect()));
+            top.insert(
+                "removed_tasks".into(),
+                Value::Array(
+                    self.removed_tasks
+                        .iter()
+                        .cloned()
+                        .map(Value::String)
+                        .collect(),
+                ),
+            );
         }
         if !self.renamed.is_empty() {
-            top.insert("renamed".into(), Value::Table(self.renamed.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect()));
+            top.insert(
+                "renamed".into(),
+                Value::Table(
+                    self.renamed
+                        .iter()
+                        .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+                        .collect(),
+                ),
+            );
         }
         for (k, v) in &self.added {
             let _ = set(&mut top, k, v.clone());
@@ -198,13 +262,16 @@ impl Delta {
 }
 
 fn is_spira_key(path: &str) -> bool {
-    path.strip_prefix("spira.").is_some_and(|n| !n.is_empty() && !n.contains('.'))
+    path.strip_prefix("spira.")
+        .is_some_and(|n| !n.is_empty() && !n.contains('.'))
 }
 
 fn persona_name(path: &str) -> Result<&str, String> {
     match path.strip_prefix("persona.") {
         Some(n) if !n.is_empty() && !n.contains('.') => Ok(n),
-        _ => Err(format!("{path:?}: only persona tables can be renamed, as persona.<name>")),
+        _ => Err(format!(
+            "{path:?}: only persona tables can be renamed, as persona.<name>"
+        )),
     }
 }
 
@@ -212,10 +279,19 @@ fn persona_name(path: &str) -> Result<&str, String> {
 pub fn load(rel: &Path) -> Result<Option<Delta>, String> {
     let home = rel.join("spira");
     let name = || {
-        let base = home.join(spira_config::delta::DELTA_FILE).display().to_string();
-        if spira_config::delta::fragment_paths(&home).is_ok_and(|f| !f.is_empty()) { format!("{base} with {}", spira_config::delta::DELTA_DIR) } else { base }
+        let base = home
+            .join(spira_config::delta::DELTA_FILE)
+            .display()
+            .to_string();
+        if spira_config::delta::fragment_paths(&home).is_ok_and(|f| !f.is_empty()) {
+            format!("{base} with {}", spira_config::delta::DELTA_DIR)
+        } else {
+            base
+        }
     };
-    let Some(text) = spira_config::delta::delta_text(&home)? else { return Ok(None) };
+    let Some(text) = spira_config::delta::delta_text(&home)? else {
+        return Ok(None);
+    };
     let d = Delta::parse(&text).map_err(|e| format!("{}: {e}", name()))?;
     if home.join("testlib/complete.toml").is_file() {
         let added = spira_config::delta_added(&text).map_err(|e| format!("{}: {e}", name()))?;
@@ -232,7 +308,10 @@ pub fn undo_path(state: &Path, sha: &str) -> PathBuf {
 pub fn load_undo(state: &Path, sha: &str) -> Result<Option<Delta>, String> {
     let p = undo_path(state, sha);
     match fs::read_to_string(&p) {
-        Ok(t) => Delta::parse(&t).or_else(|e| legacy_undo(&t).ok_or(e)).map(Some).map_err(|e| format!("{}: {e}", p.display())),
+        Ok(t) => Delta::parse(&t)
+            .or_else(|e| legacy_undo(&t).ok_or(e))
+            .map(Some)
+            .map_err(|e| format!("{}: {e}", p.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("cannot read {}: {e}", p.display())),
     }
@@ -240,8 +319,12 @@ pub fn load_undo(state: &Path, sha: &str) -> Result<Option<Delta>, String> {
 
 /// An undo record written before the delta took the config's own shape: its keys sat in an `[added]` table.
 fn legacy_undo(text: &str) -> Option<Delta> {
-    let Value::Table(mut top) = text.parse::<Value>().ok()? else { return None };
-    let Some(Value::Table(added)) = top.remove("added") else { return None };
+    let Value::Table(mut top) = text.parse::<Value>().ok()? else {
+        return None;
+    };
+    let Some(Value::Table(added)) = top.remove("added") else {
+        return None;
+    };
     let mut d = Delta::parse(&toml::to_string(&Value::Table(top)).ok()?).ok()?;
     d.added = added.into_iter().collect();
     Some(d)
@@ -252,14 +335,23 @@ pub fn save_undo(state: &Path, sha: &str, undo: &Delta) -> Result<(), String> {
         return Ok(());
     }
     let p = undo_path(state, sha);
-    fs::create_dir_all(p.parent().unwrap_or(state)).map_err(|e| format!("cannot create {}: {e}", state.join(UNDO_DIR).display()))?;
+    fs::create_dir_all(p.parent().unwrap_or(state))
+        .map_err(|e| format!("cannot create {}: {e}", state.join(UNDO_DIR).display()))?;
     fsutil::write_atomic(&p, &undo.render())
 }
 
 /// Keys an earlier activation left in the config because a process running the code before it
 /// may still resolve them; the next activation removes them.
 pub fn load_retired(state: &Path) -> Vec<String> {
-    fs::read_to_string(state.join(RETIRED_FILE)).map(|t| t.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()).unwrap_or_default()
+    fs::read_to_string(state.join(RETIRED_FILE))
+        .map(|t| {
+            t.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub fn save_retired(state: &Path, keys: &[String]) -> Result<(), String> {
@@ -293,8 +385,12 @@ fn set(t: &mut Table, path: &str, v: Value) -> Result<(), String> {
     let (last, dirs) = parts.split_last().ok_or("empty key path")?;
     let mut cur = t;
     for d in dirs {
-        let e = cur.entry(d.to_string()).or_insert_with(|| Value::Table(Table::new()));
-        cur = e.as_table_mut().ok_or_else(|| format!("cannot set {path}: {d} is not a table"))?;
+        let e = cur
+            .entry(d.to_string())
+            .or_insert_with(|| Value::Table(Table::new()));
+        cur = e
+            .as_table_mut()
+            .ok_or_else(|| format!("cannot set {path}: {d} is not a table"))?;
     }
     cur.insert(last.to_string(), v);
     Ok(())
@@ -329,7 +425,12 @@ pub struct Txn {
 /// the keys `retired` (left by the previous activation) removed, and what undoes both. The
 /// delta's own dropped keys are removed only when `defer` is off: a process still running the
 /// previous release's code resolves them until it exits.
-pub(crate) fn apply(original: &[Table], delta: &Delta, retired: &[String], defer: bool) -> Result<(Vec<Table>, Vec<Table>, Delta), String> {
+pub(crate) fn apply(
+    original: &[Table],
+    delta: &Delta,
+    retired: &[String],
+    defer: bool,
+) -> Result<(Vec<Table>, Vec<Table>, Delta), String> {
     let delta = &delta.expanded(original);
     let mut pre = original.to_vec();
     let mut undo = Delta::default();
@@ -363,7 +464,9 @@ pub(crate) fn apply(original: &[Table], delta: &Delta, retired: &[String], defer
         }
     }
     let mut post = pre.clone();
-    let dropping = retired.iter().chain(delta.removed.iter().filter(|_| !defer));
+    let dropping = retired
+        .iter()
+        .chain(delta.removed.iter().filter(|_| !defer));
     for k in dropping {
         let mut dropped = None;
         for t in post.iter_mut() {
@@ -379,9 +482,12 @@ pub(crate) fn apply(original: &[Table], delta: &Delta, retired: &[String], defer
         let (old, new) = (persona_name(from)?, persona_name(to)?);
         let mut moved = false;
         for t in post.iter_mut() {
-            let text = toml::to_string_pretty(&Value::Table(t.clone())).map_err(|e| e.to_string())?;
+            let text =
+                toml::to_string_pretty(&Value::Table(t.clone())).map_err(|e| e.to_string())?;
             let out = spira_config::rename::rename_persona_lenient(&text, old, new)?;
-            let Value::Table(renamed) = out.parse::<Value>().map_err(|e| e.to_string())? else { return Err("rename left a non-table".into()) };
+            let Value::Table(renamed) = out.parse::<Value>().map_err(|e| e.to_string())? else {
+                return Err("rename left a non-table".into());
+            };
             if renamed != *t {
                 *t = renamed;
                 moved = true;
@@ -396,17 +502,32 @@ pub(crate) fn apply(original: &[Table], delta: &Delta, retired: &[String], defer
 
 #[allow(clippy::type_complexity)]
 fn read_layers(spec: &str) -> Result<(Vec<PathBuf>, Vec<u32>, Vec<String>, Vec<Table>), String> {
-    let files: Vec<PathBuf> = spec.split(':').filter(|p| !p.is_empty()).map(PathBuf::from).collect();
+    let files: Vec<PathBuf> = spec
+        .split(':')
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .collect();
     if files.is_empty() {
-        return Err("this release declares config changes but SPIRA_TOML names no file to apply them to".into());
+        return Err(
+            "this release declares config changes but SPIRA_TOML names no file to apply them to"
+                .into(),
+        );
     }
     let (mut modes, mut original_text, mut original) = (Vec::new(), Vec::new(), Vec::new());
     for f in &files {
-        let text = fs::read_to_string(f).map_err(|e| format!("cannot read {}: {e}", f.display()))?;
-        let Value::Table(t) = text.parse::<Value>().map_err(|e| format!("{}: {e}", f.display()))? else {
+        let text =
+            fs::read_to_string(f).map_err(|e| format!("cannot read {}: {e}", f.display()))?;
+        let Value::Table(t) = text
+            .parse::<Value>()
+            .map_err(|e| format!("{}: {e}", f.display()))?
+        else {
             return Err(format!("{}: not a TOML table", f.display()));
         };
-        modes.push(fs::metadata(f).map(|m| m.permissions().mode() & 0o7777).unwrap_or(0o644));
+        modes.push(
+            fs::metadata(f)
+                .map(|m| m.permissions().mode() & 0o7777)
+                .unwrap_or(0o644),
+        );
         original_text.push(text);
         original.push(t);
     }
@@ -419,14 +540,25 @@ fn read_layers(spec: &str) -> Result<(Vec<PathBuf>, Vec<u32>, Vec<String>, Vec<T
 /// refuses the keys the delta drops. `None` when the release declares no delta, or the
 /// releases directory (`releases` flag, else `spira.releases` in the layers) cannot be told —
 /// the caller's plain resolution then reports whatever is wrong.
-pub fn staged_for_resolution(spec: &str, releases: Option<&Path>, sha: &str) -> Result<Option<(PathBuf, String)>, String> {
+pub fn staged_for_resolution(
+    spec: &str,
+    releases: Option<&Path>,
+    sha: &str,
+) -> Result<Option<(PathBuf, String)>, String> {
     let (_, _, _, original) = read_layers(spec)?;
-    let Some(releases) = releases_of(&original, releases) else { return Ok(None) };
+    let Some(releases) = releases_of(&original, releases) else {
+        return Ok(None);
+    };
     stage_tree_delta(&original, &releases.join(sha))
 }
 
 fn releases_of(original: &[Table], flag: Option<&Path>) -> Option<PathBuf> {
-    let from_layers = original.iter().rev().find_map(|t| get(t, "spira.releases").and_then(Value::as_str)).filter(|s| !s.is_empty()).map(PathBuf::from);
+    let from_layers = original
+        .iter()
+        .rev()
+        .find_map(|t| get(t, "spira.releases").and_then(Value::as_str))
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
     flag.map(Path::to_path_buf).or(from_layers)
 }
 
@@ -445,18 +577,32 @@ pub fn staged_for_tree(spec: &str, tree: &Path) -> Result<Option<(PathBuf, Strin
 
 /// [`staged_for_tree`] for a commit not yet built: `build` runs the candidate's binaries
 /// against production config before any release directory exists to read the delta from.
-pub fn staged_for_commit(git: &dyn crate::git::Git, spec: &str, repo: &Path, commit: &str) -> Result<Option<(PathBuf, String)>, String> {
+pub fn staged_for_commit(
+    git: &dyn crate::git::Git,
+    spec: &str,
+    repo: &Path,
+    commit: &str,
+) -> Result<Option<(PathBuf, String)>, String> {
     let (_, _, _, original) = read_layers(spec)?;
     let sha = git.resolve(repo, commit)?;
     let tree = scratch_dir()?;
-    let staged = git.archive(repo, &sha, &tree).and_then(|()| stage_tree_delta(&original, &tree));
+    let staged = git
+        .archive(repo, &sha, &tree)
+        .and_then(|()| stage_tree_delta(&original, &tree));
     let _ = fs::remove_dir_all(&tree);
     staged
 }
 
 fn stage_tree_delta(original: &[Table], tree: &Path) -> Result<Option<(PathBuf, String)>, String> {
-    let active = original.iter().rev().find_map(|t| get(t, "spira.releases").and_then(Value::as_str)).filter(|s| !s.is_empty()).map(|r| Path::new(r).join(crate::activate::CURRENT));
-    let Some(delta) = complete(original, tree, active.as_deref(), load(tree)?)? else { return Ok(None) };
+    let active = original
+        .iter()
+        .rev()
+        .find_map(|t| get(t, "spira.releases").and_then(Value::as_str))
+        .filter(|s| !s.is_empty())
+        .map(|r| Path::new(r).join(crate::activate::CURRENT));
+    let Some(delta) = complete(original, tree, active.as_deref(), load(tree)?)? else {
+        return Ok(None);
+    };
     let (_, post, _) = apply(original, &delta, &[], true)?;
     let dir = scratch_dir()?;
     let mut staged = Vec::new();
@@ -479,13 +625,18 @@ pub fn scratch_dir() -> Result<PathBuf, String> {
     let d = std::env::temp_dir().join(format!(
         "release-config-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
     ));
     fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
     Ok(d)
 }
 
-pub(crate) fn registry_keys(rel: &Path) -> Result<Vec<spira_config::registry::RegistryKey>, String> {
+pub(crate) fn registry_keys(
+    rel: &Path,
+) -> Result<Vec<spira_config::registry::RegistryKey>, String> {
     let mut keys = Vec::new();
     for dir in REGISTRY_DIRS {
         let dir = rel.join(dir);
@@ -501,7 +652,12 @@ pub(crate) fn registry_keys(rel: &Path) -> Result<Vec<spira_config::registry::Re
 /// A key the running release already declared is added too: the new release resolves every key.
 /// A new key whose default is absent or computed refuses, naming it. `None` when there is nothing
 /// to apply.
-pub fn complete(original: &[Table], rel: &Path, active: Option<&Path>, delta: Option<Delta>) -> Result<Option<Delta>, String> {
+pub fn complete(
+    original: &[Table],
+    rel: &Path,
+    active: Option<&Path>,
+    delta: Option<Delta>,
+) -> Result<Option<Delta>, String> {
     let mut d = delta.unwrap_or_default();
     let mut unset = Vec::new();
     let known: std::collections::BTreeSet<String> = match active {
@@ -511,7 +667,11 @@ pub fn complete(original: &[Table], rel: &Path, active: Option<&Path>, delta: Op
     for k in registry_keys(rel)? {
         let path = key_path(&k.name);
         if MERGED_LIST_KEYS.contains(&k.name.as_str()) && !d.replaced.contains_key(&path) {
-            let live = original.iter().rev().find_map(|t| get(t, &path)).and_then(Value::as_str);
+            let live = original
+                .iter()
+                .rev()
+                .find_map(|t| get(t, &path))
+                .and_then(Value::as_str);
             if let (Some(live), Ok(Value::String(default))) = (live, literal_default(&k)) {
                 let live = drop_removed_tasks(live, &default, &d.removed_tasks)?;
                 if let Some(merged) = merge_list(&live, &default) {
@@ -521,7 +681,10 @@ pub fn complete(original: &[Table], rel: &Path, active: Option<&Path>, delta: Op
                 }
             }
         }
-        if d.added.contains_key(&path) || d.removed.contains(&path) || original.iter().any(|t| get(t, &path).is_some()) {
+        if d.added.contains_key(&path)
+            || d.removed.contains(&path)
+            || original.iter().any(|t| get(t, &path).is_some())
+        {
             continue;
         }
         if known.contains(&k.name) {
@@ -552,44 +715,75 @@ pub fn complete(original: &[Table], rel: &Path, active: Option<&Path>, delta: Op
 /// Whether `rel` carries a registry and `cfg` names the config to resolve it against: such a
 /// release is checked for resolving every key even when it declares no change.
 pub fn must_resolve(cfg: &Config, rel: &Path) -> bool {
-    cfg.toml_spec().is_some() && REGISTRY_DIRS.iter().any(|d| rel.join(d).is_dir()) && fsutil::is_executable(&rel.join("bin/spira-config"))
+    cfg.toml_spec().is_some()
+        && REGISTRY_DIRS.iter().any(|d| rel.join(d).is_dir())
+        && fsutil::is_executable(&rel.join("bin/spira-config"))
 }
 
 /// [`complete`] against the layers `cfg` names; `delta` as it stands when no layer is named.
-pub fn complete_for(cfg: &Config, rel: &Path, delta: Option<Delta>) -> Result<Option<Delta>, String> {
+pub fn complete_for(
+    cfg: &Config,
+    rel: &Path,
+    delta: Option<Delta>,
+) -> Result<Option<Delta>, String> {
     match cfg.toml_spec() {
-        Some(spec) if REGISTRY_DIRS.iter().any(|d| rel.join(d).is_dir()) => {
-            complete(&read_layers(&spec)?.3, rel, Some(&cfg.releases.join(crate::activate::CURRENT)), delta)
-        }
+        Some(spec) if REGISTRY_DIRS.iter().any(|d| rel.join(d).is_dir()) => complete(
+            &read_layers(&spec)?.3,
+            rel,
+            Some(&cfg.releases.join(crate::activate::CURRENT)),
+            delta,
+        ),
         _ => Ok(delta),
     }
 }
 
 fn literal_default(k: &spira_config::registry::RegistryKey) -> Result<Value, String> {
-    let expr = k.default_expr().ok_or("the registry gives it no default")?.trim();
-    let bare = ["\"", "'"].iter().find_map(|q| expr.strip_prefix(q).and_then(|e| e.strip_suffix(q))).unwrap_or(expr);
+    let expr = k
+        .default_expr()
+        .ok_or("the registry gives it no default")?
+        .trim();
+    let bare = ["\"", "'"]
+        .iter()
+        .find_map(|q| expr.strip_prefix(q).and_then(|e| e.strip_suffix(q)))
+        .unwrap_or(expr);
     if bare.contains(['$', '`', '\\']) {
         return Err("its default is computed on the box".into());
     }
     match k.ty.as_str() {
-        "u32" | "u64" => bare.parse::<i64>().map(Value::Integer).map_err(|_| format!("default {bare:?} is not a number")),
+        "u32" | "u64" => bare
+            .parse::<i64>()
+            .map(Value::Integer)
+            .map_err(|_| format!("default {bare:?} is not a number")),
         "bool" => match bare {
             "1" | "true" => Ok(Value::Boolean(true)),
             "0" | "false" => Ok(Value::Boolean(false)),
             o => Err(format!("default {o:?} is not a boolean")),
         },
-        "list" => Ok(Value::Array(bare.split_whitespace().map(|w| Value::String(w.into())).collect())),
+        "list" => Ok(Value::Array(
+            bare.split_whitespace()
+                .map(|w| Value::String(w.into()))
+                .collect(),
+        )),
         _ => Ok(Value::String(bare.into())),
     }
 }
 
 fn key_path(registry_name: &str) -> String {
-    format!("spira.{}", registry_name.strip_prefix("SPIRA_").unwrap_or(registry_name).to_ascii_lowercase())
+    format!(
+        "spira.{}",
+        registry_name
+            .strip_prefix("SPIRA_")
+            .unwrap_or(registry_name)
+            .to_ascii_lowercase()
+    )
 }
 
 /// `retired` split into the keys to drop now and the keys to hold: the release being replaced
 /// still declares a held key, so its running processes would refuse a config without it.
-fn split_retired(retired: Vec<String>, active: &Path) -> Result<(Vec<String>, Vec<String>), String> {
+fn split_retired(
+    retired: Vec<String>,
+    active: &Path,
+) -> Result<(Vec<String>, Vec<String>), String> {
     if retired.is_empty() || !active.exists() {
         return Ok((retired, Vec::new()));
     }
@@ -598,7 +792,10 @@ fn split_retired(retired: Vec<String>, active: &Path) -> Result<(Vec<String>, Ve
 }
 
 fn declared_paths(rel: &Path) -> Result<std::collections::BTreeSet<String>, String> {
-    Ok(registry_keys(rel)?.into_iter().map(|k| key_path(&k.name)).collect())
+    Ok(registry_keys(rel)?
+        .into_iter()
+        .map(|k| key_path(&k.name))
+        .collect())
 }
 
 /// The retired keys `rel`'s registry does not declare; one it declares again is live, not retired.
@@ -607,13 +804,18 @@ fn still_retired(retired: Vec<String>, rel: &Path) -> Result<Vec<String>, String
         return Ok(retired);
     }
     let declared = declared_paths(rel)?;
-    Ok(retired.into_iter().filter(|k| !declared.contains(k)).collect())
+    Ok(retired
+        .into_iter()
+        .filter(|k| !declared.contains(k))
+        .collect())
 }
 
 /// `defer` leaves the delta's dropped keys in the config for one more activation; a rollback
 /// passes `false`, since the release it returns to rejects keys it does not know.
 pub fn prepare(cfg: &Config, rel: &Path, delta: &Delta, defer: bool) -> Result<Txn, String> {
-    let spec = cfg.toml_spec().ok_or("this release declares config changes but SPIRA_TOML names no file to apply them to")?;
+    let spec = cfg.toml_spec().ok_or(
+        "this release declares config changes but SPIRA_TOML names no file to apply them to",
+    )?;
     let (files, modes, original_text, original) = read_layers(&spec)?;
     let expanded = delta.expanded(&original);
     let (retired, held) = if defer {
@@ -628,13 +830,31 @@ pub fn prepare(cfg: &Config, rel: &Path, delta: &Delta, defer: bool) -> Result<T
         refuse_empty_required(&post, rel)?;
     }
     let delta = &expanded;
-    let mut deferred: Vec<String> = if defer { delta.removed.iter().filter(|k| original.iter().any(|t| get(t, k).is_some())).cloned().collect() } else { Vec::new() };
+    let mut deferred: Vec<String> = if defer {
+        delta
+            .removed
+            .iter()
+            .filter(|k| original.iter().any(|t| get(t, k).is_some()))
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
     for k in held {
         if !deferred.contains(&k) {
             deferred.push(k);
         }
     }
-    let txn = Txn { files, modes, original_text, original, pre, post, undo, deferred };
+    let txn = Txn {
+        files,
+        modes,
+        original_text,
+        original,
+        pre,
+        post,
+        undo,
+        deferred,
+    };
     txn.validate(cfg, rel)?;
     Ok(txn)
 }
@@ -645,7 +865,12 @@ fn refuse_empty_required(post: &[Table], rel: &Path) -> Result<(), String> {
         .filter(|k| k.required)
         .filter_map(|k| {
             let path = key_path(&k.name);
-            let blank = post.iter().rev().find_map(|t| get(t, &path)).and_then(Value::as_str).is_some_and(|v| v.trim().is_empty());
+            let blank = post
+                .iter()
+                .rev()
+                .find_map(|t| get(t, &path))
+                .and_then(Value::as_str)
+                .is_some_and(|v| v.trim().is_empty());
             blank.then(|| format!("{} (config key {path}): {}", k.name, k.doc))
         })
         .collect();
@@ -659,7 +884,10 @@ impl Txn {
     fn validate(&self, cfg: &Config, rel: &Path) -> Result<(), String> {
         let bin = rel.join("bin/spira-config");
         if !fsutil::is_executable(&bin) {
-            return Err(format!("{} is missing; cannot check the config this release needs", bin.display()));
+            return Err(format!(
+                "{} is missing; cannot check the config this release needs",
+                bin.display()
+            ));
         }
         let scratch = scratch_dir()?;
         let result = self.validate_in(cfg, rel, &bin, &scratch);
@@ -672,28 +900,48 @@ impl Txn {
         let mut staged = Vec::new();
         for (i, t) in self.post.iter().enumerate() {
             let p = dir.join(format!("layer{i}.toml"));
-            let text = toml::to_string_pretty(&Value::Table(t.clone())).map_err(|e| e.to_string())?;
+            let text =
+                toml::to_string_pretty(&Value::Table(t.clone())).map_err(|e| e.to_string())?;
             fs::write(&p, text).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
             staged.push(p.display().to_string());
         }
         Ok(staged.join(":"))
     }
 
-    fn validate_in(&self, cfg: &Config, rel: &Path, bin: &Path, scratch: &Path) -> Result<(), String> {
+    fn validate_in(
+        &self,
+        cfg: &Config,
+        rel: &Path,
+        bin: &Path,
+        scratch: &Path,
+    ) -> Result<(), String> {
         let spec = self.stage(scratch)?;
         // batch-job: the new binary's config load, bounded at 60 s by timeout(1).
         let mut cmd = Command::new("timeout");
-        cmd.arg("60").arg(bin).arg("validate").env("SPIRA_TOML", &spec);
+        cmd.arg("60")
+            .arg(bin)
+            .arg("validate")
+            .env("SPIRA_TOML", &spec);
         for (k, v) in crate::verify::pre_activate_env(cfg, rel)? {
             cmd.env(k, v);
         }
-        let out = cmd.counted().output().map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
+        let out = cmd
+            .counted()
+            .output()
+            .map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
         if !out.status.success() {
-            return Err(self.refusal("cannot load the config with its declared changes applied", &out.stderr));
+            return Err(self.refusal(
+                "cannot load the config with its declared changes applied",
+                &out.stderr,
+            ));
         }
         // batch-job: the new binary's resolution of every key, bounded at 60 s by timeout(1).
         let mut cmd = Command::new("timeout");
-        cmd.arg("60").arg(bin).args(["resolve", "--sh-all"]).env_clear().env("SPIRA_TOML", spec);
+        cmd.arg("60")
+            .arg(bin)
+            .args(["resolve", "--sh-all"])
+            .env_clear()
+            .env("SPIRA_TOML", spec);
         cmd.envs(crate::activate::resolve_env(rel));
         for var in ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"] {
             if let Some(v) = std::env::var_os(var) {
@@ -703,20 +951,35 @@ impl Txn {
         for (k, v) in crate::verify::pre_activate_env(cfg, rel)? {
             cmd.env(k, v);
         }
-        let out = cmd.counted().output().map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
+        let out = cmd
+            .counted()
+            .output()
+            .map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
         if out.status.success() {
             return Ok(());
         }
-        Err(self.refusal("cannot resolve every config key with its declared changes applied", &out.stderr))
+        Err(self.refusal(
+            "cannot resolve every config key with its declared changes applied",
+            &out.stderr,
+        ))
     }
 
     fn refusal(&self, what: &str, stderr: &[u8]) -> String {
         let err = String::from_utf8_lossy(stderr);
         let lines: Vec<&str> = err.lines().collect();
-        let kept: Vec<&str> = lines.iter().enumerate().filter(|(i, l)| i + 5 >= lines.len() || l.contains("is not declared")).map(|(_, l)| *l).collect();
+        let kept: Vec<&str> = lines
+            .iter()
+            .enumerate()
+            .filter(|(i, l)| i + 5 >= lines.len() || l.contains("is not declared"))
+            .map(|(_, l)| *l)
+            .collect();
         format!(
             "this release {what} ({}); nothing changed: {}",
-            self.files.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join(":"),
+            self.files
+                .iter()
+                .map(|f| f.display().to_string())
+                .collect::<Vec<_>>()
+                .join(":"),
             kept.join(" | ")
         )
     }
@@ -732,7 +995,8 @@ impl Txn {
             if from[i] == to[i] {
                 continue;
             }
-            let text = toml::to_string_pretty(&Value::Table(to[i].clone())).map_err(|e| e.to_string())?;
+            let text =
+                toml::to_string_pretty(&Value::Table(to[i].clone())).map_err(|e| e.to_string())?;
             self.write_layer(i, &text)?;
         }
         Ok(())
@@ -743,12 +1007,17 @@ impl Txn {
     pub fn apply_pre(&self) -> Result<(), String> {
         for i in 0..self.files.len() {
             if self.original[i] != self.pre[i] {
-                spira_config::backup_existing(&self.files[i]).map_err(|e| format!("cannot back up {}: {e}", self.files[i].display()))?;
+                spira_config::backup_existing(&self.files[i])
+                    .map_err(|e| format!("cannot back up {}: {e}", self.files[i].display()))?;
             }
         }
         self.write_changed(&self.original, &self.pre).map_err(|e| {
             let undo = self.restore();
-            if undo.is_empty() { e } else { format!("{e}; restoring the config also failed: {}", undo.join("; ")) }
+            if undo.is_empty() {
+                e
+            } else {
+                format!("{e}; restoring the config also failed: {}", undo.join("; "))
+            }
         })
     }
 
@@ -784,27 +1053,60 @@ mod retire_tests {
         fs::write(&reg, "TYPE=string\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n    : \"${SPIRA_TASK_MODES:=alpha=act old.task=act}\"\nSPIRA_CONF_DEFAULT_EOF\n").unwrap();
         let live = "alpha=act old.task=act";
         let before = spira_config::registry::load(&t.path().join("spira/conf.d")).unwrap();
-        let default = |m: &BTreeMap<String, spira_config::registry::RegistryKey>| m["SPIRA_TASK_MODES"].default_expr().unwrap().to_string();
-        assert!(drop_removed_tasks(live, default(&before).replace("old.task=act", "").trim(), &[]).is_err(), "control: an unnamed dropped task is refused");
+        let default = |m: &BTreeMap<String, spira_config::registry::RegistryKey>| {
+            m["SPIRA_TASK_MODES"].default_expr().unwrap().to_string()
+        };
+        assert!(
+            drop_removed_tasks(
+                live,
+                default(&before).replace("old.task=act", "").trim(),
+                &[]
+            )
+            .is_err(),
+            "control: an unnamed dropped task is refused"
+        );
         spira_config::retire::retire_task(t.path(), "old.task", "sp-x", &|_| Ok(false)).unwrap();
         let after = spira_config::registry::load(&t.path().join("spira/conf.d")).unwrap();
-        let delta = Delta::parse(&spira_config::delta::delta_text(&t.path().join("spira")).unwrap().unwrap()).unwrap();
-        assert_eq!(drop_removed_tasks(live, &default(&after), &delta.removed_tasks).unwrap(), "alpha=act");
+        let delta = Delta::parse(
+            &spira_config::delta::delta_text(&t.path().join("spira"))
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            drop_removed_tasks(live, &default(&after), &delta.removed_tasks).unwrap(),
+            "alpha=act"
+        );
     }
 
     fn shipped() -> (String, Delta) {
         let root = spira_config::resolve::checkout_root_for_process().unwrap();
-        let delta = load(&root).unwrap().expect("the checkout ships a config delta");
+        let delta = load(&root)
+            .unwrap()
+            .expect("the checkout ships a config delta");
         let reg = spira_config::registry::load(&root.join("spira/conf.d")).unwrap();
-        (reg["SPIRA_TASK_MODES"].default_expr().unwrap().to_string(), delta)
+        (
+            reg["SPIRA_TASK_MODES"].default_expr().unwrap().to_string(),
+            delta,
+        )
     }
 
     #[test_id(twzti7v)]
     #[test]
     fn the_shipped_delta_removes_the_retired_tasks() {
         let (_, delta) = shipped();
-        for task in ["cert.full", "cert.sample", "watch.warm_full", "sweep.nix_gc", "persona.archivist"] {
-            assert!(delta.removed_tasks.iter().any(|t| t == task), "{task} in {:?}", delta.removed_tasks);
+        for task in [
+            "cert.full",
+            "cert.sample",
+            "watch.warm_full",
+            "sweep.nix_gc",
+            "persona.archivist",
+        ] {
+            assert!(
+                delta.removed_tasks.iter().any(|t| t == task),
+                "{task} in {:?}",
+                delta.removed_tasks
+            );
         }
     }
 
@@ -821,15 +1123,39 @@ mod retire_tests {
         )
         .parse()
         .unwrap();
-        let completed = complete(std::slice::from_ref(&live), &root, None, Some(delta)).unwrap().unwrap();
+        let completed = complete(std::slice::from_ref(&live), &root, None, Some(delta))
+            .unwrap()
+            .unwrap();
         let (_, post, _) = apply(&[live], &completed, &[], false).unwrap();
         let after = &post[0];
-        for gone in ["persona.archivist", "spira.archivist_every", "spira.archivist_idle", "spira.archivist_model", "spira.archivist_per_pass", "spira.archivist_timeout", "spira.archivist_timeout_retries", "spira.archivist_fail_retries", "spira.archivist_fail_backoff", "spira.runtime_persona_archivist_secs"] {
+        for gone in [
+            "persona.archivist",
+            "spira.archivist_every",
+            "spira.archivist_idle",
+            "spira.archivist_model",
+            "spira.archivist_per_pass",
+            "spira.archivist_timeout",
+            "spira.archivist_timeout_retries",
+            "spira.archivist_fail_retries",
+            "spira.archivist_fail_backoff",
+            "spira.runtime_persona_archivist_secs",
+        ] {
             assert!(get(after, gone).is_none(), "{gone} survives activation");
         }
         assert_eq!(get(after, "spira.ctx_idle"), Some(&Value::Integer(1800)));
-        let names = |v: &str| v.split_whitespace().map(|e| entry_name(e).to_string()).collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(names(get(after, "spira.task_modes").and_then(Value::as_str).unwrap()), names(&default));
+        let names = |v: &str| {
+            v.split_whitespace()
+                .map(|e| entry_name(e).to_string())
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        assert_eq!(
+            names(
+                get(after, "spira.task_modes")
+                    .and_then(Value::as_str)
+                    .unwrap()
+            ),
+            names(&default)
+        );
     }
 
     #[test_id(txf8u3x)]
@@ -839,8 +1165,14 @@ mod retire_tests {
         let live = format!("{default} cert.full=observe cert.sample=observe");
         let kept = drop_removed_tasks(&live, &default, &delta.removed_tasks).unwrap();
         let names: Vec<&str> = kept.split_whitespace().map(entry_name).collect();
-        assert!(!names.contains(&"cert.full") && !names.contains(&"cert.sample"), "{kept}");
-        assert!(drop_removed_tasks(&live, &default, &[]).is_err(), "control: without the delta the entries are refused");
+        assert!(
+            !names.contains(&"cert.full") && !names.contains(&"cert.sample"),
+            "{kept}"
+        );
+        assert!(
+            drop_removed_tasks(&live, &default, &[]).is_err(),
+            "control: without the delta the entries are refused"
+        );
     }
 
     #[test_id(tnlq2ub)]
@@ -850,10 +1182,17 @@ mod retire_tests {
         let live: Table = "[spira]\nruntime_intake_gh_secs = 900\n".parse().unwrap();
 
         let (pre, _, _) = apply(std::slice::from_ref(&live), &delta, &[], false).unwrap();
-        assert_eq!(get(&pre[0], "spira.runtime_intake_gh_secs"), Some(&Value::Integer(60)));
+        assert_eq!(
+            get(&pre[0], "spira.runtime_intake_gh_secs"),
+            Some(&Value::Integer(60))
+        );
 
         let added = Delta::parse("[spira]\nruntime_intake_gh_secs = 60\n").unwrap();
         let (kept, _, _) = apply(&[live], &added, &[], false).unwrap();
-        assert_eq!(get(&kept[0], "spira.runtime_intake_gh_secs"), Some(&Value::Integer(900)), "control: an added entry keeps the live value");
+        assert_eq!(
+            get(&kept[0], "spira.runtime_intake_gh_secs"),
+            Some(&Value::Integer(900)),
+            "control: an added entry keeps the live value"
+        );
     }
 }

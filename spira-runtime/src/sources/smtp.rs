@@ -40,7 +40,12 @@ pub struct Delivery {
 
 impl Delivery {
     pub fn of(env: &mail::env::Env) -> Self {
-        Delivery { run_dir: env.run_dir.clone(), home: env.home.clone(), mail_root: env.mail_root.clone(), mute: env.mute }
+        Delivery {
+            run_dir: env.run_dir.clone(),
+            home: env.home.clone(),
+            mail_root: env.mail_root.clone(),
+            mute: env.mute,
+        }
     }
 
     /// In-process delivery; a message whose id is already in a mailbox is not delivered twice (a
@@ -51,12 +56,23 @@ impl Delivery {
         if mail::sendmail::find_message_by_id(&self.mail_root, &mid).is_some() {
             return Ok(());
         }
-        mail::sendmail::deliver(&self.run_dir, &self.home, &self.mail_root, self.mute, &raw, None).map(|_| ())
+        mail::sendmail::deliver(
+            &self.run_dir,
+            &self.home,
+            &self.mail_root,
+            self.mute,
+            &raw,
+            None,
+        )
+        .map(|_| ())
     }
 }
 
 fn wall_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) // clock-safe: stamps a wire event's id, not a decision
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0) // clock-safe: stamps a wire event's id, not a decision
 }
 
 /// What the sessions answer through.
@@ -68,8 +84,15 @@ pub struct EventSink {
 }
 
 impl EventSink {
-    async fn journaled(&self, s: Submit, rx: tokio::sync::oneshot::Receiver<Result<(), String>>) -> Result<(), String> {
-        self.tx.send(s).await.map_err(|_| "the scheduler is not taking submissions".to_string())?;
+    async fn journaled(
+        &self,
+        s: Submit,
+        rx: tokio::sync::oneshot::Receiver<Result<(), String>>,
+    ) -> Result<(), String> {
+        self.tx
+            .send(s)
+            .await
+            .map_err(|_| "the scheduler is not taking submissions".to_string())?;
         match timeout(self.reply_within, rx).await {
             Ok(Ok(r)) => r,
             Ok(Err(_)) => Err("the scheduler dropped the submission".into()),
@@ -79,8 +102,16 @@ impl EventSink {
 
     /// Delivers `message`, then submits its event and waits for it to be journaled.
     pub async fn accept(&self, env: &Envelope<'_>, message: Vec<u8>) -> Result<(), String> {
-        let delivery = self.delivery.clone().ok_or("no mail environment configured")?;
-        on_pool("submission deliver", Arc::new(move || delivery.deliver(&message))).await.map_err(|e| e.to_string())??;
+        let delivery = self
+            .delivery
+            .clone()
+            .ok_or("no mail environment configured")?;
+        on_pool(
+            "submission deliver",
+            Arc::new(move || delivery.deliver(&message)),
+        )
+        .await
+        .map_err(|e| e.to_string())??;
         let a = Accepted {
             peer: env.peer.into(),
             user: env.user.into(),
@@ -89,18 +120,38 @@ impl EventSink {
             message_id: env.message_id.into(),
             in_reply_to: Some(env.in_reply_to.to_string()).filter(|s| !s.is_empty()),
         };
-        let (s, rx) = Submit::with_reply(&submit_id(Some(env.message_id), env.peer, wall_ms()), STREAM, a.event_kind());
+        let (s, rx) = Submit::with_reply(
+            &submit_id(Some(env.message_id), env.peer, wall_ms()),
+            STREAM,
+            a.event_kind(),
+        );
         self.journaled(s, rx).await
     }
 
     pub async fn refused(&self, peer: &str, user: &str, from: &str, reason: &str) {
-        let r = Refused { peer: peer.into(), user: user.into(), from: from.into(), reason: reason.into() };
-        let _ = self.tx.send(Submit::new(&submit_id(None, peer, wall_ms()), STREAM, r.event_kind())).await;
+        let r = Refused {
+            peer: peer.into(),
+            user: user.into(),
+            from: from.into(),
+            reason: reason.into(),
+        };
+        let _ = self
+            .tx
+            .send(Submit::new(
+                &submit_id(None, peer, wall_ms()),
+                STREAM,
+                r.event_kind(),
+            ))
+            .await;
     }
 
     async fn attempt(&self, peer: &str, user: &str, from: &str, outcome: &str) {
         let line = spira_submission::smtp::attempt_line(peer, user, from, outcome);
-        let _ = on_pool("submission log", Arc::new(move || eprintln!("spira-submission: {line}"))).await;
+        let _ = on_pool(
+            "submission log",
+            Arc::new(move || eprintln!("spira-submission: {line}")),
+        )
+        .await;
         if let Some(reason) = spira_submission::smtp::refusal_reason(outcome) {
             self.refused(peer, user, from, reason).await;
         }
@@ -117,7 +168,11 @@ async fn dormant(tx: &mpsc::Sender<Submit>, stop: impl Future<Output = ()>) {
 }
 
 async fn say(what: String) {
-    let _ = on_pool("source", Arc::new(move || eprintln!("spira-runtime: source submission: {what}"))).await;
+    let _ = on_pool(
+        "source",
+        Arc::new(move || eprintln!("spira-runtime: source submission: {what}")),
+    )
+    .await;
 }
 
 /// Serves `cfg` until `tx` closes or `stop` resolves (a reload); `None` (the box is not
@@ -126,18 +181,37 @@ async fn say(what: String) {
 /// listener that cannot bind is said once and the source parks dormant. The listener is dropped
 /// on return, so the next round can bind the same address; on `stop` the open sessions go on to
 /// their end, on a closed channel they are cut.
-pub async fn run(cfg: Option<spira_submission::Config>, delivery: Option<Delivery>, tx: mpsc::Sender<Submit>, stop: impl Future<Output = ()>) {
+pub async fn run(
+    cfg: Option<spira_submission::Config>,
+    delivery: Option<Delivery>,
+    tx: mpsc::Sender<Submit>,
+    stop: impl Future<Output = ()>,
+) {
     run_within(cfg, delivery, tx, stop, IO_TIMEOUT, IO_TIMEOUT).await
 }
 
 /// [`run`] with `io` bounding every read, write and handshake step and `reply` the wait for a journaled reply.
-pub async fn run_within(cfg: Option<spira_submission::Config>, delivery: Option<Delivery>, tx: mpsc::Sender<Submit>, stop: impl Future<Output = ()>, io: Duration, reply: Duration) {
+pub async fn run_within(
+    cfg: Option<spira_submission::Config>,
+    delivery: Option<Delivery>,
+    tx: mpsc::Sender<Submit>,
+    stop: impl Future<Output = ()>,
+    io: Duration,
+    reply: Duration,
+) {
     tokio::pin!(stop);
     let cfg = match cfg {
-        Some(c) => on_pool("submission config", Arc::new(move || Some(c.clone()).filter(|c| c.cert.is_file() && c.key.is_file()))).await.unwrap_or(None),
+        Some(c) => on_pool(
+            "submission config",
+            Arc::new(move || Some(c.clone()).filter(|c| c.cert.is_file() && c.key.is_file())),
+        )
+        .await
+        .unwrap_or(None),
         None => None,
     };
-    let Some(cfg) = cfg else { return dormant(&tx, stop).await };
+    let Some(cfg) = cfg else {
+        return dormant(&tx, stop).await;
+    };
     let listener = match TcpListener::bind(cfg.socket()).await {
         Ok(l) => l,
         Err(e) => {
@@ -149,10 +223,22 @@ pub async fn run_within(cfg: Option<spira_submission::Config>, delivery: Option<
 }
 
 /// [`run_within`] on a listener already bound.
-async fn serve(listener: TcpListener, cfg: spira_submission::Config, delivery: Option<Delivery>, tx: mpsc::Sender<Submit>, stop: impl Future<Output = ()>, io: Duration, reply: Duration) {
+async fn serve(
+    listener: TcpListener,
+    cfg: spira_submission::Config,
+    delivery: Option<Delivery>,
+    tx: mpsc::Sender<Submit>,
+    stop: impl Future<Output = ()>,
+    io: Duration,
+    reply: Duration,
+) {
     tokio::pin!(stop);
     let cfg = Arc::new(cfg);
-    let sink = Arc::new(EventSink { tx: tx.clone(), delivery, reply_within: reply });
+    let sink = Arc::new(EventSink {
+        tx: tx.clone(),
+        delivery,
+        reply_within: reply,
+    });
     let mut sessions = JoinSet::new();
     loop {
         tokio::select! {
@@ -178,17 +264,48 @@ async fn serve(listener: TcpListener, cfg: spira_submission::Config, delivery: O
 
 /// One connection, start to finish: the TLS handshake with the certificate read now, then the
 /// SMTP session against `sink`.
-async fn connection(tcp: TcpStream, cfg: Arc<spira_submission::Config>, sink: Arc<EventSink>, io: Duration) {
-    let peer = tcp.peer_addr().map_or("unknown".to_string(), |a| a.to_string());
+async fn connection(
+    tcp: TcpStream,
+    cfg: Arc<spira_submission::Config>,
+    sink: Arc<EventSink>,
+    io: Duration,
+) {
+    let peer = tcp
+        .peer_addr()
+        .map_or("unknown".to_string(), |a| a.to_string());
     let (c, k) = (cfg.cert.clone(), cfg.key.clone());
-    let tls_cfg = match on_pool("submission tls", Arc::new(move || spira_submission::server_config(&c, &k))).await.map_err(|e| e.to_string()).and_then(|r| r) {
+    let tls_cfg = match on_pool(
+        "submission tls",
+        Arc::new(move || spira_submission::server_config(&c, &k)),
+    )
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r)
+    {
         Ok(c) => c,
-        Err(e) => return sink.attempt(&peer, "", "", &format!("tls: refused: {e}")).await,
+        Err(e) => {
+            return sink
+                .attempt(&peer, "", "", &format!("tls: refused: {e}"))
+                .await
+        }
     };
     let mut tls = match timeout(io, TlsAcceptor::from(tls_cfg).accept(tcp)).await {
         Ok(Ok(t)) => t,
-        Ok(Err(e)) => return sink.attempt(&peer, "", "", &format!("tls: refused: handshake failed: {e}")).await,
-        Err(_) => return sink.attempt(&peer, "", "", "tls: refused: handshake failed: timed out").await,
+        Ok(Err(e)) => {
+            return sink
+                .attempt(
+                    &peer,
+                    "",
+                    "",
+                    &format!("tls: refused: handshake failed: {e}"),
+                )
+                .await
+        }
+        Err(_) => {
+            return sink
+                .attempt(&peer, "", "", "tls: refused: handshake failed: timed out")
+                .await
+        }
     };
     let policy = cfg.policy(peer.clone());
     let mut session = Session::new(policy.clone());
@@ -197,23 +314,35 @@ async fn connection(tcp: TcpStream, cfg: Arc<spira_submission::Config>, sink: Ar
         while let Some(step) = steps.pop_front() {
             match step {
                 Step::Send(text) => {
-                    let wrote = timeout(io, async { tls.write_all(text.as_bytes()).await?; tls.flush().await }).await;
+                    let wrote = timeout(io, async {
+                        tls.write_all(text.as_bytes()).await?;
+                        tls.flush().await
+                    })
+                    .await;
                     if !matches!(wrote, Ok(Ok(()))) {
                         break 'conn;
                     }
                 }
-                Step::Attempt { user, from, outcome } => sink.attempt(&peer, &user, &from, &outcome).await,
+                Step::Attempt {
+                    user,
+                    from,
+                    outcome,
+                } => sink.attempt(&peer, &user, &from, &outcome).await,
                 Step::Verify { password } => {
                     let p = policy.clone();
-                    let ok = on_pool("submission credential", Arc::new({
-                        let password = password.clone();
-                        move || spira_submission::smtp::verify_credential(&p, &password)
-                    }))
+                    let ok = on_pool(
+                        "submission credential",
+                        Arc::new({
+                            let password = password.clone();
+                            move || spira_submission::smtp::verify_credential(&p, &password)
+                        }),
+                    )
                     .await
                     .unwrap_or(false);
                     steps.extend(session.verified(ok));
                 }
-                Step::Accept { envelope, message } => steps.extend(session.accepted(sink.accept(&envelope.as_envelope(), message).await)),
+                Step::Accept { envelope, message } => steps
+                    .extend(session.accepted(sink.accept(&envelope.as_envelope(), message).await)),
                 Step::Close => break 'conn,
             }
         }
@@ -245,8 +374,14 @@ pub mod test_client {
                 }
             };
             let name = tokio_rustls::rustls::pki_types::ServerName::IpAddress(addr.ip().into());
-            let tls = tokio_rustls::TlsConnector::from(spira_submission::probe_config()).connect(name, tcp).await.unwrap();
-            Client { tls, buf: Vec::new() }
+            let tls = tokio_rustls::TlsConnector::from(spira_submission::probe_config())
+                .connect(name, tcp)
+                .await
+                .unwrap();
+            Client {
+                tls,
+                buf: Vec::new(),
+            }
         }
 
         pub async fn line(&mut self) -> String {
@@ -277,7 +412,10 @@ pub mod test_client {
         }
 
         pub async fn say(&mut self, text: &str) {
-            self.tls.write_all(format!("{text}\r\n").as_bytes()).await.unwrap();
+            self.tls
+                .write_all(format!("{text}\r\n").as_bytes())
+                .await
+                .unwrap();
         }
     }
 
@@ -288,11 +426,17 @@ pub mod test_client {
     }
 
     pub fn free_port() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
     }
 
     pub fn fixture(name: &str) -> PathBuf {
-        testkit::manifest_dir().join("../spira-submission/tests/fixtures").join(name)
+        testkit::manifest_dir()
+            .join("../spira-submission/tests/fixtures")
+            .join(name)
     }
 
     pub fn setup(name: &str) -> Box_ {
@@ -313,7 +457,12 @@ pub mod test_client {
             from: "me@example.org".into(),
             rcpt_domain: "spira".into(),
         };
-        let delivery = Delivery { run_dir: run.clone(), home: run, mail_root: dir.path().join("mail"), mute: true };
+        let delivery = Delivery {
+            run_dir: run.clone(),
+            home: run,
+            mail_root: dir.path().join("mail"),
+            mute: true,
+        };
         Box_ { dir, cfg, delivery }
     }
 
@@ -328,12 +477,32 @@ mod tests {
     use super::*;
     use crate::tasks::g::submission::Accepted;
 
-    fn sink(tx: mpsc::Sender<Submit>, mail_root: &std::path::Path, run: &std::path::Path) -> EventSink {
-        EventSink { tx, delivery: Some(Delivery { run_dir: run.into(), home: run.into(), mail_root: mail_root.into(), mute: true }), reply_within: Duration::from_secs(3600) }
+    fn sink(
+        tx: mpsc::Sender<Submit>,
+        mail_root: &std::path::Path,
+        run: &std::path::Path,
+    ) -> EventSink {
+        EventSink {
+            tx,
+            delivery: Some(Delivery {
+                run_dir: run.into(),
+                home: run.into(),
+                mail_root: mail_root.into(),
+                mute: true,
+            }),
+            reply_within: Duration::from_secs(3600),
+        }
     }
 
     fn envelope<'a>(to: &'a [String]) -> Envelope<'a> {
-        Envelope { peer: "10.0.0.2:5555", user: "ryan", from: "me@example.org", to, message_id: "<m1@x>", in_reply_to: "" }
+        Envelope {
+            peer: "10.0.0.2:5555",
+            user: "ryan",
+            from: "me@example.org",
+            to,
+            message_id: "<m1@x>",
+            in_reply_to: "",
+        }
     }
 
     #[test_id(t0ndsz1)]
@@ -351,11 +520,21 @@ mod tests {
         });
         let to = vec!["concierge@spira".to_string()];
         let s = sink(tx, &mail_root, &run);
-        assert_eq!(s.accept(&envelope(&to), b"Message-ID: <m1@x>\nFrom: me@example.org\n\nhello\n".to_vec()).await, Ok(()));
+        assert_eq!(
+            s.accept(
+                &envelope(&to),
+                b"Message-ID: <m1@x>\nFrom: me@example.org\n\nhello\n".to_vec()
+            )
+            .await,
+            Ok(())
+        );
         let (id, body) = loop_side.join().unwrap();
         assert_eq!(id, "submission/<m1@x>");
         assert_eq!((body.to, body.in_reply_to), (to, None));
-        assert!(mail::sendmail::find_message_by_id(&mail_root, "<m1@x>").is_some(), "delivered in-process");
+        assert!(
+            mail::sendmail::find_message_by_id(&mail_root, "<m1@x>").is_some(),
+            "delivered in-process"
+        );
     }
 
     #[test_id(tyai4mj)]
@@ -367,27 +546,45 @@ mod tests {
         let (tx, mut rx) = mpsc::channel::<Submit>(4);
         let loop_side = std::thread::spawn(move || {
             let s = rx.blocking_recv().unwrap();
-            let _ = s.reply.unwrap().send(Err("refused: stream quarantined".into()));
+            let _ = s
+                .reply
+                .unwrap()
+                .send(Err("refused: stream quarantined".into()));
             drop(rx.blocking_recv());
         });
         let to = vec!["concierge@spira".to_string()];
         let s = sink(tx, &mail_root, &run);
         let msg = || b"Message-ID: <m1@x>\n\nhello\n".to_vec();
-        assert_eq!(s.accept(&envelope(&to), msg()).await, Err("refused: stream quarantined".into()));
+        assert_eq!(
+            s.accept(&envelope(&to), msg()).await,
+            Err("refused: stream quarantined".into())
+        );
         let again = s.accept(&envelope(&to), msg()).await;
         assert!(again.is_err(), "{again:?}");
         loop_side.join().unwrap();
-        assert!(mail::sendmail::find_message_by_id(&mail_root, "<m1@x>").is_some(), "the retry did not deliver a second copy, and the first is kept");
+        assert!(
+            mail::sendmail::find_message_by_id(&mail_root, "<m1@x>").is_some(),
+            "the retry did not deliver a second copy, and the first is kept"
+        );
     }
 
     #[test_id(tnjzxn2)]
     #[tokio::test]
     async fn a_refusal_is_submitted_with_its_reason() {
         let (tx, mut rx) = mpsc::channel::<Submit>(4);
-        EventSink { tx, delivery: None, reply_within: Duration::ZERO }.refused("10.0.0.3:6666", "", "x@y", "relay denied").await;
+        EventSink {
+            tx,
+            delivery: None,
+            reply_within: Duration::ZERO,
+        }
+        .refused("10.0.0.3:6666", "", "x@y", "relay denied")
+        .await;
         let s = rx.recv().await.unwrap();
         let r: Refused = serde_json::from_str(&s.kind.body).unwrap();
-        assert_eq!((s.stream.as_str(), r.reason.as_str(), r.peer.as_str()), (STREAM, "relay denied", "10.0.0.3:6666"));
+        assert_eq!(
+            (s.stream.as_str(), r.reason.as_str(), r.peer.as_str()),
+            (STREAM, "relay denied", "10.0.0.3:6666")
+        );
         assert!(s.id.starts_with("submission/10.0.0.3:6666+"), "{}", s.id);
     }
 
@@ -410,15 +607,21 @@ mod tests {
         s.reply_within = Duration::from_millis(20);
         let to = vec!["concierge@spira".to_string()];
         let other = tokio::spawn(async { 1 + 1 });
-        let got = s.accept(&envelope(&to), b"Message-ID: <m9@x>\n\nhi\n".to_vec()).await;
-        assert_eq!(got, Err("the scheduler did not journal the submission in time".into()));
+        let got = s
+            .accept(&envelope(&to), b"Message-ID: <m9@x>\n\nhi\n".to_vec())
+            .await;
+        assert_eq!(
+            got,
+            Err("the scheduler did not journal the submission in time".into())
+        );
         assert_eq!(other.await.unwrap(), 2, "another task ran meanwhile");
         assert!(rx.try_recv().is_ok(), "the event was submitted");
     }
 
     async fn submit_message(c: &mut Client, id: &str) {
         c.line().await;
-        c.say(&format!("AUTH PLAIN {}", plain("ryan", "hunter2"))).await;
+        c.say(&format!("AUTH PLAIN {}", plain("ryan", "hunter2")))
+            .await;
         assert!(c.line().await.starts_with("235"));
         c.say("MAIL FROM:<me@example.org>").await;
         assert!(c.line().await.starts_with("250"));
@@ -426,7 +629,10 @@ mod tests {
         assert!(c.line().await.starts_with("250"));
         c.say("DATA").await;
         assert!(c.line().await.starts_with("354"));
-        c.say(&format!("Message-ID: {id}\r\nFrom: me@example.org\r\n\r\nhello\r\n.")).await;
+        c.say(&format!(
+            "Message-ID: {id}\r\nFrom: me@example.org\r\n\r\nhello\r\n."
+        ))
+        .await;
     }
 
     #[test_id(tghal24)]
@@ -436,14 +642,25 @@ mod tests {
         let (tx, mut rx) = mpsc::channel::<Submit>(4);
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
         let addr = b.cfg.socket();
-        let server = tokio::spawn(run(Some(b.cfg.clone()), Some(b.delivery.clone()), tx, async { let _ = stop_rx.await; }));
+        let server = tokio::spawn(run(
+            Some(b.cfg.clone()),
+            Some(b.delivery.clone()),
+            tx,
+            async {
+                let _ = stop_rx.await;
+            },
+        ));
         let mut c = Client::connect(addr).await;
         submit_message(&mut c, "<a1@x>").await;
         let held = rx.recv().await.unwrap();
         assert_eq!(held.id, "submission/<a1@x>");
         let silent = timeout(Duration::from_millis(100), c.line()).await;
         assert!(silent.is_err(), "no answer before the reply: {silent:?}");
-        assert_eq!(tokio::spawn(async { 1 + 1 }).await.unwrap(), 2, "another task runs while the client waits");
+        assert_eq!(
+            tokio::spawn(async { 1 + 1 }).await.unwrap(),
+            2,
+            "another task runs while the client waits"
+        );
         held.reply.unwrap().send(Ok(())).unwrap();
         assert!(c.line().await.starts_with("250 2.0.0 queued"));
 
@@ -454,7 +671,13 @@ mod tests {
         c.say("DATA").await;
         assert!(c.line().await.starts_with("354"));
         c.say("Message-ID: <a2@x>\r\n\r\nagain\r\n.").await;
-        rx.recv().await.unwrap().reply.unwrap().send(Err("refused: stream quarantined".into())).unwrap();
+        rx.recv()
+            .await
+            .unwrap()
+            .reply
+            .unwrap()
+            .send(Err("refused: stream quarantined".into()))
+            .unwrap();
         assert!(c.line().await.starts_with("451 4.3.0"));
         c.say("QUIT").await;
         assert!(c.line().await.starts_with("221"));
@@ -470,23 +693,53 @@ mod tests {
         let (tx, _rx) = mpsc::channel::<Submit>(4);
         let addr = b.cfg.socket();
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
-        let first = tokio::spawn(run(Some(b.cfg.clone()), Some(b.delivery.clone()), tx.clone(), async { let _ = stop_rx.await; }));
+        let first = tokio::spawn(run(
+            Some(b.cfg.clone()),
+            Some(b.delivery.clone()),
+            tx.clone(),
+            async {
+                let _ = stop_rx.await;
+            },
+        ));
         let mut open = Client::connect(addr).await;
         assert!(open.line().await.starts_with("220"));
         stop_tx.send(()).unwrap();
         first.await.unwrap();
         let (stop2_tx, stop2_rx) = tokio::sync::oneshot::channel::<()>();
-        let second = tokio::spawn(run(Some(b.cfg.clone()), Some(b.delivery.clone()), tx, async { let _ = stop2_rx.await; }));
+        let second = tokio::spawn(run(
+            Some(b.cfg.clone()),
+            Some(b.delivery.clone()),
+            tx,
+            async {
+                let _ = stop2_rx.await;
+            },
+        ));
         let mut fresh = Client::connect(addr).await;
-        assert!(fresh.line().await.starts_with("220"), "the same address is bound again");
+        assert!(
+            fresh.line().await.starts_with("220"),
+            "the same address is bound again"
+        );
         open.say("NOOP").await;
-        assert!(open.line().await.starts_with("250"), "the session open at the reload finished its exchange");
+        assert!(
+            open.line().await.starts_with("250"),
+            "the session open at the reload finished its exchange"
+        );
         stop2_tx.send(()).unwrap();
         second.await.unwrap();
     }
 
     fn filler() -> Submit {
-        Submit::new("filler", STREAM, Refused { peer: "p".into(), user: String::new(), from: String::new(), reason: "filler".into() }.event_kind())
+        Submit::new(
+            "filler",
+            STREAM,
+            Refused {
+                peer: "p".into(),
+                user: String::new(),
+                from: String::new(),
+                reason: "filler".into(),
+            }
+            .event_kind(),
+        )
     }
 
     #[test_id(tun2gp7)]
@@ -498,14 +751,30 @@ mod tests {
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(serve(listener, b.cfg.clone(), Some(b.delivery.clone()), tx, async { let _ = stop_rx.await; }, IO_TIMEOUT, IO_TIMEOUT));
+        let server = tokio::spawn(serve(
+            listener,
+            b.cfg.clone(),
+            Some(b.delivery.clone()),
+            tx,
+            async {
+                let _ = stop_rx.await;
+            },
+            IO_TIMEOUT,
+            IO_TIMEOUT,
+        ));
         let mut c = Client::connect(addr).await;
         submit_message(&mut c, "<f1@x>").await;
         let held = timeout(Duration::from_millis(100), c.line()).await;
-        assert!(held.is_err(), "the client waits while the channel is full: {held:?}");
+        assert!(
+            held.is_err(),
+            "the client waits while the channel is full: {held:?}"
+        );
         assert_eq!(rx.recv().await.unwrap().id, "filler");
         let s = rx.recv().await.unwrap();
-        assert_eq!(s.id, "submission/<f1@x>", "the held session's event follows once the channel drains");
+        assert_eq!(
+            s.id, "submission/<f1@x>",
+            "the held session's event follows once the channel drains"
+        );
         s.reply.unwrap().send(Ok(())).unwrap();
         assert!(c.line().await.starts_with("250 2.0.0 queued"));
         let _ = stop_tx.send(());
@@ -519,11 +788,23 @@ mod tests {
         let (tx, mut rx) = mpsc::channel::<Submit>(4);
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
         let addr = b.cfg.socket();
-        let server = tokio::spawn(run_within(Some(b.cfg.clone()), Some(b.delivery.clone()), tx, async { let _ = stop_rx.await; }, Duration::from_secs(30), Duration::ZERO));
+        let server = tokio::spawn(run_within(
+            Some(b.cfg.clone()),
+            Some(b.delivery.clone()),
+            tx,
+            async {
+                let _ = stop_rx.await;
+            },
+            Duration::from_secs(30),
+            Duration::ZERO,
+        ));
         let mut c = Client::connect(addr).await;
         submit_message(&mut c, "<t1@x>").await;
         let held = rx.recv().await.unwrap();
-        assert!(c.line().await.starts_with("451 4.3.0"), "no reply in time is a 451");
+        assert!(
+            c.line().await.starts_with("451 4.3.0"),
+            "no reply in time is a 451"
+        );
         drop(held);
         let _ = stop_tx.send(());
         server.await.unwrap();
@@ -536,7 +817,16 @@ mod tests {
         let (tx, mut rx) = mpsc::channel::<Submit>(4);
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
         let addr = b.cfg.socket();
-        let server = tokio::spawn(run_within(Some(b.cfg.clone()), None, tx, async { let _ = stop_rx.await; }, Duration::from_millis(100), Duration::from_millis(100)));
+        let server = tokio::spawn(run_within(
+            Some(b.cfg.clone()),
+            None,
+            tx,
+            async {
+                let _ = stop_rx.await;
+            },
+            Duration::from_millis(100),
+            Duration::from_millis(100),
+        ));
         let mut raw = loop {
             match TcpStream::connect(addr).await {
                 Ok(t) => break t,
@@ -544,7 +834,9 @@ mod tests {
             }
         };
         let mut chunk = [0u8; 16];
-        let ended = timeout(Duration::from_secs(30), raw.read(&mut chunk)).await.expect("the server cut the stalled handshake");
+        let ended = timeout(Duration::from_secs(30), raw.read(&mut chunk))
+            .await
+            .expect("the server cut the stalled handshake");
         assert!(matches!(ended, Ok(0) | Err(_)), "{ended:?}");
         let r: Refused = serde_json::from_str(&rx.recv().await.unwrap().kind.body).unwrap();
         assert!(r.reason.starts_with("handshake failed"), "{}", r.reason);
@@ -559,10 +851,13 @@ mod tests {
         let (tx, _rx) = mpsc::channel::<Submit>(4);
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
         let addr = b.cfg.socket();
-        let server = tokio::spawn(run(Some(b.cfg.clone()), None, tx, async { let _ = stop_rx.await; }));
+        let server = tokio::spawn(run(Some(b.cfg.clone()), None, tx, async {
+            let _ = stop_rx.await;
+        }));
         let mut c = Client::connect(addr).await;
         assert!(c.line().await.starts_with("220"));
-        c.say(&format!("AUTH PLAIN {}", plain("ryan", "hunter2"))).await;
+        c.say(&format!("AUTH PLAIN {}", plain("ryan", "hunter2")))
+            .await;
         assert!(c.line().await.starts_with("235"));
         c.say("MAIL FROM:<me@example.org>").await;
         assert!(c.line().await.starts_with("250"));
@@ -584,6 +879,9 @@ mod tests {
         let (tx, rx) = mpsc::channel::<Submit>(1);
         drop(rx);
         run(Some(b.cfg.clone()), None, tx, std::future::pending()).await;
-        assert!(std::net::TcpListener::bind(b.cfg.socket()).is_ok(), "nothing was bound");
+        assert!(
+            std::net::TcpListener::bind(b.cfg.socket()).is_ok(),
+            "nothing was bound"
+        );
     }
 }

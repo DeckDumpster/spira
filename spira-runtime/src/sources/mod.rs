@@ -30,8 +30,8 @@ use crate::tasks::g::submission::Submission;
 pub mod ctx_status;
 pub mod files;
 pub mod forge_catchup;
-pub mod funnel;
 pub mod forge_hook;
+pub mod funnel;
 pub mod mail;
 pub mod margin_changed;
 pub mod smtp;
@@ -81,26 +81,64 @@ pub const KEYS: &[&str] = &[
 /// were installed at boot, the watch that keeps them current (`store.changed`), and the status line's
 /// status files (`ctx.status`, in `ctx_status_dir`), and the watch over the `declared` files (`file.changed`) and the subscription to
 /// the `declared` topics (`topic.changed`).
-pub fn real(cfg: &dyn Fn(&str) -> Result<String, String>, completions: Arc<dyn UnitCompletions>, clock: Arc<dyn Clock>, store: Option<crate::StoreViews>, ctx_status_dir: PathBuf, declared: (Vec<PathBuf>, Vec<String>), forge: forge_hook::Admit) -> Result<Sources, String> {
+pub fn real(
+    cfg: &dyn Fn(&str) -> Result<String, String>,
+    completions: Arc<dyn UnitCompletions>,
+    clock: Arc<dyn Clock>,
+    store: Option<crate::StoreViews>,
+    ctx_status_dir: PathBuf,
+    declared: (Vec<PathBuf>, Vec<String>),
+    forge: forge_hook::Admit,
+) -> Result<Sources, String> {
     let mut s = Sources::default();
     let (declared_files, declared_topics) = declared;
-    let mailboxes = mail::mailboxes(&cfg("SPIRA_MAIL_READERS")?, &PathBuf::from(cfg("SPIRA_MAIL")?));
-    s.register(Box::new(MailArrived { mailboxes })).map_err(|e| e.to_string())?;
-    s.register(Box::new(units::over(completions, clock.clone()))).map_err(|e| e.to_string())?;
+    let mailboxes = mail::mailboxes(
+        &cfg("SPIRA_MAIL_READERS")?,
+        &PathBuf::from(cfg("SPIRA_MAIL")?),
+    );
+    s.register(Box::new(MailArrived { mailboxes }))
+        .map_err(|e| e.to_string())?;
+    s.register(Box::new(units::over(completions, clock.clone())))
+        .map_err(|e| e.to_string())?;
     let (addr, port) = match spira_submission::Config::from_values(cfg)? {
         Some(c) => (c.addr.to_string(), c.port),
         None => (String::new(), 0),
     };
-    s.register(Box::new(Submission { addr, port })).map_err(|e| e.to_string())?;
+    s.register(Box::new(Submission { addr, port }))
+        .map_err(|e| e.to_string())?;
     if let Some((views, table, socket)) = store {
-        s.register(Box::new(store_changed::StoreChanged { views, table, socket })).map_err(|e| e.to_string())?;
+        s.register(Box::new(store_changed::StoreChanged {
+            views,
+            table,
+            socket,
+        }))
+        .map_err(|e| e.to_string())?;
     }
-    s.register(Box::new(ctx_status::CtxStatus::configured(cfg, ctx_status_dir)?)).map_err(|e| e.to_string())?;
-    s.register(Box::new(margin_changed::MarginChanged::configured(cfg)?)).map_err(|e| e.to_string())?;
-    s.register(Box::new(files::FileChanges { declared: declared_files, content_only: vec![] })).map_err(|e| e.to_string())?;
-    s.register(Box::new(topic::TopicSource::configured(cfg, declared_topics)?)).map_err(|e| e.to_string())?;
-    s.register(Box::new(forge_hook::ForgeHook::configured(cfg, forge, clock.clone())?)).map_err(|e| e.to_string())?;
-    s.register(Box::new(funnel::Funnel::configured(cfg)?)).map_err(|e| e.to_string())?;
+    s.register(Box::new(ctx_status::CtxStatus::configured(
+        cfg,
+        ctx_status_dir,
+    )?))
+    .map_err(|e| e.to_string())?;
+    s.register(Box::new(margin_changed::MarginChanged::configured(cfg)?))
+        .map_err(|e| e.to_string())?;
+    s.register(Box::new(files::FileChanges {
+        declared: declared_files,
+        content_only: vec![],
+    }))
+    .map_err(|e| e.to_string())?;
+    s.register(Box::new(topic::TopicSource::configured(
+        cfg,
+        declared_topics,
+    )?))
+    .map_err(|e| e.to_string())?;
+    s.register(Box::new(forge_hook::ForgeHook::configured(
+        cfg,
+        forge,
+        clock.clone(),
+    )?))
+    .map_err(|e| e.to_string())?;
+    s.register(Box::new(funnel::Funnel::configured(cfg)?))
+        .map_err(|e| e.to_string())?;
     Ok(s)
 }
 
@@ -118,19 +156,96 @@ mod tests {
             Ok(match k {
                 "SPIRA_MAIL_READERS" => "concierge=".into(),
                 "SPIRA_MAIL" => "m".into(),
-                "SPIRA_FORGE_HOOK_MAX_BYTES" | "SPIRA_FORGE_HOOK_IO_SECS" | "SPIRA_FORGE_HOOK_MAX_CONNS" | "SPIRA_FORGE_HOOK_FUNNEL_PORT" => "1".into(),
-                "SPIRA_CTX_WARN" | "SPIRA_CTX_HIGH" | "SPIRA_CTX_LIMIT" | "SPIRA_CTX_IDLE" => "1".into(),
+                "SPIRA_FORGE_HOOK_MAX_BYTES"
+                | "SPIRA_FORGE_HOOK_IO_SECS"
+                | "SPIRA_FORGE_HOOK_MAX_CONNS"
+                | "SPIRA_FORGE_HOOK_FUNNEL_PORT" => "1".into(),
+                "SPIRA_CTX_WARN" | "SPIRA_CTX_HIGH" | "SPIRA_CTX_LIMIT" | "SPIRA_CTX_IDLE" => {
+                    "1".into()
+                }
                 _ => String::new(),
             })
         };
         let units = || Arc::new(ScriptedUnits::new(clock.clone()));
-        let s = real(&cfg, units(), Arc::new(runtime::ports::WallClock), None, PathBuf::new(), (vec![], vec![]), Default::default()).unwrap();
-        assert_eq!(s.names(), ["mail.arrived", "unit.ran", "submission", "ctx.status", "margin.changed", "file.changed", "topic.changed", "forge.changed", "funnel.state"]);
-        let views = Arc::new(store_view::Projection::new(spira_store::lc_call::LcClient::socket("no-such-socket"), std::time::Duration::from_secs(1), Arc::new(std::time::Instant::now)));
-        let s = real(&cfg, units(), Arc::new(runtime::ports::WallClock), Some((views, Arc::new(crate::store::ChangeTable::default()), "no-such-socket".into())), PathBuf::new(), (vec![], vec![]), Default::default()).unwrap();
-        assert_eq!(s.names(), ["mail.arrived", "unit.ran", "submission", "store.changed", "ctx.status", "margin.changed", "file.changed", "topic.changed", "forge.changed", "funnel.state"]);
-        let err = s.into_scripted().err().expect("real sources are refused under virtual time");
-        assert!(["mail.arrived", "unit.ran", "submission", "store.changed", "ctx.status", "margin.changed", "file.changed", "topic.changed", "forge.changed", "funnel.state"].iter().all(|n| err.0.contains(n)), "{err}");
+        let s = real(
+            &cfg,
+            units(),
+            Arc::new(runtime::ports::WallClock),
+            None,
+            PathBuf::new(),
+            (vec![], vec![]),
+            Default::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            s.names(),
+            [
+                "mail.arrived",
+                "unit.ran",
+                "submission",
+                "ctx.status",
+                "margin.changed",
+                "file.changed",
+                "topic.changed",
+                "forge.changed",
+                "funnel.state"
+            ]
+        );
+        let views = Arc::new(store_view::Projection::new(
+            spira_store::lc_call::LcClient::socket("no-such-socket"),
+            std::time::Duration::from_secs(1),
+            Arc::new(std::time::Instant::now),
+        ));
+        let s = real(
+            &cfg,
+            units(),
+            Arc::new(runtime::ports::WallClock),
+            Some((
+                views,
+                Arc::new(crate::store::ChangeTable::default()),
+                "no-such-socket".into(),
+            )),
+            PathBuf::new(),
+            (vec![], vec![]),
+            Default::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            s.names(),
+            [
+                "mail.arrived",
+                "unit.ran",
+                "submission",
+                "store.changed",
+                "ctx.status",
+                "margin.changed",
+                "file.changed",
+                "topic.changed",
+                "forge.changed",
+                "funnel.state"
+            ]
+        );
+        let err = s
+            .into_scripted()
+            .err()
+            .expect("real sources are refused under virtual time");
+        assert!(
+            [
+                "mail.arrived",
+                "unit.ran",
+                "submission",
+                "store.changed",
+                "ctx.status",
+                "margin.changed",
+                "file.changed",
+                "topic.changed",
+                "forge.changed",
+                "funnel.state"
+            ]
+            .iter()
+            .all(|n| err.0.contains(n)),
+            "{err}"
+        );
     }
 
     #[test_id(t9p33pf)]
@@ -138,7 +253,17 @@ mod tests {
     fn an_unresolvable_key_refuses_the_set_naming_it() {
         let cfg = |k: &str| -> Result<String, String> { Err(format!("{k} is not set")) };
         let units = Arc::new(ScriptedUnits::new(Arc::new(VirtualClock::new(0))));
-        let err = real(&cfg, units, Arc::new(runtime::ports::WallClock), None, PathBuf::new(), (vec![], vec![]), Default::default()).err().unwrap();
+        let err = real(
+            &cfg,
+            units,
+            Arc::new(runtime::ports::WallClock),
+            None,
+            PathBuf::new(),
+            (vec![], vec![]),
+            Default::default(),
+        )
+        .err()
+        .unwrap();
         assert!(err.contains("SPIRA_MAIL_READERS"), "{err}");
     }
 }

@@ -71,7 +71,11 @@ pub const STATE: EventKindTag = "watch.pass_rate.state";
 pub const OBSERVE: &str = "watch.pass_rate.observe";
 pub const MAIL: &str = "watch.pass_rate.mail";
 pub const EFFECTS: &[&str] = &[OBSERVE, MAIL];
-pub const KEYS: &[&str] = &["SPIRA_BATCH_LEDGER", "SPIRA_PASS_RATE_WINDOW", "SPIRA_PASS_RATE_MAX_PCT"];
+pub const KEYS: &[&str] = &[
+    "SPIRA_BATCH_LEDGER",
+    "SPIRA_PASS_RATE_WINDOW",
+    "SPIRA_PASS_RATE_MAX_PCT",
+];
 /// `--interval 900`.
 pub const CADENCE_MS: u64 = 900_000;
 const OBSERVE_DEADLINE_MS: u64 = 10_000;
@@ -89,7 +93,11 @@ pub struct Config {
 
 impl Config {
     pub fn pinned() -> Result<Config, String> {
-        Ok(Config { ledger: cfg("SPIRA_BATCH_LEDGER")?, window_s: cfg_parse("SPIRA_PASS_RATE_WINDOW")?, max_pct: cfg_parse("SPIRA_PASS_RATE_MAX_PCT")? })
+        Ok(Config {
+            ledger: cfg("SPIRA_BATCH_LEDGER")?,
+            window_s: cfg_parse("SPIRA_PASS_RATE_WINDOW")?,
+            max_pct: cfg_parse("SPIRA_PASS_RATE_MAX_PCT")?,
+        })
     }
 }
 
@@ -116,10 +124,26 @@ pub struct Snapshot {
 pub type Carry = Rate;
 
 /// OVER on the crossing, CLEAR on the way back, BLIND on every unreadable tick (no latch).
-pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Carry, Vec<EffectSpec>) {
-    let say = |line: String| vec![Alert::of(MAILBOX, FROM, "pass-rate", "event", &line).effect(MAIL, format!("{NAME}:{now_ms}"), MAIL_DEADLINE_MS)];
+pub fn decide(
+    carry: &Carry,
+    snap: &Snapshot,
+    now_ms: u64,
+    cfg: &Config,
+) -> (Carry, Vec<EffectSpec>) {
+    let say = |line: String| {
+        vec![
+            Alert::of(MAILBOX, FROM, "pass-rate", "event", &line).effect(
+                MAIL,
+                format!("{NAME}:{now_ms}"),
+                MAIL_DEADLINE_MS,
+            ),
+        ]
+    };
     if !snap.readable {
-        return (*carry, say("BLIND: the pass-rate watcher cannot read the ledger window".into()));
+        return (
+            *carry,
+            say("BLIND: the pass-rate watcher cannot read the ledger window".into()),
+        );
     }
     let (p, g, m) = (snap.passes, snap.landed, cfg.max_pct);
     let acts = match (snap.state, carry) {
@@ -143,13 +167,28 @@ pub fn measure(ledger: &str, since: &str, max_pct: u64) -> Snapshot {
             landed += u64::from(cols.get(4) == Some(&"green"));
         }
     }
-    let pct = (passes * 100).checked_div(landed).unwrap_or(if passes == 0 { 0 } else { 999_999 });
-    Snapshot { readable: true, passes, landed, pct, state: if passes > 0 && pct > max_pct { Rate::Over } else { Rate::Ok }, oldest }
+    let pct = (passes * 100)
+        .checked_div(landed)
+        .unwrap_or(if passes == 0 { 0 } else { 999_999 });
+    Snapshot {
+        readable: true,
+        passes,
+        landed,
+        pct,
+        state: if passes > 0 && pct > max_pct {
+            Rate::Over
+        } else {
+            Rate::Ok
+        },
+        oldest,
+    }
 }
 
 /// The ledger the observe reads.
 pub fn files(_: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
-    Config::pinned().map(|c| vec![c.ledger.into()]).unwrap_or_default()
+    Config::pinned()
+        .map(|c| vec![c.ledger.into()])
+        .unwrap_or_default()
 }
 
 /// The first moment the oldest row in the window is outside it, a second past `oldest + window`.
@@ -160,11 +199,21 @@ pub fn due(snap: &Snapshot, cfg: &Config) -> Option<u64> {
 /// The observe runner: the ledger's window ending now; a missing ledger reads as no passes.
 pub fn observe() -> Result<String, String> {
     let cfg = Config::pinned()?;
-    let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let now_s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
     let snap = match std::fs::read(&cfg.ledger) {
-        Err(_) => Snapshot { readable: true, state: Rate::Ok, ..Snapshot::default() },
+        Err(_) => Snapshot {
+            readable: true,
+            state: Rate::Ok,
+            ..Snapshot::default()
+        },
         Ok(bytes) => match now_s.checked_sub(cfg.window_s) {
-            Some(since) => measure(&String::from_utf8_lossy(&bytes), &iso8601(since), cfg.max_pct),
+            Some(since) => measure(
+                &String::from_utf8_lossy(&bytes),
+                &iso8601(since),
+                cfg.max_pct,
+            ),
             None => Snapshot::default(),
         },
     };
@@ -181,7 +230,9 @@ impl WatchPassRate {
     }
 
     pub fn pinned() -> Self {
-        WatchPassRate { config: Config::pinned() }
+        WatchPassRate {
+            config: Config::pinned(),
+        }
     }
 
     pub fn boot() -> (&'static str, &'static str, EventKind) {
@@ -190,7 +241,15 @@ impl WatchPassRate {
 
     pub fn registration(self) -> Registration {
         let refused = self.config.as_ref().err().cloned();
-        Registration::new(NAME, self).with_refused(refused).with_rows(RowCodec { stream: STREAM, also: &[], tag: STATE, split: runtime::rows::split_whole, join: runtime::rows::join_whole })
+        Registration::new(NAME, self)
+            .with_refused(refused)
+            .with_rows(RowCodec {
+                stream: STREAM,
+                also: &[],
+                tag: STATE,
+                split: runtime::rows::split_whole,
+                join: runtime::rows::join_whole,
+            })
     }
 }
 
@@ -204,9 +263,24 @@ impl Handler for WatchPassRate {
             return vec![];
         }
         if ev.kind.tag == TICK {
-            return pattern::tick(ev, OBSERVE, String::new(), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
+            return pattern::tick(
+                ev,
+                OBSERVE,
+                String::new(),
+                OBSERVE_DEADLINE_MS,
+                ev.at + CADENCE_MS,
+            );
         }
-        pattern::on_answer_due(ctx, view, ev, OBSERVE, STATE, &self.config, decide, |_, snap, now, cfg| due(snap, cfg).filter(|at| *at > now))
+        pattern::on_answer_due(
+            ctx,
+            view,
+            ev,
+            OBSERVE,
+            STATE,
+            &self.config,
+            decide,
+            |_, snap, now, cfg| due(snap, cfg).filter(|at| *at > now),
+        )
     }
 }
 
@@ -218,10 +292,32 @@ mod tests {
     #[test_id(t7s1qf9)]
     #[test]
     fn the_oldest_row_in_the_window_arms_the_moment_it_leaves_it_and_nothing_runs_before() {
-        let cfg = Config { ledger: "l".into(), window_s: 7_200, max_pct: 150 };
+        let cfg = Config {
+            ledger: "l".into(),
+            window_s: 7_200,
+            max_pct: 150,
+        };
         let oldest = 1_000_000;
-        let full = Snapshot { readable: true, passes: 2, landed: 2, pct: 100, state: Rate::Ok, oldest: Some(oldest) };
-        let (t, mut rig) = booted(NAME, WatchPassRate::new(cfg).registration(), (oldest + 100) * 1000, vec![json(&full), json(&Snapshot { readable: true, ..Snapshot::default() })]);
+        let full = Snapshot {
+            readable: true,
+            passes: 2,
+            landed: 2,
+            pct: 100,
+            state: Rate::Ok,
+            oldest: Some(oldest),
+        };
+        let (t, mut rig) = booted(
+            NAME,
+            WatchPassRate::new(cfg).registration(),
+            (oldest + 100) * 1000,
+            vec![
+                json(&full),
+                json(&Snapshot {
+                    readable: true,
+                    ..Snapshot::default()
+                }),
+            ],
+        );
         assert_runs_at(t, &mut rig, (7_200 - 100 + 1) * 1000);
         assert_quiet_for(t, &mut rig, 3_600_000);
     }

@@ -23,7 +23,13 @@ pub struct CiEntry {
 pub fn ci_entry(tree: &Path) -> Option<CiEntry> {
     let text = std::fs::read_to_string(tree.join(DECL)).ok()?;
     let doc: toml::Value = spira_config::parse_foreign(&text).ok()?;
-    let text_of = |k: &str| doc.get(k).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+    let text_of = |k: &str| {
+        doc.get(k)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    };
     Some(CiEntry {
         command: spira_config::gate_source::ci_entry(&text).ok()??,
         image: text_of("image"),
@@ -40,17 +46,28 @@ fn declaration(tree: &Path) -> Result<String, String> {
 /// Whether the declaration has a `[tier.build]`: the repository's compile, run by the gate as an
 /// uncharged `build` phase so the capped `gate` phase times only its tests.
 pub fn build_tier(tree: &Path) -> bool {
-    declares_own_testenv(tree) && declaration(tree).ok().and_then(|t| spira_config::gate_source::has_build_tier(&t).ok()).unwrap_or(false)
+    declares_own_testenv(tree)
+        && declaration(tree)
+            .ok()
+            .and_then(|t| spira_config::gate_source::has_build_tier(&t).ok())
+            .unwrap_or(false)
 }
 
 /// The suite names testenv would accept for `tree`: a repository's declared tiers, else the
 /// files of the harness's own `spira/` directory. `Err` when the declaration cannot be read.
 pub fn known_suites(tree: &Path) -> Result<Vec<String>, String> {
     if declares_own_testenv(tree) {
-        return spira_config::gate_source::declared_tiers(&declaration(tree)?).map_err(|e| format!("{DECL}: {e}"));
+        return spira_config::gate_source::declared_tiers(&declaration(tree)?)
+            .map_err(|e| format!("{DECL}: {e}"));
     }
     let mut names: Vec<String> = std::fs::read_dir(tree.join("spira"))
-        .map(|d| d.flatten().filter(|e| e.path().is_file()).filter_map(|e| e.file_name().into_string().ok()).filter(|n| n.starts_with("test-") && n.ends_with(".sh")).collect())
+        .map(|d| {
+            d.flatten()
+                .filter(|e| e.path().is_file())
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|n| n.starts_with("test-") && n.ends_with(".sh"))
+                .collect()
+        })
         .unwrap_or_default();
     names.sort();
     Ok(names)
@@ -59,7 +76,8 @@ pub fn known_suites(tree: &Path) -> Result<Vec<String>, String> {
 /// The tiers a bare testenv run of `tree` runs. `Err` when the declaration cannot be read.
 pub fn default_tiers(tree: &Path) -> Result<Vec<String>, String> {
     if declares_own_testenv(tree) {
-        return spira_config::gate_source::default_tiers(&declaration(tree)?).map_err(|e| format!("{DECL}: {e}"));
+        return spira_config::gate_source::default_tiers(&declaration(tree)?)
+            .map_err(|e| format!("{DECL}: {e}"));
     }
     known_suites(tree)
 }
@@ -83,10 +101,32 @@ mod tests {
     fn a_round_entry_reads_its_image_and_defaults_the_workdir() {
         let d = testkit::TempDir::new("gate-own-entry");
         fs::create_dir_all(d.join(DECL).parent().unwrap()).unwrap();
-        fs::write(d.join(DECL), "ci_entry = \"bash gate.sh\"\nimage = \" img:1 \"\n").unwrap();
-        assert_eq!(ci_entry(&d), Some(CiEntry { command: "bash gate.sh".into(), image: Some("img:1".into()), workdir: system_paths::guest::WORK.into() }));
-        fs::write(d.join(DECL), "ci_entry = \"bash gate.sh\"\nworkdir = \"w\"\n").unwrap();
-        assert_eq!(ci_entry(&d), Some(CiEntry { command: "bash gate.sh".into(), image: None, workdir: "w".into() }));
+        fs::write(
+            d.join(DECL),
+            "ci_entry = \"bash gate.sh\"\nimage = \" img:1 \"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            ci_entry(&d),
+            Some(CiEntry {
+                command: "bash gate.sh".into(),
+                image: Some("img:1".into()),
+                workdir: system_paths::guest::WORK.into()
+            })
+        );
+        fs::write(
+            d.join(DECL),
+            "ci_entry = \"bash gate.sh\"\nworkdir = \"w\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            ci_entry(&d),
+            Some(CiEntry {
+                command: "bash gate.sh".into(),
+                image: None,
+                workdir: "w".into()
+            })
+        );
     }
 
     #[test_id(tictz8l)]
@@ -94,7 +134,11 @@ mod tests {
     fn build_tier_is_declared_by_a_build_tier_and_is_not_a_suite() {
         let d = testkit::TempDir::new("gate-own-build");
         fs::create_dir_all(d.join(DECL).parent().unwrap()).unwrap();
-        fs::write(d.join(DECL), "[tier.unit]\ncmd = \"x\"\n[tier.build]\ncmd = \"y\"\n").unwrap();
+        fs::write(
+            d.join(DECL),
+            "[tier.unit]\ncmd = \"x\"\n[tier.build]\ncmd = \"y\"\n",
+        )
+        .unwrap();
         assert!(build_tier(&d));
         assert_eq!(known_suites(&d).unwrap(), vec!["unit".to_string()]);
         fs::write(d.join(DECL), "[tier.unit]\ncmd = \"x\"\n").unwrap();

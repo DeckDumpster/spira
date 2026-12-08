@@ -20,7 +20,17 @@ pub const OBSERVE: &str = "supersede-duty.observe";
 pub const ACT: &str = "supersede-duty.act";
 pub const NAME: &str = "supersede-duty";
 pub const ACTOR: &str = "supersede-duty";
-const ROW_PARTS: &[Part] = &[Part::Map { name: "not_a_request", drop: &[] }, Part::Field("failed"), Part::Map { name: "published", drop: &[] }];
+const ROW_PARTS: &[Part] = &[
+    Part::Map {
+        name: "not_a_request",
+        drop: &[],
+    },
+    Part::Field("failed"),
+    Part::Map {
+        name: "published",
+        drop: &[],
+    },
+];
 /// What an act effect answers when the bead became terminal under it: nothing to report.
 pub const SETTLED: &str = "terminal";
 /// The act's answer when every write took.
@@ -155,13 +165,25 @@ pub fn request_of(manual_hold: &serde_json::Value) -> Option<String> {
 }
 
 fn adjudicate(id: &str, succ: &str, own: &str, st: &str) -> Act {
-    let act = |verb, fail: &str, note: String, done: String| Act { id: id.into(), succ: succ.into(), verb, note, done: format!("SUPERSEDE REQUEST {id}: {done}"), fail: fail.into() };
+    let act = |verb, fail: &str, note: String, done: String| Act {
+        id: id.into(),
+        succ: succ.into(),
+        verb,
+        note,
+        done: format!("SUPERSEDE REQUEST {id}: {done}"),
+        fail: fail.into(),
+    };
     if succ == id {
         act(Verb::Unhold, "unhold failed", format!("supersede-request names the bead itself ({own}): a bead cannot supersede itself. Hold lifted; a merged pull request is recorded LANDED by the landing pass, not by this request."), format!("refused, the successor is the bead itself ({own}); unheld"))
     } else if st.is_empty() {
         act(Verb::Unhold, "unhold failed", format!("supersede-request by {succ} refused: no lifecycle row for {succ}. Hold lifted; the bead proceeds."), format!("refused, successor {succ} has no usable row; unheld"))
     } else if st == "LANDED" {
-        act(Verb::Supersede, "supersede failed", format!("supersede-request confirmed: {succ} is LANDED. Superseded by {succ}."), format!("confirmed, superseded by LANDED {succ}"))
+        act(
+            Verb::Supersede,
+            "supersede failed",
+            format!("supersede-request confirmed: {succ} is LANDED. Superseded by {succ}."),
+            format!("confirmed, superseded by LANDED {succ}"),
+        )
     } else {
         act(Verb::Unhold, "unhold failed", format!("supersede-request by {succ} refused: {succ} is {st}, not LANDED. Hold lifted; the bead proceeds."), format!("refused, {succ} is {st}; unheld"))
     }
@@ -199,15 +221,28 @@ fn will_retry(id: &str, fail: &str) -> String {
 /// The pass's topics over `decide`'s writes: a request's condition holds while the observe still
 /// finds it, which is while `decide` calls for its write. It reads as the successor line, or as
 /// the failure once one is carried. A hold that could not be read this pass is not a request gone.
-pub fn topics(carry: &Carry, snap: &Snapshot, acts: &[Act], now_ms: u64) -> (Published, Option<Change>) {
+pub fn topics(
+    carry: &Carry,
+    snap: &Snapshot,
+    acts: &[Act],
+    now_ms: u64,
+) -> (Published, Option<Change>) {
     let mut conditions: BTreeMap<String, String> = acts
         .iter()
         .map(|a| {
-            let line = if carry.failed.contains(&a.id) { will_retry(&a.id, &a.fail) } else { format!("SUPERSEDE REQUEST {}: successor {}", a.id, a.succ) };
+            let line = if carry.failed.contains(&a.id) {
+                will_retry(&a.id, &a.fail)
+            } else {
+                format!("SUPERSEDE REQUEST {}: successor {}", a.id, a.succ)
+            };
             (a.id.clone(), line)
         })
         .collect();
-    for h in snap.held.iter().filter(|h| h.reading == Reading::Unreadable) {
+    for h in snap
+        .held
+        .iter()
+        .filter(|h| h.reading == Reading::Unreadable)
+    {
         if let Some(held) = carry.published.get(&h.id) {
             conditions.insert(h.id.clone(), held.text.clone());
         }
@@ -240,7 +275,10 @@ pub fn settle(carry: &Carry, act: &Act, outcome: Result<&str, ()>) -> (bool, Vec
 
 fn stored(body: &str) -> Option<Carry> {
     match serde_json::from_str(body).ok()? {
-        Stored::Bare(not_a_request) => Some(Carry { not_a_request, ..Carry::default() }),
+        Stored::Bare(not_a_request) => Some(Carry {
+            not_a_request,
+            ..Carry::default()
+        }),
         Stored::Whole(carry) => Some(carry),
     }
 }
@@ -253,14 +291,21 @@ mod stored_tests {
     #[test]
     fn a_state_row_written_as_a_bare_map_still_reads() {
         let carry = stored(r#"{"sp-old":"3"}"#).expect("bare map reads");
-        assert_eq!(carry.not_a_request.get("sp-old").map(String::as_str), Some("3"));
+        assert_eq!(
+            carry.not_a_request.get("sp-old").map(String::as_str),
+            Some("3")
+        );
         assert!(carry.failed.is_empty());
     }
 
     #[test_id(t4imqt1)]
     #[test]
     fn a_whole_state_row_reads_as_written() {
-        let whole = Carry { not_a_request: BTreeMap::from([("a".into(), "1".into())]), failed: BTreeSet::from(["b".into()]), ..Carry::default() };
+        let whole = Carry {
+            not_a_request: BTreeMap::from([("a".into(), "1".into())]),
+            failed: BTreeSet::from(["b".into()]),
+            ..Carry::default()
+        };
         assert_eq!(stored(&serde_json::to_string(&whole).unwrap()), Some(whole));
     }
 }
@@ -276,13 +321,26 @@ impl SupersedeDuty {
 
     fn carry(view: &Projection, stream: &StreamKey) -> Carry {
         let events = view.events(stream);
-        let mut carry = events.iter().rev().find(|e| e.kind.tag == STATE).and_then(|e| stored(&e.kind.body)).unwrap_or_default();
-        carry.failed.extend(events.iter().filter(|e| e.kind.tag == FAILED).map(|e| e.kind.body.clone()));
+        let mut carry = events
+            .iter()
+            .rev()
+            .find(|e| e.kind.tag == STATE)
+            .and_then(|e| stored(&e.kind.body))
+            .unwrap_or_default();
+        carry.failed.extend(
+            events
+                .iter()
+                .filter(|e| e.kind.tag == FAILED)
+                .map(|e| e.kind.body.clone()),
+        );
         carry
     }
 
     fn state(carry: &Carry) -> Command {
-        Command::Emit(EventKind::new(STATE, &serde_json::to_string(carry).unwrap_or_default()))
+        Command::Emit(EventKind::new(
+            STATE,
+            &serde_json::to_string(carry).unwrap_or_default(),
+        ))
     }
 
     /// The effect request an outcome event answers: its spec's name and input.
@@ -299,7 +357,6 @@ impl SupersedeDuty {
             body["spec"]["input"].as_str()?.to_string(),
         ))
     }
-
 }
 
 impl Handler for SupersedeDuty {
@@ -313,7 +370,10 @@ impl Handler for SupersedeDuty {
         }
         let carry = Self::carry(view, &ev.stream);
         if ev.kind.tag == TICK {
-            let asked = Asked { known: carry.not_a_request.clone(), watch: watch_topics::carried(NAME, &carry.published) };
+            let asked = Asked {
+                known: carry.not_a_request.clone(),
+                watch: watch_topics::carried(NAME, &carry.published),
+            };
             let input = serde_json::to_string(&asked).unwrap_or_default();
             return vec![
                 Command::Probe(EffectSpec::probe(OBSERVE, input, OBSERVE_DEADLINE_MS)),
@@ -347,10 +407,19 @@ impl Handler for SupersedeDuty {
                 }
                 for a in out {
                     let input = serde_json::to_string(&a).unwrap_or_default();
-                    cmds.push(Command::Effect(EffectSpec::keyed(ACT, format!("{NAME}:act:{:016x}", runtime::event::fnv1a(&input)), input, ACT_DEADLINE_MS)));
+                    cmds.push(Command::Effect(EffectSpec::keyed(
+                        ACT,
+                        format!("{NAME}:act:{:016x}", runtime::event::fnv1a(&input)),
+                        input,
+                        ACT_DEADLINE_MS,
+                    )));
                 }
                 if let Some(change) = change {
-                    cmds.extend(watch_topics::effects(change, ev.at).into_iter().map(Command::Effect));
+                    cmds.extend(
+                        watch_topics::effects(change, ev.at)
+                            .into_iter()
+                            .map(Command::Effect),
+                    );
                 }
                 cmds
             }
@@ -358,7 +427,11 @@ impl Handler for SupersedeDuty {
                 let Ok(act) = serde_json::from_str::<Act>(&input) else {
                     return vec![];
                 };
-                let outcome = if ev.kind.tag == EFFECT_SUCCEEDED { Ok(ev.kind.body.as_str()) } else { Err(()) };
+                let outcome = if ev.kind.tag == EFFECT_SUCCEEDED {
+                    Ok(ev.kind.body.as_str())
+                } else {
+                    Err(())
+                };
                 let (first_failure, said) = settle(&carry, &act, outcome);
                 let mut cmds = vec![];
                 if first_failure {
@@ -367,9 +440,14 @@ impl Handler for SupersedeDuty {
                     cmds.push(Command::Emit(EventKind::new(FAILED, &act.id)));
                     cmds.push(Self::state(&next));
                 }
-                cmds.extend(said.iter().map(|line| Command::Effect(watch_topics::report(NAME, line, ev.at))));
+                cmds.extend(
+                    said.iter()
+                        .map(|line| Command::Effect(watch_topics::report(NAME, line, ev.at))),
+                );
                 if outcome.is_err() {
-                    cmds.push(Command::Due { at: ev.at + self.interval_ms });
+                    cmds.push(Command::Due {
+                        at: ev.at + self.interval_ms,
+                    });
                 }
                 cmds
             }
@@ -415,9 +493,13 @@ mod tests {
         };
         let verb = |succ: &str, st: &str| only_act(&go(succ, st)).verb;
         assert_eq!(verb("sp-b", "LANDED"), Verb::Supersede);
-        assert!(only_act(&go("sp-b", "WORKING")).note.contains("sp-b is WORKING, not LANDED"));
+        assert!(only_act(&go("sp-b", "WORKING"))
+            .note
+            .contains("sp-b is WORKING, not LANDED"));
         assert_eq!(verb("sp-b", "WORKING"), Verb::Unhold);
-        assert!(only_act(&go("sp-b", "")).note.contains("no lifecycle row for sp-b"));
+        assert!(only_act(&go("sp-b", ""))
+            .note
+            .contains("no lifecycle row for sp-b"));
         assert_eq!(verb("sp-a", "WORKING"), Verb::Unhold);
     }
 
@@ -544,8 +626,14 @@ mod tests {
             held: vec![request("sp-a", "sp-b", "WORKING", "LANDED")],
         };
         let (_, out) = decide(&Carry::default(), &snap);
-        assert_eq!(settle(&Carry::default(), only_act(&out), Err(())), (true, vec![]));
-        assert_eq!(settle(&Carry::default(), only_act(&out), Ok(SETTLED)), (false, vec![]));
+        assert_eq!(
+            settle(&Carry::default(), only_act(&out), Err(())),
+            (true, vec![])
+        );
+        assert_eq!(
+            settle(&Carry::default(), only_act(&out), Ok(SETTLED)),
+            (false, vec![])
+        );
         let c = Carry {
             failed: ["sp-a".to_string()].into(),
             ..Carry::default()
@@ -564,22 +652,45 @@ mod tests {
                 held: vec![request("sp-a", "sp-b", "WORKING", "LANDED")],
             },
         );
-        let (retry, said) = settle(&Carry::default(), only_act(&out), Ok(&format!("{BD_FAILED} {NOTE_FAILED}")));
+        let (retry, said) = settle(
+            &Carry::default(),
+            only_act(&out),
+            Ok(&format!("{BD_FAILED} {NOTE_FAILED}")),
+        );
         assert!(!retry);
-        assert!(said[0].ends_with("bd supersede failed (not retried)") && said[1].starts_with("NOTE FAILED sp-a: "), "{said:?}");
+        assert!(
+            said[0].ends_with("bd supersede failed (not retried)")
+                && said[1].starts_with("NOTE FAILED sp-a: "),
+            "{said:?}"
+        );
         assert_eq!(said.len(), 3, "and then how it was adjudicated: {said:?}");
     }
 
     #[test_id(tumegsx)]
     #[test]
     fn a_failed_act_is_tried_again_at_the_failure_plus_the_interval_and_not_before() {
-        let world = serde_json::to_string(&Snapshot { held: vec![request("sp-a", "sp-b", "WORKING", "LANDED")] }).unwrap();
-        let mut rig = crate::watchers::due_rig(SupersedeDuty { interval_ms: 60_000 }.registration(), 60_000).double(OBSERVE, move |_| Ok(world.clone())).double(ACT, |_| Err("store down".into()));
+        let world = serde_json::to_string(&Snapshot {
+            held: vec![request("sp-a", "sp-b", "WORKING", "LANDED")],
+        })
+        .unwrap();
+        let mut rig = crate::watchers::due_rig(
+            SupersedeDuty {
+                interval_ms: 60_000,
+            }
+            .registration(),
+            60_000,
+        )
+        .double(OBSERVE, move |_| Ok(world.clone()))
+        .double(ACT, |_| Err("store down".into()));
         let (_, stream, kind) = SupersedeDuty::boot();
         rig.tick(stream, kind).unwrap();
         assert_eq!(crate::watchers::asked_for(&rig, ACT), 1);
         rig.advance(59_999).unwrap();
-        assert_eq!(crate::watchers::asked_for(&rig, OBSERVE), 1, "not before the interval");
+        assert_eq!(
+            crate::watchers::asked_for(&rig, OBSERVE),
+            1,
+            "not before the interval"
+        );
         rig.advance(1).unwrap();
         assert_eq!(crate::watchers::asked_for(&rig, OBSERVE), 2);
     }

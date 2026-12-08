@@ -5,9 +5,7 @@
 use cockpit_collect::{io, probes};
 
 fn usage() -> i32 {
-    eprintln!(
-        "usage: cockpit-collect <probe <name>|check-config>"
-    );
+    eprintln!("usage: cockpit-collect <probe <name>|check-config>");
     1
 }
 
@@ -18,7 +16,13 @@ fn main() {
         Some(a) if OPS.contains(&a) => a,
         _ => "other",
     };
-    let metered = spira_otel::metrics::Run::begin(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "cockpit-collect", op);
+    let metered = spira_otel::metrics::Run::begin(
+        spira_config::process::cfg("SPIRA_METRICS_ENDPOINT")
+            .ok()
+            .as_deref(),
+        "cockpit-collect",
+        op,
+    );
     let code = run(&args[1..]);
     metered.end(spira_otel::metrics::outcome_of(code));
     std::process::exit(code);

@@ -77,13 +77,20 @@ fn found(cfg: &BrainDirty, snap: &Snapshot, now: u64) -> Vec<(String, String)> {
 
 /// When the first dirty path not yet over the limit crosses it, epoch milliseconds.
 fn crossing(cfg: &BrainDirty, snap: &Snapshot, now: u64) -> Option<u64> {
-    snap.dirty.iter().filter(|(_, mtime)| now.saturating_sub(*mtime) <= cfg.age_secs).map(|(_, mtime)| (mtime + cfg.age_secs + 1) * 1000).min()
+    snap.dirty
+        .iter()
+        .filter(|(_, mtime)| now.saturating_sub(*mtime) <= cfg.age_secs)
+        .map(|(_, mtime)| (mtime + cfg.age_secs + 1) * 1000)
+        .min()
 }
 
 /// What the topic holds: every finding of the snapshot, each keeping the line it was first held
 /// with, so its age does not republish it.
 fn standing(cfg: &BrainDirty, watch: &Watched, snap: &Snapshot, now: u64) -> Vec<Standing> {
-    found(cfg, snap, now).into_iter().map(|(key, msg)| watch.kept(&key, "all", || msg)).collect()
+    found(cfg, snap, now)
+        .into_iter()
+        .map(|(key, msg)| watch.kept(&key, "all", || msg))
+        .collect()
 }
 
 impl BrainDirty {
@@ -107,28 +114,54 @@ impl Handler for BrainDirty {
         }
         if ev.kind.tag == TICK {
             return vec![
-                Command::Probe(EffectSpec::probe(OBSERVE, carried::<Carry>(view, &ev.stream, STATE).watch.input(NAME), DEADLINE_MS)),
-                Command::Timer { at: ev.at + self.interval_ms, kind: EventKind::new(TICK, "") },
+                Command::Probe(EffectSpec::probe(
+                    OBSERVE,
+                    carried::<Carry>(view, &ev.stream, STATE).watch.input(NAME),
+                    DEADLINE_MS,
+                )),
+                Command::Timer {
+                    at: ev.at + self.interval_ms,
+                    kind: EventKind::new(TICK, ""),
+                },
             ];
         }
-        if let Some(again) = watch_topics::again(view, ev, &carried::<Carry>(view, &ev.stream, STATE).watch.published) {
+        if let Some(again) = watch_topics::again(
+            view,
+            ev,
+            &carried::<Carry>(view, &ev.stream, STATE).watch.published,
+        ) {
             return vec![Command::Effect(again)];
         }
         if !answers_observe(view, ev, OBSERVE) {
             return vec![];
         }
-        let Ok(snap) = serde_json::from_str::<Snapshot>(&ev.kind.body).map_err(drop).and_then(|s| if ev.kind.tag == EFFECT_SUCCEEDED { Ok(s) } else { Err(()) }) else {
+        let Ok(snap) = serde_json::from_str::<Snapshot>(&ev.kind.body)
+            .map_err(drop)
+            .and_then(|s| {
+                if ev.kind.tag == EFFECT_SUCCEEDED {
+                    Ok(s)
+                } else {
+                    Err(())
+                }
+            })
+        else {
             ctx.event().set("brain_dirty.skipped", ev.kind.tag.as_str());
             return vec![];
         };
         let now = ev.at / 1000;
         let carry = carried::<Carry>(view, &ev.stream, STATE);
         let mut next = carry.clone();
-        let change = next.watch.pass(NAME, standing(self, &carry.watch, &snap, now), ev.at);
-        ctx.event().set("brain_dirty.held", next.watch.held.len() as u64);
+        let change = next
+            .watch
+            .pass(NAME, standing(self, &carry.watch, &snap, now), ev.at);
+        ctx.event()
+            .set("brain_dirty.held", next.watch.held.len() as u64);
         let mut cmds = vec![];
         if next != carry {
-            cmds.push(Command::Emit(EventKind::new(STATE, &serde_json::to_string(&next).unwrap_or_default())));
+            cmds.push(Command::Emit(EventKind::new(
+                STATE,
+                &serde_json::to_string(&next).unwrap_or_default(),
+            )));
         }
         cmds.extend(change.map(Command::Effect));
         cmds.extend(crossing(self, &snap, now).map(|at| Command::Due { at }));
@@ -141,24 +174,37 @@ mod tests {
     use super::*;
 
     fn cfg() -> BrainDirty {
-        BrainDirty { interval_ms: 1000, age_secs: 1800 }
+        BrainDirty {
+            interval_ms: 1000,
+            age_secs: 1800,
+        }
     }
 
     fn snap(dirty: &[(&str, u64)]) -> Snapshot {
-        Snapshot { wiki: "w".into(), not_repo: false, dirty: dirty.iter().map(|(p, m)| (p.to_string(), *m)).collect() }
+        Snapshot {
+            wiki: "w".into(),
+            not_repo: false,
+            dirty: dirty.iter().map(|(p, m)| (p.to_string(), *m)).collect(),
+        }
     }
 
     #[test_id(t142j5c)]
     #[test]
     fn porcelain_records_yield_paths_and_a_rename_origin_is_not_one() {
         let raw = b" M a b.md\0?? new.md\0R  to.md\0from.md\0C  cp.md\0orig.md\0A  last.md\0";
-        let got: Vec<String> = porcelain_paths(raw).into_iter().map(|p| String::from_utf8(p).unwrap()).collect();
+        let got: Vec<String> = porcelain_paths(raw)
+            .into_iter()
+            .map(|p| String::from_utf8(p).unwrap())
+            .collect();
         assert_eq!(got, ["a b.md", "new.md", "to.md", "cp.md", "last.md"]);
         assert!(porcelain_paths(b"").is_empty());
     }
 
     fn lines(watch: &Watched, snap: &Snapshot, now: u64) -> Vec<String> {
-        standing(&cfg(), watch, snap, now).into_iter().map(|s| s.line).collect()
+        standing(&cfg(), watch, snap, now)
+            .into_iter()
+            .map(|s| s.line)
+            .collect()
     }
 
     #[test_id(t1g2e5g)]
@@ -169,16 +215,26 @@ mod tests {
         watch.pass(NAME, standing(&cfg(), &watch, &s, 10_000), 10_000_000);
         let said = "BRAIN DIRTY: old.md has been uncommitted for 150 min; commit it by explicit path (git -C w add -- old.md)";
         assert_eq!(lines(&watch, &s, 10_000), [said]);
-        assert_eq!(lines(&watch, &snap(&[("old.md", 1000)]), 11_000), [said], "its age does not republish it");
+        assert_eq!(
+            lines(&watch, &snap(&[("old.md", 1000)]), 11_000),
+            [said],
+            "its age does not republish it"
+        );
         let edited = lines(&watch, &snap(&[("old.md", 2000)]), 10_100);
-        assert!(edited.len() == 1 && edited[0] != said, "an edit is a new offence: {edited:?}");
+        assert!(
+            edited.len() == 1 && edited[0] != said,
+            "an edit is a new offence: {edited:?}"
+        );
     }
 
     #[test_id(tejyito)]
     #[test]
     fn a_path_exactly_at_the_limit_is_not_yet_stale() {
         assert!(lines(&Watched::default(), &snap(&[("p.md", 8200)]), 10_000).is_empty());
-        assert_eq!(lines(&Watched::default(), &snap(&[("p.md", 8199)]), 10_000).len(), 1);
+        assert_eq!(
+            lines(&Watched::default(), &snap(&[("p.md", 8199)]), 10_000).len(),
+            1
+        );
     }
 
     #[test_id(tag4b8x)]
@@ -186,41 +242,81 @@ mod tests {
     fn a_failed_or_timed_out_observe_says_nothing_and_marks_nothing() {
         use runtime::ports::VirtualClock;
         use runtime::{Engine, Executor, MemJournal, Outcome};
-        for out in [Outcome::Failed("git status exited Some(128)".into()), Outcome::TimedOut] {
-            let mut e = Engine::open(MemJournal::new(), std::sync::Arc::new(VirtualClock::new(1_800_000_000_000)), vec![cfg().registration()], 0).unwrap();
+        for out in [
+            Outcome::Failed("git status exited Some(128)".into()),
+            Outcome::TimedOut,
+        ] {
+            let mut e = Engine::open(
+                MemJournal::new(),
+                std::sync::Arc::new(VirtualClock::new(1_800_000_000_000)),
+                vec![cfg().registration()],
+                0,
+            )
+            .unwrap();
             let (id, stream, kind) = BrainDirty::boot();
             e.submit(id, stream, kind).unwrap();
             e.run_until_idle().unwrap();
             let observe = e.pending_effects().remove(0);
             e.complete(&observe.key, out).unwrap();
             e.run_until_idle().unwrap();
-            assert!(e.pending_effects().iter().all(|p| p.spec.name != crate::watchers::WATCH_PUBLISH), "an observe that read nothing must not speak");
+            assert!(
+                e.pending_effects()
+                    .iter()
+                    .all(|p| p.spec.name != crate::watchers::WATCH_PUBLISH),
+                "an observe that read nothing must not speak"
+            );
         }
     }
 
     #[test_id(tga000e)]
     #[test]
     fn a_wiki_that_is_not_a_repository_is_held() {
-        let s = Snapshot { not_repo: true, ..snap(&[]) };
+        let s = Snapshot {
+            not_repo: true,
+            ..snap(&[])
+        };
         assert_eq!(lines(&Watched::default(), &s, 10_000), ["BRAIN DIRTY: SPIRA_WIKI (w) is not a git repository; nothing it holds can be committed"]);
     }
 
     #[test_id(tqs384h)]
     #[test]
     fn a_stale_path_publishes_the_condition_on_its_topic() {
-        let world = serde_json::to_string(&Snapshot { not_repo: true, ..snap(&[]) }).unwrap();
+        let world = serde_json::to_string(&Snapshot {
+            not_repo: true,
+            ..snap(&[])
+        })
+        .unwrap();
         let mut rig = watch_topics::fired(cfg().registration(), BrainDirty::boot(), OBSERVE, world);
-        let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
-        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["all"]));
-        assert!(change.set["all"].text.starts_with("BRAIN DIRTY: SPIRA_WIKI (w) is not a git repository"), "{change:?}");
+        let [change] = &watch_topics::asked(&rig)[..] else {
+            panic!("one publish")
+        };
+        assert_eq!(
+            (
+                change.prefix.as_str(),
+                change.set.keys().map(String::as_str).collect::<Vec<_>>()
+            ),
+            (&*format!("watch/{NAME}"), vec!["all"])
+        );
+        assert!(
+            change.set["all"]
+                .text
+                .starts_with("BRAIN DIRTY: SPIRA_WIKI (w) is not a git repository"),
+            "{change:?}"
+        );
         watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, change);
     }
 
     #[test_id(t6as7av)]
     #[test]
     fn a_path_dirty_under_the_age_is_looked_at_again_when_it_crosses_and_not_before() {
-        let world = serde_json::to_string(&Snapshot { wiki: "w".into(), not_repo: false, dirty: vec![("p.md".into(), 0)] }).unwrap();
-        let mut rig = crate::watchers::due_rig(cfg().registration(), 1000).double(OBSERVE, move |_| Ok(world.clone()));
+        let world = serde_json::to_string(&Snapshot {
+            wiki: "w".into(),
+            not_repo: false,
+            dirty: vec![("p.md".into(), 0)],
+        })
+        .unwrap();
+        let mut rig = crate::watchers::due_rig(cfg().registration(), 1000)
+            .double(OBSERVE, move |_| Ok(world.clone()));
         let (_, stream, kind) = BrainDirty::boot();
         rig.tick(stream, kind).unwrap();
         rig.advance(1_800_000).unwrap();
@@ -228,6 +324,10 @@ mod tests {
         assert!(watch_topics::asked(&rig).is_empty());
         rig.advance(1000).unwrap();
         assert_eq!(crate::watchers::asked_for(&rig, OBSERVE), 2);
-        assert_eq!(watch_topics::asked(&rig).len(), 1, "the path is over the age and said");
+        assert_eq!(
+            watch_topics::asked(&rig).len(),
+            1,
+            "the path is over the age and said"
+        );
     }
 }

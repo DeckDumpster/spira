@@ -26,7 +26,9 @@ pub enum FixState {
     Landed,
     Unlanded(String),
     /// Retired because `by` took over its work; `by`'s landing is the fix's.
-    Superseded { by: String },
+    Superseded {
+        by: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,12 +80,21 @@ pub fn fired_label(fixes: &[String]) -> String {
 }
 
 pub fn settle_one(s: &dyn Settler, c: &Candidate) -> Outcome {
-    let skip = |why: String| Outcome::Skipped { id: c.id.clone(), why };
-    let wait = |why: String| Outcome::Waiting { id: c.id.clone(), why };
+    let skip = |why: String| Outcome::Skipped {
+        id: c.id.clone(),
+        why,
+    };
+    let wait = |why: String| Outcome::Waiting {
+        id: c.id.clone(),
+        why,
+    };
     match s.clearing(c) {
         Ok(Some(evidence)) => {
             return match s.close_cleared(&c.id, &evidence) {
-                Ok(()) => Outcome::Closed { id: c.id.clone(), evidence },
+                Ok(()) => Outcome::Closed {
+                    id: c.id.clone(),
+                    evidence,
+                },
                 Err(e) => skip(format!("close refused: {e}")),
             }
         }
@@ -116,7 +127,9 @@ pub fn settle_one(s: &dyn Settler, c: &Candidate) -> Outcome {
         };
         match state {
             Ok(FixState::Landed) => landed.push((fix.clone(), target)),
-            Ok(FixState::Unlanded(st)) if st == DROPPED && target == *fix => dropped.push(fix.clone()),
+            Ok(FixState::Unlanded(st)) if st == DROPPED && target == *fix => {
+                dropped.push(fix.clone())
+            }
             // The fix's own state is left out of the reason, so a standing wait reads the same while
             // the fix moves between unlanded states and is said once.
             Ok(_) => return wait(format!("fix {fix} not landed")),
@@ -131,16 +144,25 @@ pub fn settle_one(s: &dyn Settler, c: &Candidate) -> Outcome {
     let mut landings = Vec::new();
     for (fix, target) in &landed {
         let l = if on_base {
-            s.landing_on_base(target).map_err(|e| format!("cannot find the landing of {target}: {e}"))
+            s.landing_on_base(target)
+                .map_err(|e| format!("cannot find the landing of {target}: {e}"))
         } else {
             match s.landing_in_force(target) {
                 Ok(Some(l)) => Ok(l),
-                Ok(None) => return wait(format!("{target} landed but the active release does not carry it")),
+                Ok(None) => {
+                    return wait(format!(
+                        "{target} landed but the active release does not carry it"
+                    ))
+                }
                 Err(e) => Err(format!("cannot tell whether {target} is in force: {e}")),
             }
         };
         match l {
-            Ok(l) => landings.push(if fix == target { format!("fix landed: {fix} at {}", l.sha) } else { format!("fix {fix} superseded by {target}, landed at {}", l.sha) }),
+            Ok(l) => landings.push(if fix == target {
+                format!("fix landed: {fix} at {}", l.sha)
+            } else {
+                format!("fix {fix} superseded by {target}, landed at {}", l.sha)
+            }),
             Err(e) => return skip(e),
         }
     }
@@ -152,7 +174,10 @@ pub fn settle_one(s: &dyn Settler, c: &Candidate) -> Outcome {
     let closed = |tail: String| {
         let evidence = format!("{}; {tail}", report.join("; "));
         match s.close(&c.id, &evidence) {
-            Ok(()) => Outcome::Closed { id: c.id.clone(), evidence },
+            Ok(()) => Outcome::Closed {
+                id: c.id.clone(),
+                evidence,
+            },
             Err(e) => skip(format!("close refused: {e}")),
         }
     };
@@ -161,14 +186,21 @@ pub fn settle_one(s: &dyn Settler, c: &Candidate) -> Outcome {
             if landed.is_empty() {
                 return skip("no detector to re-run and no fix landed".into());
             }
-            closed(format!("no detector to re-run: the landing passed its round on the landing ref at {}", s.now_iso()))
+            closed(format!(
+                "no detector to re-run: the landing passed its round on the landing ref at {}",
+                s.now_iso()
+            ))
         }
         Detector::Quiet => closed(format!("detector quiet at {}", s.now_iso())),
         Detector::Firing(detail) => {
             if c.labels.contains(&fired) {
                 return wait("fix landed but the alarm persists; already with Ops".into());
             }
-            let note = format!("fix landed but the alarm persists: {} ({detail}) at {}", fixes.join(", "), s.now_iso());
+            let note = format!(
+                "fix landed but the alarm persists: {} ({detail}) at {}",
+                fixes.join(", "),
+                s.now_iso()
+            );
             match s.persist(&c.id, &fired, &note) {
                 Ok(()) => Outcome::Persists { id: c.id.clone() },
                 Err(e) => skip(format!("cannot record the persisting alarm: {e}")),
@@ -235,16 +267,23 @@ mod tests {
 
     impl Settler for Fake {
         fn candidates(&self) -> Result<Vec<Candidate>, String> {
-            Ok(vec![Candidate { fixes: self.fixes.clone(), ..cand(&[]) }])
+            Ok(vec![Candidate {
+                fixes: self.fixes.clone(),
+                ..cand(&[])
+            }])
         }
         fn fix_state(&self, fix: &str) -> Result<FixState, String> {
             self.states.get(fix).cloned().ok_or_else(|| "no row".into())
         }
         fn landing_on_base(&self, _: &str) -> Result<Landing, String> {
-            Ok(Landing { sha: "abc123".into() })
+            Ok(Landing {
+                sha: "abc123".into(),
+            })
         }
         fn landing_in_force(&self, _: &str) -> Result<Option<Landing>, String> {
-            Ok(self.in_force.then(|| Landing { sha: "abc123".into() }))
+            Ok(self.in_force.then(|| Landing {
+                sha: "abc123".into(),
+            }))
         }
         fn detect(&self, _: &Candidate) -> Result<Detector, String> {
             Ok(self.detector.clone())
@@ -257,11 +296,15 @@ mod tests {
             Ok(())
         }
         fn close_cleared(&self, id: &str, evidence: &str) -> Result<(), String> {
-            self.closed.borrow_mut().push((id.into(), format!("cleared: {evidence}")));
+            self.closed
+                .borrow_mut()
+                .push((id.into(), format!("cleared: {evidence}")));
             Ok(())
         }
         fn persist(&self, id: &str, label: &str, note: &str) -> Result<(), String> {
-            self.persisted.borrow_mut().push((id.into(), label.into(), note.into()));
+            self.persisted
+                .borrow_mut()
+                .push((id.into(), label.into(), note.into()));
             Ok(())
         }
         fn now_iso(&self) -> String {
@@ -270,7 +313,13 @@ mod tests {
     }
 
     fn cand(labels: &[&str]) -> Candidate {
-        Candidate { id: "sp-inc".into(), external_ref: Some("incident:x.service".into()), labels: labels.iter().map(|s| s.to_string()).collect(), fixes: vec!["sp-fix".into()], filed_at: Some(100) }
+        Candidate {
+            id: "sp-inc".into(),
+            external_ref: Some("incident:x.service".into()),
+            labels: labels.iter().map(|s| s.to_string()).collect(),
+            fixes: vec!["sp-fix".into()],
+            filed_at: Some(100),
+        }
     }
 
     #[test_id(te0q54j)]
@@ -282,7 +331,11 @@ mod tests {
         let closed = f.closed.borrow();
         assert_eq!(closed.len(), 1);
         for want in ["sp-fix", "abc123", "detector quiet at 2026-10-07T00:00:00Z"] {
-            assert!(closed[0].1.contains(want), "{want} missing from {:?}", closed[0].1);
+            assert!(
+                closed[0].1.contains(want),
+                "{want} missing from {:?}",
+                closed[0].1
+            );
         }
         assert!(f.persisted.borrow().is_empty());
     }
@@ -291,12 +344,20 @@ mod tests {
     #[test]
     fn a_landed_fix_and_a_firing_detector_send_it_to_ops_once() {
         let f = Fake::new(FixState::Landed, Detector::Firing("unit is failed".into()));
-        assert_eq!(settle_one(&f, &cand(&[])), Outcome::Persists { id: "sp-inc".into() });
+        assert_eq!(
+            settle_one(&f, &cand(&[])),
+            Outcome::Persists {
+                id: "sp-inc".into()
+            }
+        );
         assert!(f.closed.borrow().is_empty());
         let p = f.persisted.borrow();
         assert!(p[0].2.contains("fix landed but the alarm persists"));
         let marked = cand(&[p[0].1.as_str()]);
-        assert!(matches!(settle_one(&f, &marked), Outcome::Waiting { .. }), "a second pass over the same fixes records nothing more");
+        assert!(
+            matches!(settle_one(&f, &marked), Outcome::Waiting { .. }),
+            "a second pass over the same fixes records nothing more"
+        );
         assert_eq!(f.persisted.borrow().len(), 1);
     }
 
@@ -304,7 +365,10 @@ mod tests {
     #[test]
     fn an_unlanded_fix_is_left_alone_and_the_detector_is_never_run() {
         let f = Fake::new(FixState::Unlanded("CERTIFIED".into()), Detector::Quiet);
-        assert!(matches!(settle_one(&f, &cand(&[])), Outcome::Waiting { .. }));
+        assert!(matches!(
+            settle_one(&f, &cand(&[])),
+            Outcome::Waiting { .. }
+        ));
         assert!(f.closed.borrow().is_empty() && f.persisted.borrow().is_empty());
     }
 
@@ -315,18 +379,39 @@ mod tests {
         let out = settle_one(&f, &cand(&[]));
         assert!(matches!(out, Outcome::Closed { .. }), "{out:?}");
         assert!(f.closed.borrow()[0].1.contains("fix dropped: sp-fix"));
-        let g = Fake::new(FixState::Unlanded("DROPPED".into()), Detector::Firing("failed".into()));
-        assert_eq!(settle_one(&g, &cand(&[])), Outcome::Persists { id: "sp-inc".into() });
+        let g = Fake::new(
+            FixState::Unlanded("DROPPED".into()),
+            Detector::Firing("failed".into()),
+        );
+        assert_eq!(
+            settle_one(&g, &cand(&[])),
+            Outcome::Persists {
+                id: "sp-inc".into()
+            }
+        );
     }
 
     #[test_id(tg3wwj2)]
     #[test]
-    fn an_incident_whose_detector_read_its_condition_end_closes_as_cleared_with_the_reading_and_needs_no_fix() {
-        let mut f = Fake::new(FixState::Unlanded("READY".into()), Detector::Firing("still".into()));
+    fn an_incident_whose_detector_read_its_condition_end_closes_as_cleared_with_the_reading_and_needs_no_fix(
+    ) {
+        let mut f = Fake::new(
+            FixState::Unlanded("READY".into()),
+            Detector::Firing("still".into()),
+        );
         f.clearing = Ok(Some("u.service's latest run ended in success".into()));
-        let none = Candidate { fixes: vec![], ..cand(&[]) };
+        let none = Candidate {
+            fixes: vec![],
+            ..cand(&[])
+        };
         assert!(matches!(settle_one(&f, &none), Outcome::Closed { .. }));
-        assert_eq!(*f.closed.borrow(), [("sp-inc".to_string(), "cleared: u.service's latest run ended in success".to_string())]);
+        assert_eq!(
+            *f.closed.borrow(),
+            [(
+                "sp-inc".to_string(),
+                "cleared: u.service's latest run ended in success".to_string()
+            )]
+        );
     }
 
     #[test_id(tbhgw7s)]
@@ -334,15 +419,28 @@ mod tests {
     fn a_detector_that_cannot_read_closes_nothing_and_says_so() {
         let mut f = Fake::new(FixState::Landed, Detector::Quiet);
         f.clearing = Err("units: bus down".into());
-        let none = Candidate { fixes: vec![], ..cand(&[]) };
-        assert!(matches!(settle_one(&f, &none), Outcome::Skipped { why, .. } if why.contains("bus down")));
+        let none = Candidate {
+            fixes: vec![],
+            ..cand(&[])
+        };
+        assert!(
+            matches!(settle_one(&f, &none), Outcome::Skipped { why, .. } if why.contains("bus down"))
+        );
         assert!(f.closed.borrow().is_empty());
     }
 
     #[test_id(tcb43sx)]
     #[test]
     fn a_waiting_line_is_logged_only_when_it_changes() {
-        let w = |why: &str| vec![Outcome::Waiting { id: "a".into(), why: why.into() }, Outcome::Persists { id: "b".into() }];
+        let w = |why: &str| {
+            vec![
+                Outcome::Waiting {
+                    id: "a".into(),
+                    why: why.into(),
+                },
+                Outcome::Persists { id: "b".into() },
+            ]
+        };
         let (x, y) = (w("x"), w("y"));
         let (first, state) = changed_waiting("", &x);
         assert_eq!(first.len(), 2);
@@ -357,7 +455,10 @@ mod tests {
     fn a_landed_fix_the_active_release_lacks_waits() {
         let mut f = Fake::new(FixState::Landed, Detector::Quiet);
         f.in_force = false;
-        assert!(matches!(settle_one(&f, &cand(&[])), Outcome::Waiting { .. }));
+        assert!(matches!(
+            settle_one(&f, &cand(&[])),
+            Outcome::Waiting { .. }
+        ));
         assert!(f.closed.borrow().is_empty());
     }
 
@@ -368,8 +469,16 @@ mod tests {
         f.in_force = false;
         assert!(matches!(settle_one(&f, &cand(&[])), Outcome::Closed { .. }));
         let closed = f.closed.borrow();
-        for want in ["fix landed: sp-fix at abc123", "no detector to re-run", "2026-10-07T00:00:00Z"] {
-            assert!(closed[0].1.contains(want), "{want} missing from {:?}", closed[0].1);
+        for want in [
+            "fix landed: sp-fix at abc123",
+            "no detector to re-run",
+            "2026-10-07T00:00:00Z",
+        ] {
+            assert!(
+                closed[0].1.contains(want),
+                "{want} missing from {:?}",
+                closed[0].1
+            );
         }
     }
 
@@ -377,14 +486,20 @@ mod tests {
     #[test]
     fn an_incident_with_no_fix_is_never_closed() {
         let g = Fake::new(FixState::Landed, Detector::Quiet);
-        let none = Candidate { fixes: vec![], ..cand(&[]) };
+        let none = Candidate {
+            fixes: vec![],
+            ..cand(&[])
+        };
         assert!(matches!(settle_one(&g, &none), Outcome::Skipped { .. }));
         assert!(g.closed.borrow().is_empty());
     }
 
     fn chain(links: &[(&str, FixState)]) -> Fake {
         let mut f = Fake::new(FixState::Landed, Detector::Quiet);
-        f.states = links.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+        f.states = links
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect();
         f
     }
 
@@ -397,31 +512,65 @@ mod tests {
     fn a_superseded_fix_closes_through_its_landed_successor() {
         let f = chain(&[("sp-fix", sup("sp-succ")), ("sp-succ", FixState::Landed)]);
         assert!(matches!(settle_one(&f, &cand(&[])), Outcome::Closed { .. }));
-        assert!(f.closed.borrow()[0].1.contains("sp-fix superseded by sp-succ"), "{:?}", f.closed);
+        assert!(
+            f.closed.borrow()[0]
+                .1
+                .contains("sp-fix superseded by sp-succ"),
+            "{:?}",
+            f.closed
+        );
     }
 
     #[test_id(txfcede)]
     #[test]
     fn a_superseded_fix_whose_successor_is_unlanded_waits() {
-        let f = chain(&[("sp-fix", sup("sp-succ")), ("sp-succ", FixState::Unlanded("REWORK".into()))]);
-        assert_eq!(settle_one(&f, &cand(&[])), Outcome::Waiting { id: "sp-inc".into(), why: "fix sp-fix not landed".into() });
+        let f = chain(&[
+            ("sp-fix", sup("sp-succ")),
+            ("sp-succ", FixState::Unlanded("REWORK".into())),
+        ]);
+        assert_eq!(
+            settle_one(&f, &cand(&[])),
+            Outcome::Waiting {
+                id: "sp-inc".into(),
+                why: "fix sp-fix not landed".into()
+            }
+        );
         assert!(f.closed.borrow().is_empty());
     }
 
     #[test_id(t79asy2)]
     #[test]
     fn a_supersede_chain_longer_than_three_hops_is_skipped_though_it_ends_landed() {
-        let f = chain(&[("sp-fix", sup("sp-b")), ("sp-b", sup("sp-c")), ("sp-c", sup("sp-d")), ("sp-d", sup("sp-e")), ("sp-e", FixState::Landed)]);
-        assert!(matches!(settle_one(&f, &cand(&[])), Outcome::Skipped { why, .. } if why == "supersede chain of sp-fix is too long"));
-        let three = chain(&[("sp-fix", sup("sp-b")), ("sp-b", sup("sp-c")), ("sp-c", sup("sp-d")), ("sp-d", FixState::Landed)]);
-        assert!(matches!(settle_one(&three, &cand(&[])), Outcome::Closed { .. }));
+        let f = chain(&[
+            ("sp-fix", sup("sp-b")),
+            ("sp-b", sup("sp-c")),
+            ("sp-c", sup("sp-d")),
+            ("sp-d", sup("sp-e")),
+            ("sp-e", FixState::Landed),
+        ]);
+        assert!(
+            matches!(settle_one(&f, &cand(&[])), Outcome::Skipped { why, .. } if why == "supersede chain of sp-fix is too long")
+        );
+        let three = chain(&[
+            ("sp-fix", sup("sp-b")),
+            ("sp-b", sup("sp-c")),
+            ("sp-c", sup("sp-d")),
+            ("sp-d", FixState::Landed),
+        ]);
+        assert!(matches!(
+            settle_one(&three, &cand(&[])),
+            Outcome::Closed { .. }
+        ));
     }
 
     #[test_id(tq1snkd)]
     #[test]
     fn a_no_probe_incident_whose_only_fix_was_dropped_is_never_closed() {
         let f = Fake::new(FixState::Unlanded("DROPPED".into()), Detector::NoProbe);
-        assert!(matches!(settle_one(&f, &cand(&[])), Outcome::Skipped { .. }));
+        assert!(matches!(
+            settle_one(&f, &cand(&[])),
+            Outcome::Skipped { .. }
+        ));
         assert!(f.closed.borrow().is_empty());
     }
 
@@ -429,7 +578,13 @@ mod tests {
     #[test]
     fn a_supersede_cycle_is_skipped() {
         let f = chain(&[("sp-fix", sup("sp-b")), ("sp-b", sup("sp-fix"))]);
-        assert_eq!(settle_one(&f, &cand(&[])), Outcome::Skipped { id: "sp-inc".into(), why: "supersede chain of sp-fix is too long".into() });
+        assert_eq!(
+            settle_one(&f, &cand(&[])),
+            Outcome::Skipped {
+                id: "sp-inc".into(),
+                why: "supersede chain of sp-fix is too long".into()
+            }
+        );
     }
 
     #[test_id(tclyzwh)]

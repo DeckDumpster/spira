@@ -10,7 +10,9 @@ const LANDED: usize = 200;
 /// `LIVE_READY` READY beads each blocked by the next READY bead and one LANDED bead, `LIVE_WORKING`
 /// WORKING beads holding live claim locks, and `LANDED` LANDED beads. Answers the live ids.
 fn live_fixture<B: Backend>(r: &Rig<B>) -> Vec<String> {
-    let landed: Vec<_> = (0..LANDED).map(|i| (format!("sp-z{i:03}"), "spira", BeadState::Landed)).collect();
+    let landed: Vec<_> = (0..LANDED)
+        .map(|i| (format!("sp-z{i:03}"), "spira", BeadState::Landed))
+        .collect();
     put_records(r, &landed);
     let mut live = Vec::new();
     for i in 0..LIVE_READY {
@@ -97,7 +99,11 @@ fn a_non_bare_list_reads_records_locks_and_blockers_in_chunks_not_per_key() {
     let by_ids = page(&["list", "--ids", &live.join(",")]);
     let expected: Vec<&serde_json::Value> = by_ids.as_array().unwrap().iter().take(7).collect();
     let by_state = page(&["list", "--state", "READY,WORKING", "--limit", "7"]);
-    assert_eq!(by_state.as_array().unwrap().iter().collect::<Vec<_>>(), expected, "a state page stops at its limit, in id order");
+    assert_eq!(
+        by_state.as_array().unwrap().iter().collect::<Vec<_>>(),
+        expected,
+        "a state page stops at its limit, in id order"
+    );
 }
 
 /// On the real store a `list --ids` costs the same read transactions for 140 ids as for 10.
@@ -107,7 +113,10 @@ fn list_ids_read_transactions_do_not_grow_with_the_ids_on_the_real_store() {
     let dir = testkit::TempDir::new("lc-ids-reads");
     let b = SqliteBackend::open(
         &dir.path().join("c.db"),
-        state_store_sqlite::Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Default::default() },
+        state_store_sqlite::Options {
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            ..Default::default()
+        },
     )
     .unwrap();
     let r = Rig::on(b, &clock());
@@ -140,7 +149,12 @@ fn list_live_never_asks_one_read_for_more_than_a_record_chunk() {
         r.ok(&["create-bead", &id(i), "--repo", "spira", "--ready"]);
     }
     for i in 0..PER_STATE {
-        r.bead_event(&id(i), "READY", "0", r#"{"Claim":{"holder":"dwarf-1","lease_until":1767229200}}"#);
+        r.bead_event(
+            &id(i),
+            "READY",
+            "0",
+            r#"{"Claim":{"holder":"dwarf-1","lease_until":1767229200}}"#,
+        );
     }
     for i in PER_STATE..BEADS {
         r.ok(&["set-claim-inputs", &id(i), "--block", &id(i - PER_STATE)]);
@@ -150,16 +164,26 @@ fn list_live_never_asks_one_read_for_more_than_a_record_chunk() {
     assert_eq!(rc, 0, "{out}");
     let widths = r.s.contract().backend().take_widths();
     let widest = widths.iter().max_by_key(|(_, n)| *n).unwrap();
-    assert!(widest.1 <= RECORD_CHUNK, "a {} call asked for {} keys or rows: {widths:?}", widest.0, widest.1);
+    assert!(
+        widest.1 <= RECORD_CHUNK,
+        "a {} call asked for {} keys or rows: {widths:?}",
+        widest.0,
+        widest.1
+    );
     let rows: Vec<serde_json::Value> = serde_json::from_str(&out).unwrap();
     assert_eq!(rows.len(), BEADS);
-    assert!(!out.contains("\"error\""), "a claim view could not be read: {out}");
+    assert!(
+        !out.contains("\"error\""),
+        "a claim view could not be read: {out}"
+    );
     let working = rows.iter().filter(|x| x["state"] == "WORKING").count();
     let ready = rows.iter().filter(|x| x["state"] == "READY").count();
     assert_eq!((working, ready), (PER_STATE, PER_STATE), "{:?}", rows[0]);
     let all: Vec<String> = (0..BEADS).map(id).collect();
     let (rc, by_key) = r.lc(&["list", "--ids", &all.join(",")]);
     assert_eq!(rc, 0, "{by_key}");
-    assert_eq!(rows, serde_json::from_str::<Vec<serde_json::Value>>(&by_key).unwrap());
+    assert_eq!(
+        rows,
+        serde_json::from_str::<Vec<serde_json::Value>>(&by_key).unwrap()
+    );
 }
-

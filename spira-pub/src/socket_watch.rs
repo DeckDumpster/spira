@@ -17,7 +17,10 @@ pub struct SocketWatch {
 
 impl SocketWatch {
     pub fn new(socket: &Path) -> SocketWatch {
-        let dir = socket.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let dir = socket
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
         SocketWatch {
             inotify: Inotify::init().ok(),
             dir: dir.to_path_buf(),
@@ -33,19 +36,27 @@ impl SocketWatch {
             return Ok(());
         }
         let inotify = self.inotify.as_mut().ok_or("inotify is unavailable")?;
-        inotify.watches().add(&self.dir, WatchMask::CREATE).map_err(|e| format!("cannot watch {}: {e}", self.dir.display()))?;
+        inotify
+            .watches()
+            .add(&self.dir, WatchMask::CREATE)
+            .map_err(|e| format!("cannot watch {}: {e}", self.dir.display()))?;
         self.armed = true;
         Ok(())
     }
 
     pub fn fd(&self) -> Option<RawFd> {
-        self.inotify.as_ref().filter(|_| self.armed).map(|i| i.as_raw_fd())
+        self.inotify
+            .as_ref()
+            .filter(|_| self.armed)
+            .map(|i| i.as_raw_fd())
     }
 
     /// Consumes every queued event; true when the socket may have been created since the last
     /// drain (a lost event counts, since it may have been that one).
     pub fn drain(&mut self) -> bool {
-        let Some(inotify) = self.inotify.as_mut() else { return false };
+        let Some(inotify) = self.inotify.as_mut() else {
+            return false;
+        };
         let mut created = false;
         let mut buf = [0u8; 4096];
         loop {
@@ -54,7 +65,8 @@ impl SocketWatch {
                     let mut any = false;
                     for e in events {
                         any = true;
-                        created |= e.mask.contains(EventMask::Q_OVERFLOW) || e.name == Some(self.file.as_os_str());
+                        created |= e.mask.contains(EventMask::Q_OVERFLOW)
+                            || e.name == Some(self.file.as_os_str());
                     }
                     if !any {
                         return created;

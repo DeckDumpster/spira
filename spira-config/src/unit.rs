@@ -18,7 +18,11 @@ pub const LC_SYSTEM_SERVICE: &str = "spira-lc.service";
 /// The installed name of a spira unit: `spira-<base>-<instance>.<kind>`, the form
 /// `install` writes. An empty `instance` defaults to `"prod"`.
 pub fn unit_name(base: &str, kind: &str, instance: &str) -> String {
-    let inst = if instance.is_empty() { "prod" } else { instance };
+    let inst = if instance.is_empty() {
+        "prod"
+    } else {
+        instance
+    };
     format!("spira-{base}-{inst}.{kind}")
 }
 
@@ -71,8 +75,14 @@ mod tests {
     #[test_id(twwjen2)]
     #[test]
     fn unit_name_carries_the_instance_suffix() {
-        assert_eq!(unit_name("submission", "service", "prod"), "spira-submission-prod.service");
-        assert_eq!(unit_name("submission", "service", "test"), "spira-submission-test.service");
+        assert_eq!(
+            unit_name("submission", "service", "prod"),
+            "spira-submission-prod.service"
+        );
+        assert_eq!(
+            unit_name("submission", "service", "test"),
+            "spira-submission-test.service"
+        );
         assert_eq!(unit_name("loom", "service", ""), "spira-loom-prod.service");
     }
 }

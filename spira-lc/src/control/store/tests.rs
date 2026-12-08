@@ -83,8 +83,15 @@ fn audits_at<B: Backend>(s: &Store<B>, rev: u64) -> (bool, Vec<Audit>) {
 }
 
 fn seed_judged(s: &Store<MemBackend>, id: &str, request: &str) {
-    let judged = [Judged { id: id.into(), claimable: true, ..Default::default() }];
-    let pass = Pass { judged_at: "2026-10-31T12:00:00Z".into(), ..Default::default() };
+    let judged = [Judged {
+        id: id.into(),
+        claimable: true,
+        ..Default::default()
+    }];
+    let pass = Pass {
+        judged_at: "2026-10-31T12:00:00Z".into(),
+        ..Default::default()
+    };
     s.publish_readiness(&judged, &pass, &req(request)).unwrap();
 }
 
@@ -120,7 +127,11 @@ fn a_readiness_pass_between_a_read_and_a_claim_does_not_conflict_the_claim() {
 }
 
 fn publish_at(s: &Store<MemBackend>, judged: &[Judged], at: &str, request: &str) -> u64 {
-    let pass = Pass { judged_at: at.into(), planning_watermark: Some(at.into()), ..Default::default() };
+    let pass = Pass {
+        judged_at: at.into(),
+        planning_watermark: Some(at.into()),
+        ..Default::default()
+    };
     s.publish_readiness(judged, &pass, &req(request)).unwrap()
 }
 
@@ -128,13 +139,19 @@ fn two_judged(s: &Store<MemBackend>) -> Vec<Judged> {
     ["sp-a", "sp-b"]
         .map(|id| {
             created(s, id);
-            Judged { id: id.into(), claimable: true, ..Default::default() }
+            Judged {
+                id: id.into(),
+                claimable: true,
+                ..Default::default()
+            }
         })
         .into()
 }
 
 fn readiness_mod_revs(s: &Store<MemBackend>) -> Vec<u64> {
-    ["sp-a", "sp-b"].map(|id| s.readiness(id).unwrap().unwrap().mod_rev.main).into()
+    ["sp-a", "sp-b"]
+        .map(|id| s.readiness(id).unwrap().unwrap().mod_rev.main)
+        .into()
 }
 
 #[test_id(tp61hwe)]
@@ -157,7 +174,13 @@ fn a_pass_puts_exactly_the_record_whose_claim_fields_changed() {
         ("claimable", |j| j.claimable = false),
         ("blocked_by", |j| j.blocked_by = vec!["sp-z".into()]),
         ("verdict", |j| j.verdict = Some("held".into())),
-        ("gates", |j| j.gates = [("sp-z".to_string(), Some(spira_config::edges::gate(BeadState::Working, None, false)))].into()),
+        ("gates", |j| {
+            j.gates = [(
+                "sp-z".to_string(),
+                Some(spira_config::edges::gate(BeadState::Working, None, false)),
+            )]
+            .into()
+        }),
     ];
     for (field, change) in changes {
         let (s, _, _) = fresh();
@@ -168,7 +191,11 @@ fn a_pass_puts_exactly_the_record_whose_claim_fields_changed() {
         let rev = publish_at(&s, &judged, "2026-10-31T12:00:09Z", "pass-2");
         assert_eq!(readiness_mod_revs(&s), vec![before[0], rev], "{field}");
         let put = s.readiness("sp-b").unwrap().unwrap().value;
-        assert_eq!(put.judged_at.as_deref(), Some("2026-10-31T12:00:09Z"), "{field}");
+        assert_eq!(
+            put.judged_at.as_deref(),
+            Some("2026-10-31T12:00:09Z"),
+            "{field}"
+        );
     }
 }
 
@@ -190,7 +217,10 @@ fn a_repeated_rejudge_mark_moves_the_readiness_revision_each_time() {
 fn the_first_claim_judgement_of_a_record_is_written_even_when_it_matches_the_defaults() {
     let (s, _, _) = fresh();
     created(&s, "sp-a");
-    let judged = [Judged { id: "sp-a".into(), ..Default::default() }];
+    let judged = [Judged {
+        id: "sp-a".into(),
+        ..Default::default()
+    }];
     publish_at(&s, &judged, "2026-10-31T12:00:00Z", "pass-1");
     assert!(s.readiness("sp-a").unwrap().unwrap().value.judged_for_claim);
 }
@@ -201,19 +231,31 @@ fn a_claim_on_a_judgement_an_earlier_pass_wrote_applies_and_records_that_writes_
     let (s, _, _) = fresh();
     created(&s, "sp-a");
     let gates = [("sp-gone".to_string(), None)].into();
-    let judged = [Judged { id: "sp-a".into(), claimable: true, gates, ..Default::default() }];
+    let judged = [Judged {
+        id: "sp-a".into(),
+        claimable: true,
+        gates,
+        ..Default::default()
+    }];
     publish_at(&s, &judged, "2026-10-31T12:00:00Z", "pass-1");
     let written_at = s.readiness("sp-a").unwrap().unwrap().value.judged_at_rev;
     created(&s, "sp-b");
     publish_at(&s, &judged, "2026-10-31T12:00:09Z", "pass-2");
     let (out, _) = s
-        .claim("sp-a", &ev(BeadState::Ready, 0, claim("dwarf-1", 160), "dwarf-1", 100), &req("claim-1"))
+        .claim(
+            "sp-a",
+            &ev(BeadState::Ready, 0, claim("dwarf-1", 160), "dwarf-1", 100),
+            &req("claim-1"),
+        )
         .unwrap();
     let Outcome::Applied { rev, .. } = out else {
         panic!("{out:?}")
     };
     let (_, audits) = audits_at(&s, rev);
-    assert_eq!(audits[0].evidence["Claim"]["judged"]["judged_at_rev"], written_at);
+    assert_eq!(
+        audits[0].evidence["Claim"]["judged"]["judged_at_rev"],
+        written_at
+    );
 }
 
 #[test_id(tc1w5hb)]
@@ -1070,7 +1112,9 @@ fn records_are_listed_from_one_snapshot_with_its_rev_and_without_other_kinds() {
     created(&s, "sp-b");
     seed_judged(&s, "sp-a", "p");
     let rev = s.contract().head().unwrap();
-    let records = s.records_page(rev, None, None, None, None, |_| true).unwrap();
+    let records = s
+        .records_page(rev, None, None, None, None, |_| true)
+        .unwrap();
     assert_eq!(
         records
             .iter()
@@ -1100,11 +1144,28 @@ fn a_transition_the_store_commits_is_shipped_with_its_machine_states_bead_and_ac
     let (b, clock) = (MemBackend::new(), VirtualClock::new(0));
     let s = open(&b, &clock).with_shipper(spira_otel::vlogs::Shipper::start(&logs.url()));
     created(&s, "sp-a");
-    s.claim("sp-a", &ev(BeadState::Ready, 0, claim("dwarf-1", 102), "dwarf-1", 100), &req("claim-1")).unwrap();
-    let got: Vec<serde_json::Value> = logs.wait_records(1, Duration::from_secs(5)).into_iter().filter(|r| r["event"] == "Claim").collect();
+    s.claim(
+        "sp-a",
+        &ev(BeadState::Ready, 0, claim("dwarf-1", 102), "dwarf-1", 100),
+        &req("claim-1"),
+    )
+    .unwrap();
+    let got: Vec<serde_json::Value> = logs
+        .wait_records(1, Duration::from_secs(5))
+        .into_iter()
+        .filter(|r| r["event"] == "Claim")
+        .collect();
     assert_eq!(got.len(), 1, "{got:?}");
     let r = &got[0];
-    for (k, v) in [("kind_tag", "transition"), ("stream", "lifecycle.bead"), ("machine", "bead"), ("from", "READY"), ("to", "WORKING"), ("bead_id", "sp-a"), ("actor", "dwarf-1")] {
+    for (k, v) in [
+        ("kind_tag", "transition"),
+        ("stream", "lifecycle.bead"),
+        ("machine", "bead"),
+        ("from", "READY"),
+        ("to", "WORKING"),
+        ("bead_id", "sp-a"),
+        ("actor", "dwarf-1"),
+    ] {
         assert_eq!(r[k], v, "{k}: {r}");
     }
     assert_eq!(r["at"], 100);
@@ -1119,20 +1180,67 @@ fn a_refused_transition_and_a_retried_request_ship_nothing() {
     let (b, clock) = (MemBackend::new(), VirtualClock::new(0));
     let s = open(&b, &clock).with_shipper(spira_otel::vlogs::Shipper::start(&logs.url()));
     created(&s, "sp-a");
-    let claimed = |id: &str| s.claim("sp-a", &ev(BeadState::Ready, 0, claim("dwarf-1", 102), "dwarf-1", 100), &req(id)).unwrap();
+    let claimed = |id: &str| {
+        s.claim(
+            "sp-a",
+            &ev(BeadState::Ready, 0, claim("dwarf-1", 102), "dwarf-1", 100),
+            &req(id),
+        )
+        .unwrap()
+    };
     claimed("claim-1");
     claimed("claim-1");
-    let _ = s.apply("sp-a", &ev(BeadState::Ready, 0, BeadEventKind::HolderDead, "reaper", 101), &req("refused-1"));
-    let renewed = s.apply("sp-a", &ev(BeadState::Working, 1, BeadEventKind::Renew { lease_until: 200 }, "dwarf-1", 103), &req("renew-1")).unwrap();
-    assert!(matches!(renewed, Outcome::Applied { .. }), "the renew is a legal event that leaves the state where it was");
+    let _ = s.apply(
+        "sp-a",
+        &ev(
+            BeadState::Ready,
+            0,
+            BeadEventKind::HolderDead,
+            "reaper",
+            101,
+        ),
+        &req("refused-1"),
+    );
+    let renewed = s
+        .apply(
+            "sp-a",
+            &ev(
+                BeadState::Working,
+                1,
+                BeadEventKind::Renew { lease_until: 200 },
+                "dwarf-1",
+                103,
+            ),
+            &req("renew-1"),
+        )
+        .unwrap();
+    assert!(
+        matches!(renewed, Outcome::Applied { .. }),
+        "the renew is a legal event that leaves the state where it was"
+    );
     created(&s, "sp-b");
-    s.claim("sp-b", &ev(BeadState::Ready, 0, claim("dwarf-2", 102), "dwarf-2", 102), &req("claim-b")).unwrap();
+    s.claim(
+        "sp-b",
+        &ev(BeadState::Ready, 0, claim("dwarf-2", 102), "dwarf-2", 102),
+        &req("claim-b"),
+    )
+    .unwrap();
     let both = logs.wait_records(2, Duration::from_secs(5));
     assert!(both.iter().any(|r| r["bead_id"] == "sp-b"), "the shipper is first in, first out: once sp-b's claim is here, everything before it is: {both:?}");
-    let claims = logs.records().into_iter().filter(|r| r["event"] == "Claim" && r["bead_id"] == "sp-a").count();
+    let claims = logs
+        .records()
+        .into_iter()
+        .filter(|r| r["event"] == "Claim" && r["bead_id"] == "sp-a")
+        .count();
     assert_eq!(claims, 1, "the retried request shipped once");
-    assert!(logs.records().iter().all(|r| r["event"] != "HolderDead"), "a refused event is no transition");
-    assert!(logs.records().iter().all(|r| r["event"] != "Renew"), "an event that leaves the state where it was is no move, as the gantt reads it");
+    assert!(
+        logs.records().iter().all(|r| r["event"] != "HolderDead"),
+        "a refused event is no transition"
+    );
+    assert!(
+        logs.records().iter().all(|r| r["event"] != "Renew"),
+        "an event that leaves the state where it was is no move, as the gantt reads it"
+    );
 }
 
 #[derive(Clone, Default)]
@@ -1321,7 +1429,9 @@ fn a_beads_history_grows_with_its_moves_not_its_renewals() {
     let phase = ev(
         BeadState::Working,
         4,
-        BeadEventKind::Phase { phase: lifecycle::bead::DwarfPhase::Building },
+        BeadEventKind::Phase {
+            phase: lifecycle::bead::DwarfPhase::Building,
+        },
         "dwarf-1",
         104,
     );
@@ -1334,7 +1444,9 @@ fn a_beads_history_grows_with_its_moves_not_its_renewals() {
         "dwarf-2",
         105,
     );
-    let out = s.renew_lease("sp-a", &f, &stranger, &req("renew-4")).unwrap();
+    let out = s
+        .renew_lease("sp-a", &f, &stranger, &req("renew-4"))
+        .unwrap();
     assert!(matches!(out, Outcome::Refused { .. }), "{out:?}");
 
     let h = s.history("sp-a", Some("bead")).unwrap();
@@ -1348,7 +1460,10 @@ fn a_beads_history_grows_with_its_moves_not_its_renewals() {
     );
     assert!(seen.contains(&("Claim", true)), "{seen:?}");
     assert!(seen.contains(&("Phase", true)), "{seen:?}");
-    assert!(seen.contains(&("Renew", false)), "the refusal is kept: {seen:?}");
+    assert!(
+        seen.contains(&("Renew", false)),
+        "the refusal is kept: {seen:?}"
+    );
 }
 
 #[test_id(tkf8x6c)]
@@ -1396,14 +1511,30 @@ fn a_non_holders_renewal_is_refused_and_the_lock_expiry_is_unchanged() {
 }
 
 fn refs_of(pairs: &[(&str, &str)]) -> super::ExternalRefs {
-    let held: std::collections::BTreeMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    let held: std::collections::BTreeMap<String, String> = pairs
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
     std::sync::Arc::new(move |id: &str| Ok(held.get(id).cloned()))
 }
 
 fn dropped(s: &Store<MemBackend>, id: &str, request: &str) -> Outcome {
     let cur = s.record(id).unwrap().unwrap();
-    let kind = BeadEventKind::Drop { reason: lifecycle::reason::DropReason::Unwanted };
-    s.apply(id, &ev(cur.value.row.state, cur.value.row.version, kind, "operator", 120), &req(request)).unwrap()
+    let kind = BeadEventKind::Drop {
+        reason: lifecycle::reason::DropReason::Unwanted,
+    };
+    s.apply(
+        id,
+        &ev(
+            cur.value.row.state,
+            cur.value.row.version,
+            kind,
+            "operator",
+            120,
+        ),
+        &req(request),
+    )
+    .unwrap()
 }
 
 #[test_id(tanzft1)]
@@ -1412,26 +1543,45 @@ fn a_github_bead_entering_a_terminal_state_enqueues_exactly_one_closeout() {
     let (s, _, _) = fresh();
     let s = s.with_refs(refs_of(&[("sp-gh", "github:o/r#7")]));
     created(&s, "sp-gh");
-    assert!(s.gh_closeouts().unwrap().is_empty(), "nothing is owed before the bead is terminal");
-    assert!(matches!(dropped(&s, "sp-gh", "drop-1"), Outcome::Applied { .. }));
+    assert!(
+        s.gh_closeouts().unwrap().is_empty(),
+        "nothing is owed before the bead is terminal"
+    );
+    assert!(matches!(
+        dropped(&s, "sp-gh", "drop-1"),
+        Outcome::Applied { .. }
+    ));
     let rows = s.gh_closeouts().unwrap();
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].0, "sp-gh");
     assert_eq!(rows[0].1["external_ref"], "github:o/r#7");
     assert_eq!(rows[0].1["outcome_state"], "DROPPED");
     assert_eq!(rows[0].1["attempts"], 0);
-    assert!(matches!(dropped(&s, "sp-gh", "drop-2"), Outcome::Refused { .. }), "a repeated terminal event is refused");
-    assert_eq!(s.gh_closeouts().unwrap().len(), 1, "a repeated event enqueues none");
+    assert!(
+        matches!(dropped(&s, "sp-gh", "drop-2"), Outcome::Refused { .. }),
+        "a repeated terminal event is refused"
+    );
+    assert_eq!(
+        s.gh_closeouts().unwrap().len(),
+        1,
+        "a repeated event enqueues none"
+    );
 }
 
 #[test_id(tobsi19)]
 #[test]
 fn a_bead_with_no_or_a_non_github_reference_enqueues_nothing() {
     let (s, _, _) = fresh();
-    let s = s.with_refs(refs_of(&[("sp-jira", "jira:X-1"), ("sp-untrusted", "github-untrusted:o/r#3")]));
+    let s = s.with_refs(refs_of(&[
+        ("sp-jira", "jira:X-1"),
+        ("sp-untrusted", "github-untrusted:o/r#3"),
+    ]));
     for id in ["sp-none", "sp-jira", "sp-untrusted"] {
         created(&s, id);
-        assert!(matches!(dropped(&s, id, &format!("drop-{id}")), Outcome::Applied { .. }));
+        assert!(matches!(
+            dropped(&s, id, &format!("drop-{id}")),
+            Outcome::Applied { .. }
+        ));
     }
     assert!(s.gh_closeouts().unwrap().is_empty());
 }
@@ -1440,13 +1590,33 @@ fn a_bead_with_no_or_a_non_github_reference_enqueues_nothing() {
 #[test]
 fn a_reference_the_content_store_cannot_read_fails_the_transition_closed() {
     let (s, _, _) = fresh();
-    let s = s.with_refs(std::sync::Arc::new(|_: &str| Err("content store down".to_string())));
+    let s = s.with_refs(std::sync::Arc::new(|_: &str| {
+        Err("content store down".to_string())
+    }));
     created(&s, "sp-gh");
     let cur = s.record("sp-gh").unwrap().unwrap();
-    let kind = BeadEventKind::Drop { reason: lifecycle::reason::DropReason::Unwanted };
-    let err = s.apply("sp-gh", &ev(cur.value.row.state, cur.value.row.version, kind, "operator", 120), &req("drop-1")).unwrap_err();
+    let kind = BeadEventKind::Drop {
+        reason: lifecycle::reason::DropReason::Unwanted,
+    };
+    let err = s
+        .apply(
+            "sp-gh",
+            &ev(
+                cur.value.row.state,
+                cur.value.row.version,
+                kind,
+                "operator",
+                120,
+            ),
+            &req("drop-1"),
+        )
+        .unwrap_err();
     assert!(err.to_string().contains("content store down"), "{err}");
-    assert_eq!(s.record("sp-gh").unwrap().unwrap().value.row.state, BeadState::Ready, "the bead did not move");
+    assert_eq!(
+        s.record("sp-gh").unwrap().unwrap().value.row.state,
+        BeadState::Ready,
+        "the bead did not move"
+    );
 }
 
 #[test_id(tde9xud)]
@@ -1460,11 +1630,17 @@ fn a_closeout_is_asked_failed_and_done_idempotently() {
     assert!(s.gh_closeout_failed("sp-gh", &req("f2")).unwrap());
     assert!(s.gh_closeout_asked("sp-gh", "sp-ask1", &req("a1")).unwrap());
     let row = s.gh_closeout("sp-gh").unwrap().unwrap();
-    assert_eq!((row["attempts"].as_u64(), row["ask_id"].as_str()), (Some(2), Some("sp-ask1")));
+    assert_eq!(
+        (row["attempts"].as_u64(), row["ask_id"].as_str()),
+        (Some(2), Some("sp-ask1"))
+    );
     s.gh_closeout_done("sp-gh", &req("d1")).unwrap();
     s.gh_closeout_done("sp-gh", &req("d2")).unwrap();
     assert!(s.gh_closeouts().unwrap().is_empty());
-    assert!(!s.gh_closeout_failed("sp-gh", &req("f3")).unwrap(), "no row is no failure to count");
+    assert!(
+        !s.gh_closeout_failed("sp-gh", &req("f3")).unwrap(),
+        "no row is no failure to count"
+    );
 }
 
 #[test_id(tfrkin8)]
@@ -1475,16 +1651,29 @@ fn the_pending_verb_names_every_column_the_drain_reads() {
     created(&s, "sp-gh");
     dropped(&s, "sp-gh", "drop-1");
     let args = |v: &[&str]| v.iter().map(|a| a.to_string()).collect::<Vec<_>>();
-    let (code, out) = crate::control::gh_closeout::run(&s, &args(&["gh-closeout", "pending"]), "req-1");
+    let (code, out) =
+        crate::control::gh_closeout::run(&s, &args(&["gh-closeout", "pending"]), "req-1");
     assert_eq!(code, 0, "{out}");
     let rows: serde_json::Value = serde_json::from_str(&out).unwrap();
     let row = &rows[0];
-    for k in ["bead_id", "external_ref", "outcome_state", "sha", "ask_id", "enqueued_at", "attempts"] {
+    for k in [
+        "bead_id",
+        "external_ref",
+        "outcome_state",
+        "sha",
+        "ask_id",
+        "enqueued_at",
+        "attempts",
+    ] {
         assert!(row.get(k).is_some(), "{k} missing from {row}");
     }
-    let (code, _) = crate::control::gh_closeout::run(&s, &args(&["gh-closeout", "done", "sp-gh"]), "req-2");
+    let (code, _) =
+        crate::control::gh_closeout::run(&s, &args(&["gh-closeout", "done", "sp-gh"]), "req-2");
     assert_eq!(code, 0);
-    assert_eq!(crate::control::gh_closeout::run(&s, &args(&["gh-closeout", "pending"]), "req-3").1, "[]");
+    assert_eq!(
+        crate::control::gh_closeout::run(&s, &args(&["gh-closeout", "pending"]), "req-3").1,
+        "[]"
+    );
 }
 
 mod on_sqlite {
@@ -1499,22 +1688,59 @@ mod on_sqlite {
 
     fn sqlite() -> (testkit::TempDir, Store<SqliteBackend>) {
         let dir = testkit::TempDir::new("lc-sqlite-store");
-        let backend = SqliteBackend::open(&dir.join("control.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+        let backend = SqliteBackend::open(
+            &dir.join("control.db"),
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
         let clock = VirtualClock::new(AT as u64 * 1_000);
-        let contract = Contract::open(backend, Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: super::FLOOR_MS }).unwrap();
+        let contract = Contract::open(
+            backend,
+            Ports::virtual_clock(&clock),
+            Config {
+                min_lock_ttl_ms: super::FLOOR_MS,
+            },
+        )
+        .unwrap();
         (dir, Store::new(contract, super::FLOOR_MS))
     }
 
     fn ok(s: &Store<SqliteBackend>, argv: &[&str]) -> String {
         let args: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
         let request = crate::control::served::request_id();
-        let (code, out) = state::run(s, &args, &Call { now: AT, request: &request, inputs: &crate::control::claimable::FIXED });
+        let (code, out) = state::run(
+            s,
+            &args,
+            &Call {
+                now: AT,
+                request: &request,
+                inputs: &crate::control::claimable::FIXED,
+            },
+        );
         assert_eq!(code, 0, "{argv:?}: {out}");
         out
     }
 
     fn claim(s: &Store<SqliteBackend>, id: &str) {
-        ok(s, &["event", "bead", id, "--expect", "READY", "--version", "0", "--actor", "t", "--kind", r#"{"Claim":{"holder":"dwarf-1","lease_until":1767229200}}"#]);
+        ok(
+            s,
+            &[
+                "event",
+                "bead",
+                id,
+                "--expect",
+                "READY",
+                "--version",
+                "0",
+                "--actor",
+                "t",
+                "--kind",
+                r#"{"Claim":{"holder":"dwarf-1","lease_until":1767229200}}"#,
+            ],
+        );
     }
 
     #[test_id(t5frjsb)]
@@ -1524,8 +1750,15 @@ mod on_sqlite {
         ok(&s, &["create-bead", "sp-a", "--repo", "spira", "--ready"]);
         let shown: serde_json::Value = serde_json::from_str(&ok(&s, &["show", "sp-a"])).unwrap();
         assert_eq!(shown["bead"]["state"], "READY", "{shown}");
-        let listed: Vec<serde_json::Value> = serde_json::from_str(&ok(&s, &["list", "--ids", "sp-a"])).unwrap();
-        assert_eq!(listed.iter().map(|r| r["bead_id"].as_str().unwrap()).collect::<Vec<_>>(), ["sp-a"]);
+        let listed: Vec<serde_json::Value> =
+            serde_json::from_str(&ok(&s, &["list", "--ids", "sp-a"])).unwrap();
+        assert_eq!(
+            listed
+                .iter()
+                .map(|r| r["bead_id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["sp-a"]
+        );
         claim(&s, "sp-a");
         let shown: serde_json::Value = serde_json::from_str(&ok(&s, &["show", "sp-a"])).unwrap();
         assert_eq!(shown["bead"]["state"], "WORKING", "{shown}");
@@ -1538,11 +1771,23 @@ mod on_sqlite {
         ok(&s, &["create-bead", "sp-a", "--repo", "spira", "--ready"]);
         let args: Vec<String> = ["list", "--live", "--bare"].map(String::from).to_vec();
         let request = crate::control::served::request_id();
-        let (code, out) = state::run(&s, &args, &Call { now: AT, request: &request, inputs: &crate::control::claimable::UNREADABLE });
+        let (code, out) = state::run(
+            &s,
+            &args,
+            &Call {
+                now: AT,
+                request: &request,
+                inputs: &crate::control::claimable::UNREADABLE,
+            },
+        );
         assert_eq!(code, 0, "{out}");
         let rows: Vec<serde_json::Value> = serde_json::from_str(&out).unwrap();
         assert_eq!(rows.len(), 1, "{out}");
-        assert_eq!((rows[0]["bead_id"].as_str(), rows[0]["state"].as_str()), (Some("sp-a"), Some("READY")), "{out}");
+        assert_eq!(
+            (rows[0]["bead_id"].as_str(), rows[0]["state"].as_str()),
+            (Some("sp-a"), Some("READY")),
+            "{out}"
+        );
         assert!(rows[0]["claim_view"].is_null(), "{out}");
     }
 
@@ -1551,7 +1796,8 @@ mod on_sqlite {
     fn a_list_without_bare_still_carries_the_claim_view() {
         let (_dir, s) = sqlite();
         ok(&s, &["create-bead", "sp-a", "--repo", "spira", "--ready"]);
-        let rows: Vec<serde_json::Value> = serde_json::from_str(&ok(&s, &["list", "--live"])).unwrap();
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_str(&ok(&s, &["list", "--live"])).unwrap();
         assert!(!rows[0]["claim_view"].is_null(), "{rows:?}");
     }
 
@@ -1561,12 +1807,29 @@ mod on_sqlite {
         let (_dir, s) = sqlite();
         ok(&s, &["create-bead", "sp-a", "--repo", "spira", "--ready"]);
         claim(&s, "sp-a");
-        let listed: Vec<serde_json::Value> = serde_json::from_str(&ok(&s, &["list", "--live"])).unwrap();
-        assert_eq!((listed[0]["worked_s"].as_str(), listed[0]["sessions"].as_str()), (Some("0"), Some("1")));
+        let listed: Vec<serde_json::Value> =
+            serde_json::from_str(&ok(&s, &["list", "--live"])).unwrap();
+        assert_eq!(
+            (
+                listed[0]["worked_s"].as_str(),
+                listed[0]["sessions"].as_str()
+            ),
+            (Some("0"), Some("1"))
+        );
         let shown: serde_json::Value = serde_json::from_str(&ok(&s, &["show", "sp-a"])).unwrap();
         assert_eq!(shown["bead"]["sessions"].as_str(), Some("1"), "{shown}");
-        assert_eq!((listed[0]["builder_claims"].as_str(), shown["bead"]["builder_claims"].as_str()), (Some("0"), Some("0")));
-        assert_eq!(shown["bead"]["session_ends"], serde_json::json!([]), "{shown}");
+        assert_eq!(
+            (
+                listed[0]["builder_claims"].as_str(),
+                shown["bead"]["builder_claims"].as_str()
+            ),
+            (Some("0"), Some("0"))
+        );
+        assert_eq!(
+            shown["bead"]["session_ends"],
+            serde_json::json!([]),
+            "{shown}"
+        );
     }
 }
 

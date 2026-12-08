@@ -38,10 +38,10 @@ mod list_live;
 mod list_page;
 mod open_items;
 mod promote;
-mod stack_on;
 mod queue_fields;
 mod readiness;
 mod requeue_orphans;
+mod stack_on;
 
 const AT: i64 = 1_767_225_600;
 
@@ -64,8 +64,7 @@ impl Rig {
     }
 }
 
-impl Rig<SqliteBackend> {
-}
+impl Rig<SqliteBackend> {}
 
 impl<B: Backend> Rig<B> {
     fn on(b: B, clock: &VirtualClock) -> Self {
@@ -84,8 +83,16 @@ impl<B: Backend> Rig<B> {
     }
 
     fn with_refs(self, pairs: &[(&str, &str)]) -> Self {
-        let held: std::collections::BTreeMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        Rig { s: self.s.with_refs(std::sync::Arc::new(move |id: &str| Ok(held.get(id).cloned()))), n: self.n }
+        let held: std::collections::BTreeMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        Rig {
+            s: self.s.with_refs(std::sync::Arc::new(move |id: &str| {
+                Ok(held.get(id).cloned())
+            })),
+            n: self.n,
+        }
     }
 
     fn req(&self) -> Request {
@@ -101,7 +108,8 @@ impl<B: Backend> Rig<B> {
             &args,
             &Call {
                 now: AT,
-                request: &req.id, inputs: &crate::control::claimable::FIXED,
+                request: &req.id,
+                inputs: &crate::control::claimable::FIXED,
             },
         )
     }
@@ -188,7 +196,10 @@ fn put_records<B: Backend>(r: &Rig<B>, rows: &[(String, &str, BeadState)]) {
         for (id, repo, state) in chunk {
             let mut rec = crate::control::records::LifecycleRecord::born(id, Some(repo), None, AT);
             rec.row.state = *state;
-            txn = txn.put(&keys::lifecycle(id), state_store::Object::new(crate::control::records::encode(&rec).unwrap()));
+            txn = txn.put(
+                &keys::lifecycle(id),
+                state_store::Object::new(crate::control::records::encode(&rec).unwrap()),
+            );
         }
         r.s.contract().txn(&txn, &r.req()).unwrap();
     }
@@ -279,7 +290,8 @@ fn cloned_certified<B: Backend>(r: &Rig<B>, from: usize, to: usize) {
     let copied: Vec<(String, String)> = [keys::lifecycle(&template), format!("gates/{template}")]
         .into_iter()
         .map(|key| {
-            let raw = String::from_utf8(r.s.contract().get(&key).unwrap().unwrap().value.encode()).unwrap();
+            let raw = String::from_utf8(r.s.contract().get(&key).unwrap().unwrap().value.encode())
+                .unwrap();
             (key, raw)
         })
         .collect();
@@ -289,7 +301,10 @@ fn cloned_certified<B: Backend>(r: &Rig<B>, from: usize, to: usize) {
         for (key, raw) in &copied {
             for i in chunk {
                 let id = format!("sp-{i:03}");
-                t = t.put(&key.replace(&template, &id), state_store::Object::decode(raw.replace(&template, &id).as_bytes()).unwrap());
+                t = t.put(
+                    &key.replace(&template, &id),
+                    state_store::Object::decode(raw.replace(&template, &id).as_bytes()).unwrap(),
+                );
             }
         }
         assert!(r.s.contract().txn(&t, &r.req()).unwrap().succeeded);
@@ -302,14 +317,21 @@ fn rounds_of_certified<B: Backend>(r: &Rig<B>, from: usize, to: usize, open: &[u
     for i in from..to {
         let (id, round) = (format!("sp-{i:03}"), format!("b-{i:03}"));
         let members = vec![(id, T1.to_string())];
-        let cut = Cut { batch_id: &round, at: AT - 100 * i as i64, ..r.cut_spec(&members) };
+        let cut = Cut {
+            batch_id: &round,
+            at: AT - 100 * i as i64,
+            ..r.cut_spec(&members)
+        };
         let p = r.s.plan_cut(&cut).unwrap();
         r.s.run_planned(p, &r.req(), "cut").unwrap();
         if !open.contains(&i) {
             let key = keys::batch("spira", &round);
             let (_, mut rec) = r.s.batch(&round).unwrap().unwrap();
             rec.value.row.state = BatchState::Landed;
-            let put = state_store::Txn::new().put(&key, state_store::Object::new(crate::control::records::encode(&rec.value).unwrap()));
+            let put = state_store::Txn::new().put(
+                &key,
+                state_store::Object::new(crate::control::records::encode(&rec.value).unwrap()),
+            );
             r.s.contract().txn(&put, &r.req()).unwrap();
         }
     }
@@ -318,12 +340,18 @@ fn rounds_of_certified<B: Backend>(r: &Rig<B>, from: usize, to: usize, open: &[u
 fn end_round<B: Backend>(r: &Rig<B>, round: &str, state: BatchState) {
     let (_, mut rec) = r.s.batch(round).unwrap().unwrap();
     rec.value.row.state = state;
-    let put = state_store::Txn::new().put(&keys::batch("spira", round), state_store::Object::new(crate::control::records::encode(&rec.value).unwrap()));
+    let put = state_store::Txn::new().put(
+        &keys::batch("spira", round),
+        state_store::Object::new(crate::control::records::encode(&rec.value).unwrap()),
+    );
     r.s.contract().txn(&put, &r.req()).unwrap();
 }
 
 fn ranges_of_rounds(reads: &[(&'static str, String, usize)]) -> usize {
-    reads.iter().filter(|(k, p, _)| *k == "range" && p.starts_with(keys::BATCHES)).count()
+    reads
+        .iter()
+        .filter(|(k, p, _)| *k == "range" && p.starts_with(keys::BATCHES))
+        .count()
 }
 
 fn set_round_fields(r: &Rig, fields: serde_json::Value) {
@@ -332,7 +360,10 @@ fn set_round_fields(r: &Rig, fields: serde_json::Value) {
     let mut value = item.value.clone();
     value.data["round"] = fields;
     let t = state_store::Txn::new()
-        .when(state_store::Compare::ModRev(key.clone(), Some(item.mod_rev)))
+        .when(state_store::Compare::ModRev(
+            key.clone(),
+            Some(item.mod_rev),
+        ))
         .put(&key, value);
     assert!(r.s.contract().txn(&t, &r.req()).unwrap().succeeded);
 }

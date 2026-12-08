@@ -24,7 +24,9 @@ pub const WIRED: &[(&str, &str)] = &[
 /// A kind is lowercase dotted segments of `[a-z0-9]`, at most 32 characters (the column).
 pub fn kind_valid(k: &str) -> Result<(), String> {
     if k.is_empty()
-        || !k.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.')
+        || !k
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.')
         || k.starts_with('.')
         || k.ends_with('.')
         || k.contains("..")
@@ -69,12 +71,16 @@ impl Rule for EventTaxonomy {
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         let kinds_text = tree.read_text(KINDS_FILE);
-        let kinds: Vec<String> = allow_lines(&kinds_text).iter().map(|l| l.trim().to_string()).collect();
+        let kinds: Vec<String> = allow_lines(&kinds_text)
+            .iter()
+            .map(|l| l.trim().to_string())
+            .collect();
         if kinds.is_empty() {
             return Err(LintError::BadAllow {
                 file: KINDS_FILE.into(),
                 line: 0,
-                reason: "declares no event kinds — refusing to judge call sites against nothing".into(),
+                reason: "declares no event kinds — refusing to judge call sites against nothing"
+                    .into(),
             });
         }
         let mut out = Vec::new();
@@ -101,7 +107,11 @@ impl Rule for EventTaxonomy {
         // that had nothing to do with the taxonomy itself.
         let mut any_wired = false;
         for (file, k) in WIRED {
-            let needle = if file.ends_with(".rs") { format!("\"{k}\"") } else { format!("spira_event {k} ") };
+            let needle = if file.ends_with(".rs") {
+                format!("\"{k}\"")
+            } else {
+                format!("spira_event {k} ")
+            };
             if tree.text_of(file).is_some_and(|t| t.contains(&needle)) {
                 any_wired = true;
             } else {
@@ -123,7 +133,12 @@ impl Rule for EventTaxonomy {
                 continue;
             }
             if let Err(why) = kind_valid(k) {
-                out.push(Finding { rule: NAME, path: KINDS_FILE.into(), line: Some(i + 1), message: format!("kind '{k}': {why}") });
+                out.push(Finding {
+                    rule: NAME,
+                    path: KINDS_FILE.into(),
+                    line: Some(i + 1),
+                    message: format!("kind '{k}': {why}"),
+                });
             }
         }
         Ok(out)
@@ -136,9 +151,7 @@ declare it in spira-lint/event-kinds (lowercase dotted, <= 32 chars)."
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(EventTaxonomy),
-    ]
+    vec![Box::new(EventTaxonomy)]
 }
 
 #[cfg(test)]
@@ -154,7 +167,10 @@ mod tests {
         // fires, which is a fact about this fixture, not about the rule being exercised.
         t.write("spira/an-example.sh", "spira_event bead.landed \"$id\"\n");
         t.write("strand/src/check.rs", "emit(\"branch.reclaimed\");\n");
-        t.write("landing-pass/src/push.rs", "emit(\"bead.landed\"); emit(\"bead.reopened\");\n");
+        t.write(
+            "landing-pass/src/push.rs",
+            "emit(\"bead.landed\"); emit(\"bead.reopened\");\n",
+        );
         vec![
             "spira/an-example.sh".into(),
             "strand/src/check.rs".into(),
@@ -165,7 +181,9 @@ mod tests {
     fn run(t: &TempDir, mut files: Vec<String>, extra: &[&str]) -> Result<Vec<String>, LintError> {
         files.extend(extra.iter().map(|s| s.to_string()));
         let tree = Tree::from_paths(t.path(), files, std::iter::empty::<String>());
-        EventTaxonomy.check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        EventTaxonomy
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     #[test_id(tls1fjd)]
@@ -174,9 +192,15 @@ mod tests {
         let t = TempDir::new("ev");
         t.write(KINDS_FILE, KINDS);
         let files = wired(&t);
-        t.write("spira/x.sh", "  spira_event bead.landed \"$id\"\n# spira_event not.real is a comment\n");
+        t.write(
+            "spira/x.sh",
+            "  spira_event bead.landed \"$id\"\n# spira_event not.real is a comment\n",
+        );
         assert!(run(&t, files.clone(), &["spira/x.sh"]).unwrap().is_empty());
-        t.write("spira/x.sh", "if true; then spira_event bead.landd \"$id\"; fi\n");
+        t.write(
+            "spira/x.sh",
+            "if true; then spira_event bead.landd \"$id\"; fi\n",
+        );
         assert_eq!(
             run(&t, files, &["spira/x.sh"]).unwrap(),
             vec!["event-taxonomy: spira/x.sh:1: emits undeclared kind 'bead.landd' — declare it in spira-lint/event-kinds, or fix the call site"]
@@ -205,7 +229,10 @@ mod tests {
         let t = TempDir::new("ev-wire");
         t.write(KINDS_FILE, KINDS);
         let files = wired(&t);
-        t.write("landing-pass/src/push.rs", "emit(\"bead.landed\"); // bead.reopened moved\n");
+        t.write(
+            "landing-pass/src/push.rs",
+            "emit(\"bead.landed\"); // bead.reopened moved\n",
+        );
         assert_eq!(
             run(&t, files, &[]).unwrap(),
             vec!["event-taxonomy: landing-pass/src/push.rs: no call site emits bead.reopened (expected \"\\\"bead.reopened\\\"\")"]
@@ -227,8 +254,15 @@ mod tests {
         // `spira_event` any more: the shell side of the taxonomy is fully retired.
         t.write("spira/unrelated.sh", "echo hi\n");
         t.write("strand/src/check.rs", "emit(\"branch.reclaimed\");\n");
-        t.write("landing-pass/src/push.rs", "emit(\"bead.landed\"); emit(\"bead.reopened\");\n");
-        let files = vec!["spira/unrelated.sh".into(), "strand/src/check.rs".into(), "landing-pass/src/push.rs".into()];
+        t.write(
+            "landing-pass/src/push.rs",
+            "emit(\"bead.landed\"); emit(\"bead.reopened\");\n",
+        );
+        let files = vec![
+            "spira/unrelated.sh".into(),
+            "strand/src/check.rs".into(),
+            "landing-pass/src/push.rs".into(),
+        ];
         assert_eq!(run(&t, files, &[]), Ok(vec![]));
     }
 
@@ -238,8 +272,14 @@ mod tests {
         let t = TempDir::new("ev-none");
         t.write(KINDS_FILE, KINDS);
         t.write("spira/x.sh", "echo\n");
-        assert_eq!(run(&t, vec!["spira/x.sh".into()], &[]), Err(LintError::EmptyScope));
+        assert_eq!(
+            run(&t, vec!["spira/x.sh".into()], &[]),
+            Err(LintError::EmptyScope)
+        );
         t.write(KINDS_FILE, "");
-        assert!(matches!(run(&t, vec!["spira/x.sh".into()], &[]), Err(LintError::BadAllow { .. })));
+        assert!(matches!(
+            run(&t, vec!["spira/x.sh".into()], &[]),
+            Err(LintError::BadAllow { .. })
+        ));
     }
 }

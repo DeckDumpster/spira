@@ -125,7 +125,9 @@ pub const DORMANT_RECHECK: Duration = Duration::from_secs(60);
 /// Asks the running `source` to reload. Only this source reloads; any other name is refused.
 pub fn reload(source: &str) -> Result<String, String> {
     if source != NAME {
-        return Err(format!("no source {source:?} reloads here (only {NAME:?}) — refused"));
+        return Err(format!(
+            "no source {source:?} reloads here (only {NAME:?}) — refused"
+        ));
     }
     let mut n = 0;
     RELOADS.send_modify(|count| {
@@ -143,8 +145,11 @@ pub fn reloads() -> u64 {
 /// Serves until `closed`: each round reads the config anew (`fresh`) and serves it until the
 /// channel closes or a reload is asked (`serve` is handed the reload watch, which resolves
 /// `changed` for a reload asked since this round began).
-pub async fn serve_reloading<C, F, G>(mut fresh: impl FnMut() -> F, mut serve: impl FnMut(C, watch::Receiver<u64>) -> G, closed: impl Fn() -> bool)
-where
+pub async fn serve_reloading<C, F, G>(
+    mut fresh: impl FnMut() -> F,
+    mut serve: impl FnMut(C, watch::Receiver<u64>) -> G,
+    closed: impl Fn() -> bool,
+) where
     F: std::future::Future<Output = C>,
     G: std::future::Future<Output = ()>,
 {
@@ -179,7 +184,8 @@ impl Source for Submission {
 /// The source's rounds: `read` is the config and mail environment a round serves, read anew.
 async fn serve_source(tx: mpsc::Sender<Submit>, read: Arc<dyn Fn() -> Round + Send + Sync>) {
     let fresh = || on_pool(NAME, read.clone());
-    let serve = |round: Result<Round, runtime::offload::OffloadError>, mut reload: watch::Receiver<u64>| {
+    let serve = |round: Result<Round, runtime::offload::OffloadError>,
+                 mut reload: watch::Receiver<u64>| {
         let (cfg, usable, delivery) = round.unwrap_or((None, false, None));
         let tx = tx.clone();
         async move {
@@ -202,7 +208,11 @@ async fn serve_source(tx: mpsc::Sender<Submit>, read: Arc<dyn Fn() -> Round + Se
     serve_reloading(fresh, serve, || tx.is_closed()).await
 }
 
-type Round = (Option<spira_submission::Config>, bool, Option<super::sources::smtp::Delivery>);
+type Round = (
+    Option<spira_submission::Config>,
+    bool,
+    Option<super::sources::smtp::Delivery>,
+);
 
 /// The config and the mail environment a round serves, read anew: blocking, so on the pool.
 fn read_config() -> Round {
@@ -210,8 +220,18 @@ fn read_config() -> Round {
         eprintln!("spira-runtime: source {NAME}: {e}");
         None
     });
-    let usable = cfg.as_ref().is_some_and(|c| c.cert.is_file() && c.key.is_file());
-    let delivery = cfg.as_ref().filter(|_| usable).and_then(|_| mail::env::Env::load().inspect_err(|e| eprintln!("spira-runtime: source {NAME}: mail: {e}")).ok()).map(|e| super::sources::smtp::Delivery::of(&e));
+    let usable = cfg
+        .as_ref()
+        .is_some_and(|c| c.cert.is_file() && c.key.is_file());
+    let delivery = cfg
+        .as_ref()
+        .filter(|_| usable)
+        .and_then(|_| {
+            mail::env::Env::load()
+                .inspect_err(|e| eprintln!("spira-runtime: source {NAME}: mail: {e}"))
+                .ok()
+        })
+        .map(|e| super::sources::smtp::Delivery::of(&e));
     (cfg, usable, delivery)
 }
 
@@ -270,7 +290,11 @@ mod tests {
             || closed.get(),
         )
         .await;
-        assert_eq!(*served.borrow(), vec![1, 2], "the second serve has the config read after the reload");
+        assert_eq!(
+            *served.borrow(),
+            vec![1, 2],
+            "the second serve has the config read after the reload"
+        );
     }
 
     #[test_id(t8duuqi)]
@@ -295,9 +319,15 @@ mod tests {
         reload(NAME).unwrap();
         read_rx.recv().await.unwrap();
         let mut second = Client::connect(addr).await;
-        assert!(second.line().await.starts_with("220"), "the same address is bound again after the reload");
+        assert!(
+            second.line().await.starts_with("220"),
+            "the same address is bound again after the reload"
+        );
         first.say("NOOP").await;
-        assert!(first.line().await.starts_with("250"), "the session open at the reload finished its exchange");
+        assert!(
+            first.line().await.starts_with("250"),
+            "the session open at the reload finished its exchange"
+        );
         drop(rx);
         running.await.unwrap();
     }
@@ -307,8 +337,13 @@ mod tests {
     fn the_provision_tasks_restart_is_this_sources_reload_not_a_unit() {
         let _serial = serial();
         let before = reloads();
-        let r = crate::tasks::a::submission_provision::unit_restart(&crate::Effects::default(), NAME);
-        assert!(r.as_deref().is_ok_and(|m| m.contains("reloaded source submission")), "{r:?}");
+        let r =
+            crate::tasks::a::submission_provision::unit_restart(&crate::Effects::default(), NAME);
+        assert!(
+            r.as_deref()
+                .is_ok_and(|m| m.contains("reloaded source submission")),
+            "{r:?}"
+        );
         assert_eq!(reloads(), before + 1, "its own reload, and only that");
     }
 }

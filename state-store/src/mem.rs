@@ -105,10 +105,15 @@ impl Backend for MemBackend {
             .range((start, std::ops::Bound::Unbounded))
             .take_while(|(k, _)| k.starts_with(prefix));
         if at == s.head {
-            return Ok(live.take(limit).map(|(k, v)| (k.clone(), v.clone())).collect());
+            return Ok(live
+                .take(limit)
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect());
         }
         let live: Vec<_> = live.map(|(k, v)| (k.clone(), v.clone())).collect();
-        let touched = s.history.touched_after(prefix.as_bytes(), hi.as_deref(), at)?;
+        let touched = s
+            .history
+            .touched_after(prefix.as_bytes(), hi.as_deref(), at)?;
         let mut rows = overlay(live, &touched, after.filter(|a| *a >= prefix), None);
         rows.retain(|(k, _)| k.starts_with(prefix));
         rows.truncate(limit);
@@ -129,7 +134,10 @@ impl Backend for MemBackend {
                 head: s.head,
             });
         }
-        let from = (owner.to_string(), after.map_or(String::new(), |a| format!("{a}\0")));
+        let from = (
+            owner.to_string(),
+            after.map_or(String::new(), |a| format!("{a}\0")),
+        );
         Ok(s.owned
             .range(from..)
             .take_while(|(o, _)| o == owner)
@@ -300,12 +308,16 @@ mod tests {
         let c = Contract::open(
             MemBackend::with_history_bytes(4_000),
             Ports::virtual_clock(&clock),
-            Config { min_lock_ttl_ms: 1_000 },
+            Config {
+                min_lock_ttl_ms: 1_000,
+            },
         )
         .unwrap();
         let put = |i: usize| {
             let t = Txn::new().put("t/a", Object::new(serde_json::json!(i)));
-            c.txn(&t, &Request::new(&format!("r{i}"), "t", "t.write")).unwrap().rev
+            c.txn(&t, &Request::new(&format!("r{i}"), "t", "t.write"))
+                .unwrap()
+                .rev
         };
         let r1 = put(0);
         assert!(c.get_at("t/a", r1).is_ok());
@@ -315,7 +327,13 @@ mod tests {
         let floor = c.backend().compacted().unwrap();
         assert!(floor > r1);
         assert_eq!(c.get_at("t/a", r1), Err(Error::TooOld { compacted: floor }));
-        assert_eq!(c.watch("t/", r1, 0), Err(Error::TooOld { compacted: floor }));
-        assert!(matches!(c.watch("t/", floor, 0), Ok(Watched::Events { .. })));
+        assert_eq!(
+            c.watch("t/", r1, 0),
+            Err(Error::TooOld { compacted: floor })
+        );
+        assert!(matches!(
+            c.watch("t/", floor, 0),
+            Ok(Watched::Events { .. })
+        ));
     }
 }

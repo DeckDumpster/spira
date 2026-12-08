@@ -5,12 +5,23 @@
 use pilgrim_login::{run, Tools};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: pilgrim-login <mcp-server-name> <claude-project-dir> [--login-url BASE]";
+const USAGE: &str =
+    "usage: pilgrim-login <mcp-server-name> <claude-project-dir> [--login-url BASE]";
 
 fn main() -> ExitCode {
-    let metered = spira_otel::metrics::Run::begin(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "pilgrim-login", "login");
+    let metered = spira_otel::metrics::Run::begin(
+        spira_config::process::cfg("SPIRA_METRICS_ENDPOINT")
+            .ok()
+            .as_deref(),
+        "pilgrim-login",
+        "login",
+    );
     let code = real_main();
-    metered.end(if code == ExitCode::SUCCESS { "ok" } else { "error" });
+    metered.end(if code == ExitCode::SUCCESS {
+        "ok"
+    } else {
+        "error"
+    });
     code
 }
 
@@ -38,7 +49,12 @@ fn real_main() -> ExitCode {
             }
         },
     };
-    match run(&Tools::default(), pos[0], std::path::Path::new(pos[1]), &base) {
+    match run(
+        &Tools::default(),
+        pos[0],
+        std::path::Path::new(pos[1]),
+        &base,
+    ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("pilgrim-login: {e}");

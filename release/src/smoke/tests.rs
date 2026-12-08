@@ -21,7 +21,19 @@ struct Fake {
 
 impl Fake {
     fn new() -> Fake {
-        Fake { clock: Cell::new(1_000), log: RefCell::new(vec![]), claude: true, install_rc: 0, install_secs: 0, reaches: "LANDED", commit_on_origin: true, unclaimed: false, sentinel_unit: false, scheduler_fires: true, conf_fails: false }
+        Fake {
+            clock: Cell::new(1_000),
+            log: RefCell::new(vec![]),
+            claude: true,
+            install_rc: 0,
+            install_secs: 0,
+            reaches: "LANDED",
+            commit_on_origin: true,
+            unclaimed: false,
+            sentinel_unit: false,
+            scheduler_fires: true,
+            conf_fails: false,
+        }
     }
 
     fn history(&self) -> String {
@@ -33,7 +45,9 @@ impl Fake {
         let mut prev = "READY";
         let mut ev = vec![];
         for s in &chain[..=upto] {
-            ev.push(format!(r#"{{"from_state":"{prev}","to_state":"{s}","applied":"1"}}"#));
+            ev.push(format!(
+                r#"{{"from_state":"{prev}","to_state":"{s}","applied":"1"}}"#
+            ));
             prev = s;
         }
         format!("[{}]", ev.join(","))
@@ -124,24 +138,66 @@ fn a_run_where_every_step_succeeds_is_pass_and_exits_0() {
     let v = run(&f, &opts(&root)).unwrap();
     assert_eq!((v.fail, v.code()), (0, 0), "{}", text(&v));
     assert!(text(&v).ends_with("verdict: PASS"), "{}", text(&v));
-    let create = f.log.borrow().iter().find(|c| c.args.starts_with(&["content".to_string(), "create".to_string()])).cloned().unwrap();
-    assert!(create.args.contains(&"plan-x,scope-y,repo:smoke-repo".to_string()), "{:?}", create.args);
-    assert!(create.stdin.as_deref().is_some_and(|b| b.contains("## Build")));
-    let row = std::fs::read_to_string(spira_config::repos::map_path_at(&root.join("config/spira"))).unwrap();
-    assert!(row.starts_with("smoke-repo | ") && row.contains("| push | origin/main |"), "{row}");
+    let create = f
+        .log
+        .borrow()
+        .iter()
+        .find(|c| {
+            c.args
+                .starts_with(&["content".to_string(), "create".to_string()])
+        })
+        .cloned()
+        .unwrap();
+    assert!(
+        create
+            .args
+            .contains(&"plan-x,scope-y,repo:smoke-repo".to_string()),
+        "{:?}",
+        create.args
+    );
+    assert!(create
+        .stdin
+        .as_deref()
+        .is_some_and(|b| b.contains("## Build")));
+    let row = std::fs::read_to_string(spira_config::repos::map_path_at(&root.join("config/spira")))
+        .unwrap();
+    assert!(
+        row.starts_with("smoke-repo | ") && row.contains("| push | origin/main |"),
+        "{row}"
+    );
 }
 
 #[test_id(trvls19)]
 #[test]
 fn a_failed_install_fails_with_the_commands_whole_output_and_later_checks_not_reached() {
     let root = TempDir::new("smoke-install");
-    let f = Fake { install_rc: 3, ..Fake::new() };
+    let f = Fake {
+        install_rc: 3,
+        ..Fake::new()
+    };
     let v = run(&f, &opts(&root)).unwrap();
     let t = text(&v);
     assert_eq!(v.code(), 1);
-    assert!(t.contains("FAIL  install-tarball:") && t.contains("exit 3") && t.contains("install: unit file refused\nstderr line two"), "{t}");
-    for later in ["spira-install", "doctor", "world", "item filed", "claimed", "built", "gated", "landed"] {
-        assert!(t.contains(&format!("FAIL  {later}: not reached")), "{later}: {t}");
+    assert!(
+        t.contains("FAIL  install-tarball:")
+            && t.contains("exit 3")
+            && t.contains("install: unit file refused\nstderr line two"),
+        "{t}"
+    );
+    for later in [
+        "spira-install",
+        "doctor",
+        "world",
+        "item filed",
+        "claimed",
+        "built",
+        "gated",
+        "landed",
+    ] {
+        assert!(
+            t.contains(&format!("FAIL  {later}: not reached")),
+            "{later}: {t}"
+        );
     }
     assert!(t.contains("verdict: FAIL"));
 }
@@ -150,12 +206,22 @@ fn a_failed_install_fails_with_the_commands_whole_output_and_later_checks_not_re
 #[test]
 fn a_wait_past_the_budget_is_fail_not_reached_never_pass() {
     let root = TempDir::new("smoke-budget");
-    let f = Fake { install_secs: 880, reaches: "CERTIFIED", ..Fake::new() };
+    let f = Fake {
+        install_secs: 880,
+        reaches: "CERTIFIED",
+        ..Fake::new()
+    };
     let v = run(&f, &opts(&root)).unwrap();
     let t = text(&v);
     assert_eq!(v.code(), 1, "{t}");
-    assert!(t.contains("FAIL  landed: not reached — cut at the 900 s budget"), "{t}");
-    assert!(t.contains("spira-lc history sp-abc123"), "a cut after the item is filed carries its history: {t}");
+    assert!(
+        t.contains("FAIL  landed: not reached — cut at the 900 s budget"),
+        "{t}"
+    );
+    assert!(
+        t.contains("spira-lc history sp-abc123"),
+        "a cut after the item is filed carries its history: {t}"
+    );
     assert!(!t.contains("verdict: PASS"));
 }
 
@@ -163,27 +229,50 @@ fn a_wait_past_the_budget_is_fail_not_reached_never_pass() {
 #[test]
 fn a_missing_prerequisite_exits_2_and_names_its_fix() {
     let root = TempDir::new("smoke-prereq");
-    let f = Fake { claude: false, ..Fake::new() };
+    let f = Fake {
+        claude: false,
+        ..Fake::new()
+    };
     let missing = run(&f, &opts(&root)).unwrap_err();
     assert_eq!(missing.len(), 1);
-    assert!(missing[0].contains("claude is not on PATH") && missing[0].contains("install"), "{missing:?}");
-    assert!(f.log.borrow().iter().all(|c| c.prog != "git"), "nothing ran before the prerequisites passed");
+    assert!(
+        missing[0].contains("claude is not on PATH") && missing[0].contains("install"),
+        "{missing:?}"
+    );
+    assert!(
+        f.log.borrow().iter().all(|c| c.prog != "git"),
+        "nothing ran before the prerequisites passed"
+    );
 }
 
 #[test_id(t7zq62p)]
 #[test]
 fn landed_needs_the_commit_on_origin_and_landed_in_history() {
     let root = TempDir::new("smoke-landed");
-    let f = Fake { reaches: "CERTIFIED", ..Fake::new() };
+    let f = Fake {
+        reaches: "CERTIFIED",
+        ..Fake::new()
+    };
     let v = run(&f, &opts(&root)).unwrap();
     let t = text(&v);
     assert_eq!(v.code(), 1, "{t}");
-    assert!(t.contains("FAIL  landed:") && t.contains("history misses LANDED") && t.contains("spira-lc history sp-abc123"), "{t}");
+    assert!(
+        t.contains("FAIL  landed:")
+            && t.contains("history misses LANDED")
+            && t.contains("spira-lc history sp-abc123"),
+        "{t}"
+    );
     assert!(t.contains("  ok    gated"), "{t}");
 
-    let f = Fake { commit_on_origin: false, ..Fake::new() };
+    let f = Fake {
+        commit_on_origin: false,
+        ..Fake::new()
+    };
     let v = run(&f, &opts(&TempDir::new("smoke-landed2"))).unwrap();
-    assert!(text(&v).contains("FAIL  landed:"), "history alone is not landing");
+    assert!(
+        text(&v).contains("FAIL  landed:"),
+        "history alone is not landing"
+    );
 }
 
 struct Local {
@@ -197,10 +286,18 @@ impl Host for Local {
     fn run(&self, c: &Cmd) -> Out {
         self.log.borrow_mut().push(c.line());
         match (c.prog.as_str(), c.args.first().map(String::as_str)) {
-            ("bash", _) if c.line().contains("build-tarball.sh") => Out::stdout(0, "building\nw/spira-20261201T000000Z.tar.gz\n"),
-            ("testenv", _) if c.line().contains("bash -c timeout 3") => Out::stdout(i32::from(self.host_db_reachable), ""),
-            ("git", _) if c.line().contains("status") => Out::stdout(0, if self.dirty { " M f\n" } else { "" }),
-            ("git", _) if c.line().contains("rev-parse HEAD") => Out::stdout(0, "0123456789abcdef0123456789abcdef01234567\n"),
+            ("bash", _) if c.line().contains("build-tarball.sh") => {
+                Out::stdout(0, "building\nw/spira-20261201T000000Z.tar.gz\n")
+            }
+            ("testenv", _) if c.line().contains("bash -c timeout 3") => {
+                Out::stdout(i32::from(self.host_db_reachable), "")
+            }
+            ("git", _) if c.line().contains("status") => {
+                Out::stdout(0, if self.dirty { " M f\n" } else { "" })
+            }
+            ("git", _) if c.line().contains("rev-parse HEAD") => {
+                Out::stdout(0, "0123456789abcdef0123456789abcdef01234567\n")
+            }
             _ => Out::stdout(0, ""),
         }
     }
@@ -223,9 +320,17 @@ impl Host for Local {
 
 fn local_run(h: &Local) -> (u8, Vec<String>) {
     let root = TempDir::new("smoke-local");
-    std::fs::write(root.join("rust-toolchain.toml"), "[toolchain]\nchannel = \"1.90.0\"\n").unwrap();
+    std::fs::write(
+        root.join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"1.90.0\"\n",
+    )
+    .unwrap();
     std::fs::create_dir_all(root.join("w")).unwrap();
-    let a = LocalArgs { tree: root.path().to_path_buf(), home_repo: "home".into(), work: root.join("w") };
+    let a = LocalArgs {
+        tree: root.path().to_path_buf(),
+        home_repo: "home".into(),
+        work: root.join("w"),
+    };
     let recorded = RefCell::new(vec![]);
     let rc = run_local(h, &a, &|sha| {
         recorded.borrow_mut().push(sha.to_string());
@@ -237,10 +342,26 @@ fn local_run(h: &Local) -> (u8, Vec<String>) {
 #[test_id(tpda2ds)]
 #[test]
 fn smoke_local_records_the_pass_only_on_exit_0_with_a_clean_tree() {
-    let clean = Local { log: RefCell::new(vec![]), smoke_rc: 0, dirty: false, host_db_reachable: false };
-    assert_eq!(local_run(&clean), (0, vec!["0123456789abcdef0123456789abcdef01234567".to_string()]));
+    let clean = Local {
+        log: RefCell::new(vec![]),
+        smoke_rc: 0,
+        dirty: false,
+        host_db_reachable: false,
+    };
+    assert_eq!(
+        local_run(&clean),
+        (
+            0,
+            vec!["0123456789abcdef0123456789abcdef01234567".to_string()]
+        )
+    );
     for (rc, dirty) in [(0, true), (1, false)] {
-        let h = Local { log: RefCell::new(vec![]), smoke_rc: rc, dirty, host_db_reachable: false };
+        let h = Local {
+            log: RefCell::new(vec![]),
+            smoke_rc: rc,
+            dirty,
+            host_db_reachable: false,
+        };
         assert_eq!(local_run(&h), (rc as u8, vec![]), "rc {rc} dirty {dirty}");
     }
 }
@@ -248,7 +369,12 @@ fn smoke_local_records_the_pass_only_on_exit_0_with_a_clean_tree() {
 #[test_id(tc2lis4)]
 #[test]
 fn smoke_local_brings_the_container_down_when_the_run_fails() {
-    let h = Local { log: RefCell::new(vec![]), smoke_rc: 1, dirty: false, host_db_reachable: false };
+    let h = Local {
+        log: RefCell::new(vec![]),
+        smoke_rc: 1,
+        dirty: false,
+        host_db_reachable: false,
+    };
     local_run(&h);
     let log = h.log.borrow();
     assert!(log.last().unwrap().contains("container down"), "{log:?}");
@@ -258,56 +384,122 @@ fn smoke_local_brings_the_container_down_when_the_run_fails() {
 #[test_id(tacb4p6)]
 #[test]
 fn the_pure_readers_read_a_real_reply_and_refuse_a_foreign_one() {
-    assert_eq!(extract_bead_id("warning: x\n✓ Created issue: sp-xxxx — title").as_deref(), Some("sp-xxxx"));
+    assert_eq!(
+        extract_bead_id("warning: x\n✓ Created issue: sp-xxxx — title").as_deref(),
+        Some("sp-xxxx")
+    );
     assert_eq!(extract_bead_id("error: cannot connect"), None);
     let h = r#"[{"from_state":"READY","to_state":"WORKING","applied":"1"},{"from_state":"WORKING","to_state":"SUBMITTED","applied":"0"}]"#;
     assert_eq!(lifecycle_states(h), vec!["READY", "WORKING"]);
-    assert_eq!(missing_in_order(&["READY", "LANDED"], &lifecycle_states(h)), Some("LANDED"));
+    assert_eq!(
+        missing_in_order(&["READY", "LANDED"], &lifecycle_states(h)),
+        Some("LANDED")
+    );
     assert_eq!(listed_json("warn\n{\"a\":1}").map(|v| v.len()), Some(1));
 }
 
 #[test_id(th7w3yo)]
 #[test]
-fn smoke_local_runs_the_inner_smoke_as_spirauser_under_a_bare_env_and_refuses_a_reachable_host_database() {
-    let h = Local { log: RefCell::new(vec![]), smoke_rc: 0, dirty: false, host_db_reachable: false };
+fn smoke_local_runs_the_inner_smoke_as_spirauser_under_a_bare_env_and_refuses_a_reachable_host_database(
+) {
+    let h = Local {
+        log: RefCell::new(vec![]),
+        smoke_rc: 0,
+        dirty: false,
+        host_db_reachable: false,
+    };
     local_run(&h);
     let log = h.log.borrow();
-    let run = log.iter().find(|l| l.contains("smoke --tarball") && l.contains("env -i")).expect("the inner run");
-    assert!(run.contains("--user spirauser") && run.contains("smoke --tarball"), "{run}");
+    let run = log
+        .iter()
+        .find(|l| l.contains("smoke --tarball") && l.contains("env -i"))
+        .expect("the inner run");
+    assert!(
+        run.contains("--user spirauser") && run.contains("smoke --tarball"),
+        "{run}"
+    );
 
-    let h = Local { log: RefCell::new(vec![]), smoke_rc: 0, dirty: false, host_db_reachable: true };
+    let h = Local {
+        log: RefCell::new(vec![]),
+        smoke_rc: 0,
+        dirty: false,
+        host_db_reachable: true,
+    };
     let (rc, recorded) = local_run(&h);
     let log = h.log.borrow();
     assert_eq!((rc, recorded.len()), (2, 0));
-    assert!(!log.iter().any(|l| l.contains("env -i")), "the inner run must not start");
+    assert!(
+        !log.iter().any(|l| l.contains("env -i")),
+        "the inner run must not start"
+    );
     assert!(log.last().unwrap().contains("container down"));
 }
 
 #[test_id(tliabhw)]
 #[test]
 fn smoke_local_hands_the_inner_smoke_a_tarball_install_tarball_accepts() {
-    let h = Local { log: RefCell::new(vec![]), smoke_rc: 0, dirty: false, host_db_reachable: false };
+    let h = Local {
+        log: RefCell::new(vec![]),
+        smoke_rc: 0,
+        dirty: false,
+        host_db_reachable: false,
+    };
     local_run(&h);
     let log = h.log.borrow();
-    let tarball_in = |line: &str| line.split_whitespace().find(|w| w.ends_with(".tar.gz")).map(str::to_string).unwrap_or_default();
-    let run = log.iter().find(|l| l.contains("smoke --tarball") && l.contains("env -i")).expect("the inner run");
-    let cp = log.iter().find(|l| l.starts_with("podman cp") && l.ends_with(".tar.gz")).expect("the tarball copy");
+    let tarball_in = |line: &str| {
+        line.split_whitespace()
+            .find(|w| w.ends_with(".tar.gz"))
+            .map(str::to_string)
+            .unwrap_or_default()
+    };
+    let run = log
+        .iter()
+        .find(|l| l.contains("smoke --tarball") && l.contains("env -i"))
+        .expect("the inner run");
+    let cp = log
+        .iter()
+        .find(|l| l.starts_with("podman cp") && l.ends_with(".tar.gz"))
+        .expect("the tarball copy");
     let into = tarball_in(cp.rsplit(' ').next().unwrap());
     for path in [tarball_in(run), into] {
-        assert_eq!(crate::install::release_name_from_tarball(Path::new(&path)), Ok("spira-20261201T000000Z".to_string()), "{path}");
+        assert_eq!(
+            crate::install::release_name_from_tarball(Path::new(&path)),
+            Ok("spira-20261201T000000Z".to_string()),
+            "{path}"
+        );
     }
 }
 
 #[test_id(t2gtkj7)]
 #[test]
 fn smoke_local_gives_the_container_its_own_data_disk_and_removes_it_with_the_container() {
-    let h = Local { log: RefCell::new(vec![]), smoke_rc: 0, dirty: false, host_db_reachable: false };
+    let h = Local {
+        log: RefCell::new(vec![]),
+        smoke_rc: 0,
+        dirty: false,
+        host_db_reachable: false,
+    };
     local_run(&h);
     let log = h.log.borrow();
-    assert!(log.iter().any(|l| l.contains("container up") && l.contains("--state-volume")), "{log:?}");
-    assert!(log.iter().any(|l| l.contains("chown spirauser:spirauser \"$2\"") && l.contains(system_paths::guest::USER_DATA)), "{log:?}");
-    let downs: Vec<_> = log.iter().filter(|l| l.contains("container down")).collect();
-    assert!(downs.len() >= 2 && downs.iter().all(|l| l.ends_with("--volumes")), "{downs:?}");
+    assert!(
+        log.iter()
+            .any(|l| l.contains("container up") && l.contains("--state-volume")),
+        "{log:?}"
+    );
+    assert!(
+        log.iter()
+            .any(|l| l.contains("chown spirauser:spirauser \"$2\"")
+                && l.contains(system_paths::guest::USER_DATA)),
+        "{log:?}"
+    );
+    let downs: Vec<_> = log
+        .iter()
+        .filter(|l| l.contains("container down"))
+        .collect();
+    assert!(
+        downs.len() >= 2 && downs.iter().all(|l| l.ends_with("--volumes")),
+        "{downs:?}"
+    );
 }
 
 #[test_id(thdevrn)]
@@ -317,20 +509,40 @@ fn the_filed_item_is_born_ready_in_the_scratch_repo_so_the_loop_can_claim_it() {
     let f = Fake::new();
     run(&f, &opts(&root)).unwrap();
     let log = f.log.borrow();
-    let create = log.iter().find(|c| c.args.first().map(String::as_str) == Some("create-bead")).expect("create-bead ran");
-    assert_eq!(&create.args[2..], ["--repo", "smoke-repo", "--ready"], "{:?}", create.args);
+    let create = log
+        .iter()
+        .find(|c| c.args.first().map(String::as_str) == Some("create-bead"))
+        .expect("create-bead ran");
+    assert_eq!(
+        &create.args[2..],
+        ["--repo", "smoke-repo", "--ready"],
+        "{:?}",
+        create.args
+    );
 }
 
 #[test_id(t1g2rik)]
 #[test]
 fn an_item_never_claimed_fails_naming_its_state_claim_view_and_the_schedulers_answer() {
     let root = TempDir::new("smoke-unclaimed");
-    let f = Fake { unclaimed: true, ..Fake::new() };
+    let f = Fake {
+        unclaimed: true,
+        ..Fake::new()
+    };
     let v = run(&f, &opts(&root)).unwrap();
     let t = text(&v);
     let claimed = t.split("FAIL  built").next().unwrap();
     assert!(claimed.contains("FAIL  claimed:"), "{t}");
-    for want in ["READY", "blocked", "sp-zzz", "\"tasks\"", "world scheduler-status --json", "kick sentinel-call", "world scheduler-state sentinel-call", "the fleet ceiling (2) is full"] {
+    for want in [
+        "READY",
+        "blocked",
+        "sp-zzz",
+        "\"tasks\"",
+        "world scheduler-status --json",
+        "kick sentinel-call",
+        "world scheduler-state sentinel-call",
+        "the fleet ceiling (2) is full",
+    ] {
         assert!(claimed.contains(want), "{want}: {t}");
     }
     assert!(t.contains("saw [READY]") && !t.contains("saw []"), "{t}");
@@ -340,10 +552,23 @@ fn an_item_never_claimed_fails_naming_its_state_claim_view_and_the_schedulers_an
 #[test]
 fn a_kick_whose_unit_fails_to_start_is_named_in_the_fail_line() {
     let root = TempDir::new("smoke-kick");
-    let f = Fake { unclaimed: true, sentinel_unit: true, scheduler_fires: false, ..Fake::new() };
+    let f = Fake {
+        unclaimed: true,
+        sentinel_unit: true,
+        scheduler_fires: false,
+        ..Fake::new()
+    };
     let t = text(&run(&f, &opts(&root)).unwrap());
     let claimed = t.split("FAIL  built").next().unwrap();
-    for want in ["spira-sentinel.service", "exit 5", "Unit failed", "sentinel-call did not fire", "ActiveState=failed Result=exit-code", "PATH=r/bin:/usr/bin", "FragmentPath=/u/spira-runtime.service"] {
+    for want in [
+        "spira-sentinel.service",
+        "exit 5",
+        "Unit failed",
+        "sentinel-call did not fire",
+        "ActiveState=failed Result=exit-code",
+        "PATH=r/bin:/usr/bin",
+        "FragmentPath=/u/spira-runtime.service",
+    ] {
         assert!(claimed.contains(want), "{want}: {t}");
     }
 }
@@ -352,9 +577,18 @@ fn a_kick_whose_unit_fails_to_start_is_named_in_the_fail_line() {
 #[test]
 fn a_label_that_does_not_resolve_fails_item_filed_with_conf_shs_stderr() {
     let root = TempDir::new("smoke-conf");
-    let f = Fake { conf_fails: true, ..Fake::new() };
+    let f = Fake {
+        conf_fails: true,
+        ..Fake::new()
+    };
     let t = text(&run(&f, &opts(&root)).unwrap());
-    let line = t.split("FAIL  item filed:").nth(1).expect(&t).split("FAIL  claimed").next().unwrap();
+    let line = t
+        .split("FAIL  item filed:")
+        .nth(1)
+        .expect(&t)
+        .split("FAIL  claimed")
+        .next()
+        .unwrap();
     assert!(line.contains("boom"), "{t}");
 }
 
@@ -362,10 +596,21 @@ fn a_label_that_does_not_resolve_fails_item_filed_with_conf_shs_stderr() {
 #[test]
 fn a_cut_at_the_budget_carries_the_same_record_as_a_timed_out_wait() {
     let root = TempDir::new("smoke-cut");
-    let f = Fake { unclaimed: true, install_secs: 700, scheduler_fires: false, ..Fake::new() };
+    let f = Fake {
+        unclaimed: true,
+        install_secs: 700,
+        scheduler_fires: false,
+        ..Fake::new()
+    };
     let t = text(&run(&f, &opts(&root)).unwrap());
     assert!(t.contains("not reached — cut at the 900 s budget"), "{t}");
-    for want in ["READY", "blocked", "sp-zzz", "\"tasks\"", "kick sentinel-call"] {
+    for want in [
+        "READY",
+        "blocked",
+        "sp-zzz",
+        "\"tasks\"",
+        "kick sentinel-call",
+    ] {
         assert!(t.contains(want), "{want}: {t}");
     }
 }

@@ -13,7 +13,10 @@ pub fn hook_output(raw: &str) -> Option<String> {
     let mut input = payload.get_mut("tool_input")?.take();
     let command = input["command"].as_str().filter(|c| c.contains("<<"))?;
     input["command"] = Value::String(format!("exec 0</dev/null\n{command}"));
-    Some(json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": input}}).to_string())
+    Some(
+        json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": input}})
+            .to_string(),
+    )
 }
 
 #[cfg(test)]
@@ -29,7 +32,8 @@ mod tests {
     #[test_id(t0v435r)]
     #[test]
     fn a_heredoc_command_gets_stdin_at_end_of_file_and_keeps_its_other_fields() {
-        let out: Value = serde_json::from_str(&hook_output(&payload("Bash", HEREDOC)).unwrap()).unwrap();
+        let out: Value =
+            serde_json::from_str(&hook_output(&payload("Bash", HEREDOC)).unwrap()).unwrap();
         assert_eq!(
             out,
             json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": {
@@ -40,7 +44,10 @@ mod tests {
     #[test_id(ta8utjl)]
     #[test]
     fn a_command_without_a_heredoc_another_tool_and_a_bad_payload_are_left_alone() {
-        assert_eq!(hook_output(&payload("Bash", "readlink /proc/self/fd/0 < in")), None);
+        assert_eq!(
+            hook_output(&payload("Bash", "readlink /proc/self/fd/0 < in")),
+            None
+        );
         assert_eq!(hook_output(&payload("Edit", HEREDOC)), None);
         assert_eq!(hook_output("not json <<"), None);
         assert_eq!(hook_output(r#"{"tool_name":"Bash"}"#), None);

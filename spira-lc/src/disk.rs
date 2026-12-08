@@ -49,7 +49,10 @@ fn held(s: &Mutex<State>) -> MutexGuard<'_, State> {
 fn write_batch(fs: &dyn Fs, batch: Vec<Line>) {
     let mut i = 0;
     while i < batch.len() {
-        let n = batch[i..].iter().take_while(|l| l.path == batch[i].path).count();
+        let n = batch[i..]
+            .iter()
+            .take_while(|l| l.path == batch[i].path)
+            .count();
         let text: String = batch[i..i + n].iter().map(|l| l.text.as_str()).collect();
         if let Err(e) = fs.append(&batch[i].path, text.as_bytes()) {
             eprintln!("spira-lc: {}: {e}", batch[i].path.display());
@@ -60,7 +63,14 @@ fn write_batch(fs: &dyn Fs, batch: Vec<Line>) {
 
 impl LogWriter {
     pub fn new(fs: Arc<dyn Fs>, pool: Arc<Pool>) -> LogWriter {
-        LogWriter { shared: Arc::new(Shared { fs, state: Mutex::new(State::default()), idle: Condvar::new() }), pool }
+        LogWriter {
+            shared: Arc::new(Shared {
+                fs,
+                state: Mutex::new(State::default()),
+                idle: Condvar::new(),
+            }),
+            pool,
+        }
     }
 
     /// Queues `text` for `path`; it is appended by the pool, not by the caller.
@@ -80,7 +90,11 @@ impl LogWriter {
         }
         let shared = self.shared.clone();
         // A pool that refuses leaves the batch queued for the next push or the flush.
-        if self.pool.offload("lc.log", None, move || Self::append_until_empty(&shared)).is_err() {
+        if self
+            .pool
+            .offload("lc.log", None, move || Self::append_until_empty(&shared))
+            .is_err()
+        {
             held(&self.shared.state).flying = false;
             self.shared.idle.notify_all();
         }
@@ -111,7 +125,11 @@ impl LogWriter {
     /// A stopping process must not wait on a file nobody will ever read.
     pub fn flush(&self, bound: Duration) {
         let s = held(&self.shared.state);
-        let (mut s, wait) = self.shared.idle.wait_timeout_while(s, bound, |s| s.flying).unwrap_or_else(|e| e.into_inner());
+        let (mut s, wait) = self
+            .shared
+            .idle
+            .wait_timeout_while(s, bound, |s| s.flying)
+            .unwrap_or_else(|e| e.into_inner());
         if wait.timed_out() {
             return;
         }
@@ -144,7 +162,9 @@ pub fn with_writer<R>(writer: Arc<LogWriter>, f: impl FnOnce() -> R) -> R {
 
 /// The process's disk: what `install` was given, else the real one.
 pub fn fs() -> Arc<dyn Fs> {
-    WRITER.get().map_or_else(|| Arc::new(RealFs) as Arc<dyn Fs>, |w| w.shared.fs.clone())
+    WRITER
+        .get()
+        .map_or_else(|| Arc::new(RealFs) as Arc<dyn Fs>, |w| w.shared.fs.clone())
 }
 
 /// One best-effort log line for `path`: queued where a writer is installed, else appended here.
@@ -167,8 +187,17 @@ pub fn flush() {
     }
 }
 
-fn overflow_series(total: u64, pushed: u64, at: std::time::SystemTime) -> spira_otel::metrics::Series {
-    spira_otel::metrics::Series { name: LOG_OVERFLOW.into(), value: total.saturating_sub(pushed) as f64, labels: Vec::new(), at }
+fn overflow_series(
+    total: u64,
+    pushed: u64,
+    at: std::time::SystemTime,
+) -> spira_otel::metrics::Series {
+    spira_otel::metrics::Series {
+        name: LOG_OVERFLOW.into(),
+        value: total.saturating_sub(pushed) as f64,
+        labels: Vec::new(),
+        at,
+    }
 }
 
 /// Pushes the lines dropped since the last push, 0 included, so a quiet writer is told apart
@@ -178,8 +207,18 @@ pub fn push_overflow(sink: &spira_otel::metrics::MetricsSink, pushed: &mut u64) 
     push_overflow_count(w.overflow(), pushed, |series| sink.try_push_series(series));
 }
 
-fn push_overflow_count(total: u64, pushed: &mut u64, push: impl Fn(&[spira_otel::metrics::Series]) -> std::io::Result<()>) {
-    if push(&[overflow_series(total, *pushed, std::time::SystemTime::now())]).is_ok() {
+fn push_overflow_count(
+    total: u64,
+    pushed: &mut u64,
+    push: impl Fn(&[spira_otel::metrics::Series]) -> std::io::Result<()>,
+) {
+    if push(&[overflow_series(
+        total,
+        *pushed,
+        std::time::SystemTime::now(),
+    )])
+    .is_ok()
+    {
         *pushed = total;
     }
 }
@@ -234,7 +273,11 @@ mod tests {
         let (fs, jobs, w) = sim(1);
         w.push(log(), "one\n".into());
         w.push(log(), "two\n".into());
-        assert_eq!(fs.peek(&log()).unwrap(), b"one\n", "the pool was full: two waits");
+        assert_eq!(
+            fs.peek(&log()).unwrap(),
+            b"one\n",
+            "the pool was full: two waits"
+        );
         jobs.run_all();
         w.push(log(), "three\n".into());
         assert_eq!(fs.peek(&log()).unwrap(), b"one\ntwo\nthree\n");
@@ -255,7 +298,8 @@ mod tests {
 
     #[test_id(t713arc)]
     #[test]
-    fn the_overflow_metric_carries_what_was_dropped_since_the_last_push_and_advances_only_when_pushed() {
+    fn the_overflow_metric_carries_what_was_dropped_since_the_last_push_and_advances_only_when_pushed(
+    ) {
         let seen = Mutex::new(Vec::new());
         let ok = |s: &[spira_otel::metrics::Series]| {
             seen.lock().unwrap().push((s[0].name.clone(), s[0].value));
@@ -264,10 +308,19 @@ mod tests {
         let mut pushed = 0;
         push_overflow_count(3, &mut pushed, ok);
         push_overflow_count(3, &mut pushed, ok);
-        push_overflow_count(5, &mut pushed, |_| Err(std::io::Error::other("endpoint down")));
+        push_overflow_count(5, &mut pushed, |_| {
+            Err(std::io::Error::other("endpoint down"))
+        });
         assert_eq!(pushed, 3, "a refused push is not counted as pushed");
         push_overflow_count(5, &mut pushed, ok);
-        assert_eq!(*seen.lock().unwrap(), [(LOG_OVERFLOW.to_string(), 3.0), (LOG_OVERFLOW.to_string(), 0.0), (LOG_OVERFLOW.to_string(), 2.0)]);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                (LOG_OVERFLOW.to_string(), 3.0),
+                (LOG_OVERFLOW.to_string(), 0.0),
+                (LOG_OVERFLOW.to_string(), 2.0)
+            ]
+        );
     }
 
     #[test_id(tladi4c)]
@@ -283,7 +336,10 @@ mod tests {
         fs.wait_blocked(1);
         writer.push(log(), "next\n".into());
         writer.flush(Duration::from_millis(1));
-        assert!(fs.peek(&log()).is_none(), "the append in flight holds the file");
+        assert!(
+            fs.peek(&log()).is_none(),
+            "the append in flight holds the file"
+        );
         fs.release();
         pushed.join().unwrap();
         writer.flush(Duration::from_secs(5));

@@ -36,9 +36,16 @@ impl Rule for ReleaseToolExec {
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         let files = crate::scope(tree, self)?;
         let tools = tool_names(tree);
-        let alt = tools.iter().map(|t| regex::escape(t)).collect::<Vec<_>>().join("|");
+        let alt = tools
+            .iter()
+            .map(|t| regex::escape(t))
+            .collect::<Vec<_>>()
+            .join("|");
         let re = &build(&alt);
-        let shapes: Vec<(&Entry, Shape)> = files.iter().filter_map(|e| tree.content(e).map(|c| (*e, shape(c)))).collect();
+        let shapes: Vec<(&Entry, Shape)> = files
+            .iter()
+            .filter_map(|e| tree.content(e).map(|c| (*e, shape(c))))
+            .collect();
         let whole = whole_test_files(tree, &shapes);
         let allow: Vec<(usize, String)> = tree
             .read_text(ALLOW_FILE)
@@ -53,7 +60,10 @@ impl Rule for ReleaseToolExec {
         let mut out = Vec::new();
         let mut offenders = BTreeSet::new();
         for (e, s) in &shapes {
-            if whole.contains(&e.path) || e.path.contains("/tests/") || e.path.ends_with("/tests.rs") {
+            if whole.contains(&e.path)
+                || e.path.contains("/tests/")
+                || e.path.ends_with("/tests.rs")
+            {
                 continue;
             }
             let Some(src) = tree.content(e) else { continue };
@@ -140,9 +150,7 @@ fn tool_names(tree: &Tree) -> BTreeSet<String> {
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(ReleaseToolExec),
-    ]
+    vec![Box::new(ReleaseToolExec)]
 }
 
 #[cfg(test)]
@@ -152,7 +160,12 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Vec<String> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        ReleaseToolExec.check(&tree).unwrap().iter().map(|f| f.to_string()).collect()
+        ReleaseToolExec
+            .check(&tree)
+            .unwrap()
+            .iter()
+            .map(|f| f.to_string())
+            .collect()
     }
 
     #[test_id(tcqsp5e)]
@@ -162,18 +175,64 @@ mod tests {
         t.write(ALLOW_FILE, "");
         t.write("spira-lc/src/main.rs", "fn main() {}\n");
         t.write("queue/src/main.rs", "fn main() {}\n");
-        t.write("a/src/lib.rs", "fn f() { Command::new(\"queue\").status(); }\n");
-        t.write("b/src/lib.rs", "fn f() { Command::new(\"timeout\").arg(\"30\").arg(\"spira-lc\").status(); }\n");
-        t.write("c/src/lib.rs", "fn f() { let a = vec![\"30\".to_string(), \"spira-lc\".into()]; }\n");
+        t.write(
+            "a/src/lib.rs",
+            "fn f() { Command::new(\"queue\").status(); }\n",
+        );
+        t.write(
+            "b/src/lib.rs",
+            "fn f() { Command::new(\"timeout\").arg(\"30\").arg(\"spira-lc\").status(); }\n",
+        );
+        t.write(
+            "c/src/lib.rs",
+            "fn f() { let a = vec![\"30\".to_string(), \"spira-lc\".into()]; }\n",
+        );
         t.write("d/src/lib.rs", "fn f() { S { spira_lc: PathBuf::from(\"spira-lc\"), dir: PathBuf::from(\"spira\") }; }\n");
-        t.write("e/src/lib.rs", "fn f() { Command::new(\"timeout\").args([\"5\", \"queue\"]); }\n");
+        t.write(
+            "e/src/lib.rs",
+            "fn f() { Command::new(\"timeout\").args([\"5\", \"queue\"]); }\n",
+        );
         t.write("h/src/lib.rs", "fn f() { Command::new(\"timeout\").arg(\"5\").arg(&gh).args([\"release\", \"list\"]); }\n");
-        t.write("i/src/lib.rs", "fn f() { host.run(&[\"queue\", \"set\"]); }\n");
-        t.write("j/src/lib.rs", "fn f() { x.run(&[\"git\", \"queue\"]); y(&[\"queue\", \"b\"]); }\n");
+        t.write(
+            "i/src/lib.rs",
+            "fn f() { host.run(&[\"queue\", \"set\"]); }\n",
+        );
+        t.write(
+            "j/src/lib.rs",
+            "fn f() { x.run(&[\"git\", \"queue\"]); y(&[\"queue\", \"b\"]); }\n",
+        );
         t.write("g/src/lib.rs", "fn f() { Command::new(tool(\"queue\")); Command::new(\"git\"); }\n// Command::new(\"queue\")\n#[cfg(test)]\nmod t { fn g() { Command::new(\"queue\"); } }\n");
-        let got = run(&t, &["spira-lc/src/main.rs", "queue/src/main.rs", "a/src/lib.rs", "b/src/lib.rs", "c/src/lib.rs", "d/src/lib.rs", "e/src/lib.rs", "g/src/lib.rs", "h/src/lib.rs", "i/src/lib.rs"]);
-        let files: Vec<&str> = got.iter().map(|g| g.split(": ").nth(1).unwrap().split(':').next().unwrap()).collect();
-        assert_eq!(files, ["a/src/lib.rs", "b/src/lib.rs", "c/src/lib.rs", "d/src/lib.rs", "e/src/lib.rs", "i/src/lib.rs"], "{got:?}");
+        let got = run(
+            &t,
+            &[
+                "spira-lc/src/main.rs",
+                "queue/src/main.rs",
+                "a/src/lib.rs",
+                "b/src/lib.rs",
+                "c/src/lib.rs",
+                "d/src/lib.rs",
+                "e/src/lib.rs",
+                "g/src/lib.rs",
+                "h/src/lib.rs",
+                "i/src/lib.rs",
+            ],
+        );
+        let files: Vec<&str> = got
+            .iter()
+            .map(|g| g.split(": ").nth(1).unwrap().split(':').next().unwrap())
+            .collect();
+        assert_eq!(
+            files,
+            [
+                "a/src/lib.rs",
+                "b/src/lib.rs",
+                "c/src/lib.rs",
+                "d/src/lib.rs",
+                "e/src/lib.rs",
+                "i/src/lib.rs"
+            ],
+            "{got:?}"
+        );
     }
 
     #[test_id(ttylg4d)]

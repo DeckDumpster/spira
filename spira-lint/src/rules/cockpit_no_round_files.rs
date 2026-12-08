@@ -14,7 +14,9 @@ pub struct CockpitNoRoundFiles {
 
 impl Default for CockpitNoRoundFiles {
     fn default() -> Self {
-        CockpitNoRoundFiles { checked: Cell::new(None) }
+        CockpitNoRoundFiles {
+            checked: Cell::new(None),
+        }
     }
 }
 
@@ -22,7 +24,12 @@ const NAME: &str = "cockpit-no-round-files";
 
 fn pattern() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r#"round-progress|round_progress|batch-results|rounds/[^\s"']*\.(running|result)"#).expect("static regex"))
+    RE.get_or_init(|| {
+        Regex::new(
+            r#"round-progress|round_progress|batch-results|rounds/[^\s"']*\.(running|result)"#,
+        )
+        .expect("static regex")
+    })
 }
 
 fn scan(text: &str) -> Vec<(usize, String)> {
@@ -54,7 +61,12 @@ impl Rule for CockpitNoRoundFiles {
         for e in &files {
             let Some(c) = tree.content(e) else { continue };
             for (line, text) in scan(&String::from_utf8_lossy(c)) {
-                out.push(Finding { rule: NAME, path: e.path.clone(), line: Some(line), message: text });
+                out.push(Finding {
+                    rule: NAME,
+                    path: e.path.clone(),
+                    line: Some(line),
+                    message: text,
+                });
             }
         }
         if out.is_empty() {
@@ -74,9 +86,7 @@ pass (number, phase, reds) from the batch row through spira-lc; add the field th
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![
-        Box::new(CockpitNoRoundFiles::default()),
-    ]
+    vec![Box::new(CockpitNoRoundFiles::default())]
 }
 
 #[cfg(test)]
@@ -86,17 +96,33 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        CockpitNoRoundFiles::default().check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
+        CockpitNoRoundFiles::default()
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     #[test_id(t937uyb)]
     #[test]
     fn a_planted_read_of_a_round_file_is_caught() {
         let t = TempDir::new("cnrf");
-        t.write("cockpit/ops/src/c.rs", "let p = run.join(\"round-progress.json\");\n");
-        t.write("cockpit-collect/src/b.rs", "let r = dir.join(\"rounds/b1.running\");\n");
+        t.write(
+            "cockpit/ops/src/c.rs",
+            "let p = run.join(\"round-progress.json\");\n",
+        );
+        t.write(
+            "cockpit-collect/src/b.rs",
+            "let r = dir.join(\"rounds/b1.running\");\n",
+        );
         t.write("cockpit/x.sh", "cat \"$SPIRA_RUN/round-progress.json\"\n");
-        let got = run(&t, &["cockpit/ops/src/c.rs", "cockpit-collect/src/b.rs", "cockpit/x.sh"]).unwrap();
+        let got = run(
+            &t,
+            &[
+                "cockpit/ops/src/c.rs",
+                "cockpit-collect/src/b.rs",
+                "cockpit/x.sh",
+            ],
+        )
+        .unwrap();
         assert_eq!(got.len(), 3, "{got:?}");
     }
 
@@ -104,9 +130,15 @@ mod tests {
     #[test]
     fn comments_and_other_trees_are_silent() {
         let t = TempDir::new("cnrf-ok");
-        t.write("cockpit/a.rs", "// round-progress.json is retired\nlet c = Command::new(\"spira-lc\");\n");
+        t.write(
+            "cockpit/a.rs",
+            "// round-progress.json is retired\nlet c = Command::new(\"spira-lc\");\n",
+        );
         t.write("round-vm/y.rs", "let p = \"round-progress.json\";\n");
-        assert_eq!(run(&t, &["cockpit/a.rs", "round-vm/y.rs"]).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            run(&t, &["cockpit/a.rs", "round-vm/y.rs"]).unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     #[test_id(t93g57q)]

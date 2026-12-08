@@ -44,7 +44,9 @@ pub fn lint_check(input: &LintInput, kinds_dir: &Path, id_prefix: &str) -> Resul
     }
 
     if input.subject.is_empty() {
-        msgs.push("mail: lint: missing Subject — rule: every message must carry a subject".to_string());
+        msgs.push(
+            "mail: lint: missing Subject — rule: every message must carry a subject".to_string(),
+        );
     } else if subject_leads_with_bead_id(input.subject, &bead_re) {
         msgs.push(
             "mail: lint: Subject leads with a bead id — rule: Subject is the human topic; put the id in --bead".to_string(),
@@ -112,7 +114,9 @@ pub fn lint_check(input: &LintInput, kinds_dir: &Path, id_prefix: &str) -> Resul
         );
     }
 
-    if ask_below_re().is_match(input.body) && !question_or_decision_heading_re().is_match(input.body) {
+    if ask_below_re().is_match(input.body)
+        && !question_or_decision_heading_re().is_match(input.body)
+    {
         msgs.push(
             "mail: lint: body promises an ask below but has no ## Question or ## Decision section — rule: carry the ask in this message or remove the promise".to_string(),
         );
@@ -133,7 +137,9 @@ fn subject_leads_with_bead_id(subject: &str, bead_re: &Regex) -> bool {
     if let Some(m) = bead_re.find(subject) {
         if m.start() == 0 {
             let rest = &subject[m.end()..];
-            return rest.is_empty() || rest.starts_with(':') || rest.starts_with(char::is_whitespace);
+            return rest.is_empty()
+                || rest.starts_with(':')
+                || rest.starts_with(char::is_whitespace);
         }
     }
     false
@@ -159,9 +165,17 @@ mod tests {
     fn kinds_tmp() -> testkit::TempDir {
         let d = testkit::TempDir::new("mail-lint-kinds");
         fs::write(d.path().join("note.md"), "---\n---\n\n## Note\n").unwrap();
-        fs::write(d.path().join("question.md"), "---\nrequires: X-Spira-Default\n---\n\n## Question\n\n## Default\n").unwrap();
+        fs::write(
+            d.path().join("question.md"),
+            "---\nrequires: X-Spira-Default\n---\n\n## Question\n\n## Default\n",
+        )
+        .unwrap();
         fs::write(d.path().join("decision.md"), "---\nrequires: X-Spira-Default\n---\n\n## Decision\n\n## Default\n\n## What is blocked\n\n## Cost of the wrong choice\n").unwrap();
-        fs::write(d.path().join("suit.md"), "---\n---\n\n## Suit\n\n## Grounds\n\n## Relief sought\n").unwrap();
+        fs::write(
+            d.path().join("suit.md"),
+            "---\n---\n\n## Suit\n\n## Grounds\n\n## Relief sought\n",
+        )
+        .unwrap();
         d
     }
 
@@ -176,7 +190,15 @@ mod tests {
     fn missing_from_is_refused() {
         let d = kinds_tmp();
         let r = check(
-            LintInput { from: "", subject: "Hello", kind: "", default: "", urgent: false, body: "body", digest: false },
+            LintInput {
+                from: "",
+                subject: "Hello",
+                kind: "",
+                default: "",
+                urgent: false,
+                body: "body",
+                digest: false,
+            },
             d.path(),
         );
         let e = r.unwrap_err();
@@ -189,11 +211,31 @@ mod tests {
     #[test]
     fn an_empty_question_is_refused_with_the_complete_example_body() {
         let d = kinds_tmp();
-        let input = LintInput { from: "S <s@s>", subject: "Pick?", kind: "question", default: "x", urgent: false, body: "text only", digest: false };
+        let input = LintInput {
+            from: "S <s@s>",
+            subject: "Pick?",
+            kind: "question",
+            default: "x",
+            urgent: false,
+            body: "text only",
+            digest: false,
+        };
         let e = check(input, d.path()).unwrap_err();
-        assert!(e.contains("section \"Question\" is empty") && e.contains("section \"Default\" is empty"), "{e}");
+        assert!(
+            e.contains("section \"Question\" is empty")
+                && e.contains("section \"Default\" is empty"),
+            "{e}"
+        );
         assert!(e.contains(crate::cmds::ASK_EXAMPLE_BODY), "{e}");
-        let ok = LintInput { from: "S <s@s>", subject: "Pick?", kind: "question", default: "x", urgent: false, body: crate::cmds::ASK_EXAMPLE_BODY, digest: false };
+        let ok = LintInput {
+            from: "S <s@s>",
+            subject: "Pick?",
+            kind: "question",
+            default: "x",
+            urgent: false,
+            body: crate::cmds::ASK_EXAMPLE_BODY,
+            digest: false,
+        };
         assert!(check(ok, d.path()).is_ok());
     }
 
@@ -204,7 +246,15 @@ mod tests {
     fn present_from_is_accepted() {
         let d = kinds_tmp();
         assert!(check(
-            LintInput { from: "Sender <s@s>", subject: "Hello", kind: "", default: "", urgent: false, body: "body", digest: false },
+            LintInput {
+                from: "Sender <s@s>",
+                subject: "Hello",
+                kind: "",
+                default: "",
+                urgent: false,
+                body: "body",
+                digest: false
+            },
             d.path()
         )
         .is_ok());
@@ -217,7 +267,15 @@ mod tests {
     fn subject_that_is_a_bead_id_is_refused() {
         let d = kinds_tmp();
         assert!(check(
-            LintInput { from: "Gate <g@g>", subject: "sp-q0k3k", kind: "", default: "", urgent: false, body: "body", digest: false },
+            LintInput {
+                from: "Gate <g@g>",
+                subject: "sp-q0k3k",
+                kind: "",
+                default: "",
+                urgent: false,
+                body: "body",
+                digest: false
+            },
             d.path()
         )
         .is_err());
@@ -230,7 +288,15 @@ mod tests {
     fn subject_leading_with_bead_id_and_colon_is_refused() {
         let d = kinds_tmp();
         assert!(check(
-            LintInput { from: "Gate <g@g>", subject: "sp-q0k3k: landed", kind: "", default: "", urgent: false, body: "body", digest: false },
+            LintInput {
+                from: "Gate <g@g>",
+                subject: "sp-q0k3k: landed",
+                kind: "",
+                default: "",
+                urgent: false,
+                body: "body",
+                digest: false
+            },
             d.path()
         )
         .is_err());
@@ -243,7 +309,15 @@ mod tests {
     fn human_topic_subject_is_accepted() {
         let d = kinds_tmp();
         assert!(check(
-            LintInput { from: "Gate <g@g>", subject: "Mail delivery landed", kind: "", default: "", urgent: false, body: "body", digest: false },
+            LintInput {
+                from: "Gate <g@g>",
+                subject: "Mail delivery landed",
+                kind: "",
+                default: "",
+                urgent: false,
+                body: "body",
+                digest: false
+            },
             d.path()
         )
         .is_ok());
@@ -256,7 +330,15 @@ mod tests {
     fn sparse_bead_id_context_is_refused() {
         let d = kinds_tmp();
         assert!(check(
-            LintInput { from: "Gate <g@g>", subject: "Landed", kind: "", default: "", urgent: false, body: "Fixed sp-q0k3k.", digest: false },
+            LintInput {
+                from: "Gate <g@g>",
+                subject: "Landed",
+                kind: "",
+                default: "",
+                urgent: false,
+                body: "Fixed sp-q0k3k.",
+                digest: false
+            },
             d.path()
         )
         .is_err());
@@ -290,7 +372,15 @@ mod tests {
     fn key_value_metadata_line_with_bead_id_is_accepted() {
         let d = kinds_tmp();
         assert!(check(
-            LintInput { from: "Gate <g@g>", subject: "Result", kind: "", default: "", urgent: false, body: "target: sp-q0k3k", digest: false },
+            LintInput {
+                from: "Gate <g@g>",
+                subject: "Result",
+                kind: "",
+                default: "",
+                urgent: false,
+                body: "target: sp-q0k3k",
+                digest: false
+            },
             d.path()
         )
         .is_ok());
@@ -303,7 +393,15 @@ mod tests {
     fn bare_display_name_is_refused_with_no_address() {
         let d = kinds_tmp();
         let e = check(
-            LintInput { from: "Builder", subject: "Hello", kind: "", default: "", urgent: false, body: "body", digest: false },
+            LintInput {
+                from: "Builder",
+                subject: "Hello",
+                kind: "",
+                default: "",
+                urgent: false,
+                body: "body",
+                digest: false,
+            },
             d.path(),
         )
         .unwrap_err();
@@ -318,7 +416,15 @@ mod tests {
     fn group_syntax_is_refused_with_rfc_6854() {
         let d = kinds_tmp();
         let e = check(
-            LintInput { from: "Builder:;", subject: "Hello", kind: "", default: "", urgent: false, body: "body", digest: false },
+            LintInput {
+                from: "Builder:;",
+                subject: "Hello",
+                kind: "",
+                default: "",
+                urgent: false,
+                body: "body",
+                digest: false,
+            },
             d.path(),
         )
         .unwrap_err();
@@ -332,7 +438,15 @@ mod tests {
     fn unknown_kind_is_refused_naming_it() {
         let d = kinds_tmp();
         let e = check(
-            LintInput { from: "Sender <s@s>", subject: "Hello", kind: "nosuchkind", default: "", urgent: false, body: "body", digest: false },
+            LintInput {
+                from: "Sender <s@s>",
+                subject: "Hello",
+                kind: "nosuchkind",
+                default: "",
+                urgent: false,
+                body: "body",
+                digest: false,
+            },
             d.path(),
         )
         .unwrap_err();
@@ -347,7 +461,15 @@ mod tests {
         let d = kinds_tmp();
         let body = "## Decision\n\nApprove.\n\n## Default\n\nYes.\n\n## What is blocked\n\nNothing.\n\n## Cost of the wrong choice\n\nLow.\n";
         let e = check(
-            LintInput { from: "Gate <g@g>", subject: "Enable feature?", kind: "decision", default: "", urgent: false, body, digest: false },
+            LintInput {
+                from: "Gate <g@g>",
+                subject: "Enable feature?",
+                kind: "decision",
+                default: "",
+                urgent: false,
+                body,
+                digest: false,
+            },
             d.path(),
         )
         .unwrap_err();
@@ -362,7 +484,15 @@ mod tests {
         let d = kinds_tmp();
         let body = "## Decision\n\nApprove.\n\n## Default\n\nYes.\n\n## What is blocked\n\nNothing.\n\n## Cost of the wrong choice\n\nLow.\n";
         assert!(check(
-            LintInput { from: "Gate <g@g>", subject: "Enable feature?", kind: "decision", default: "yes", urgent: false, body, digest: false },
+            LintInput {
+                from: "Gate <g@g>",
+                subject: "Enable feature?",
+                kind: "decision",
+                default: "yes",
+                urgent: false,
+                body,
+                digest: false
+            },
             d.path()
         )
         .is_ok());
@@ -375,7 +505,15 @@ mod tests {
     fn note_with_empty_section_is_refused_naming_section() {
         let d = kinds_tmp();
         let e = check(
-            LintInput { from: "Sender <s@s>", subject: "Empty note", kind: "note", default: "", urgent: false, body: "## Note\n\n", digest: false },
+            LintInput {
+                from: "Sender <s@s>",
+                subject: "Empty note",
+                kind: "note",
+                default: "",
+                urgent: false,
+                body: "## Note\n\n",
+                digest: false,
+            },
             d.path(),
         )
         .unwrap_err();
@@ -390,7 +528,15 @@ mod tests {
         let d = kinds_tmp();
         let body = "## Suit\n\nI claim the service is down.\n\n## Grounds\n\n## Relief sought\n\nFix it.\n";
         assert!(check(
-            LintInput { from: "Sender <s@s>", subject: "Filing suit", kind: "suit", default: "", urgent: false, body, digest: false },
+            LintInput {
+                from: "Sender <s@s>",
+                subject: "Filing suit",
+                kind: "suit",
+                default: "",
+                urgent: false,
+                body,
+                digest: false
+            },
             d.path()
         )
         .is_err());
@@ -403,7 +549,15 @@ mod tests {
     fn urgent_without_why_section_is_refused() {
         let d = kinds_tmp();
         let e = check(
-            LintInput { from: "Sender <s@s>", subject: "Urgent matter", kind: "note", default: "", urgent: true, body: "## Note\n\nContent.\n", digest: false },
+            LintInput {
+                from: "Sender <s@s>",
+                subject: "Urgent matter",
+                kind: "note",
+                default: "",
+                urgent: true,
+                body: "## Note\n\nContent.\n",
+                digest: false,
+            },
             d.path(),
         )
         .unwrap_err();
@@ -457,7 +611,15 @@ mod tests {
     fn question_below_phrase_with_no_section_is_also_refused() {
         let d = kinds_tmp();
         assert!(check(
-            LintInput { from: "Sender <s@s>", subject: "An event", kind: "", default: "", urgent: false, body: "See the question below for details.\n", digest: false },
+            LintInput {
+                from: "Sender <s@s>",
+                subject: "An event",
+                kind: "",
+                default: "",
+                urgent: false,
+                body: "See the question below for details.\n",
+                digest: false
+            },
             d.path()
         )
         .is_err());
@@ -489,7 +651,15 @@ mod tests {
     fn body_with_no_promise_phrase_is_accepted() {
         let d = kinds_tmp();
         assert!(check(
-            LintInput { from: "Sender <s@s>", subject: "An event", kind: "", default: "", urgent: false, body: "The bead was poisoned.\n", digest: false },
+            LintInput {
+                from: "Sender <s@s>",
+                subject: "An event",
+                kind: "",
+                default: "",
+                urgent: false,
+                body: "The bead was poisoned.\n",
+                digest: false
+            },
             d.path()
         )
         .is_ok());
@@ -504,14 +674,34 @@ mod tests {
         fs::write(d.path().join("custom.md"), "---\n---\n\n## Body\n").unwrap();
         let body = "## Body\n\nHello.\n";
         assert!(check(
-            LintInput { from: "Sender <s@s>", subject: "Custom", kind: "custom", default: "", urgent: false, body, digest: false },
+            LintInput {
+                from: "Sender <s@s>",
+                subject: "Custom",
+                kind: "custom",
+                default: "",
+                urgent: false,
+                body,
+                digest: false
+            },
             d.path()
         )
         .is_ok());
 
-        fs::write(d.path().join("custom.md"), "---\nrequires: X-Spira-Default\n---\n\n## Body\n").unwrap();
+        fs::write(
+            d.path().join("custom.md"),
+            "---\nrequires: X-Spira-Default\n---\n\n## Body\n",
+        )
+        .unwrap();
         let e = check(
-            LintInput { from: "Sender <s@s>", subject: "Custom", kind: "custom", default: "", urgent: false, body, digest: false },
+            LintInput {
+                from: "Sender <s@s>",
+                subject: "Custom",
+                kind: "custom",
+                default: "",
+                urgent: false,
+                body,
+                digest: false,
+            },
             d.path(),
         )
         .unwrap_err();

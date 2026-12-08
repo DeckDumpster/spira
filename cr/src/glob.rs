@@ -4,7 +4,10 @@
 pub fn matches(pattern: &str, path: &str) -> bool {
     if !pattern.contains('/') {
         let name = path.rsplit('/').next().unwrap_or(path);
-        return seg_match(&pattern.chars().collect::<Vec<_>>(), &name.chars().collect::<Vec<_>>());
+        return seg_match(
+            &pattern.chars().collect::<Vec<_>>(),
+            &name.chars().collect::<Vec<_>>(),
+        );
     }
     let p: Vec<&str> = pattern.split('/').collect();
     let s: Vec<&str> = path.split('/').collect();
@@ -21,7 +24,10 @@ fn segs(p: &[&str], s: &[&str]) -> bool {
         Some(&"**") => segs(&p[1..], s) || (!s.is_empty() && segs(p, &s[1..])),
         Some(x) => {
             !s.is_empty()
-                && seg_match(&x.chars().collect::<Vec<_>>(), &s[0].chars().collect::<Vec<_>>())
+                && seg_match(
+                    &x.chars().collect::<Vec<_>>(),
+                    &s[0].chars().collect::<Vec<_>>(),
+                )
                 && segs(&p[1..], &s[1..])
         }
     }

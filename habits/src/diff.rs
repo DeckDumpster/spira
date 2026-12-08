@@ -4,8 +4,15 @@ use std::process::Command;
 pub type Ranges = Vec<(u32, u32)>;
 
 fn git(root: &Path, args: &[&str]) -> Option<String> {
-    let o = Command::new("timeout").args(["5", "git", "-C"]).arg(root).args(args).output().ok()?;
-    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+    let o = Command::new("timeout")
+        .args(["5", "git", "-C"])
+        .arg(root)
+        .args(args)
+        .output()
+        .ok()?;
+    o.status
+        .success()
+        .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
 pub fn hits(ranges: &Ranges, start: u32, end: u32) -> bool {
@@ -34,7 +41,11 @@ pub fn parse_hunks(diff: &str) -> Ranges {
                 Some((s, n)) => (s.parse().ok()?, n.parse().ok()?),
                 None => (plus[1..].parse().ok()?, 1),
             };
-            Some(if len == 0 { (start, start + 1) } else { (start, start + len - 1) })
+            Some(if len == 0 {
+                (start, start + 1)
+            } else {
+                (start, start + len - 1)
+            })
         })
         .collect()
 }
@@ -46,8 +57,16 @@ pub fn head_source(root: &Path, rel: &str) -> Option<String> {
 /// Files changed against HEAD plus untracked ones, relative to the repo root.
 pub fn changed_files(root: &Path) -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
-    for args in [&["diff", "--name-only", "HEAD"][..], &["ls-files", "--others", "--exclude-standard"][..]] {
-        v.extend(git(root, args).unwrap_or_default().lines().map(str::to_string));
+    for args in [
+        &["diff", "--name-only", "HEAD"][..],
+        &["ls-files", "--others", "--exclude-standard"][..],
+    ] {
+        v.extend(
+            git(root, args)
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string),
+        );
     }
     v.sort();
     v.dedup();
@@ -61,9 +80,14 @@ mod tests {
     #[test_id(t7sm29s)]
     #[test]
     fn hunks() {
-        assert_eq!(parse_hunks("@@ -1,0 +2,27 @@ fn x
+        assert_eq!(
+            parse_hunks(
+                "@@ -1,0 +2,27 @@ fn x
 @@ -9 +40 @@
 @@ -5,2 +7,0 @@
-"), vec![(2, 28), (40, 40), (7, 8)]);
+"
+            ),
+            vec![(2, 28), (40, 40), (7, 8)]
+        );
     }
 }

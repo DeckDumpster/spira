@@ -99,7 +99,10 @@ fn profile_words(profile: Option<&str>, flag: &str) -> String {
         Some(p) => {
             format!("{flag} {p} --features integration --config profile.{p}.incremental=false")
         }
-        None => format!("--features integration {}", crate::build::one_shot_words("dev")),
+        None => format!(
+            "--features integration {}",
+            crate::build::one_shot_words("dev")
+        ),
     }
 }
 
@@ -113,12 +116,18 @@ pub fn build_words(profile: Option<&str>, selection: &str) -> String {
 
 /// [`unit_tier_wrapper_build!`], with `profile` of `None` for the default profile.
 pub fn wrapper_build_words(profile: Option<&str>) -> String {
-    format!("build {} -p {WRAPPER_PACKAGE} --bin {WRAPPER_BIN}", profile_words(profile, "--profile"))
+    format!(
+        "build {} -p {WRAPPER_PACKAGE} --bin {WRAPPER_BIN}",
+        profile_words(profile, "--profile")
+    )
 }
 
 /// The build of the binaries a selected crate's tests launch: `selection` is `-p <crate>` words.
 pub fn bin_build_words(selection: &str) -> String {
-    format!("build {} {selection} --bins", profile_words(None, "--profile"))
+    format!(
+        "build {} {selection} --bins",
+        profile_words(None, "--profile")
+    )
 }
 
 /// [`unit_tier_unit!`], its filter `filter` (a crate with no lib target takes `--bins` alone).
@@ -139,7 +148,10 @@ pub fn integration_words(config: &str, profile: Option<&str>, selection: &str) -
 
 /// The words that rerun one cargo-named failing target (`rerun` is cargo's own `-p <package> <target>`).
 pub fn rerun_words(profile: Option<&str>, rerun: &str) -> String {
-    format!("test --no-fail-fast {} {rerun}", profile_words(profile, "--profile"))
+    format!(
+        "test --no-fail-fast {} {rerun}",
+        profile_words(profile, "--profile")
+    )
 }
 
 /// The environment variable naming the file of a run's deny list, read by testenv.
@@ -150,7 +162,11 @@ pub const JUDGED_LINE: &str = "gate: deny judged ";
 
 /// The earliest `until` after `now` among a deny list's rows: when the list next changes by itself.
 pub fn next_expiry(text: &str, now: u64) -> Option<u64> {
-    text.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split('\t').nth(3)?.parse::<u64>().ok()).filter(|until| *until > now).min()
+    text.lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.split('\t').nth(3)?.parse::<u64>().ok())
+        .filter(|until| *until > now)
+        .min()
 }
 
 /// `test-registry deny-list --at <at>`: the list in force at `at`.
@@ -189,19 +205,32 @@ impl DenyList {
             let n = i + 1;
             let f: Vec<&str> = line.split('\t').collect();
             if f.len() != 4 {
-                return Err(format!("deny list line {n}: want 4 tab-separated fields, got {}", f.len()));
+                return Err(format!(
+                    "deny list line {n}: want 4 tab-separated fields, got {}",
+                    f.len()
+                ));
             }
             if f[0] != "disabled" && f[0] != "quarantined" {
-                return Err(format!("deny list line {n}: state {:?} is neither disabled nor quarantined", f[0]));
+                return Err(format!(
+                    "deny list line {n}: state {:?} is neither disabled nor quarantined",
+                    f[0]
+                ));
             }
-            let word = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || "_:.-/".contains(c));
+            let word = |w: &str| {
+                !w.is_empty()
+                    && w.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "_:.-/".contains(c))
+            };
             let well_formed = match f[1].split_once(':') {
                 Some(("suite", name)) => word(name),
                 Some(("test", id)) => valid_test_id(id),
                 _ => false,
             };
             if !well_formed {
-                return Err(format!("deny list line {n}: test {:?} is not suite:<file> or test:<id>", f[1]));
+                return Err(format!(
+                    "deny list line {n}: test {:?} is not suite:<file> or test:<id>",
+                    f[1]
+                ));
             }
             rows.push((f[0].to_string(), f[1].to_string(), f[2].to_string()));
         }
@@ -210,7 +239,10 @@ impl DenyList {
 
     /// The text [`Self::parse`] reads back: one row per denied test, state and test only.
     pub fn render(&self) -> String {
-        self.rows.iter().map(|(s, t, _)| format!("{s}\t{t}\t-\t-\n")).collect()
+        self.rows
+            .iter()
+            .map(|(s, t, _)| format!("{s}\t{t}\t-\t-\n"))
+            .collect()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -223,14 +255,22 @@ impl DenyList {
 
     /// The test ids of the rows `bead` owns.
     pub fn owned_by(&self, bead: &str) -> std::collections::BTreeSet<&str> {
-        self.test_rows().into_iter().filter(|(_, _, owner)| *owner == bead).map(|(_, id, _)| id).collect()
+        self.test_rows()
+            .into_iter()
+            .filter(|(_, _, owner)| *owner == bead)
+            .map(|(_, id, _)| id)
+            .collect()
     }
 
     /// What a verdict on `bead`'s tree takes from this list: the denied tests, and which rows
     /// `bead` itself owns (it may delete its own). Names the ids, so items that own none agree.
     pub fn judged_input(&self, bead: &str) -> String {
         let own = Vec::from_iter(self.owned_by(bead)).join(",");
-        let own = if own.is_empty() { own } else { format!("own={own}\n") };
+        let own = if own.is_empty() {
+            own
+        } else {
+            format!("own={own}\n")
+        };
         format!("{}{own}", self.render())
     }
 
@@ -241,23 +281,36 @@ impl DenyList {
 
     /// Each `test:` row's state, id and owning bead.
     pub fn test_rows(&self) -> Vec<(&str, &str, &str)> {
-        self.rows.iter().filter_map(|(s, t, b)| Some((s.as_str(), t.strip_prefix("test:")?, b.as_str()))).collect()
+        self.rows
+            .iter()
+            .filter_map(|(s, t, b)| Some((s.as_str(), t.strip_prefix("test:")?, b.as_str())))
+            .collect()
     }
 
     /// Each `suite:` row's file and state.
     pub fn suites(&self) -> Vec<(&str, &str)> {
-        self.rows.iter().filter_map(|(s, t, _)| Some((t.strip_prefix("suite:")?, s.as_str()))).collect()
+        self.rows
+            .iter()
+            .filter_map(|(s, t, _)| Some((t.strip_prefix("suite:")?, s.as_str())))
+            .collect()
     }
 
     pub fn nextest_filter(&self) -> Option<String> {
-        let terms: Vec<String> = self.test_rows().into_iter().map(|(_, id, _)| format!("test(/::{id}$/)")).collect();
+        let terms: Vec<String> = self
+            .test_rows()
+            .into_iter()
+            .map(|(_, id, _)| format!("test(/::{id}$/)"))
+            .collect();
         (!terms.is_empty()).then(|| format!("not ({})", terms.join(" | ")))
     }
 
     /// The config line that applies [`Self::nextest_filter`]; empty for none.
     pub fn config_filter_line(&self) -> String {
         match self.nextest_filter() {
-            Some(f) => format!("default-filter = \"{}\"\n", f.replace('\\', "\\\\").replace('"', "\\\"")),
+            Some(f) => format!(
+                "default-filter = \"{}\"\n",
+                f.replace('\\', "\\\\").replace('"', "\\\"")
+            ),
             None => String::new(),
         }
     }
@@ -266,18 +319,30 @@ impl DenyList {
 /// The nextest config; `profile_dir` is the cargo profile directory (`debug`, `unittest`) the
 /// `stall-capture` binary is built in. Each deadline is (seconds per period, periods before termination): `unit`
 /// for the lib and bin tests, `tests` for the `tests/` targets.
-pub fn nextest_config(unit: (u64, u64), tests: (u64, u64), deny: &DenyList, profile_dir: &str) -> String {
+pub fn nextest_config(
+    unit: (u64, u64),
+    tests: (u64, u64),
+    deny: &DenyList,
+    profile_dir: &str,
+) -> String {
     nextest_config_wrapping(unit, tests, deny, Some(profile_dir))
 }
 
 /// [`nextest_config`], with `profile_dir` of `None` for a workspace that builds no wrapper: its tests run bare.
-pub fn nextest_config_wrapping(unit: (u64, u64), tests: (u64, u64), deny: &DenyList, profile_dir: Option<&str>) -> String {
+pub fn nextest_config_wrapping(
+    unit: (u64, u64),
+    tests: (u64, u64),
+    deny: &DenyList,
+    profile_dir: Option<&str>,
+) -> String {
     let (secs, periods) = unit;
     let tail = match profile_dir {
         Some(dir) => unit_tier_config_integration_printf!().replace("\\n", "\n").replacen("%s", dir, 1),
         None => "[[profile.default.overrides]]\nfilter = \"kind(test)\"\nslow-timeout = { period = \"%ss\", terminate-after = %s }\n".to_string(),
     };
-    let tail = tail.replacen("%s", &tests.0.to_string(), 1).replacen("%s", &tests.1.to_string(), 1);
+    let tail = tail
+        .replacen("%s", &tests.0.to_string(), 1)
+        .replacen("%s", &tests.1.to_string(), 1);
     format!(
         "experimental = [\"wrapper-scripts\"]\n[profile.default]\nslow-timeout = {{ period = \"{secs}s\", terminate-after = {periods} }}\nstatus-level = \"skip\"\n{}{tail}",
         deny.config_filter_line(),
@@ -336,7 +401,11 @@ pub fn test_id_of(name: &str) -> Option<&str> {
 
 /// Whether `id` is a test id: `t` and six lowercase alphanumerics.
 pub fn valid_test_id(id: &str) -> bool {
-    id.len() == 7 && id.starts_with('t') && id[1..].bytes().all(|b| b.is_ascii_digit() || b.is_ascii_lowercase())
+    id.len() == 7
+        && id.starts_with('t')
+        && id[1..]
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase())
 }
 
 fn outcome_of_status(status: &str) -> Option<Outcome> {
@@ -360,7 +429,8 @@ fn after_leak(rest: &str) -> &str {
 /// A status or summary line of a log some test printed, not of this run: nextest right-aligns a
 /// status so its `[` is at column 13, and prints a test's captured output four columns in.
 pub fn quoted(line: &str) -> bool {
-    line.find('[').is_some_and(|at| at > 13 && (at - 13) % 4 == 0)
+    line.find('[')
+        .is_some_and(|at| at > 13 && (at - 13) % 4 == 0)
 }
 
 /// `<STATUS> [ <secs>s] (<k>/<n>) <binary> <name>`; a skip has a blank time and a ruled counter.
@@ -379,17 +449,27 @@ fn test_line(line: &str) -> Option<TestLine> {
     };
     let (_, rest) = rest.trim_start().strip_prefix('(')?.split_once(')')?;
     let (binary, name) = rest.trim().split_once(' ')?;
-    Some(TestLine { binary: binary.to_string(), name: name.trim().to_string(), outcome, secs })
+    Some(TestLine {
+        binary: binary.to_string(),
+        name: name.trim().to_string(),
+        outcome,
+        secs,
+    })
 }
 
 /// The one reader of nextest's per-test lines: those before the first `Summary [` of one run, so
 /// the reds the end of the log repeats are not counted twice.
 pub fn results(log: &str) -> Vec<TestLine> {
-    log.lines().take_while(|l| summary_rest(l).is_none()).filter_map(test_line).collect()
+    log.lines()
+        .take_while(|l| summary_rest(l).is_none())
+        .filter_map(test_line)
+        .collect()
 }
 
 fn summary_rest(line: &str) -> Option<&str> {
-    line.trim_start().strip_prefix("Summary [").filter(|_| !quoted(line))
+    line.trim_start()
+        .strip_prefix("Summary [")
+        .filter(|_| !quoted(line))
 }
 
 /// The test name of a nextest red status line: `FAIL|TIMEOUT|SIG*|LEAK-FAIL|EXEC-FAIL [ <secs>]
@@ -404,10 +484,16 @@ pub fn nextest_red_in(l: &str) -> Option<(&str, &str)> {
         return None;
     }
     let (status, rest) = l.trim().split_once(' ')?;
-    if !matches!(status, "FAIL" | "TIMEOUT" | "LEAK-FAIL" | "EXEC-FAIL") && !status.starts_with("SIG") {
+    if !matches!(status, "FAIL" | "TIMEOUT" | "LEAK-FAIL" | "EXEC-FAIL")
+        && !status.starts_with("SIG")
+    {
         return None;
     }
-    let after = after_leak(rest).strip_prefix('[')?.split_once(']')?.1.trim_start();
+    let after = after_leak(rest)
+        .strip_prefix('[')?
+        .split_once(']')?
+        .1
+        .trim_start();
     let after = match after.strip_prefix('(') {
         Some(counter) => counter.split_once(')')?.1,
         None => after,
@@ -422,8 +508,13 @@ pub fn nextest_status(l: &str) -> bool {
     if quoted(l) {
         return false;
     }
-    let Some((status, rest)) = l.trim_start().split_once(' ') else { return false };
-    !status.is_empty() && status.chars().all(|c| c.is_ascii_uppercase() || c == '-') && after_leak(rest).starts_with('[') && rest.contains(']')
+    let Some((status, rest)) = l.trim_start().split_once(' ') else {
+        return false;
+    };
+    !status.is_empty()
+        && status.chars().all(|c| c.is_ascii_uppercase() || c == '-')
+        && after_leak(rest).starts_with('[')
+        && rest.contains(']')
 }
 
 /// The workspace package whose binary nextest runs around every test.
@@ -438,23 +529,41 @@ pub const STALL_CAPTURE_TAG: &str = "stall-capture:";
 /// The capture lines nextest printed under `test`'s `TIMEOUT` status line, in order and one per
 /// line; `None` when `test` has no `TIMEOUT` line or its output carries none.
 pub fn stall_capture(log: &str, test: &str) -> Option<String> {
-    let mut lines = log.lines().skip_while(|l| !(l.trim_start().starts_with("TIMEOUT ") && nextest_red(l) == Some(test)));
+    let mut lines = log
+        .lines()
+        .skip_while(|l| !(l.trim_start().starts_with("TIMEOUT ") && nextest_red(l) == Some(test)));
     lines.next()?;
-    let kept: Vec<&str> = lines.take_while(|l| !nextest_status(l)).map(str::trim).filter(|l| l.starts_with(STALL_CAPTURE_TAG)).collect();
+    let kept: Vec<&str> = lines
+        .take_while(|l| !nextest_status(l))
+        .map(str::trim)
+        .filter(|l| l.starts_with(STALL_CAPTURE_TAG))
+        .collect();
     (!kept.is_empty()).then(|| kept.join("\n"))
 }
 
 /// The timings of one run: its [`results`] and its first `Summary [` line.
 pub fn timings(log: &str) -> UnitTimings {
-    let mut seen: Vec<(String, f64)> = results(log).into_iter().filter(|t| t.outcome != Outcome::Skipped).map(|t| (format!("{} {}", t.binary, t.name), t.secs)).collect();
+    let mut seen: Vec<(String, f64)> = results(log)
+        .into_iter()
+        .filter(|t| t.outcome != Outcome::Skipped)
+        .map(|t| (format!("{} {}", t.binary, t.name), t.secs))
+        .collect();
     let summary = log.lines().find_map(summary_rest);
     let summarized = summary.is_some();
-    let run_secs = summary.and_then(|r| r.split_once("s]")?.0.trim().parse().ok()).unwrap_or(0.0);
-    let tests: Option<u64> = summary.and_then(|r| r.split_once(']')?.1.split_whitespace().next()?.parse().ok());
+    let run_secs = summary
+        .and_then(|r| r.split_once("s]")?.0.trim().parse().ok())
+        .unwrap_or(0.0);
+    let tests: Option<u64> =
+        summary.and_then(|r| r.split_once(']')?.1.split_whitespace().next()?.parse().ok());
     let tests = tests.unwrap_or(seen.len() as u64);
     seen.sort_by(|a, b| b.1.total_cmp(&a.1));
     seen.truncate(SLOWEST);
-    UnitTimings { tests, summarized, run_secs, slowest: seen }
+    UnitTimings {
+        tests,
+        summarized,
+        run_secs,
+        slowest: seen,
+    }
 }
 
 impl UnitTimings {
@@ -463,7 +572,11 @@ impl UnitTimings {
         if self.slowest.is_empty() {
             return "-".into();
         }
-        let f: Vec<String> = self.slowest.iter().map(|(n, s)| format!("{}:{s}", n.replace(' ', "/"))).collect();
+        let f: Vec<String> = self
+            .slowest
+            .iter()
+            .map(|(n, s)| format!("{}:{s}", n.replace(' ', "/")))
+            .collect();
         f.join(",")
     }
 }
@@ -471,7 +584,11 @@ impl UnitTimings {
 impl UnitTimings {
     /// The record field: [`Self::slowest_field`], or empty when no test was timed.
     pub fn slowest_record(&self) -> String {
-        if self.slowest.is_empty() { String::new() } else { self.slowest_field() }
+        if self.slowest.is_empty() {
+            String::new()
+        } else {
+            self.slowest_field()
+        }
     }
 }
 
@@ -491,23 +608,39 @@ pub fn render(build_secs: u64, run_secs: u64, lines: &str) -> String {
 
 pub fn parse(text: &str) -> Option<UnitFile> {
     let mut it = text.splitn(3, '\n');
-    let build_secs = it.next()?.strip_prefix("unit_build_secs ")?.trim().parse().ok()?;
+    let build_secs = it
+        .next()?
+        .strip_prefix("unit_build_secs ")?
+        .trim()
+        .parse()
+        .ok()?;
     let run_secs = it.next()?.strip_prefix("unit_secs ")?.trim().parse().ok()?;
     let rest = it.next().unwrap_or("");
-    let load1 = rest.lines().find_map(|l| l.strip_prefix("load1 ")?.trim().parse().ok());
-    Some(UnitFile { build_secs, run_secs, load1, timings: timings(rest) })
+    let load1 = rest
+        .lines()
+        .find_map(|l| l.strip_prefix("load1 ")?.trim().parse().ok());
+    Some(UnitFile {
+        build_secs,
+        run_secs,
+        load1,
+        timings: timings(rest),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const LEAKED_RED: &str = " FAIL + LEAK [   0.293s] ( 1842/13909) cockpit-ops layout::tests::x::tb5r7nd";
+    const LEAKED_RED: &str =
+        " FAIL + LEAK [   0.293s] ( 1842/13909) cockpit-ops layout::tests::x::tb5r7nd";
 
     #[test_id(tqzdwx8)]
     #[test]
     fn a_red_that_also_leaked_is_a_red_status_line() {
-        assert_eq!(nextest_red_in(LEAKED_RED.trim_start()), Some(("cockpit-ops", "layout::tests::x::tb5r7nd")));
+        assert_eq!(
+            nextest_red_in(LEAKED_RED.trim_start()),
+            Some(("cockpit-ops", "layout::tests::x::tb5r7nd"))
+        );
         assert!(nextest_status(LEAKED_RED));
         assert_eq!(nextest_red_in("LEAK [   0.1s] ( 1/2) a b"), None);
     }
@@ -515,12 +648,25 @@ mod tests {
     #[test_id(t600v50)]
     #[test]
     fn the_timing_grep_matches_a_red_that_also_leaked() {
-        let log: String = [LEAKED_RED, "noise", "     Summary [  28.690s] 13909 tests run: 1 failed"].join("\n");
-        let mut grep = std::process::Command::new("grep").args(["-E", unit_tier_timing_lines!()]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let log: String = [
+            LEAKED_RED,
+            "noise",
+            "     Summary [  28.690s] 13909 tests run: 1 failed",
+        ]
+        .join("\n");
+        let mut grep = std::process::Command::new("grep")
+            .args(["-E", unit_tier_timing_lines!()])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
         std::io::Write::write_all(&mut grep.stdin.take().unwrap(), log.as_bytes()).unwrap();
         let kept = String::from_utf8(grep.wait_with_output().unwrap().stdout).unwrap();
         assert_eq!(kept.lines().count(), 2, "{kept}");
-        assert!(timings(&kept).slowest.iter().any(|(n, _)| n == "cockpit-ops layout::tests::x::tb5r7nd"));
+        assert!(timings(&kept)
+            .slowest
+            .iter()
+            .any(|(n, _)| n == "cockpit-ops layout::tests::x::tb5r7nd"));
     }
 
     const TEST_ROW: &str = "disabled\ttest:t0aaaaa\tsp-x\t-\n";
@@ -544,7 +690,8 @@ mod tests {
     fn a_test_id_row_reaches_the_filter_and_a_unit_row_is_refused() {
         let d = DenyList::parse(TEST_ROW).unwrap();
         assert_eq!(d.nextest_filter().unwrap(), "not (test(/::t0aaaaa$/))");
-        let e = DenyList::parse(&format!("{TEST_ROW}disabled\tunit:a b::c\tsp-1\t-\n")).unwrap_err();
+        let e =
+            DenyList::parse(&format!("{TEST_ROW}disabled\tunit:a b::c\tsp-1\t-\n")).unwrap_err();
         assert!(e.starts_with("deny list line 2:"), "{e}");
     }
 
@@ -576,7 +723,10 @@ mod tests {
     #[test_id(tcgqu2x)]
     #[test]
     fn the_wrapper_build_macro_and_function_give_the_same_words() {
-        assert_eq!(wrapper_build_words(Some("unittest")), unit_tier_wrapper_build!("unittest"));
+        assert_eq!(
+            wrapper_build_words(Some("unittest")),
+            unit_tier_wrapper_build!("unittest")
+        );
     }
 
     #[test_id(ts5rb7x)]
@@ -591,23 +741,39 @@ mod tests {
             .replacen("%s", "unittest", 1)
             .replacen("%s", "11", 1)
             .replacen("%s", "4", 1);
-        assert_eq!(fmt + &tail, nextest_config((7, 3), (11, 4), &DenyList::default(), "unittest"));
+        assert_eq!(
+            fmt + &tail,
+            nextest_config((7, 3), (11, 4), &DenyList::default(), "unittest")
+        );
     }
 
     #[test_id(t0kbn9s)]
     #[test]
     fn a_timed_out_tests_capture_is_the_stall_capture_lines_under_its_own_status_line_alone() {
         let log = "     TIMEOUT [   2.0s] (1/2) tiny t::a\n  stderr ───\n    stall-capture: wchan: thread 7 a: pipe_read\n    stall-capture: io: rchar: 5\n    other output\n        PASS [   0.1s] (2/2) tiny t::b\n    stall-capture: wchan: not b's\n     TIMEOUT [   2.0s] (1/2) tiny t::a\n";
-        assert_eq!(stall_capture(log, "t::a").as_deref(), Some("stall-capture: wchan: thread 7 a: pipe_read\nstall-capture: io: rchar: 5"));
+        assert_eq!(
+            stall_capture(log, "t::a").as_deref(),
+            Some("stall-capture: wchan: thread 7 a: pipe_read\nstall-capture: io: rchar: 5")
+        );
         assert_eq!(stall_capture(log, "t::b"), None, "a pass has none");
-        assert_eq!(stall_capture("     TIMEOUT [   2.0s] (1/1) tiny t::a\n    plain output\n", "t::a"), None, "no capture, no block");
+        assert_eq!(
+            stall_capture(
+                "     TIMEOUT [   2.0s] (1/1) tiny t::a\n    plain output\n",
+                "t::a"
+            ),
+            None,
+            "no capture, no block"
+        );
     }
 
     #[test_id(titdlb1)]
     #[test]
     fn a_log_quoted_in_a_tests_output_gives_no_result_and_ends_no_run() {
         let log = "        FAIL [   0.010s] (1/2) fx t::outer\n         TIMEOUT [   2.000s] (1/1) tiny t::hangs\n         Summary [   2.000s] 1 test run\n        PASS [   0.010s] (2/2) fx t::late\n     Summary [   3.000s] 2 tests run\n";
-        assert_eq!(results(log).into_iter().map(|t| t.name).collect::<Vec<_>>(), ["t::outer", "t::late"]);
+        assert_eq!(
+            results(log).into_iter().map(|t| t.name).collect::<Vec<_>>(),
+            ["t::outer", "t::late"]
+        );
         assert_eq!(timings(log).tests, 2);
     }
 
@@ -615,8 +781,14 @@ mod tests {
     #[test]
     fn a_workspace_with_no_wrapper_gets_a_config_that_names_none() {
         let c = nextest_config_wrapping((7, 3), (11, 4), &DenyList::default(), None);
-        assert!(!c.contains("run-wrapper") && !c.contains("stall-capture"), "{c}");
-        assert!(c.ends_with("slow-timeout = { period = \"11s\", terminate-after = 4 }\n"), "{c}");
+        assert!(
+            !c.contains("run-wrapper") && !c.contains("stall-capture"),
+            "{c}"
+        );
+        assert!(
+            c.ends_with("slow-timeout = { period = \"11s\", terminate-after = 4 }\n"),
+            "{c}"
+        );
     }
 
     const TWO: &str = "# test-registry deny-list at=1 rows=2\ndisabled\ttest:t0aaaaa\tsp-1\t-\nquarantined\ttest:t0bbbbb\tsp-2\t5\n";
@@ -627,22 +799,33 @@ mod tests {
         let d = DenyList::default();
         assert_eq!(d.nextest_filter(), None);
         assert_eq!(nextest_config((7, 3), (11, 4), &d, "unittest"), "experimental = [\"wrapper-scripts\"]\n[profile.default]\nslow-timeout = { period = \"7s\", terminate-after = 3 }\nstatus-level = \"skip\"\n[scripts.wrapper.stall-capture]\ncommand = { command-line = \"unittest/stall-capture\", relative-to = \"target\" }\n[[profile.default.scripts]]\nfilter = \"all()\"\nrun-wrapper = \"stall-capture\"\n[[profile.default.overrides]]\nfilter = \"kind(test)\"\nslow-timeout = { period = \"11s\", terminate-after = 4 }\n");
-        assert_eq!(DenyList::parse("# test-registry deny-list at=1 rows=0\n").unwrap(), d);
+        assert_eq!(
+            DenyList::parse("# test-registry deny-list at=1 rows=0\n").unwrap(),
+            d
+        );
     }
 
     #[test_id(tzb1b4a)]
     #[test]
     fn two_test_rows_of_either_state_give_the_exact_filter_expression() {
         let d = DenyList::parse(TWO).unwrap();
-        assert_eq!(d.nextest_filter().unwrap(), "not (test(/::t0aaaaa$/) | test(/::t0bbbbb$/))");
+        assert_eq!(
+            d.nextest_filter().unwrap(),
+            "not (test(/::t0aaaaa$/) | test(/::t0bbbbb$/))"
+        );
         assert!(nextest_config((7, 3), (11, 4), &d, "unittest").contains("status-level = \"skip\"\ndefault-filter = \"not (test(/::t0aaaaa$/) | test(/::t0bbbbb$/))\"\n[scripts.wrapper.stall-capture]\n"));
-        assert_eq!(DenyList::parse(&d.render()).unwrap().render(), d.render(), "render keeps state and test, not the bead");
+        assert_eq!(
+            DenyList::parse(&d.render()).unwrap().render(),
+            d.render(),
+            "render keeps state and test, not the bead"
+        );
     }
 
     #[test_id(trfvnun)]
     #[test]
     fn suite_rows_do_not_reach_the_filter() {
-        let d = DenyList::parse("disabled\ttest:t0ccccc\t-\t-\ndisabled\tsuite:test-a.sh\t-\t-\n").unwrap();
+        let d = DenyList::parse("disabled\ttest:t0ccccc\t-\t-\ndisabled\tsuite:test-a.sh\t-\t-\n")
+            .unwrap();
         assert_eq!(d.suites(), [("test-a.sh", "disabled")]);
     }
 
@@ -655,8 +838,14 @@ mod tests {
             ("disabled\tunit:nopath\t-\t-\n", "line 1"),
             ("disabled\ttest:T0\t-\t-\n", "line 1"),
             ("disabled\tfoo:a b\t-\t-\n", "line 1"),
-            ("disabled\tintegration:p x;touch$IFS/tmp/y\t-\t-\n", "line 1"),
-            ("disabled\ttest:t0aaaaa\t-\t-\nquarantined\tunit:a t::x)|(y\t-\t-\n", "line 2"),
+            (
+                "disabled\tintegration:p x;touch$IFS/tmp/y\t-\t-\n",
+                "line 1",
+            ),
+            (
+                "disabled\ttest:t0aaaaa\t-\t-\nquarantined\tunit:a t::x)|(y\t-\t-\n",
+                "line 2",
+            ),
             ("disabled\tsuite:a$(id)\t-\t-\n", "line 1"),
         ] {
             let e = DenyList::parse(text).unwrap_err();
@@ -672,8 +861,14 @@ mod tests {
             unit_words("C", None, "-p a", LIB_BINS),
             integration_words("C", None, "-p a"),
         ] {
-            assert!(!w.contains("--profile") && !w.contains("--cargo-profile"), "{w}");
-            assert!(w.contains("--features integration --config profile.dev.incremental=false -p a"), "{w}");
+            assert!(
+                !w.contains("--profile") && !w.contains("--cargo-profile"),
+                "{w}"
+            );
+            assert!(
+                w.contains("--features integration --config profile.dev.incremental=false -p a"),
+                "{w}"
+            );
         }
     }
 
@@ -692,17 +887,29 @@ mod tests {
     fn nextest_log() -> String {
         let mut l = String::from("    Starting 12 tests across 2 binaries\n");
         let rows = [
-            ("PASS", 0.007, "a t1"), ("PASS", 3.5, "a t2"), ("FAIL", 1.25, "a t3"),
-            ("PASS", 9.0, "b t4"), ("TIMEOUT", 60.0, "b t5"), ("PASS", 0.5, "b t6"),
-            ("PASS", 2.0, "b t7"), ("PASS", 3.5, "b t8"), ("PASS", 4.0, "b t9"),
-            ("PASS", 5.0, "b t10"), ("PASS", 6.0, "b t11"), ("PASS", 0.001, "b t12"),
+            ("PASS", 0.007, "a t1"),
+            ("PASS", 3.5, "a t2"),
+            ("FAIL", 1.25, "a t3"),
+            ("PASS", 9.0, "b t4"),
+            ("TIMEOUT", 60.0, "b t5"),
+            ("PASS", 0.5, "b t6"),
+            ("PASS", 2.0, "b t7"),
+            ("PASS", 3.5, "b t8"),
+            ("PASS", 4.0, "b t9"),
+            ("PASS", 5.0, "b t10"),
+            ("PASS", 6.0, "b t11"),
+            ("PASS", 0.001, "b t12"),
         ];
         for (i, (st, s, n)) in rows.iter().enumerate() {
             l.push_str(&format!("{st:>12} [{s:>8.3}s] ({:>2}/12) {n}\n", i + 1));
         }
         l.push_str("     SLOW [>120.000s] ( 5/12) b t5\n------------\n");
-        l.push_str("     Summary [  61.000s] 12 tests run: 10 passed, 1 failed, 1 timed out, 0 skipped\n");
-        l.push_str("        FAIL [   1.250s] ( 3/12) a t3\n     TIMEOUT [  60.000s] ( 5/12) b t5\n");
+        l.push_str(
+            "     Summary [  61.000s] 12 tests run: 10 passed, 1 failed, 1 timed out, 0 skipped\n",
+        );
+        l.push_str(
+            "        FAIL [   1.250s] ( 3/12) a t3\n     TIMEOUT [  60.000s] ( 5/12) b t5\n",
+        );
         l
     }
 
@@ -712,7 +919,10 @@ mod tests {
         let t = timings(&nextest_log());
         assert_eq!(t.tests, 12);
         let names: Vec<&str> = t.slowest.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["b t5", "b t4", "b t11", "b t10", "b t9", "a t2", "b t8", "b t7", "a t3", "b t6"]);
+        assert_eq!(
+            names,
+            ["b t5", "b t4", "b t11", "b t10", "b t9", "a t2", "b t8", "b t7", "a t3", "b t6"]
+        );
         assert_eq!(t.slowest[0].1, 60.0);
     }
 
@@ -730,13 +940,20 @@ mod tests {
     #[test_id(t1lgkfk)]
     #[test]
     fn timings_of_a_log_with_no_tests_are_empty() {
-        assert_eq!(timings("error: could not compile\n"), UnitTimings::default());
+        assert_eq!(
+            timings("error: could not compile\n"),
+            UnitTimings::default()
+        );
     }
 
     #[test_id(t3vj6ui)]
     #[test]
     fn the_file_form_round_trips_and_leaves_the_parse_to_timings() {
-        let lines: String = nextest_log().lines().filter(|l| l.contains("] (") || l.contains("Summary [")).map(|l| format!("{l}\n")).collect();
+        let lines: String = nextest_log()
+            .lines()
+            .filter(|l| l.contains("] (") || l.contains("Summary ["))
+            .map(|l| format!("{l}\n"))
+            .collect();
         let text = render(12, 61, &lines);
         let f = parse(&text).unwrap();
         assert_eq!((f.build_secs, f.run_secs), (12, 61));
@@ -747,17 +964,29 @@ mod tests {
     #[test_id(trp5yq4)]
     #[test]
     fn a_load1_line_is_read_and_leaves_the_seconds_and_timings_as_before() {
-        let lines: String = nextest_log().lines().filter(|l| l.contains("] (") || l.contains("Summary [")).map(|l| format!("{l}\n")).collect();
+        let lines: String = nextest_log()
+            .lines()
+            .filter(|l| l.contains("] (") || l.contains("Summary ["))
+            .map(|l| format!("{l}\n"))
+            .collect();
         let plain = parse(&render(12, 61, &lines)).unwrap();
         let loaded = parse(&render(12, 61, &format!("load1 3.25\n{lines}"))).unwrap();
         assert_eq!((plain.load1, loaded.load1), (None, Some(3.25)));
-        assert_eq!((loaded.build_secs, loaded.run_secs, loaded.timings), (plain.build_secs, plain.run_secs, plain.timings));
+        assert_eq!(
+            (loaded.build_secs, loaded.run_secs, loaded.timings),
+            (plain.build_secs, plain.run_secs, plain.timings)
+        );
     }
 
     #[test_id(tkrzhxj)]
     #[test]
     fn the_slowest_field_is_name_colon_secs_joined_by_commas() {
-        let t = UnitTimings { tests: 2, summarized: true, run_secs: 0.0, slowest: vec![("a t1".into(), 1.5), ("b t2".into(), 0.25)] };
+        let t = UnitTimings {
+            tests: 2,
+            summarized: true,
+            run_secs: 0.0,
+            slowest: vec![("a t1".into(), 1.5), ("b t2".into(), 0.25)],
+        };
         assert_eq!(t.slowest_field(), "a/t1:1.5,b/t2:0.25");
         assert_eq!(UnitTimings::default().slowest_field(), "-");
     }
@@ -776,13 +1005,30 @@ mod tests {
      Summary [  61.000s] 5 tests run: 1 passed, 2 failed, 1 timed out, 1 skipped\n\
         FAIL [   1.250s] (    2/5) gate::spira_scripts a::b::t0aaaaa\n\
      SIGSEGV [   0.500s] (    4/5) spira-config::bin/spira-config d::tests::T0AAAAA\n";
-        let got: Vec<(String, String, String, Outcome, f64)> =
-            results(log).iter().map(|l| (l.crate_name().to_string(), l.test_id().to_string(), l.name.clone(), l.outcome, l.secs)).collect();
-        let row = |c: &str, id: &str, n: &str, o, s| (c.to_string(), id.to_string(), n.to_string(), o, s);
+        let got: Vec<(String, String, String, Outcome, f64)> = results(log)
+            .iter()
+            .map(|l| {
+                (
+                    l.crate_name().to_string(),
+                    l.test_id().to_string(),
+                    l.name.clone(),
+                    l.outcome,
+                    l.secs,
+                )
+            })
+            .collect();
+        let row =
+            |c: &str, id: &str, n: &str, o, s| (c.to_string(), id.to_string(), n.to_string(), o, s);
         assert_eq!(
             got,
             vec![
-                row("groomer", "ttepqi5", "candidates::tests::a_session_is_selected::ttepqi5", Outcome::Pass, 0.011),
+                row(
+                    "groomer",
+                    "ttepqi5",
+                    "candidates::tests::a_session_is_selected::ttepqi5",
+                    Outcome::Pass,
+                    0.011
+                ),
                 row("gate", "t0aaaaa", "a::b::t0aaaaa", Outcome::Fail, 1.25),
                 row("queue", "", "c::no_id_here", Outcome::Timeout, 60.0),
                 row("spira-config", "", "d::tests::T0AAAAA", Outcome::Fail, 0.5),
@@ -803,8 +1049,17 @@ TIMEOUT-PASS [   0.100s] (2/5) c b\n\
  FAIL + LEAK [   0.100s] (4/5) c e\n\
        ABORT [   0.100s] (5/5) c f\n\
         PASS [   0.100s] printed by a failing test\n";
-        let got: Vec<(String, Outcome)> = results(log).into_iter().map(|l| (l.name, l.outcome)).collect();
-        let want = [("a", Outcome::Pass), ("b", Outcome::Pass), ("d", Outcome::Fail), ("e", Outcome::Fail), ("f", Outcome::Fail)];
+        let got: Vec<(String, Outcome)> = results(log)
+            .into_iter()
+            .map(|l| (l.name, l.outcome))
+            .collect();
+        let want = [
+            ("a", Outcome::Pass),
+            ("b", Outcome::Pass),
+            ("d", Outcome::Fail),
+            ("e", Outcome::Fail),
+            ("f", Outcome::Fail),
+        ];
         assert_eq!(got, want.map(|(n, o)| (n.to_string(), o)));
     }
 }

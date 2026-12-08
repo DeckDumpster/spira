@@ -11,10 +11,16 @@ pub(crate) struct Counting<B = MemBackend> {
 
 impl<B> Counting<B> {
     pub fn new(inner: B) -> Self {
-        Counting { inner, reads: Default::default() }
+        Counting {
+            inner,
+            reads: Default::default(),
+        }
     }
     pub fn note(&self, kind: &'static str, key: &str, limit: usize) {
-        self.reads.lock().unwrap().push((kind, key.to_string(), limit));
+        self.reads
+            .lock()
+            .unwrap()
+            .push((kind, key.to_string(), limit));
     }
     pub fn take(&self) -> Vec<(&'static str, String, usize)> {
         std::mem::take(&mut *self.reads.lock().unwrap())
@@ -29,22 +35,45 @@ impl<B: Backend> Backend for Counting<B> {
         self.inner.due(now, limit, at)
     }
 
-    fn owned_by(&self, owner: &str, after: Option<&str>, limit: usize, at: u64) -> state_store::Result<Vec<String>> {
+    fn owned_by(
+        &self,
+        owner: &str,
+        after: Option<&str>,
+        limit: usize,
+        at: u64,
+    ) -> state_store::Result<Vec<String>> {
         self.inner.owned_by(owner, after, limit, at)
     }
     fn get(&self, key: &str, at: u64) -> state_store::Result<Option<state_store::Version>> {
         self.note("get", key, 1);
         self.inner.get(key, at)
     }
-    fn get_many(&self, keys: &[&str], at: u64) -> state_store::Result<Vec<Option<state_store::Version>>> {
+    fn get_many(
+        &self,
+        keys: &[&str],
+        at: u64,
+    ) -> state_store::Result<Vec<Option<state_store::Version>>> {
         self.note("get_many", keys.first().copied().unwrap_or(""), keys.len());
         self.inner.get_many(keys, at)
     }
-    fn range(&self, prefix: &str, after: Option<&str>, limit: usize, at: u64) -> state_store::Result<Vec<(String, state_store::Version)>> {
+    fn range(
+        &self,
+        prefix: &str,
+        after: Option<&str>,
+        limit: usize,
+        at: u64,
+    ) -> state_store::Result<Vec<(String, state_store::Version)>> {
         self.note("range", prefix, limit);
         self.inner.range(prefix, after, limit, at)
     }
-    fn range_in_state(&self, prefix: &str, state: &str, after: Option<&str>, limit: usize, at: u64) -> state_store::Result<Vec<(String, state_store::Version)>> {
+    fn range_in_state(
+        &self,
+        prefix: &str,
+        state: &str,
+        after: Option<&str>,
+        limit: usize,
+        at: u64,
+    ) -> state_store::Result<Vec<(String, state_store::Version)>> {
         self.note("range_in_state", &format!("{prefix}{state}"), limit);
         self.inner.range_in_state(prefix, state, after, limit, at)
     }
@@ -61,4 +90,3 @@ impl<B: Backend> Backend for Counting<B> {
         self.inner.compacted()
     }
 }
-

@@ -12,11 +12,17 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub fn valid_check(s: &str) -> bool {
-    !s.is_empty() && s != "." && s != ".." && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    !s.is_empty()
+        && s != "."
+        && s != ".."
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 fn valid_id(s: &str) -> bool {
-    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 fn valid_tip(s: &str) -> bool {
@@ -25,15 +31,24 @@ fn valid_tip(s: &str) -> bool {
 
 fn bead_dir(run: &Path, bead: &str) -> io::Result<PathBuf> {
     if !valid_id(bead) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("not a bead id: {bead:?}")));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("not a bead id: {bead:?}"),
+        ));
     }
     Ok(run.join("proof").join(bead))
 }
 
 fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
-    let dir = path.parent().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no parent"))?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no parent"))?;
     fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!(".{}.{}", path.file_name().and_then(|n| n.to_str()).unwrap_or("x"), std::process::id()));
+    let tmp = dir.join(format!(
+        ".{}.{}",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("x"),
+        std::process::id()
+    ));
     fs::write(&tmp, text)?;
     fs::rename(&tmp, path)
 }
@@ -41,7 +56,10 @@ fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
 /// Replaces the bead's failing checks with `checks` (invalid names are an error, not dropped).
 pub fn record_failing(run: &Path, bead: &str, checks: &[String]) -> io::Result<()> {
     if let Some(bad) = checks.iter().find(|c| !valid_check(c)) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("not a check name: {bad:?}")));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("not a check name: {bad:?}"),
+        ));
     }
     let mut seen: Vec<&str> = Vec::new();
     for c in checks {
@@ -52,12 +70,23 @@ pub fn record_failing(run: &Path, bead: &str, checks: &[String]) -> io::Result<(
     if seen.is_empty() {
         return Ok(());
     }
-    write_atomic(&bead_dir(run, bead)?.join("failing"), &(seen.join("\n") + "\n"))
+    write_atomic(
+        &bead_dir(run, bead)?.join("failing"),
+        &(seen.join("\n") + "\n"),
+    )
 }
 
 pub fn failing(run: &Path, bead: &str) -> Vec<String> {
-    let Ok(dir) = bead_dir(run, bead) else { return Vec::new() };
-    fs::read_to_string(dir.join("failing")).unwrap_or_default().lines().map(str::trim).filter(|l| valid_check(l)).map(String::from).collect()
+    let Ok(dir) = bead_dir(run, bead) else {
+        return Vec::new();
+    };
+    fs::read_to_string(dir.join("failing"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|l| valid_check(l))
+        .map(String::from)
+        .collect()
 }
 
 /// The ejection's record is consumed when the bead is submitted with every check proven.
@@ -71,7 +100,10 @@ pub fn clear_failing(run: &Path, bead: &str) {
 /// earlier record); no ids keeps nothing, so the check is judged whole.
 pub fn record_failing_tests(run: &Path, bead: &str, check: &str, ids: &[String]) -> io::Result<()> {
     if !valid_check(check) || ids.iter().any(|i| i.is_empty() || i.contains('\n')) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad check or test id"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "bad check or test id",
+        ));
     }
     let path = bead_dir(run, bead)?.join("failing-tests").join(check);
     if ids.is_empty() {
@@ -82,18 +114,43 @@ pub fn record_failing_tests(run: &Path, bead: &str, check: &str, ids: &[String])
 }
 
 pub fn failing_tests(run: &Path, bead: &str, check: &str) -> Vec<String> {
-    let Ok(dir) = bead_dir(run, bead) else { return Vec::new() };
+    let Ok(dir) = bead_dir(run, bead) else {
+        return Vec::new();
+    };
     if !valid_check(check) {
         return Vec::new();
     }
-    fs::read_to_string(dir.join("failing-tests").join(check)).unwrap_or_default().lines().filter(|l| !l.is_empty()).map(String::from).collect()
+    fs::read_to_string(dir.join("failing-tests").join(check))
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect()
 }
 
-pub fn record_run(run: &Path, bead: &str, tip: &str, check: &str, exit: i32, summary: &str) -> io::Result<()> {
+pub fn record_run(
+    run: &Path,
+    bead: &str,
+    tip: &str,
+    check: &str,
+    exit: i32,
+    summary: &str,
+) -> io::Result<()> {
     if !valid_tip(tip) || !valid_check(check) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad tip or check name"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "bad tip or check name",
+        ));
     }
-    let line: String = summary.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(300).collect();
+    let line: String = summary
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+        .chars()
+        .take(300)
+        .collect();
     let dir = bead_dir(run, bead)?.join("pass").join(tip);
     write_atomic(&dir.join(format!("{check}.out")), summary)?;
     write_atomic(&dir.join(check), &format!("exit={exit}\nsummary={line}\n"))
@@ -102,17 +159,35 @@ pub fn record_run(run: &Path, bead: &str, tip: &str, check: &str, exit: i32, sum
 /// Where `record_run` keeps the whole output of a run of `check` at `tip`.
 pub fn run_output_path(run: &Path, bead: &str, tip: &str, check: &str) -> io::Result<PathBuf> {
     if !valid_tip(tip) || !valid_check(check) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad tip or check name"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "bad tip or check name",
+        ));
     }
-    Ok(bead_dir(run, bead)?.join("pass").join(tip).join(format!("{check}.out")))
+    Ok(bead_dir(run, bead)?
+        .join("pass")
+        .join(tip)
+        .join(format!("{check}.out")))
 }
 
 /// Keeps the deny-list snapshot a run of `check` at `tip` is judged by, beside its record.
-pub fn record_deny_list(run: &Path, bead: &str, tip: &str, check: &str, text: &str) -> io::Result<PathBuf> {
+pub fn record_deny_list(
+    run: &Path,
+    bead: &str,
+    tip: &str,
+    check: &str,
+    text: &str,
+) -> io::Result<PathBuf> {
     if !valid_tip(tip) || !valid_check(check) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad tip or check name"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "bad tip or check name",
+        ));
     }
-    let path = bead_dir(run, bead)?.join("pass").join(tip).join(format!("{check}.deny-list"));
+    let path = bead_dir(run, bead)?
+        .join("pass")
+        .join(tip)
+        .join(format!("{check}.deny-list"));
     write_atomic(&path, text)?;
     Ok(path)
 }
@@ -122,8 +197,11 @@ pub fn proven(run: &Path, bead: &str, tip: &str, check: &str) -> bool {
     if !valid_tip(tip) || !valid_check(check) {
         return false;
     }
-    let Ok(dir) = bead_dir(run, bead) else { return false };
-    fs::read_to_string(dir.join("pass").join(tip).join(check)).is_ok_and(|t| t.lines().next() == Some("exit=0"))
+    let Ok(dir) = bead_dir(run, bead) else {
+        return false;
+    };
+    fs::read_to_string(dir.join("pass").join(tip).join(check))
+        .is_ok_and(|t| t.lines().next() == Some("exit=0"))
 }
 
 /// A run of this check at exactly this tip is on record, whatever its exit.
@@ -135,7 +213,10 @@ pub fn recorded(run: &Path, bead: &str, tip: &str, check: &str) -> bool {
 }
 
 pub fn unproven(run: &Path, bead: &str, tip: &str) -> Vec<String> {
-    failing(run, bead).into_iter().filter(|c| !proven(run, bead, tip, c)).collect()
+    failing(run, bead)
+        .into_iter()
+        .filter(|c| !proven(run, bead, tip, c))
+        .collect()
 }
 
 /// Checks that are not suites of the landing ref's corpus: the round's own steps and fences.
@@ -145,7 +226,13 @@ fn is_step(check: &str) -> bool {
 
 fn git_out(root: &str, args: &[&str]) -> Result<String, String> {
     // batch-job: one git read of the landing ref
-    let out = std::process::Command::new("git").arg("-C").arg(root).args(args).counted().output().map_err(|e| format!("git: {e}"))?;
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .counted()
+        .output()
+        .map_err(|e| format!("git: {e}"))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
@@ -155,17 +242,31 @@ fn git_out(root: &str, args: &[&str]) -> Result<String, String> {
 /// The suites `landref` contains in `root`, with the commit read: a repository's declared
 /// tiers, else the `spira/test-*.sh` files, as testenv resolves them for a tree.
 pub fn landed_suites(root: &str, landref: &str) -> Result<(String, Vec<String>), String> {
-    let commit = git_out(root, &["rev-parse", "--verify", &format!("{landref}^{{commit}}")])?.trim().to_string();
+    let commit = git_out(
+        root,
+        &["rev-parse", "--verify", &format!("{landref}^{{commit}}")],
+    )?
+    .trim()
+    .to_string();
     let has = |path: &str| git_out(root, &["cat-file", "-e", &format!("{commit}:{path}")]).is_ok();
     let decl = ".spira/testenv.toml";
     if has(decl) && !has("spira/testenv/Containerfile") {
         let text = git_out(root, &["show", &format!("{commit}:{decl}")])?;
         let doc: toml::Value = crate::parse_foreign(&text).map_err(|e| format!("{decl}: {e}"))?;
-        let names = doc.get("tier").and_then(|t| t.as_table()).map(|t| t.keys().cloned().collect()).unwrap_or_default();
+        let names = doc
+            .get("tier")
+            .and_then(|t| t.as_table())
+            .map(|t| t.keys().cloned().collect())
+            .unwrap_or_default();
         return Ok((commit, names));
     }
     let listing = git_out(root, &["ls-tree", "--name-only", &commit, "spira/"])?;
-    let names = listing.lines().filter_map(|l| l.strip_prefix("spira/")).filter(|n| n.starts_with("test-") && n.ends_with(".sh")).map(String::from).collect();
+    let names = listing
+        .lines()
+        .filter_map(|l| l.strip_prefix("spira/"))
+        .filter(|n| n.starts_with("test-") && n.ends_with(".sh"))
+        .map(String::from)
+        .collect();
     Ok((commit, names))
 }
 
@@ -174,22 +275,46 @@ pub fn landed_suites(root: &str, landref: &str) -> Result<(String, Vec<String>),
 /// Drops every failing suite `landref` no longer contains, from the bead's failing checks and
 /// from the gate's `ejected/<bead>` sidecar, recording one fact per suite through `record` first.
 /// A landing ref that cannot be read drops nothing. Returns the suites dropped.
-pub fn drop_deleted_suites(run: &Path, bead: &str, root: &str, landref: &str, record: &dyn Fn(&str) -> Result<(), String>) -> Result<Vec<String>, String> {
+pub fn drop_deleted_suites(
+    run: &Path,
+    bead: &str,
+    root: &str,
+    landref: &str,
+    record: &dyn Fn(&str) -> Result<(), String>,
+) -> Result<Vec<String>, String> {
     let sidecar = run.join("ejected").join(bead);
     let sidecar_text = fs::read_to_string(&sidecar).unwrap_or_default();
-    let named: Vec<String> = sidecar_text.lines().next().unwrap_or("").split(|c: char| c == ',' || c.is_whitespace()).filter(|w| !w.is_empty()).map(String::from).collect();
+    let named: Vec<String> = sidecar_text
+        .lines()
+        .next()
+        .unwrap_or("")
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|w| !w.is_empty())
+        .map(String::from)
+        .collect();
     if failing(run, bead).is_empty() && named.is_empty() {
         return Ok(Vec::new());
     }
-    let Ok((commit, landed)) = landed_suites(root, landref) else { return Ok(Vec::new()) };
-    let mut gone: Vec<String> = failing(run, bead).into_iter().chain(named.iter().cloned()).filter(|c| !is_step(c) && !landed.contains(c)).collect();
+    let Ok((commit, landed)) = landed_suites(root, landref) else {
+        return Ok(Vec::new());
+    };
+    let mut gone: Vec<String> = failing(run, bead)
+        .into_iter()
+        .chain(named.iter().cloned())
+        .filter(|c| !is_step(c) && !landed.contains(c))
+        .collect();
     let mut seen = Vec::new();
-    gone.retain(|c| !seen.contains(c) && {
-        seen.push(c.clone());
-        true
+    gone.retain(|c| {
+        !seen.contains(c) && {
+            seen.push(c.clone());
+            true
+        }
     });
     for name in &gone {
-        record(&format!("suite {name} deleted on {landref} at {commit}; requirement dropped")).map_err(|e| format!("the dropped suite {name} could not be recorded: {e}"))?;
+        record(&format!(
+            "suite {name} deleted on {landref} at {commit}; requirement dropped"
+        ))
+        .map_err(|e| format!("the dropped suite {name} could not be recorded: {e}"))?;
     }
     if gone.is_empty() {
         return Ok(gone);
@@ -202,12 +327,29 @@ pub fn drop_deleted_suites(run: &Path, bead: &str, root: &str, landref: &str, re
 /// `ejected/<bead>` sidecar.
 fn remove_checks(run: &Path, bead: &str, gone: &[String]) -> Result<(), String> {
     let sidecar = run.join("ejected").join(bead);
-    let named: Vec<String> = fs::read_to_string(&sidecar).unwrap_or_default().lines().next().unwrap_or("").split(|c: char| c == ',' || c.is_whitespace()).filter(|w| !w.is_empty()).map(String::from).collect();
-    let kept: Vec<String> = failing(run, bead).into_iter().filter(|c| !gone.contains(c)).collect();
+    let named: Vec<String> = fs::read_to_string(&sidecar)
+        .unwrap_or_default()
+        .lines()
+        .next()
+        .unwrap_or("")
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|w| !w.is_empty())
+        .map(String::from)
+        .collect();
+    let kept: Vec<String> = failing(run, bead)
+        .into_iter()
+        .filter(|c| !gone.contains(c))
+        .collect();
     if kept.is_empty() {
         clear_failing(run, bead);
     } else {
-        write_atomic(&bead_dir(run, bead).map_err(|e| e.to_string())?.join("failing"), &(kept.join("\n") + "\n")).map_err(|e| e.to_string())?;
+        write_atomic(
+            &bead_dir(run, bead)
+                .map_err(|e| e.to_string())?
+                .join("failing"),
+            &(kept.join("\n") + "\n"),
+        )
+        .map_err(|e| e.to_string())?;
     }
     for c in gone {
         if valid_check(c) {
@@ -218,7 +360,15 @@ fn remove_checks(run: &Path, bead: &str, gone: &[String]) -> Result<(), String> 
     if kept_sidecar.is_empty() {
         let _ = fs::remove_file(&sidecar);
     } else {
-        write_atomic(&sidecar, &kept_sidecar.iter().map(|c| c.as_str()).collect::<Vec<_>>().join(",")).map_err(|e| e.to_string())?;
+        write_atomic(
+            &sidecar,
+            &kept_sidecar
+                .iter()
+                .map(|c| c.as_str())
+                .collect::<Vec<_>>()
+                .join(","),
+        )
+        .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -245,15 +395,32 @@ mod tests {
     fn a_pass_proves_only_its_own_check_at_its_own_tip() {
         let d = run();
         let r = d.path().to_path_buf();
-        record_failing(&r, "sp-a", &["test-x.sh".into(), "test-y.sh".into(), "test-x.sh".into()]).unwrap();
+        record_failing(
+            &r,
+            "sp-a",
+            &["test-x.sh".into(), "test-y.sh".into(), "test-x.sh".into()],
+        )
+        .unwrap();
         assert_eq!(failing(&r, "sp-a"), ["test-x.sh", "test-y.sh"]);
         assert_eq!(unproven(&r, "sp-a", T1), ["test-x.sh", "test-y.sh"]);
         record_run(&r, "sp-a", T1, "test-x.sh", 0, "ok\n12 passed\n").unwrap();
         assert_eq!(unproven(&r, "sp-a", T1), ["test-y.sh"]);
-        assert_eq!(unproven(&r, "sp-a", T2), ["test-x.sh", "test-y.sh"], "a pass at another tip proves nothing");
+        assert_eq!(
+            unproven(&r, "sp-a", T2),
+            ["test-x.sh", "test-y.sh"],
+            "a pass at another tip proves nothing"
+        );
         record_run(&r, "sp-a", T1, "test-y.sh", 1, "1 failed").unwrap();
-        assert_eq!(unproven(&r, "sp-a", T1), ["test-y.sh"], "a red run is a record, not a proof");
-        assert!(fs::read_to_string(r.join("proof/sp-a/pass").join(T1).join("test-x.sh")).unwrap().contains("summary=12 passed"));
+        assert_eq!(
+            unproven(&r, "sp-a", T1),
+            ["test-y.sh"],
+            "a red run is a record, not a proof"
+        );
+        assert!(
+            fs::read_to_string(r.join("proof/sp-a/pass").join(T1).join("test-x.sh"))
+                .unwrap()
+                .contains("summary=12 passed")
+        );
         clear_failing(&r, "sp-a");
         assert!(unproven(&r, "sp-a", T1).is_empty());
     }
@@ -286,7 +453,10 @@ mod tests {
         assert_eq!(failing(&r, "sp-a"), ["test-y.sh"]);
         assert!(failing_tests(&r, "sp-a", "unit-tests").is_empty());
         assert_eq!(failing_tests(&r, "sp-a", "test-y.sh"), ["test:t0unitc"]);
-        assert_eq!(fs::read_to_string(r.join("ejected/sp-a")).unwrap(), "test-y.sh");
+        assert_eq!(
+            fs::read_to_string(r.join("ejected/sp-a")).unwrap(),
+            "test-y.sh"
+        );
         drop_disabled_checks(&r, "sp-a", &["test-y.sh".to_string()]).unwrap();
         assert!(failing(&r, "sp-a").is_empty());
         assert!(!r.join("ejected/sp-a").exists());
@@ -295,15 +465,39 @@ mod tests {
     fn repo_without(dir: &Path) -> String {
         let root = dir.join("repo");
         fs::create_dir_all(root.join("spira")).unwrap();
-        let g = |a: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&root).args(a).status().unwrap().success());
+        let g = |a: &[&str]| {
+            assert!(std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(a)
+                .status()
+                .unwrap()
+                .success())
+        };
         g(&["init", "-q", "-b", "main"]);
         for n in ["test-gone.sh", "test-kept.sh"] {
             fs::write(root.join("spira").join(n), "").unwrap();
         }
         g(&["add", "."]);
-        g(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]);
+        g(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "x",
+        ]);
         g(&["rm", "-q", "spira/test-gone.sh"]);
-        g(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "y"]);
+        g(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "y",
+        ]);
         root.to_str().unwrap().to_string()
     }
 
@@ -313,7 +507,19 @@ mod tests {
         let d = run();
         let root = repo_without(d.path());
         let r = d.path().join("run");
-        record_failing(&r, "sp-a", &["test-gone.sh".into(), "test-kept.sh".into(), "unit-tests".into(), "fence-x".into(), "bare-suites".into(), "release-verify".into()]).unwrap();
+        record_failing(
+            &r,
+            "sp-a",
+            &[
+                "test-gone.sh".into(),
+                "test-kept.sh".into(),
+                "unit-tests".into(),
+                "fence-x".into(),
+                "bare-suites".into(),
+                "release-verify".into(),
+            ],
+        )
+        .unwrap();
         fs::create_dir_all(r.join("ejected")).unwrap();
         fs::write(r.join("ejected/sp-a"), "test-gone.sh,test-kept.sh").unwrap();
         let facts = std::cell::RefCell::new(Vec::new());
@@ -323,11 +529,34 @@ mod tests {
         };
         let gone = drop_deleted_suites(&r, "sp-a", &root, "main", &record).unwrap();
         assert_eq!(gone, ["test-gone.sh"]);
-        assert_eq!(failing(&r, "sp-a"), ["test-kept.sh", "unit-tests", "fence-x", "bare-suites", "release-verify"]);
-        assert_eq!(fs::read_to_string(r.join("ejected/sp-a")).unwrap(), "test-kept.sh");
+        assert_eq!(
+            failing(&r, "sp-a"),
+            [
+                "test-kept.sh",
+                "unit-tests",
+                "fence-x",
+                "bare-suites",
+                "release-verify"
+            ]
+        );
+        assert_eq!(
+            fs::read_to_string(r.join("ejected/sp-a")).unwrap(),
+            "test-kept.sh"
+        );
         let commit = git_out(&root, &["rev-parse", "main"]).unwrap();
-        assert_eq!(*facts.borrow(), [format!("suite test-gone.sh deleted on main at {}; requirement dropped", commit.trim())]);
-        assert!(drop_deleted_suites(&r, "sp-a", &root, "main", &record).unwrap().is_empty(), "a second submit has nothing to drop");
+        assert_eq!(
+            *facts.borrow(),
+            [format!(
+                "suite test-gone.sh deleted on main at {}; requirement dropped",
+                commit.trim()
+            )]
+        );
+        assert!(
+            drop_deleted_suites(&r, "sp-a", &root, "main", &record)
+                .unwrap()
+                .is_empty(),
+            "a second submit has nothing to drop"
+        );
     }
 
     #[test_id(tj1ajck)]
@@ -359,15 +588,39 @@ mod tests {
     fn landed_suites_reads_the_ref_not_the_checkout() {
         let d = run();
         let root = d.path().to_str().unwrap().to_string();
-        let g = |a: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&root).args(a).status().unwrap().success());
+        let g = |a: &[&str]| {
+            assert!(std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(a)
+                .status()
+                .unwrap()
+                .success())
+        };
         g(&["init", "-q", "-b", "main"]);
         std::fs::create_dir_all(d.path().join("spira")).unwrap();
         std::fs::write(d.path().join("spira/test-a.sh"), "").unwrap();
         std::fs::write(d.path().join("spira/test-b.sh"), "").unwrap();
         g(&["add", "."]);
-        g(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]);
+        g(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "x",
+        ]);
         g(&["rm", "-q", "spira/test-b.sh"]);
-        g(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "y"]);
+        g(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "y",
+        ]);
         std::fs::write(d.path().join("spira/test-c.sh"), "").unwrap();
         let (commit, names) = landed_suites(&root, "main").unwrap();
         assert_eq!(names, ["test-a.sh"]);

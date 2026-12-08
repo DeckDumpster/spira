@@ -29,7 +29,9 @@ impl UsageTail {
 
     fn ingest(&mut self, now: i64, last: bool) -> bool {
         let mut saw = false;
-        let Ok(mut f) = std::fs::File::open(&self.trace) else { return false };
+        let Ok(mut f) = std::fs::File::open(&self.trace) else {
+            return false;
+        };
         let len = f.metadata().map_or(0, |m| m.len());
         if len < self.offset {
             self.offset = 0;
@@ -74,7 +76,13 @@ mod tests {
     fn tail(d: &testkit::TempDir, dir: Option<&str>) -> (UsageTail, PathBuf) {
         let trace = d.path().join("trace.log");
         std::fs::write(&trace, "").unwrap();
-        let t = UsageTail { trace: trace.clone(), run: d.path().to_path_buf(), dir: PathBuf::from(dir.unwrap_or("acc/none")), offset: 0, recorded: false };
+        let t = UsageTail {
+            trace: trace.clone(),
+            run: d.path().to_path_buf(),
+            dir: PathBuf::from(dir.unwrap_or("acc/none")),
+            offset: 0,
+            recorded: false,
+        };
         (t, trace)
     }
 
@@ -87,7 +95,14 @@ mod tests {
         t.step(1_000, false);
         assert!(claude_usage::read(d.path(), Path::new("acc/builder")).is_none());
         t.step(1_001, true);
-        assert_eq!(claude_usage::read(d.path(), Path::new("acc/builder")).unwrap().five_hour.unwrap().util, 0.2);
+        assert_eq!(
+            claude_usage::read(d.path(), Path::new("acc/builder"))
+                .unwrap()
+                .five_hour
+                .unwrap()
+                .util,
+            0.2
+        );
     }
 
     #[test_id(tye8t9p)]
@@ -95,15 +110,29 @@ mod tests {
     fn two_events_between_beats_leave_the_newest_reading_in_the_directorys_file() {
         let d = testkit::TempDir::new("usage-tail");
         let (mut t, trace) = tail(&d, Some("acc/builder"));
-        let mut f = std::fs::OpenOptions::new().append(true).open(&trace).unwrap();
-        f.write_all((line(0.2, 0.3) + &line(0.4, 0.5) + "{\"type\":\"assistant\"}\n").as_bytes()).unwrap();
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&trace)
+            .unwrap();
+        f.write_all((line(0.2, 0.3) + &line(0.4, 0.5) + "{\"type\":\"assistant\"}\n").as_bytes())
+            .unwrap();
         t.step(1_000, false);
         let r = claude_usage::read(d.path(), Path::new("acc/builder")).unwrap();
-        assert_eq!((r.five_hour.unwrap().util, r.seven_day.unwrap().util), (0.4, 0.5));
+        assert_eq!(
+            (r.five_hour.unwrap().util, r.seven_day.unwrap().util),
+            (0.4, 0.5)
+        );
         assert_eq!(r.five_hour.unwrap().observed_at, 1_000);
         f.write_all(line(0.6, 0.7).as_bytes()).unwrap();
         t.step(1_030, false);
-        assert_eq!(claude_usage::read(d.path(), Path::new("acc/builder")).unwrap().five_hour.unwrap().util, 0.6);
+        assert_eq!(
+            claude_usage::read(d.path(), Path::new("acc/builder"))
+                .unwrap()
+                .five_hour
+                .unwrap()
+                .util,
+            0.6
+        );
     }
 
     #[test_id(t786kpm)]
@@ -111,16 +140,30 @@ mod tests {
     fn a_re_attempt_records_only_its_own_events_and_its_earlier_window_replaces_the_stored_one() {
         let d = testkit::TempDir::new("usage-tail");
         let ev = |five: Option<(f64, i64)>, seven: (f64, i64)| {
-            let f = five.map_or(String::new(), |(u, r)| format!(r#""five_hour":{{"utilization":{u},"resetsAt":{r}}},"#));
+            let f = five.map_or(String::new(), |(u, r)| {
+                format!(r#""five_hour":{{"utilization":{u},"resetsAt":{r}}},"#)
+            });
             format!(
                 r#"{{"type":"rate_limit_event","rate_limit_info":{{"unifiedWindows":{{{f}"seven_day":{{"utilization":{},"resetsAt":{}}}}}}}}}"#,
                 seven.0, seven.1
             ) + "\n"
         };
         let trace = d.path().join("trace.log");
-        std::fs::write(&trace, "=== spira attempt 1\n".to_string() + &ev(Some((1.0, FAR)), (0.17, FAR + 400_000))).unwrap();
-        let mut t = crate::run::usage_tail_for(Some(Path::new("acc/builder")), trace.clone(), d.path().to_path_buf()).unwrap();
-        let mut f = std::fs::OpenOptions::new().append(true).open(&trace).unwrap();
+        std::fs::write(
+            &trace,
+            "=== spira attempt 1\n".to_string() + &ev(Some((1.0, FAR)), (0.17, FAR + 400_000)),
+        )
+        .unwrap();
+        let mut t = crate::run::usage_tail_for(
+            Some(Path::new("acc/builder")),
+            trace.clone(),
+            d.path().to_path_buf(),
+        )
+        .unwrap();
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&trace)
+            .unwrap();
         f.write_all(ev(None, (0.02, FAR)).as_bytes()).unwrap();
         t.step(1_000, false);
         let r = claude_usage::read(d.path(), Path::new("acc/builder")).unwrap();
@@ -133,14 +176,25 @@ mod tests {
     #[test]
     fn a_session_on_no_account_directory_writes_nothing_under_account_reading() {
         let d = testkit::TempDir::new("usage-tail");
-        let beat = crate::run::usage_tail_for(None, d.path().join("trace.log"), d.path().to_path_buf());
+        let beat =
+            crate::run::usage_tail_for(None, d.path().join("trace.log"), d.path().to_path_buf());
         assert!(beat.is_none());
         assert!(!d.path().join("account-reading.d").exists());
     }
 
-    fn builder_and_other(d: &testkit::TempDir) -> (Vec<PathBuf>, impl Fn(&Path) -> Option<claude_usage::Reading> + '_) {
+    fn builder_and_other(
+        d: &testkit::TempDir,
+    ) -> (
+        Vec<PathBuf>,
+        impl Fn(&Path) -> Option<claude_usage::Reading> + '_,
+    ) {
         let dirs = vec![PathBuf::from("acc/builder"), PathBuf::from("acc/other")];
-        let w = |u: f64| (None, Some(serde_json::json!({"utilization": u, "resetsAt": FAR})));
+        let w = |u: f64| {
+            (
+                None,
+                Some(serde_json::json!({"utilization": u, "resetsAt": FAR})),
+            )
+        };
         claude_usage::record(d.path(), Path::new("acc/other"), &w(0.30), 2_100).unwrap();
         (dirs, move |p: &Path| claude_usage::read(d.path(), p))
     }
@@ -156,10 +210,16 @@ mod tests {
         t.step(2_200, false);
         let (dirs, rd) = builder_and_other(&d);
         let p = crate::account_pick::pick(&dirs, &rd, &|_| true, 2_200);
-        assert_eq!(p.scores[0], crate::account_pick::DirScore::Score(50.0 / ((FAR - 2_200) as f64 / 3600.0)));
+        assert_eq!(
+            p.scores[0],
+            crate::account_pick::DirScore::Score(50.0 / ((FAR - 2_200) as f64 / 3600.0))
+        );
         assert_eq!(p.index, 1);
         let r = claude_usage::read(d.path(), Path::new("acc/builder")).unwrap();
-        assert_eq!((r.held_at, r.seven_day.unwrap().observed_at), (Some(2_200), 1_000));
+        assert_eq!(
+            (r.held_at, r.seven_day.unwrap().observed_at),
+            (Some(2_200), 1_000)
+        );
     }
 
     #[test_id(tsk4m2b)]
@@ -174,7 +234,10 @@ mod tests {
         let dirs = vec![PathBuf::from("acc/builder"), PathBuf::from("acc/other")];
         let rd = |p: &Path| claude_usage::read(d.path(), p);
         let p = crate::account_pick::pick(&dirs, &rd, &|_| true, 3_000 + 901);
-        assert_eq!(p.scores[0], crate::account_pick::DirScore::Score(f64::INFINITY));
+        assert_eq!(
+            p.scores[0],
+            crate::account_pick::DirScore::Score(f64::INFINITY)
+        );
     }
 
     #[test_id(tsk4m2c)]

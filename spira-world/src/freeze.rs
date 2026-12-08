@@ -31,7 +31,9 @@ pub fn read_maintenance(run_dir: &Path) -> Option<Maintenance> {
 }
 
 pub fn owner_alive(m: &Maintenance) -> bool {
-    Path::new(system_paths::PROC).join(m.pid.to_string()).exists()
+    Path::new(system_paths::PROC)
+        .join(m.pid.to_string())
+        .exists()
 }
 
 /// The drop-in written beside the frozen unit.
@@ -53,7 +55,10 @@ pub struct Store {
 
 impl Store {
     pub fn new(unit_dir: PathBuf, instance: &str) -> Store {
-        Store { unit_dir, runtime: spira_config::unit::unit_name("runtime", "service", instance) }
+        Store {
+            unit_dir,
+            runtime: spira_config::unit::unit_name("runtime", "service", instance),
+        }
     }
 
     /// The units held frozen by a drop-in.
@@ -87,7 +92,9 @@ impl Units for Systemd {
 }
 
 fn write_dropin(path: &Path) -> Result<(), String> {
-    let dir = path.parent().ok_or_else(|| format!("{}: no parent", path.display()))?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| format!("{}: no parent", path.display()))?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     std::fs::write(path, dropin()).map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -112,21 +119,29 @@ fn remove_maintenance_record(run_dir: &Path) -> Result<(), String> {
 /// Holds only the service stopped while `work` runs, then starts it whatever `work` returned.
 /// The runtime keeps running. Returns `work`'s code and the lines to print; a start that does
 /// not leave the service active keeps the record and refuses, naming `world thaw-store`.
-pub fn maintain(s: &Store, u: &mut dyn Units, run_dir: &Path, m: &Maintenance, work: &mut dyn FnMut() -> i32) -> Result<(i32, Vec<String>), String> {
+pub fn maintain(
+    s: &Store,
+    u: &mut dyn Units,
+    run_dir: &Path,
+    m: &Maintenance,
+    work: &mut dyn FnMut() -> i32,
+) -> Result<(i32, Vec<String>), String> {
     let mut out = Vec::new();
     let record = serde_json::to_vec(m).map_err(|e| e.to_string())?;
     let rp = maintenance_path(run_dir);
     std::fs::write(&rp, record).map_err(|e| format!("{}: {e}", rp.display()))?;
-    let hold = write_dropin(&s.dropin_path(SERVICE)).and_then(|()| reload(u)).and_then(|()| {
-        if !u.run(&["stop", SERVICE]) {
-            return Err(format!("systemctl --user stop {SERVICE} failed"));
-        }
-        let state = u.active_state(SERVICE);
-        if state != "inactive" && state != "failed" {
-            return Err(format!("{SERVICE} is {state:?} after the stop: not held"));
-        }
-        Ok(())
-    });
+    let hold = write_dropin(&s.dropin_path(SERVICE))
+        .and_then(|()| reload(u))
+        .and_then(|()| {
+            if !u.run(&["stop", SERVICE]) {
+                return Err(format!("systemctl --user stop {SERVICE} failed"));
+            }
+            let state = u.active_state(SERVICE);
+            if state != "inactive" && state != "failed" {
+                return Err(format!("{SERVICE} is {state:?} after the stop: not held"));
+            }
+            Ok(())
+        });
     let rc = match &hold {
         Ok(()) => {
             out.push(format!("  stopped {SERVICE}, held by {DROPIN_NAME}"));
@@ -141,7 +156,9 @@ pub fn maintain(s: &Store, u: &mut dyn Units, run_dir: &Path, m: &Maintenance, w
                 let _ = remove_maintenance_record(run_dir);
                 Err(format!("{e}; the hold was released"))
             }
-            Err(r) => Err(format!("{e}; {r}; the maintenance record stays, run world thaw-store")),
+            Err(r) => Err(format!(
+                "{e}; {r}; the maintenance record stays, run world thaw-store"
+            )),
         };
     }
     release.map_err(|e| format!("{e}; the maintenance record stays, run world thaw-store"))?;
@@ -190,7 +207,9 @@ pub fn thaw(s: &Store, u: &mut dyn Units, run_dir: &Path) -> Result<Vec<String>,
     }
     let state = u.active_state(SERVICE);
     if state != "active" {
-        return Err(format!("{SERVICE} is {state:?} after the start: not thawed"));
+        return Err(format!(
+            "{SERVICE} is {state:?} after the start: not thawed"
+        ));
     }
     out.push(format!("thawed: {SERVICE} active, {} started", s.runtime));
     Ok(out)
@@ -218,7 +237,15 @@ mod tests {
     impl Fake {
         fn new(s: &Store) -> Fake {
             let active = [SERVICE, &s.runtime].map(String::from).into();
-            Fake { dir: s.unit_dir.clone(), runtime: s.runtime.clone(), active, loaded: BTreeMap::new(), stuck: None, calls: Vec::new(), start_attempts: 0 }
+            Fake {
+                dir: s.unit_dir.clone(),
+                runtime: s.runtime.clone(),
+                active,
+                loaded: BTreeMap::new(),
+                stuck: None,
+                calls: Vec::new(),
+                start_attempts: 0,
+            }
         }
 
         fn condition_met(&self, unit: &str) -> bool {
@@ -258,8 +285,14 @@ mod tests {
             match args {
                 ["daemon-reload"] => {
                     self.loaded.clear();
-                    let conf = std::fs::read_to_string(self.dir.join(format!("{SERVICE}.d")).join(DROPIN_NAME)).unwrap_or_default();
-                    let met = conf.lines().filter_map(|l| l.strip_prefix("ConditionPathExists=")).all(|p| Path::new(p).exists());
+                    let conf = std::fs::read_to_string(
+                        self.dir.join(format!("{SERVICE}.d")).join(DROPIN_NAME),
+                    )
+                    .unwrap_or_default();
+                    let met = conf
+                        .lines()
+                        .filter_map(|l| l.strip_prefix("ConditionPathExists="))
+                        .all(|p| Path::new(p).exists());
                     self.loaded.insert(SERVICE.into(), met);
                 }
                 ["stop", unit] => {
@@ -278,7 +311,12 @@ mod tests {
             true
         }
         fn active_state(&mut self, unit: &str) -> String {
-            if self.active.contains(unit) { "active" } else { "inactive" }.into()
+            if self.active.contains(unit) {
+                "active"
+            } else {
+                "inactive"
+            }
+            .into()
         }
     }
 
@@ -291,11 +329,24 @@ mod tests {
     fn the_freeze_dropin_is_a_condition_no_path_meets_on_the_service() {
         let d = TempDir::new("freeze-dropin");
         let s = store(&d);
-        assert_eq!(dropin().lines().filter(|l| !l.starts_with('#')).collect::<Vec<_>>(), ["[Unit]", &format!("ConditionPathExists={FROZEN_CONDITION}")]);
+        assert_eq!(
+            dropin()
+                .lines()
+                .filter(|l| !l.starts_with('#'))
+                .collect::<Vec<_>>(),
+            ["[Unit]", &format!("ConditionPathExists={FROZEN_CONDITION}")]
+        );
         assert!(!Path::new(FROZEN_CONDITION).exists());
         assert_eq!(s.frozen(), ["lc-serve.service"]);
-        assert_eq!(s.dropin_path(SERVICE), d.path().join("systemd/user/lc-serve.service.d/zz-spira-freeze.conf"));
-        assert_eq!(runtime_unit_dir(1000), PathBuf::from(format!("{}/1000/systemd/user", system_paths::RUN_USER)));
+        assert_eq!(
+            s.dropin_path(SERVICE),
+            d.path()
+                .join("systemd/user/lc-serve.service.d/zz-spira-freeze.conf")
+        );
+        assert_eq!(
+            runtime_unit_dir(1000),
+            PathBuf::from(format!("{}/1000/systemd/user", system_paths::RUN_USER))
+        );
     }
 
     /// The state thaw leaves from: the drop-in written, loaded, and the service stopped.
@@ -319,9 +370,18 @@ mod tests {
         assert!(!s.dropin_path(SERVICE).exists());
         assert_eq!(
             u.calls,
-            ["daemon-reload", "reset-failed lc-serve.service", "start lc-serve.service", "reset-failed spira-runtime-test.service", "start spira-runtime-test.service"]
+            [
+                "daemon-reload",
+                "reset-failed lc-serve.service",
+                "start lc-serve.service",
+                "reset-failed spira-runtime-test.service",
+                "start spira-runtime-test.service"
+            ]
         );
-        assert_eq!(out.last().unwrap(), "thawed: lc-serve.service active, spira-runtime-test.service started");
+        assert_eq!(
+            out.last().unwrap(),
+            "thawed: lc-serve.service active, spira-runtime-test.service started"
+        );
         assert_eq!(u.active_state(&s.runtime), "active");
     }
 
@@ -341,7 +401,12 @@ mod tests {
     }
 
     fn who() -> Maintenance {
-        Maintenance { owner: "concierge".into(), why: "compact".into(), since: 1_700_000_000, pid: std::process::id() }
+        Maintenance {
+            owner: "concierge".into(),
+            why: "compact".into(),
+            since: 1_700_000_000,
+            pid: std::process::id(),
+        }
     }
 
     #[test_id(t90glwe)]
@@ -376,7 +441,10 @@ mod tests {
         assert_eq!(u.active_state(SERVICE), "active");
         assert_eq!(u.active_state(&s.runtime), "active");
         assert!(!u.calls.iter().any(|c| c == &format!("stop {}", s.runtime)));
-        assert_eq!(u.calls[u.calls.len() - 2..], ["reset-failed lc-serve.service", "start lc-serve.service"]);
+        assert_eq!(
+            u.calls[u.calls.len() - 2..],
+            ["reset-failed lc-serve.service", "start lc-serve.service"]
+        );
         assert!(!maintenance_path(d.path()).exists());
         assert!(!s.dropin_path(SERVICE).exists());
     }
@@ -416,7 +484,11 @@ mod tests {
     #[test]
     fn the_record_round_trips_and_its_owner_is_alive_only_while_the_pid_exists() {
         let d = TempDir::new("maintain-record");
-        std::fs::write(maintenance_path(d.path()), serde_json::to_vec(&who()).unwrap()).unwrap();
+        std::fs::write(
+            maintenance_path(d.path()),
+            serde_json::to_vec(&who()).unwrap(),
+        )
+        .unwrap();
         let m = read_maintenance(d.path()).unwrap();
         assert_eq!(m, who());
         assert!(owner_alive(&m));
@@ -429,7 +501,11 @@ mod tests {
         let d = TempDir::new("thaw-record");
         let s = store(&d);
         let mut u = Fake::new(&s);
-        std::fs::write(maintenance_path(d.path()), serde_json::to_vec(&who()).unwrap()).unwrap();
+        std::fs::write(
+            maintenance_path(d.path()),
+            serde_json::to_vec(&who()).unwrap(),
+        )
+        .unwrap();
         thaw(&s, &mut u, d.path()).unwrap();
         assert!(read_maintenance(d.path()).is_none());
     }

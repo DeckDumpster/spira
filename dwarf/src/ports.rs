@@ -54,14 +54,22 @@ pub struct Env {
 
 impl Env {
     pub fn new(original: BTreeMap<String, String>, child_base: BTreeMap<String, String>) -> Env {
-        Env { original, child_base, exports: RwLock::new(BTreeMap::new()), seam_path: Vec::new() }
+        Env {
+            original,
+            child_base,
+            exports: RwLock::new(BTreeMap::new()),
+            seam_path: Vec::new(),
+        }
     }
     pub fn with_seam_path(mut self, seam_path: Vec<(String, String)>) -> Env {
         self.seam_path = seam_path;
         self
     }
     pub fn set(&self, k: &str, v: &str) {
-        self.exports.write().unwrap().insert(k.into(), Some(v.into()));
+        self.exports
+            .write()
+            .unwrap()
+            .insert(k.into(), Some(v.into()));
     }
     pub fn unset(&self, k: &str) {
         self.exports.write().unwrap().insert(k.into(), None);
@@ -86,7 +94,10 @@ impl Env {
     /// the declared release, never the original `PATH`.
     pub fn seam(&self) -> Result<BTreeMap<String, String>, String> {
         if self.seam_path.is_empty() {
-            return Err(format!("the lib.sh seam has no declared PATH — {} names the release it is built from", spira_config::RELEASE_ENV));
+            return Err(format!(
+                "the lib.sh seam has no declared PATH — {} names the release it is built from",
+                spira_config::RELEASE_ENV
+            ));
         }
         let mut m = self.apply(self.original.clone());
         m.extend(self.seam_path.iter().cloned());
@@ -115,7 +126,14 @@ impl Git for RealGit<'_> {
         let mut a = vec!["-C".to_string(), dir.display().to_string()];
         a.extend(args.iter().map(|x| x.to_string()));
         let env = self.env.child();
-        util::run(Spec { prog: "git", args: a, env: Some(&env), cwd: None, stdin: None, timeout: None })
+        util::run(Spec {
+            prog: "git",
+            args: a,
+            env: Some(&env),
+            cwd: None,
+            stdin: None,
+            timeout: None,
+        })
     }
 }
 
@@ -125,8 +143,18 @@ pub struct CliGit;
 #[cfg(test)]
 impl Git for CliGit {
     fn git(&self, dir: &Path, args: &[&str]) -> Out {
-        let o = std::process::Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
-        Out { code: o.status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&o.stdout).into_owned(), stderr: String::from_utf8_lossy(&o.stderr).into_owned() }
+        let o = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .output()
+            .unwrap();
+        Out {
+            code: o.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+        }
     }
 }
 
@@ -138,6 +166,13 @@ pub struct RealExec<'a> {
 impl Exec for RealExec<'_> {
     fn exec(&self, prog: &str, args: &[String], stdin: Option<Vec<u8>>, cwd: Option<&Path>) -> Out {
         let env = self.env.child();
-        util::run(Spec { prog, args: args.to_vec(), env: Some(&env), cwd, stdin, timeout: self.timeout })
+        util::run(Spec {
+            prog,
+            args: args.to_vec(),
+            env: Some(&env),
+            cwd,
+            stdin,
+            timeout: self.timeout,
+        })
     }
 }

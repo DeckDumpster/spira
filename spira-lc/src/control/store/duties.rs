@@ -63,7 +63,11 @@ impl DutyFilter<'_> {
             && self.item.is_none_or(|i| row.item.as_deref() == Some(i))
             && self.state.is_none_or(|s| s == row.state)
             && (!self.overdue || row.overdue)
-            && self.condition.is_none_or(|c| row.condition.as_ref().is_some_and(|k| k.spec() == c || k.name == c))
+            && self.condition.is_none_or(|c| {
+                row.condition
+                    .as_ref()
+                    .is_some_and(|k| k.spec() == c || k.name == c)
+            })
     }
 }
 
@@ -72,7 +76,10 @@ fn index_keys(row: &DutyRow) -> BTreeSet<String> {
         return BTreeSet::new();
     }
     let id = &row.duty_id;
-    let mut keys = BTreeSet::from([format!("{}{id}", keys::DUTY_OPEN), format!("{}{id}", keys::duty_owner(&row.owner))]);
+    let mut keys = BTreeSet::from([
+        format!("{}{id}", keys::DUTY_OPEN),
+        format!("{}{id}", keys::duty_owner(&row.owner)),
+    ]);
     if !row.overdue {
         keys.insert(keys::duty_deadline(row.deadline, id));
     }
@@ -93,7 +100,10 @@ fn with_index(mut t: Txn, before: &BTreeSet<String>, after: &BTreeSet<String>) -
 }
 
 fn request(req: &Request, part: &str, attempt: usize) -> Request {
-    Request { id: format!("{}/duty-{part}/{attempt}", req.id), ..req.clone() }
+    Request {
+        id: format!("{}/duty-{part}/{attempt}", req.id),
+        ..req.clone()
+    }
 }
 
 impl<B: Backend> Store<B> {
@@ -101,75 +111,151 @@ impl<B: Backend> Store<B> {
     pub fn create_duty(&self, new: &NewDuty, at: i64, req: &Request) -> Result<DutyRecord> {
         for attempt in 0..ATTEMPTS {
             let seq = self.contract().get(keys::DUTY_SEQ)?;
-            let n = seq.as_ref().and_then(|i| i.value.data["n"].as_u64()).unwrap_or(0) + 1;
+            let n = seq
+                .as_ref()
+                .and_then(|i| i.value.data["n"].as_u64())
+                .unwrap_or(0)
+                + 1;
             let id = format!("du-{n:08}");
             let rec = DutyRecord {
-                row: DutyRow::open(&id, new.owner, new.item.map(str::to_string), new.condition.clone(), new.deadline, new.text),
+                row: DutyRow::open(
+                    &id,
+                    new.owner,
+                    new.item.map(str::to_string),
+                    new.condition.clone(),
+                    new.deadline,
+                    new.text,
+                ),
                 opened_at: at,
                 closed_at: None,
             };
             let t = Txn::new()
-                .when(Compare::ModRev(keys::DUTY_SEQ.into(), seq.map(|i| i.mod_rev)))
+                .when(Compare::ModRev(
+                    keys::DUTY_SEQ.into(),
+                    seq.map(|i| i.mod_rev),
+                ))
                 .put(keys::DUTY_SEQ, Object::new(serde_json::json!({ "n": n })))
                 .put(&keys::duty(&id), Object::new(encode(&rec)?));
             let t = with_index(t, &BTreeSet::new(), &index_keys(&rec.row));
-            if self.contract().txn(&t, &request(req, "create", attempt))?.succeeded {
+            if self
+                .contract()
+                .txn(&t, &request(req, "create", attempt))?
+                .succeeded
+            {
                 return Ok(rec);
             }
         }
-        Err(Error::Backend(format!("{}: lost {ATTEMPTS} races in a row", keys::DUTY_SEQ)))
+        Err(Error::Backend(format!(
+            "{}: lost {ATTEMPTS} races in a row",
+            keys::DUTY_SEQ
+        )))
     }
 
     pub fn duty(&self, id: &str) -> Result<Option<DutyRecord>> {
         let key = keys::duty(id);
-        self.contract().get(&key)?.map(|i| decode(&key, &i.value)).transpose()
+        self.contract()
+            .get(&key)?
+            .map(|i| decode(&key, &i.value))
+            .transpose()
     }
 
     /// Applies `kind` to duty `id` through the machine; a refusal leaves the row as it was.
-    pub fn duty_event(&self, id: &str, kind: DutyEventKind, at: i64, req: &Request) -> Result<DutyMove> {
+    pub fn duty_event(
+        &self,
+        id: &str,
+        kind: DutyEventKind,
+        at: i64,
+        req: &Request,
+    ) -> Result<DutyMove> {
         let key = keys::duty(id);
         for attempt in 0..ATTEMPTS {
-            let Some(item) = self.contract().get(&key)? else { return Ok(DutyMove::NoDuty) };
+            let Some(item) = self.contract().get(&key)? else {
+                return Ok(DutyMove::NoDuty);
+            };
             let mut rec: DutyRecord = decode(&key, &item.value)?;
-            let ev = DutyEvent { expect: rec.row.state, version: rec.row.version, kind: kind.clone() };
+            let ev = DutyEvent {
+                expect: rec.row.state,
+                version: rec.row.version,
+                kind: kind.clone(),
+            };
             let out = duty::apply(&rec.row, &ev);
             if !out.applied {
-                return Ok(DutyMove::Refused(out.refusal.unwrap_or(Refusal::Terminal { state: rec.row.state.as_str().into() })));
+                return Ok(DutyMove::Refused(out.refusal.unwrap_or(
+                    Refusal::Terminal {
+                        state: rec.row.state.as_str().into(),
+                    },
+                )));
             }
             let before = index_keys(&rec.row);
             rec.row = out.row;
             if rec.row.state.is_terminal() {
                 rec.closed_at = Some(at);
             }
-            let t = Txn::new().when(Compare::ModRev(key.clone(), Some(item.mod_rev))).put(&key, Object { metadata: item.value.metadata.clone(), data: encode(&rec)? });
+            let t = Txn::new()
+                .when(Compare::ModRev(key.clone(), Some(item.mod_rev)))
+                .put(
+                    &key,
+                    Object {
+                        metadata: item.value.metadata.clone(),
+                        data: encode(&rec)?,
+                    },
+                );
             let t = with_index(t, &before, &index_keys(&rec.row));
-            if self.contract().txn(&t, &request(req, "event", attempt))?.succeeded {
+            if self
+                .contract()
+                .txn(&t, &request(req, "event", attempt))?
+                .succeeded
+            {
                 return Ok(DutyMove::Moved(Box::new(rec)));
             }
         }
-        Err(Error::Backend(format!("{key}: lost {ATTEMPTS} races in a row")))
+        Err(Error::Backend(format!(
+            "{key}: lost {ATTEMPTS} races in a row"
+        )))
     }
 
     /// The open duties not yet marked overdue, soonest deadline first, up to `through` when given.
-    pub fn duties_by_deadline(&self, through: Option<i64>, limit: usize) -> Result<Vec<DutyRecord>> {
+    pub fn duties_by_deadline(
+        &self,
+        through: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<DutyRecord>> {
         let rev = self.contract().head()?;
-        let ahead = self.contract().range_at(keys::DUTY_BY_DEADLINE, None, limit, rev)?;
+        let ahead = self
+            .contract()
+            .range_at(keys::DUTY_BY_DEADLINE, None, limit, rev)?;
         let mut ids = Vec::new();
         for i in ahead {
-            let Some((at, id)) = i.key.strip_prefix(keys::DUTY_BY_DEADLINE).and_then(|k| k.split_once('/')) else { continue };
+            let Some((at, id)) = i
+                .key
+                .strip_prefix(keys::DUTY_BY_DEADLINE)
+                .and_then(|k| k.split_once('/'))
+            else {
+                continue;
+            };
             if through.is_some_and(|t| at.parse::<i64>().is_ok_and(|a| a > t)) {
                 break;
             }
             ids.push(keys::duty(id));
         }
         let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
-        self.contract().get_many_at(&refs, rev)?.into_iter().flatten().map(|i| decode(&i.key, &i.value)).collect()
+        self.contract()
+            .get_many_at(&refs, rev)?
+            .into_iter()
+            .flatten()
+            .map(|i| decode(&i.key, &i.value))
+            .collect()
     }
 
     /// At most `limit` duties passing `filter`, in id order after `after`, from one snapshot. The
     /// open duties are read through the narrowest index the filter names; a closed state through
     /// the state index.
-    pub fn duties_page(&self, filter: &DutyFilter, after: Option<&str>, limit: usize) -> Result<Vec<DutyRecord>> {
+    pub fn duties_page(
+        &self,
+        filter: &DutyFilter,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<DutyRecord>> {
         let rev = self.contract().head()?;
         let mut out = Vec::new();
         let mut cursor = after.map(str::to_string);
@@ -182,16 +268,35 @@ impl<B: Backend> Store<B> {
         while out.len() < limit {
             let page: Vec<Item> = match closed {
                 Some(state) => {
-                    let name = serde_json::to_value(state).ok().and_then(|v| v.as_str().map(String::from)).ok_or_else(|| Error::Backend("a duty state with no name".into()))?;
+                    let name = serde_json::to_value(state)
+                        .ok()
+                        .and_then(|v| v.as_str().map(String::from))
+                        .ok_or_else(|| Error::Backend("a duty state with no name".into()))?;
                     let from = cursor.as_deref().map(keys::duty);
-                    self.contract().range_in_state(keys::DUTIES, &name, from.as_deref(), CHUNK, rev)?
+                    self.contract().range_in_state(
+                        keys::DUTIES,
+                        &name,
+                        from.as_deref(),
+                        CHUNK,
+                        rev,
+                    )?
                 }
                 None => {
                     let from = cursor.as_deref().map(|c| format!("{index}{c}"));
-                    let ids: Vec<String> = self.contract().range_at(&index, from.as_deref(), CHUNK, rev)?.into_iter().filter_map(|i| i.key.strip_prefix(&index).map(str::to_string)).collect();
+                    let ids: Vec<String> = self
+                        .contract()
+                        .range_at(&index, from.as_deref(), CHUNK, rev)?
+                        .into_iter()
+                        .filter_map(|i| i.key.strip_prefix(&index).map(str::to_string))
+                        .collect();
                     let owned: Vec<String> = ids.iter().map(|i| keys::duty(i)).collect();
                     let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
-                    let items: Vec<Item> = self.contract().get_many_at(&refs, rev)?.into_iter().flatten().collect();
+                    let items: Vec<Item> = self
+                        .contract()
+                        .get_many_at(&refs, rev)?
+                        .into_iter()
+                        .flatten()
+                        .collect();
                     cursor = ids.last().cloned();
                     let full = ids.len() == CHUNK;
                     for i in &items {
@@ -207,7 +312,9 @@ impl<B: Backend> Store<B> {
                 }
             };
             let full = page.len() == CHUNK;
-            cursor = page.last().and_then(|i| keys::id_of(keys::DUTIES, &i.key).map(str::to_string));
+            cursor = page
+                .last()
+                .and_then(|i| keys::id_of(keys::DUTIES, &i.key).map(str::to_string));
             for i in &page {
                 let r: DutyRecord = decode(&i.key, &i.value)?;
                 if filter.keeps(&r) && out.len() < limit {

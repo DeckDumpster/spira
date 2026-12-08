@@ -6,9 +6,9 @@ pub const SECTIONS: [(&str, &str, &str); 7] = [
     ("overview", "Overview", "/"),
     ("dwarves", "Dwarves", "/dwarves"), // not a path: route URL
     ("goodput", "Goodput", "/goodput"), // not a path: route URL
-    ("rounds", "Rounds", "/rounds"), // not a path: route URL
-    ("stuck", "Stuck", "/stuck"), // not a path: route URL
-    ("units", "Units", "/units"), // not a path: route URL
+    ("rounds", "Rounds", "/rounds"),    // not a path: route URL
+    ("stuck", "Stuck", "/stuck"),       // not a path: route URL
+    ("units", "Units", "/units"),       // not a path: route URL
     ("factory", "Factory", "/factory"), // not a path: route URL
 ];
 
@@ -51,17 +51,34 @@ pub struct Bar {
 pub fn tabs(active: &str) -> String {
     let mut t = String::from("<nav class=lm-tabs>");
     for (key, label, href) in SECTIONS {
-        t.push_str(&format!("<a href=\"{href}\"{}>{label}</a>", if key == active { " class=on aria-current=page" } else { "" }));
+        t.push_str(&format!(
+            "<a href=\"{href}\"{}>{label}</a>",
+            if key == active {
+                " class=on aria-current=page"
+            } else {
+                ""
+            }
+        ));
     }
     t.push_str("</nav>");
     t
 }
 
 pub fn bar_html(b: &Bar) -> String {
-    let dash = |s: &str| if s.is_empty() { "?".to_string() } else { esc(s) };
-    let dwarves = b.dwarves.map_or("?".to_string(), |(n, cap)| format!("{n}/{cap}"));
+    let dash = |s: &str| {
+        if s.is_empty() {
+            "?".to_string()
+        } else {
+            esc(s)
+        }
+    };
+    let dwarves = b
+        .dwarves
+        .map_or("?".to_string(), |(n, cap)| format!("{n}/{cap}"));
     let age = match b.age_s {
-        Some(a) if a > crate::LIFECYCLE_STALE_S => format!("<span class=lm-bad>stale {}</span>", crate::stuck::dur(a)),
+        Some(a) if a > crate::LIFECYCLE_STALE_S => {
+            format!("<span class=lm-bad>stale {}</span>", crate::stuck::dur(a))
+        }
         Some(a) => format!("{} ago", crate::stuck::dur(a)),
         None => "<span class=lm-bad>no snapshot</span>".to_string(),
     };
@@ -103,18 +120,28 @@ mod tests {
     fn every_section_is_one_tab_and_only_the_active_one_is_marked() {
         let t = tabs("stuck");
         for (_, label, href) in SECTIONS {
-            assert!(t.contains(&format!("<a href=\"{href}\"")) && t.contains(&format!(">{label}</a>")), "{t}");
+            assert!(
+                t.contains(&format!("<a href=\"{href}\"")) && t.contains(&format!(">{label}</a>")),
+                "{t}"
+            );
         }
         assert_eq!(t.matches("aria-current").count(), 1);
         assert!(t.contains("<a href=\"/stuck\" class=on"));
-        assert_eq!(tabs("nowhere").matches("aria-current").count(), 0, "positive control: an unknown section marks nothing");
+        assert_eq!(
+            tabs("nowhere").matches("aria-current").count(),
+            0,
+            "positive control: an unknown section marks nothing"
+        );
     }
 
     #[test_id(to6kb7v)]
     #[test]
     fn the_factory_tab_is_marked_current_on_the_factory_page() {
         let t = tabs("factory");
-        assert!(t.contains("<a href=\"/factory\" class=on aria-current=page>Factory</a>"), "{t}");
+        assert!(
+            t.contains("<a href=\"/factory\" class=on aria-current=page>Factory</a>"),
+            "{t}"
+        );
         assert_eq!(t.matches("aria-current").count(), 1);
         assert_eq!(SECTIONS.len(), 7);
     }
@@ -123,15 +150,34 @@ mod tests {
     #[test]
     fn the_bar_names_what_it_does_not_know_and_flags_an_old_snapshot() {
         let blank = bar_html(&Bar::default());
-        assert!(blank.contains("no snapshot") && blank.contains("dwarves ?"), "{blank}");
-        let old = bar_html(&Bar { release: "abc".into(), world: "RUNNING".into(), dwarves: Some((2, 4)), age_s: Some(600) });
-        assert!(old.contains("stale 10m") && old.contains("dwarves 2/4") && old.contains("abc"), "{old}");
+        assert!(
+            blank.contains("no snapshot") && blank.contains("dwarves ?"),
+            "{blank}"
+        );
+        let old = bar_html(&Bar {
+            release: "abc".into(),
+            world: "RUNNING".into(),
+            dwarves: Some((2, 4)),
+            age_s: Some(600),
+        });
+        assert!(
+            old.contains("stale 10m") && old.contains("dwarves 2/4") && old.contains("abc"),
+            "{old}"
+        );
     }
 
     #[test_id(tjjma8h)]
     #[test]
     fn a_foreign_page_gets_the_tabs_inside_its_body() {
-        let w = wrap_foreign("<html><body><p>x</p></body></html>", "lifecycle", &Bar::default());
-        assert!(w.find("<body><style>").is_some() && w.find("lm-tabs").unwrap() < w.find("<p>x</p>").unwrap(), "{w}");
+        let w = wrap_foreign(
+            "<html><body><p>x</p></body></html>",
+            "lifecycle",
+            &Bar::default(),
+        );
+        assert!(
+            w.find("<body><style>").is_some()
+                && w.find("lm-tabs").unwrap() < w.find("<p>x</p>").unwrap(),
+            "{w}"
+        );
     }
 }

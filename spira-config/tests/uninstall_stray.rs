@@ -39,13 +39,18 @@ fn t1_script(d: &Path, script: &str, units_install: UnitsInstall) -> Command {
     let spira = spira_dir();
     let release = d.join("release");
     std::fs::create_dir_all(release.join("bin")).unwrap();
-    std::os::unix::fs::symlink(testkit::bin_exe("spira-config"), release.join("bin/spira-config")).unwrap();
+    std::os::unix::fs::symlink(
+        testkit::bin_exe("spira-config"),
+        release.join("bin/spira-config"),
+    )
+    .unwrap();
     let at = release.join("bin/units-install");
     match units_install {
         UnitsInstall::Real => {
             std::os::unix::fs::symlink(&spira, release.join("spira")).unwrap();
             let dir = testkit::manifest_dir().parent().unwrap().join("install");
-            let real = testkit::built_beside(&dir, &std::env::current_exe().unwrap(), "units-install");
+            let real =
+                testkit::built_beside(&dir, &std::env::current_exe().unwrap(), "units-install");
             std::os::unix::fs::symlink(real, &at).unwrap();
         }
         UnitsInstall::Script(body) => testkit::write_exe(at, body),
@@ -58,7 +63,14 @@ fn t1_script(d: &Path, script: &str, units_install: UnitsInstall) -> Command {
     let mut c = Command::new("bash");
     c.env_clear()
         .arg(spira.join(script))
-        .env("PATH", format!("{}:{}:/usr/bin:/bin", release.join("bin").display(), spira.display()))
+        .env(
+            "PATH",
+            format!(
+                "{}:{}:/usr/bin:/bin",
+                release.join("bin").display(),
+                spira.display()
+            ),
+        )
         .env("HOME", d)
         .env("SPIRA_RELEASE", &release)
         .env("SPIRA_HOME", home)
@@ -74,19 +86,36 @@ fn uninstall_t1_status(d: &Path) -> (Option<i32>, String) {
 }
 
 fn uninstall_t1_with(d: &Path, units_install: UnitsInstall) -> (Option<i32>, String) {
-    let o = t1_script(d, "uninstall.sh", units_install).arg("--yes").output().unwrap();
-    let out = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    let o = t1_script(d, "uninstall.sh", units_install)
+        .arg("--yes")
+        .output()
+        .unwrap();
+    let out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
     (o.status.code(), out)
 }
 
 /// `owned.sh list t1` must refuse: nonzero, `units-install` on stderr, and no manifest rows.
 fn assert_owned_list_refuses(d: &Path, units_install: UnitsInstall) {
-    let o = t1_script(d, "owned.sh", units_install).args(["list", "t1"]).output().unwrap();
+    let o = t1_script(d, "owned.sh", units_install)
+        .args(["list", "t1"])
+        .output()
+        .unwrap();
     let stdout = String::from_utf8_lossy(&o.stdout);
     let stderr = String::from_utf8_lossy(&o.stderr);
-    assert_ne!(o.status.code(), Some(0), "stdout: {stdout}\nstderr: {stderr}");
+    assert_ne!(
+        o.status.code(),
+        Some(0),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
     assert!(stderr.contains("owned.sh: units-install"), "{stderr}");
-    assert!(stdout.is_empty(), "a partial manifest is not printed: {stdout}");
+    assert!(
+        stdout.is_empty(),
+        "a partial manifest is not printed: {stdout}"
+    );
 }
 
 // covers: UC-instance-lifecycle-40
@@ -96,13 +125,27 @@ fn the_stray_sweep_reports_a_planted_unit_it_does_not_own_and_leaves_it_in_place
     let dir = testkit::TempDir::new("uninstall-stray");
     let d = dir.path();
     let units = unit_dir(d);
-    std::fs::write(units.join("spira-legacy-stray.service"), "[Unit]\nDescription=stray\n").unwrap();
-    std::fs::write(units.join("dolt-beads.service"), "[Unit]\nDescription=owned\n").unwrap();
+    std::fs::write(
+        units.join("spira-legacy-stray.service"),
+        "[Unit]\nDescription=stray\n",
+    )
+    .unwrap();
+    std::fs::write(
+        units.join("dolt-beads.service"),
+        "[Unit]\nDescription=owned\n",
+    )
+    .unwrap();
     let out = uninstall_t1(d);
     assert!(out.contains("STRAY"), "{out}");
     assert!(out.contains("spira-legacy-stray.service"), "{out}");
-    assert!(!out.contains("STRAY  dolt-beads.service"), "an owned unit is not a stray: {out}");
-    assert!(units.join("spira-legacy-stray.service").exists(), "a stray is reported, never deleted");
+    assert!(
+        !out.contains("STRAY  dolt-beads.service"),
+        "an owned unit is not a stray: {out}"
+    );
+    assert!(
+        units.join("spira-legacy-stray.service").exists(),
+        "a stray is reported, never deleted"
+    );
 }
 
 const LEDGERS: [&str; 2] = [".spira-installed-units", ".spira-deferred-enable"];
@@ -114,7 +157,11 @@ fn uninstall_prunes_the_units_it_removed_from_both_ledgers_and_keeps_foreign_lin
     let d = dir.path();
     let units = unit_dir(d);
     for ledger in LEDGERS {
-        std::fs::write(units.join(ledger), "dolt-beads.service\nnot-spira.service\n").unwrap();
+        std::fs::write(
+            units.join(ledger),
+            "dolt-beads.service\nnot-spira.service\n",
+        )
+        .unwrap();
     }
     let out = uninstall_t1(d);
     for ledger in LEDGERS {
@@ -130,11 +177,21 @@ fn uninstall_deletes_a_ledger_that_names_only_units_it_removed() {
     let d = dir.path();
     let units = unit_dir(d);
     for ledger in LEDGERS {
-        std::fs::write(units.join(ledger), "dolt-beads.service\nspira-runtime-t1.service\n").unwrap();
+        std::fs::write(
+            units.join(ledger),
+            "dolt-beads.service\nspira-runtime-t1.service\n",
+        )
+        .unwrap();
     }
     let out = uninstall_t1(d);
-    let left: Vec<_> = std::fs::read_dir(&units).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert!(left.is_empty(), "the unit directory is back to empty, not {left:?}: {out}");
+    let left: Vec<_> = std::fs::read_dir(&units)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(
+        left.is_empty(),
+        "the unit directory is back to empty, not {left:?}: {out}"
+    );
 }
 
 #[test_id(t7e25se)]
@@ -147,9 +204,16 @@ fn uninstall_leaves_a_ledger_it_cannot_rewrite_and_exits_nonzero() {
     std::fs::write(units.join(LEDGERS[0]), body).unwrap();
     std::fs::create_dir(units.join(format!("{}.tmp", LEDGERS[0]))).unwrap();
     let (code, out) = uninstall_t1_status(d);
-    assert_eq!(std::fs::read_to_string(units.join(LEDGERS[0])).unwrap_or_default(), body, "{out}");
+    assert_eq!(
+        std::fs::read_to_string(units.join(LEDGERS[0])).unwrap_or_default(),
+        body,
+        "{out}"
+    );
     assert_eq!(code, Some(1), "{out}");
-    assert!(out.contains("could not prune .spira-installed-units"), "{out}");
+    assert!(
+        out.contains("could not prune .spira-installed-units"),
+        "{out}"
+    );
 }
 
 // Spawns bash: an exception to law-a-unit-test-calls-no-binary, as this file's subject is a script.
@@ -185,7 +249,11 @@ fn uninstall_refuses_and_removes_nothing_when_units_install_fails() {
     let dir = testkit::TempDir::new("uninstall-failing");
     let d = dir.path();
     let units = unit_dir(d);
-    std::fs::write(units.join("dolt-beads.service"), "[Unit]\nDescription=owned\n").unwrap();
+    std::fs::write(
+        units.join("dolt-beads.service"),
+        "[Unit]\nDescription=owned\n",
+    )
+    .unwrap();
     let (code, out) = uninstall_t1_with(d, UnitsInstall::Script(FAILING));
     assert_eq!(code, Some(1), "{out}");
     assert!(out.contains("uninstall: owned.sh list failed"), "{out}");

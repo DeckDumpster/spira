@@ -11,7 +11,12 @@ pub fn path(run: &Path, repo: &str) -> PathBuf {
 }
 
 /// Replaces the repo's record.
-pub fn write(run: &Path, repo: &str, pr: &str, members: &[(String, String)]) -> std::io::Result<()> {
+pub fn write(
+    run: &Path,
+    repo: &str,
+    pr: &str,
+    members: &[(String, String)],
+) -> std::io::Result<()> {
     let p = path(run, repo);
     fs::create_dir_all(p.parent().expect("a record path has a parent"))?;
     let mut text = format!("pr {pr}\n");
@@ -49,7 +54,10 @@ mod tests {
     fn a_red_set_round_trips_and_a_second_write_replaces_the_first() {
         let run = testkit::TempDir::new("red-set-record");
         assert_eq!(read(run.path(), "r"), None);
-        let a = vec![("sp-a".to_string(), "t1".to_string()), ("sp-b".to_string(), "t2".to_string())];
+        let a = vec![
+            ("sp-a".to_string(), "t1".to_string()),
+            ("sp-b".to_string(), "t2".to_string()),
+        ];
         write(run.path(), "r", "715", &a).unwrap();
         assert_eq!(read(run.path(), "r"), Some(("715".to_string(), a)));
         let b = vec![("sp-c".to_string(), "t3".to_string())];
@@ -60,6 +68,10 @@ mod tests {
         remove(run.path(), "r");
         fs::create_dir_all(path(run.path(), "r").parent().unwrap()).unwrap();
         fs::write(path(run.path(), "r"), "pr 7\nsp-a t1\nsp-b\n").unwrap();
-        assert_eq!(read(run.path(), "r"), None, "a malformed member line makes the record unreadable");
+        assert_eq!(
+            read(run.path(), "r"),
+            None,
+            "a malformed member line makes the record unreadable"
+        );
     }
 }

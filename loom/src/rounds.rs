@@ -43,7 +43,8 @@ fn secs(token: &str) -> Option<i64> {
 }
 
 fn kv(line: &str, key: &str) -> Option<i64> {
-    line.split_whitespace().find_map(|w| w.strip_prefix(key)?.strip_prefix('=')?.parse().ok())
+    line.split_whitespace()
+        .find_map(|w| w.strip_prefix(key)?.strip_prefix('=')?.parse().ok())
 }
 
 /// One suite line of the live listing: `  test-x.sh   ok   98s`, `  test-x.sh RED     rc=1 after 0s`,
@@ -53,24 +54,45 @@ fn suite_line(line: &str) -> Option<Suite> {
         return None;
     }
     let mut w = line.split_whitespace();
-    let name = w.next().filter(|n| n.starts_with("test-") && n.ends_with(".sh"))?;
-    let verdict = w.next().filter(|v| v.chars().all(|c| c.is_ascii_alphabetic()))?.to_ascii_lowercase();
+    let name = w
+        .next()
+        .filter(|n| n.starts_with("test-") && n.ends_with(".sh"))?;
+    let verdict = w
+        .next()
+        .filter(|v| v.chars().all(|c| c.is_ascii_alphabetic()))?
+        .to_ascii_lowercase();
     let rest: Vec<&str> = w.collect();
     let duration_s = match rest.iter().position(|t| *t == "after") {
         Some(i) => rest.get(i + 1).and_then(|t| secs(t)),
         None => rest.first().and_then(|t| secs(t)),
     };
-    Some(Suite { name: name.to_string(), verdict, duration_s, first_fail: String::new() })
+    Some(Suite {
+        name: name.to_string(),
+        verdict,
+        duration_s,
+        first_fail: String::new(),
+    })
 }
 
 /// One row of the final markdown table: `| suite | 0s (rc=1) | red | first FAIL line |`.
 fn table_row(line: &str) -> Option<(String, Option<i64>, String, String)> {
-    let cells: Vec<&str> = line.strip_prefix('|')?.trim_end().strip_suffix('|')?.split('|').map(str::trim).collect();
+    let cells: Vec<&str> = line
+        .strip_prefix('|')?
+        .trim_end()
+        .strip_suffix('|')?
+        .split('|')
+        .map(str::trim)
+        .collect();
     if cells.len() < 4 || !cells[0].starts_with("test-") {
         return None;
     }
     let duration = cells[1].split_whitespace().next().and_then(secs);
-    Some((cells[0].to_string(), duration, cells[2].to_ascii_lowercase(), cells[3..].join("|").trim().to_string()))
+    Some((
+        cells[0].to_string(),
+        duration,
+        cells[2].to_ascii_lowercase(),
+        cells[3..].join("|").trim().to_string(),
+    ))
 }
 
 pub fn parse_pass_log(text: &str) -> PassLog {
@@ -88,12 +110,21 @@ pub fn parse_pass_log(text: &str) -> PassLog {
             if !by.contains_key(&name) {
                 order.push(name.clone());
             }
-            let e = by.entry(name.clone()).or_insert(Suite { name, verdict: verdict.clone(), duration_s: d, first_fail: String::new() });
+            let e = by.entry(name.clone()).or_insert(Suite {
+                name,
+                verdict: verdict.clone(),
+                duration_s: d,
+                first_fail: String::new(),
+            });
             e.verdict = verdict;
             e.duration_s = d.or(e.duration_s);
             e.first_fail = first;
         } else if let Some(rest) = line.strip_prefix("VERDICT ") {
-            p.verdict = rest.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+            p.verdict = rest
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
             p.ran = kv(rest, "ran");
             p.red = kv(rest, "red");
             p.skipped = kv(rest, "skipped");
@@ -103,9 +134,19 @@ pub fn parse_pass_log(text: &str) -> PassLog {
         } else if let Some(rest) = line.strip_prefix("round-vm: setup ") {
             let mut parts = rest.split(',');
             p.setup_s = parts.next().and_then(|t| secs(t.trim()));
-            p.suites_s = parts.next().and_then(|t| secs(t.trim().strip_prefix("suites ")?));
-        } else if in_unit_fail && line.starts_with("test ") && line.ends_with("FAILED") && p.unit_failed.len() < 10 {
-            p.unit_failed.push(line.trim_end_matches(" ... FAILED").trim_start_matches("test ").to_string());
+            p.suites_s = parts
+                .next()
+                .and_then(|t| secs(t.trim().strip_prefix("suites ")?));
+        } else if in_unit_fail
+            && line.starts_with("test ")
+            && line.ends_with("FAILED")
+            && p.unit_failed.len() < 10
+        {
+            p.unit_failed.push(
+                line.trim_end_matches(" ... FAILED")
+                    .trim_start_matches("test ")
+                    .to_string(),
+            );
         }
     }
     p.disk_peak_b = tsd::pass::disk_peak_bytes(text);
@@ -165,14 +206,29 @@ pub fn pass_logs(run: &str, batch: &str, heads: &[String], own: &str) -> Vec<Pat
             let hit = heads.contains(&stem)
                 || stem == batch
                 || stem == squashed
-                || stem.strip_prefix("cert-").is_some_and(|r| r == squashed || r == batch)
+                || stem
+                    .strip_prefix("cert-")
+                    .is_some_and(|r| r == squashed || r == batch)
                 || stem == recert
-                || stem.strip_prefix(&recert).is_some_and(|r| r.starts_with('-'));
-            hit.then(|| (e.metadata().ok().and_then(|m| m.modified().ok()).unwrap_or(SystemTime::UNIX_EPOCH), path))
+                || stem
+                    .strip_prefix(&recert)
+                    .is_some_and(|r| r.starts_with('-'));
+            hit.then(|| {
+                (
+                    e.metadata()
+                        .ok()
+                        .and_then(|m| m.modified().ok())
+                        .unwrap_or(SystemTime::UNIX_EPOCH),
+                    path,
+                )
+            })
         })
         .collect();
     let own = Path::new(own);
-    if !own.as_os_str().is_empty() && own.extension().is_some() && !found.iter().any(|(_, p)| p == own) {
+    if !own.as_os_str().is_empty()
+        && own.extension().is_some()
+        && !found.iter().any(|(_, p)| p == own)
+    {
         if let Ok(modified) = std::fs::metadata(own).and_then(|m| m.modified()) {
             found.push((modified, own.to_path_buf()));
         }
@@ -182,22 +238,31 @@ pub fn pass_logs(run: &str, batch: &str, heads: &[String], own: &str) -> Vec<Pat
 }
 
 pub fn stem(path: &Path) -> String {
-    path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string()
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_string()
 }
 
 /// The last lines of a log without reading all of it.
 pub fn tail(path: &Path) -> String {
-    let Ok(mut f) = std::fs::File::open(path) else { return String::new() };
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return String::new();
+    };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
     let start = len.saturating_sub(TAIL_BYTES);
     let mut buf = Vec::new();
-    if f.seek(SeekFrom::Start(start)).is_err() || f.take(TAIL_BYTES).read_to_end(&mut buf).is_err() {
+    if f.seek(SeekFrom::Start(start)).is_err() || f.take(TAIL_BYTES).read_to_end(&mut buf).is_err()
+    {
         return String::new();
     }
     let text = String::from_utf8_lossy(&buf).into_owned();
     let lines: Vec<&str> = text.lines().collect();
     let skip = if start > 0 { 1 } else { 0 };
-    let from = lines.len().saturating_sub(TAIL_LINES).max(skip.min(lines.len()));
+    let from = lines
+        .len()
+        .saturating_sub(TAIL_LINES)
+        .max(skip.min(lines.len()));
     lines[from..].join("\n")
 }
 
@@ -229,7 +294,11 @@ pub fn is_live(batch: &Value) -> bool {
 
 fn elapsed(batch: &Value, now: i64) -> i64 {
     let opened = int(&batch["opened_at"]).unwrap_or(now);
-    let end = if is_terminal(batch) { int(&batch["last_at"]).unwrap_or(now) } else { now };
+    let end = if is_terminal(batch) {
+        int(&batch["last_at"]).unwrap_or(now)
+    } else {
+        now
+    };
     end - opened
 }
 
@@ -242,7 +311,13 @@ fn where_runs(batch: &Value) -> String {
 }
 
 fn badge(verdict: &str) -> String {
-    let class = if matches!(verdict, "red" | "abandoned" | "incomplete" | "fault") { " red" } else if matches!(verdict, "green" | "landed" | "settled" | "ok") { " ok" } else { "" };
+    let class = if matches!(verdict, "red" | "abandoned" | "incomplete" | "fault") {
+        " red"
+    } else if matches!(verdict, "green" | "landed" | "settled" | "ok") {
+        " ok"
+    } else {
+        ""
+    };
     format!("<span class=\"badge{class}\">{}</span>", esc(verdict))
 }
 
@@ -255,7 +330,12 @@ fn progress_text(batch: &Value) -> String {
 }
 
 fn member_ids(batch: &Value) -> Vec<&str> {
-    batch["members"].as_array().into_iter().flatten().filter_map(|m| m["bead_id"].as_str()).collect()
+    batch["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["bead_id"].as_str())
+        .collect()
 }
 
 const CSS: &str = "<style>.badge.ok{background:#1f3a2c;color:#6fd3a0}main{padding:.5rem .8rem}.card{border:1px solid #2a323d;border-radius:6px;padding:.6rem;margin:.5rem 0;background:#131820}\
@@ -265,7 +345,14 @@ details summary{cursor:pointer}pre#log{background:#0b0e12;padding:.5rem;overflow
 @media(max-width:640px){table.cards thead{display:none}table.cards tr{display:block;border:1px solid #2a323d;border-radius:6px;margin:.4rem 0;padding:.3rem}table.cards td{display:block;border:0;padding:.1rem .3rem}table.cards td::before{content:attr(data-h) \": \";color:#7d8896}}</style>";
 
 fn stale_banner(stale: Option<&str>) -> String {
-    stale.map(|e| format!("<div class=stale>showing the last good read — {}</div>", esc(e))).unwrap_or_default()
+    stale
+        .map(|e| {
+            format!(
+                "<div class=stale>showing the last good read — {}</div>",
+                esc(e)
+            )
+        })
+        .unwrap_or_default()
 }
 
 pub fn render_list(now: i64, batches: &[Value], stale: Option<&str>) -> String {
@@ -273,13 +360,29 @@ pub fn render_list(now: i64, batches: &[Value], stale: Option<&str>) -> String {
     for b in batches {
         let id = text(&b["batch_id"]);
         let members = member_ids(b);
-        let list: String = members.iter().map(|m| format!("<a href=\"/beads/{0}\">{0}</a> ", esc(m))).collect();
+        let list: String = members
+            .iter()
+            .map(|m| format!("<a href=\"/beads/{0}\">{0}</a> ", esc(m)))
+            .collect();
         let vm = int(&b["pr"]).unwrap_or(0) == 0;
-        let id_cell = if vm { format!("<a href=\"/rounds/spira/{0}\">{0}</a>", esc(id)) } else { esc(id) };
+        let id_cell = if vm {
+            format!("<a href=\"/rounds/spira/{0}\">{0}</a>", esc(id))
+        } else {
+            esc(id)
+        };
         let phase = {
             let ph = text(&b["phase"]);
             let state = text(&b["state"]);
-            format!("{}{}{}", esc(state), if ph.is_empty() { String::new() } else { format!(" · {}", esc(ph)) }, esc(&progress_text(b)))
+            format!(
+                "{}{}{}",
+                esc(state),
+                if ph.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {}", esc(ph))
+                },
+                esc(&progress_text(b))
+            )
         };
         rows.push_str(&format!(
             "<tr><td data-h=repo>{}</td><td data-h=round class=id>{}</td><td data-h=members><details><summary>{}</summary>{}</details></td><td data-h=phase>{}</td><td data-h=elapsed>{}</td><td data-h=verdict>{}</td><td data-h=\"runs on\">{}</td></tr>",
@@ -294,7 +397,8 @@ pub fn render_list(now: i64, batches: &[Value], stale: Option<&str>) -> String {
         ));
     }
     if rows.is_empty() {
-        rows = "<tr><td colspan=7 class=dim>no round opened or open in the last 24 h</td></tr>".into();
+        rows =
+            "<tr><td colspan=7 class=dim>no round opened or open in the last 24 h</td></tr>".into();
     }
     let body = format!(
         "{CSS}<header><h1>Rounds <span class=dim>open and last 24 h</span></h1></header>{}<main><table class=cards><thead><tr><th>repo<th>round<th>members<th>phase<th>elapsed<th>verdict<th>runs on</tr></thead>{rows}</table></main>",
@@ -306,7 +410,11 @@ pub fn render_list(now: i64, batches: &[Value], stale: Option<&str>) -> String {
 fn suite_table(log: &PassLog) -> String {
     let mut out = String::from("<div class=scroll><table class=cards><thead><tr><th>suite<th>verdict<th>time<th>first FAIL</tr></thead>");
     for s in &log.suites {
-        let class = if is_red(&s.verdict) { " class=refused" } else { "" };
+        let class = if is_red(&s.verdict) {
+            " class=refused"
+        } else {
+            ""
+        };
         out.push_str(&format!(
             "<tr{class}><td data-h=suite>{}</td><td data-h=verdict>{}</td><td data-h=time>{}</td><td data-h=\"first FAIL\">{}</td></tr>",
             esc(&s.name),
@@ -344,7 +452,13 @@ pub struct Detail<'a> {
 
 fn member_outcome(batch: &Value, m: &Value) -> String {
     let id = text(&m["bead_id"]);
-    if let Some(e) = batch["ejected"].as_array().into_iter().flatten().rev().find(|e| text(&e["bead_id"]) == id) {
+    if let Some(e) = batch["ejected"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .find(|e| text(&e["bead_id"]) == id)
+    {
         return format!("ejected: {}", text(&e["reason"]));
     }
     match m["outcome"].as_str().filter(|o| !o.is_empty()) {
@@ -357,7 +471,10 @@ fn member_outcome(batch: &Value, m: &Value) -> String {
 pub fn render_detail(d: &Detail, stale: Option<&str>) -> String {
     let b = d.batch;
     let id = text(&b["batch_id"]);
-    let selected = d.selected.as_ref().and_then(|s| d.logs.iter().find(|(n, _)| n == s));
+    let selected = d
+        .selected
+        .as_ref()
+        .and_then(|s| d.logs.iter().find(|(n, _)| n == s));
     let log = selected.and_then(|(_, l)| l.as_deref());
     let live = is_live(b);
     let instance = match text(&b["run"]) {
@@ -388,7 +505,11 @@ pub fn render_detail(d: &Detail, stale: Option<&str>) -> String {
     for m in b["members"].as_array().into_iter().flatten() {
         let mid = text(&m["bead_id"]);
         let outcome = member_outcome(b, m);
-        let class = if outcome.starts_with("ejected") { " class=refused" } else { "" };
+        let class = if outcome.starts_with("ejected") {
+            " class=refused"
+        } else {
+            ""
+        };
         out.push_str(&format!(
             "<tr{class}><td data-h=bead><a href=\"/beads/{0}\">{0}</a></td><td data-h=title>{1}</td><td data-h=tip>{2}</td><td data-h=outcome>{3}</td></tr>",
             esc(mid),
@@ -405,7 +526,12 @@ pub fn render_detail(d: &Detail, stale: Option<&str>) -> String {
             (Some(s), None) => format!("{} so far", dur(d.now - s)),
             _ => String::new(),
         };
-        let red: Vec<&str> = p["red_suites"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let red: Vec<&str> = p["red_suites"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
         out.push_str(&format!(
             "<tr><td data-h=pass>{}</td><td data-h=verdict>{}</td><td data-h=wall>{}</td><td data-h=build>{}</td><td data-h=suites>{}</td><td data-h=ejects>{}</td><td data-h=\"red suites\">{}</td></tr>",
             int(&p["n"]).unwrap_or(0),
@@ -424,13 +550,46 @@ pub fn render_detail(d: &Detail, stale: Option<&str>) -> String {
         out.push_str("<p class=dim>no pass log under vm-results for this round</p>");
     }
     for (name, l) in &d.logs {
-        let (v, wall) = l.as_deref().map(|l| (l.verdict.as_str(), l.setup_s.zip(l.suites_s).map(|(a, b)| dur(a + b)).unwrap_or_default())).unwrap_or(("", String::new()));
-        let disk = l.as_deref().and_then(|l| l.disk_peak_b).map(|b| format!(" · disk peak {:.2} GiB", b as f64 / (1u64 << 30) as f64)).unwrap_or_default();
-        let mark = if Some(name) == d.selected.as_ref() { " ◀" } else { "" };
-        out.push_str(&format!("<div><a href=\"/rounds/spira/{}?log={}\">{}</a> {} {}{}{}</div>", esc(id), esc(name), esc(name), badge(if v.is_empty() { "running" } else { v }), esc(&wall), esc(&disk), mark));
+        let (v, wall) = l
+            .as_deref()
+            .map(|l| {
+                (
+                    l.verdict.as_str(),
+                    l.setup_s
+                        .zip(l.suites_s)
+                        .map(|(a, b)| dur(a + b))
+                        .unwrap_or_default(),
+                )
+            })
+            .unwrap_or(("", String::new()));
+        let disk = l
+            .as_deref()
+            .and_then(|l| l.disk_peak_b)
+            .map(|b| format!(" · disk peak {:.2} GiB", b as f64 / (1u64 << 30) as f64))
+            .unwrap_or_default();
+        let mark = if Some(name) == d.selected.as_ref() {
+            " ◀"
+        } else {
+            ""
+        };
+        out.push_str(&format!(
+            "<div><a href=\"/rounds/spira/{}?log={}\">{}</a> {} {}{}{}</div>",
+            esc(id),
+            esc(name),
+            esc(name),
+            badge(if v.is_empty() { "running" } else { v }),
+            esc(&wall),
+            esc(&disk),
+            mark
+        ));
     }
     if let Some(l) = log {
-        out.push_str(&format!("<h2>Suites <span class=dim>{} ran · {} red · {} skipped</span></h2>", l.ran.unwrap_or(l.suites.len() as i64), l.red.unwrap_or(0), l.skipped.unwrap_or(0)));
+        out.push_str(&format!(
+            "<h2>Suites <span class=dim>{} ran · {} red · {} skipped</span></h2>",
+            l.ran.unwrap_or(l.suites.len() as i64),
+            l.red.unwrap_or(0),
+            l.skipped.unwrap_or(0)
+        ));
         out.push_str(&unit_summary(l));
         out.push_str(&suite_table(l));
     }
@@ -440,10 +599,23 @@ pub fn render_detail(d: &Detail, stale: Option<&str>) -> String {
         } else {
             String::new()
         };
-        out.push_str(&format!("<h2>Log{}</h2><pre id=log>{}</pre>{refresh}", if live { " <span class=dim>live</span>" } else { "" }, esc(&d.tail)));
+        out.push_str(&format!(
+            "<h2>Log{}</h2><pre id=log>{}</pre>{refresh}",
+            if live {
+                " <span class=dim>live</span>"
+            } else {
+                ""
+            },
+            esc(&d.tail)
+        ));
     }
     out.push_str("</main>");
-    shell("rounds", &format!("Round {id}"), if live { 3600 } else { 60 }, &out)
+    shell(
+        "rounds",
+        &format!("Round {id}"),
+        if live { 3600 } else { 60 },
+        &out,
+    )
 }
 
 pub fn detail_json(d: &Detail) -> Value {
@@ -475,8 +647,14 @@ mod tests {
         std::fs::create_dir_all(own.parent().unwrap()).unwrap();
         std::fs::write(&own, "round-vm: x\n").unwrap();
         let run = dir.to_string_lossy().into_owned();
-        assert!(pass_logs(&run, "r-own", &[], "").is_empty(), "positive control: no recorded log, none found");
-        assert_eq!(pass_logs(&run, "r-own", &[], &own.to_string_lossy()), vec![own.clone()]);
+        assert!(
+            pass_logs(&run, "r-own", &[], "").is_empty(),
+            "positive control: no recorded log, none found"
+        );
+        assert_eq!(
+            pass_logs(&run, "r-own", &[], &own.to_string_lossy()),
+            vec![own.clone()]
+        );
         assert!(pass_logs(&run, "r-own", &[], &dir.join("gone.log").to_string_lossy()).is_empty());
     }
 
@@ -499,12 +677,33 @@ round-vm: setup 42s, suites 158s\n";
         assert_eq!(p.suites[0].name, "test-acceptance-ci-scratch-queue.sh");
         assert_eq!(p.suites[0].verdict, "red");
         assert_eq!(p.suites[0].duration_s, Some(0));
-        assert!(p.suites[0].first_fail.starts_with("not ok 10"), "{:?}", p.suites[0]);
+        assert!(
+            p.suites[0].first_fail.starts_with("not ok 10"),
+            "{:?}",
+            p.suites[0]
+        );
         assert_eq!(p.suites.len(), 4);
-        let ok = p.suites.iter().find(|s| s.name == "test-ops-read-model.sh").unwrap();
-        assert_eq!((ok.verdict.as_str(), ok.duration_s, ok.first_fail.as_str()), ("ok", Some(22), ""));
-        assert_eq!(p.suites.iter().find(|s| s.name == "test-sim-scenarios.sh").unwrap().verdict, "skipped");
-        assert_eq!((p.verdict.as_str(), p.ran, p.red, p.skipped), ("red", Some(470), Some(1), Some(9)));
+        let ok = p
+            .suites
+            .iter()
+            .find(|s| s.name == "test-ops-read-model.sh")
+            .unwrap();
+        assert_eq!(
+            (ok.verdict.as_str(), ok.duration_s, ok.first_fail.as_str()),
+            ("ok", Some(22), "")
+        );
+        assert_eq!(
+            p.suites
+                .iter()
+                .find(|s| s.name == "test-sim-scenarios.sh")
+                .unwrap()
+                .verdict,
+            "skipped"
+        );
+        assert_eq!(
+            (p.verdict.as_str(), p.ran, p.red, p.skipped),
+            ("red", Some(470), Some(1), Some(9))
+        );
         assert_eq!((p.setup_s, p.suites_s), (Some(42), Some(158)));
     }
 
@@ -515,7 +714,13 @@ round-vm: setup 42s, suites 158s\n";
             "round-vm: DISK start total 100 -\nround-vm: DISK build round-work 9999 /x\nround-vm: DISK build total 7000+unread -\nround-vm: DISK suites peak 5000 -\nround-vm: DISK suites total 300 -\n",
         );
         assert_eq!(p.disk_peak_b, Some(7000));
-        assert_eq!(parse_pass_log("round-vm: DISK suites peak unread -\nround-vm: DISK start total unread -\n").disk_peak_b, None);
+        assert_eq!(
+            parse_pass_log(
+                "round-vm: DISK suites peak unread -\nround-vm: DISK start total unread -\n"
+            )
+            .disk_peak_b,
+            None
+        );
     }
 
     #[test_id(tcilmet)]
@@ -524,12 +729,25 @@ round-vm: setup 42s, suites 158s\n";
         let batch = json!({});
         let read = Arc::new(parse_pass_log("round-vm: DISK suites peak 3221225472 -\n"));
         let unread = Arc::new(parse_pass_log("round-vm: DISK suites peak unread -\n"));
-        let d = Detail { now: 0, batch: &batch, logs: vec![("a".into(), Some(read)), ("b".into(), Some(unread))], selected: None, tail: String::new() };
+        let d = Detail {
+            now: 0,
+            batch: &batch,
+            logs: vec![("a".into(), Some(read)), ("b".into(), Some(unread))],
+            selected: None,
+            tail: String::new(),
+        };
         let html = render_detail(&d, None);
         assert!(html.contains("disk peak 3.00 GiB"), "{html}");
-        assert_eq!(html.matches("disk peak").count(), 1, "an unread pass renders no figure");
+        assert_eq!(
+            html.matches("disk peak").count(),
+            1,
+            "an unread pass renders no figure"
+        );
         let j = detail_json(&d).to_string();
-        assert!(j.contains("\"disk_peak_b\":3221225472") && j.contains("\"disk_peak_b\":null"), "{j}");
+        assert!(
+            j.contains("\"disk_peak_b\":3221225472") && j.contains("\"disk_peak_b\":null"),
+            "{j}"
+        );
     }
 
     #[test_id(t5450mm)]

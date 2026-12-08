@@ -14,8 +14,15 @@ impl Fixture {
         std::fs::create_dir_all(dir.join("run")).unwrap();
         let release = dir.join("release");
         std::fs::create_dir_all(release.join("bin")).unwrap();
-        std::os::unix::fs::symlink(testkit::bin_exe("spira-config"), release.join("bin/spira-config")).unwrap();
-        let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_RUN", &dir.join("run").to_string_lossy())]);
+        std::os::unix::fs::symlink(
+            testkit::bin_exe("spira-config"),
+            release.join("bin/spira-config"),
+        )
+        .unwrap();
+        let toml = spira_config::process::fixture_toml(
+            dir.path(),
+            &[("SPIRA_RUN", &dir.join("run").to_string_lossy())],
+        );
         std::fs::write(dir.join("cursors"), cursors.join("\n")).unwrap();
         std::fs::write(dir.join("pane"), pane).unwrap();
         testkit::write_exe(
@@ -45,14 +52,25 @@ impl Fixture {
     }
 
     fn calls(&self) -> Vec<String> {
-        std::fs::read_to_string(self.dir.join("log")).unwrap_or_default().lines().map(String::from).collect()
+        std::fs::read_to_string(self.dir.join("log"))
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
     }
 }
 
 /// One `concierge.sh wake`: what it said, or the refusal it wrote.
 fn concierge_wake(script: &Path, line: &str) -> Result<(), String> {
     // The bound turns a wake that holds into a failure rather than a hung suite.
-    let out = Command::new("timeout").arg("20").arg(script).arg("wake").arg(line).stdin(Stdio::null()).output().unwrap();
+    let out = Command::new("timeout")
+        .arg("20")
+        .arg(script)
+        .arg("wake")
+        .arg(line)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
     if out.status.success() {
         return Ok(());
     }
@@ -66,12 +84,18 @@ fn repo_root() -> PathBuf {
 #[test_id(tgrd70v)]
 #[test]
 fn a_busy_input_line_is_refused_at_once_with_nothing_typed() {
-    let f = Fixture::new("x\n❯ half a sentence\nfoot\n", &["3.4", "3.4", "3.4", "3.4"]);
+    let f = Fixture::new(
+        "x\n❯ half a sentence\nfoot\n",
+        &["3.4", "3.4", "3.4", "3.4"],
+    );
     let err = concierge_wake(&f.script(), "line").unwrap_err();
     assert!(err.contains("wake not delivered"), "{err}");
     let calls = f.calls();
     assert!(!calls.iter().any(|c| c.contains("send-keys")), "{calls:?}");
-    let after_checks = calls.iter().filter(|c| !c.contains("has-session") && !c.contains("list-panes")).count();
+    let after_checks = calls
+        .iter()
+        .filter(|c| !c.contains("has-session") && !c.contains("list-panes"))
+        .count();
     assert!(after_checks <= 3, "{calls:?}");
 }
 
@@ -81,8 +105,22 @@ fn an_empty_input_line_and_a_still_cursor_deliver_once() {
     let f = Fixture::new("x\n❯ \nfoot\n", &["3.4", "3.4", "3.4", "3.4"]);
     assert_eq!(concierge_wake(&f.script(), "line"), Ok(()));
     let calls = f.calls();
-    assert_eq!(calls.iter().filter(|c| c.contains("send-keys") && c.contains(" -l ")).count(), 1, "{calls:?}");
-    assert_eq!(calls.iter().filter(|c| c.contains("send-keys") && c.ends_with("Enter")).count(), 1, "{calls:?}");
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.contains("send-keys") && c.contains(" -l "))
+            .count(),
+        1,
+        "{calls:?}"
+    );
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.contains("send-keys") && c.ends_with("Enter"))
+            .count(),
+        1,
+        "{calls:?}"
+    );
 }
 
 #[test_id(t0h1ef0)]

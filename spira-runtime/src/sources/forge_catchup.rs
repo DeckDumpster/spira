@@ -73,7 +73,10 @@ pub struct CatchUpStatus {
 
 impl Default for CatchUpStatus {
     fn default() -> Self {
-        CatchUpStatus { last: Mutex::new(None), passes: tokio::sync::watch::channel(0).0 }
+        CatchUpStatus {
+            last: Mutex::new(None),
+            passes: tokio::sync::watch::channel(0).0,
+        }
     }
 }
 
@@ -84,7 +87,11 @@ impl CatchUpStatus {
     }
 
     pub fn problem(&self) -> Option<Problem> {
-        self.last.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, p)| p.clone())
+        self.last
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|(_, p)| p.clone())
     }
 
     /// The number of catch-up passes finished, as a value that can be waited on.
@@ -95,7 +102,9 @@ impl CatchUpStatus {
     pub fn document(&self) -> Value {
         let passes = *self.passes.borrow();
         match self.last.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            Some((at, p)) => serde_json::json!({ "passes": passes, "problem": { "kind": p.kind(), "detail": p.detail(), "at": at } }),
+            Some((at, p)) => {
+                serde_json::json!({ "passes": passes, "problem": { "kind": p.kind(), "detail": p.detail(), "at": at } })
+            }
             None => serde_json::json!({ "passes": passes, "problem": null }),
         }
     }
@@ -135,9 +144,16 @@ fn read_position(run_dir: &Path) -> Result<Option<Position>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.to_string()),
     };
-    let v: Value = serde_json::from_str(&text).map_err(|e| format!("the saved position does not parse: {e}"))?;
-    match (v["delivery"].as_str().filter(|d| !d.is_empty()), v["at"].as_u64()) {
-        (Some(guid), Some(at)) => Ok(Some(Position { guid: guid.into(), at })),
+    let v: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("the saved position does not parse: {e}"))?;
+    match (
+        v["delivery"].as_str().filter(|d| !d.is_empty()),
+        v["at"].as_u64(),
+    ) {
+        (Some(guid), Some(at)) => Ok(Some(Position {
+            guid: guid.into(),
+            at,
+        })),
         _ => Err("the saved position lacks a delivery id or a time".into()),
     }
 }
@@ -167,7 +183,13 @@ pub enum Step {
 impl Scan {
     pub fn new(pos: Position, covered: Option<u64>) -> Self {
         let from = covered.unwrap_or(pos.at);
-        Scan { pos, from, found: Vec::new(), saw_position: false, pages: 0 }
+        Scan {
+            pos,
+            from,
+            found: Vec::new(),
+            saw_position: false,
+            pages: 0,
+        }
     }
 
     pub fn feed(&mut self, (entries, next): Page) -> Step {
@@ -183,7 +205,8 @@ impl Scan {
             Some(_) if self.pages >= MAX_PAGES => Step::Overrun,
             Some(c) => Step::More(c),
             None => {
-                let reaches = self.found.is_empty() || (self.saw_position && self.pos.at <= self.from);
+                let reaches =
+                    self.found.is_empty() || (self.saw_position && self.pos.at <= self.from);
                 self.done(reaches)
             }
         }
@@ -206,8 +229,21 @@ pub struct CatchUp {
 }
 
 impl CatchUp {
-    pub fn new(log: Arc<dyn DeliveryLog>, clock: Arc<dyn Clock>, run_dir: PathBuf, handles: Handles, io: Duration) -> Self {
-        CatchUp { log, clock, run_dir, handles, io, writing: Mutex::new(()) }
+    pub fn new(
+        log: Arc<dyn DeliveryLog>,
+        clock: Arc<dyn Clock>,
+        run_dir: PathBuf,
+        handles: Handles,
+        io: Duration,
+    ) -> Self {
+        CatchUp {
+            log,
+            clock,
+            run_dir,
+            handles,
+            io,
+            writing: Mutex::new(()),
+        }
     }
 
     pub fn now_secs(&self) -> u64 {
@@ -217,7 +253,11 @@ impl CatchUp {
     /// Keeps `guid` at `at` as the last delivery journaled, unless a newer one is kept. Blocking.
     pub fn moved(&self, guid: &str, at: u64) -> std::io::Result<()> {
         let _held = self.writing.lock().unwrap_or_else(|e| e.into_inner());
-        if read_position(&self.run_dir).ok().flatten().is_some_and(|p| p.at > at) {
+        if read_position(&self.run_dir)
+            .ok()
+            .flatten()
+            .is_some_and(|p| p.at > at)
+        {
             return Ok(());
         }
         let file = position_file(&self.run_dir);
@@ -225,7 +265,10 @@ impl CatchUp {
             std::fs::create_dir_all(dir)?;
         }
         let staged = file.with_extension("tmp");
-        std::fs::write(&staged, serde_json::json!({ "delivery": guid, "at": at }).to_string())?;
+        std::fs::write(
+            &staged,
+            serde_json::json!({ "delivery": guid, "at": at }).to_string(),
+        )?;
         std::fs::rename(staged, file)
     }
 
@@ -236,7 +279,11 @@ impl CatchUp {
     /// When the last catch-up that read the whole log began, in this host's seconds. Blocking.
     pub fn covered(&self) -> Result<Option<u64>, String> {
         match std::fs::read_to_string(covered_file(&self.run_dir)) {
-            Ok(t) => t.trim().parse().map(Some).map_err(|_| "the saved covered point does not parse".to_string()),
+            Ok(t) => t
+                .trim()
+                .parse()
+                .map(Some)
+                .map_err(|_| "the saved covered point does not parse".to_string()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.to_string()),
         }
@@ -284,21 +331,36 @@ impl GithubLog {
         let jwt = self.jwt()?;
         let url = format!("{}{path}", self.api.trim_end_matches('/'));
         let agent = ureq::AgentBuilder::new().timeout(self.io).build();
-        let reply = agent.get(&url).set("Accept", "application/vnd.github+json").set("User-Agent", "spira-runtime").set("Authorization", &format!("Bearer {jwt}")).call().map_err(|e| match e {
-            ureq::Error::Status(code, _) => format!("{path}: status code {code}"),
-            e => format!("{path}: {e}"),
-        })?;
+        let reply = agent
+            .get(&url)
+            .set("Accept", "application/vnd.github+json")
+            .set("User-Agent", "spira-runtime")
+            .set("Authorization", &format!("Bearer {jwt}"))
+            .call()
+            .map_err(|e| match e {
+                ureq::Error::Status(code, _) => format!("{path}: status code {code}"),
+                e => format!("{path}: {e}"),
+            })?;
         let next = reply.header("Link").and_then(next_cursor);
         let mut body = String::new();
-        reply.into_reader().take(16 << 20).read_to_string(&mut body).map_err(|e| format!("{path}: {e}"))?;
-        Ok((serde_json::from_str(&body).map_err(|e| format!("{path}: {e}"))?, next))
+        reply
+            .into_reader()
+            .take(16 << 20)
+            .read_to_string(&mut body)
+            .map_err(|e| format!("{path}: {e}"))?;
+        Ok((
+            serde_json::from_str(&body).map_err(|e| format!("{path}: {e}"))?,
+            next,
+        ))
     }
 }
 
 fn next_cursor(link: &str) -> Option<String> {
     let part = link.split(',').find(|p| p.contains("rel=\"next\""))?;
     let url = part.split('<').nth(1)?.split('>').next()?;
-    url.split(['?', '&']).find_map(|kv| kv.strip_prefix("cursor=")).map(str::to_string)
+    url.split(['?', '&'])
+        .find_map(|kv| kv.strip_prefix("cursor="))
+        .map(str::to_string)
 }
 
 impl DeliveryLog for GithubLog {
@@ -311,9 +373,17 @@ impl DeliveryLog for GithubLog {
         let rows = v.as_array().ok_or_else(|| format!("{path}: not a list"))?;
         let mut entries = Vec::new();
         for r in rows {
-            let at = r["delivered_at"].as_str().and_then(reconciler_engine::clock::epoch_of_iso).ok_or_else(|| format!("{path}: a delivery without a time"))?;
+            let at = r["delivered_at"]
+                .as_str()
+                .and_then(reconciler_engine::clock::epoch_of_iso)
+                .ok_or_else(|| format!("{path}: a delivery without a time"))?;
             match (r["id"].as_u64(), r["guid"].as_str(), r["event"].as_str()) {
-                (Some(id), Some(guid), Some(event)) => entries.push(Entry { id, guid: guid.into(), at, event: event.into() }),
+                (Some(id), Some(guid), Some(event)) => entries.push(Entry {
+                    id,
+                    guid: guid.into(),
+                    at,
+                    event: event.into(),
+                }),
                 _ => return Err(format!("{path}: a delivery without an id, guid or event")),
             }
         }
@@ -339,19 +409,30 @@ mod tests {
     }
 
     fn entry(guid: &str, at: u64) -> Entry {
-        Entry { id: at, guid: guid.into(), at, event: "push".into() }
+        Entry {
+            id: at,
+            guid: guid.into(),
+            at,
+            event: "push".into(),
+        }
     }
 
     fn scan(pages: Vec<Page>, pos: Position) -> Result<(Vec<String>, bool), &'static str> {
         scan_covering(pages, pos, None)
     }
 
-    fn scan_covering(pages: Vec<Page>, pos: Position, covered: Option<u64>) -> Result<(Vec<String>, bool), &'static str> {
+    fn scan_covering(
+        pages: Vec<Page>,
+        pos: Position,
+        covered: Option<u64>,
+    ) -> Result<(Vec<String>, bool), &'static str> {
         let mut scan = Scan::new(pos, covered);
         for p in pages {
             match scan.feed(p) {
                 Step::More(_) => {}
-                Step::Done(found, reaches) => return Ok((found.into_iter().map(|e| e.guid).collect(), reaches)),
+                Step::Done(found, reaches) => {
+                    return Ok((found.into_iter().map(|e| e.guid).collect(), reaches))
+                }
                 Step::Overrun => return Err("overrun"),
             }
         }
@@ -361,48 +442,117 @@ mod tests {
     #[test_id(telzfjx)]
     #[test]
     fn a_scan_across_pages_reads_past_the_saved_delivery_to_the_point_it_must_cover_oldest_first() {
-        let pos = Position { guid: "p".into(), at: 1_000 };
-        let pages = vec![(vec![entry("e", 1_400), entry("d", 1_300)], Some("c1".into())), (vec![entry("c", 1_200), entry("p", 1_000), entry("o", 900)], Some("c2".into())), (vec![entry("z", 600)], None)];
-        assert_eq!(scan(pages, pos), Ok((vec!["o".into(), "p".into(), "c".into(), "d".into(), "e".into()], true)));
+        let pos = Position {
+            guid: "p".into(),
+            at: 1_000,
+        };
+        let pages = vec![
+            (
+                vec![entry("e", 1_400), entry("d", 1_300)],
+                Some("c1".into()),
+            ),
+            (
+                vec![entry("c", 1_200), entry("p", 1_000), entry("o", 900)],
+                Some("c2".into()),
+            ),
+            (vec![entry("z", 600)], None),
+        ];
+        assert_eq!(
+            scan(pages, pos),
+            Ok((
+                vec!["o".into(), "p".into(), "c".into(), "d".into(), "e".into()],
+                true
+            ))
+        );
     }
 
     #[test_id(t4geoeu)]
     #[test]
     fn a_scan_reaches_back_to_what_the_previous_catch_up_covered_not_only_to_the_position() {
-        let pos = Position { guid: "p".into(), at: 10_000 };
-        let pages = vec![(vec![entry("p", 10_000), entry("failed", 5_000), entry("old", 1_000)], None)];
-        assert_eq!(scan_covering(pages, pos, Some(4_000)), Ok((vec!["failed".into(), "p".into()], true)));
+        let pos = Position {
+            guid: "p".into(),
+            at: 10_000,
+        };
+        let pages = vec![(
+            vec![
+                entry("p", 10_000),
+                entry("failed", 5_000),
+                entry("old", 1_000),
+            ],
+            None,
+        )];
+        assert_eq!(
+            scan_covering(pages, pos, Some(4_000)),
+            Ok((vec!["failed".into(), "p".into()], true))
+        );
     }
 
     #[test_id(tz82rwu)]
     #[test]
     fn a_scan_stops_past_the_skew_and_rereads_what_falls_inside_it() {
-        let pos = Position { guid: "gone".into(), at: 10_000 };
+        let pos = Position {
+            guid: "gone".into(),
+            at: 10_000,
+        };
         let inside = entry("inside", 10_000 - SKEW_SECS);
         let outside = entry("outside", 10_000 - SKEW_SECS - 1);
-        assert_eq!(scan(vec![(vec![inside, outside], None)], pos), Ok((vec!["inside".into()], true)));
+        assert_eq!(
+            scan(vec![(vec![inside, outside], None)], pos),
+            Ok((vec!["inside".into()], true))
+        );
     }
 
     #[test_id(tczz34h)]
     #[test]
     fn a_log_that_ends_before_the_position_is_a_gap_and_an_empty_log_is_not() {
-        let pos = Position { guid: "gone".into(), at: 10_000 };
-        assert_eq!(scan(vec![(vec![entry("a", 20_000)], Some("c".into())), (vec![entry("b", 15_000)], None)], pos.clone()), Ok((vec!["b".into(), "a".into()], false)));
+        let pos = Position {
+            guid: "gone".into(),
+            at: 10_000,
+        };
+        assert_eq!(
+            scan(
+                vec![
+                    (vec![entry("a", 20_000)], Some("c".into())),
+                    (vec![entry("b", 15_000)], None)
+                ],
+                pos.clone()
+            ),
+            Ok((vec!["b".into(), "a".into()], false))
+        );
         assert_eq!(scan(vec![(vec![], None)], pos), Ok((vec![], true)));
     }
 
     #[test_id(ttso2p6)]
     #[test]
     fn a_log_longer_than_the_page_cap_is_an_overrun() {
-        let pos = Position { guid: "gone".into(), at: 10_000 };
-        let pages = (0..MAX_PAGES).map(|i| (vec![entry(&format!("g{i}"), 20_000 + i as u64)], Some("c".to_string()))).collect();
+        let pos = Position {
+            guid: "gone".into(),
+            at: 10_000,
+        };
+        let pages = (0..MAX_PAGES)
+            .map(|i| {
+                (
+                    vec![entry(&format!("g{i}"), 20_000 + i as u64)],
+                    Some("c".to_string()),
+                )
+            })
+            .collect();
         assert_eq!(scan(pages, pos), Err("overrun"));
     }
 
     #[test_id(t3gowgo)]
     #[test]
     fn a_log_without_credentials_says_so_and_names_no_secret() {
-        let log = GithubLog { api: "http://127.0.0.1:1".into(), app_id: String::new(), key_file: PathBuf::new(), io: Duration::from_secs(1), clock: Arc::new(runtime::ports::VirtualClock::new(0)) };
-        assert!(log.page(None).unwrap_err().starts_with("no App credentials"));
+        let log = GithubLog {
+            api: "http://127.0.0.1:1".into(),
+            app_id: String::new(),
+            key_file: PathBuf::new(),
+            io: Duration::from_secs(1),
+            clock: Arc::new(runtime::ports::VirtualClock::new(0)),
+        };
+        assert!(log
+            .page(None)
+            .unwrap_err()
+            .starts_with("no App credentials"));
     }
 }

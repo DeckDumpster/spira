@@ -54,22 +54,66 @@ fn gate_mode_refuses_a_tree_with_nothing_to_check() {
 fn verbs_after_leading_global_flags_are_judged() {
     let findings = run("global_flags");
     let at = |line: usize| -> Vec<&str> {
-        findings.iter().filter(|f| f.line == line).map(|f| f.class.as_str()).collect()
+        findings
+            .iter()
+            .filter(|f| f.line == line)
+            .map(|f| f.class.as_str())
+            .collect()
     };
     let detail = |line: usize| -> String {
-        findings.iter().filter(|f| f.line == line).map(|f| f.detail.as_str()).collect()
+        findings
+            .iter()
+            .filter(|f| f.line == line)
+            .map(|f| f.detail.as_str())
+            .collect()
     };
-    assert_eq!(at(3), vec!["direct-write"], "bd -C x close y: {findings:#?}");
+    assert_eq!(
+        at(3),
+        vec!["direct-write"],
+        "bd -C x close y: {findings:#?}"
+    );
     assert!(detail(3).contains("bd close"), "{findings:#?}");
-    assert_eq!(at(4), vec!["direct-write"], "bdq --db … update --status: {findings:#?}");
-    assert_eq!(at(5), vec!["direct-write"], "bd --actor=me --json reopen: {findings:#?}");
-    assert_eq!(at(6), vec!["direct-write"], "bd ready --claim: {findings:#?}");
+    assert_eq!(
+        at(4),
+        vec!["direct-write"],
+        "bdq --db … update --status: {findings:#?}"
+    );
+    assert_eq!(
+        at(5),
+        vec!["direct-write"],
+        "bd --actor=me --json reopen: {findings:#?}"
+    );
+    assert_eq!(
+        at(6),
+        vec!["direct-write"],
+        "bd ready --claim: {findings:#?}"
+    );
     assert!(detail(6).contains("ready --claim"), "{findings:#?}");
-    assert_eq!(at(7), Vec::<&str>::new(), "a plain ready is a read: {findings:#?}");
-    assert_eq!(at(8), vec!["dynamic-verb"], "a dynamic verb after -C: {findings:#?}");
-    assert_eq!(at(9), Vec::<&str>::new(), "update --title is metadata: {findings:#?}");
-    assert_eq!(at(10), vec!["lifecycle-read"], "bd -C x show in a test: {findings:#?}");
-    assert_eq!(at(12), vec!["direct-write"], "flags held in an array: {findings:#?}");
+    assert_eq!(
+        at(7),
+        Vec::<&str>::new(),
+        "a plain ready is a read: {findings:#?}"
+    );
+    assert_eq!(
+        at(8),
+        vec!["dynamic-verb"],
+        "a dynamic verb after -C: {findings:#?}"
+    );
+    assert_eq!(
+        at(9),
+        Vec::<&str>::new(),
+        "update --title is metadata: {findings:#?}"
+    );
+    assert_eq!(
+        at(10),
+        vec!["lifecycle-read"],
+        "bd -C x show in a test: {findings:#?}"
+    );
+    assert_eq!(
+        at(12),
+        vec!["direct-write"],
+        "flags held in an array: {findings:#?}"
+    );
     assert_eq!(at(13), Vec::<&str>::new(), "no verb at all: {findings:#?}");
 }
 
@@ -91,7 +135,6 @@ fn gate_mode_refuses_a_close_behind_a_directory_flag() {
         "{findings:#?}"
     );
 }
-
 
 /// A word starting with `-` is never taken for a path: walking a path that does not exist
 /// finds nothing and would pass.

@@ -24,11 +24,18 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
 pub fn iso(secs: i64) -> String {
     let (y, m, d) = civil_from_days(secs.div_euclid(86400));
     let t = secs.rem_euclid(86400);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", t / 3600, t % 3600 / 60, t % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        t / 3600,
+        t % 3600 / 60,
+        t % 60
+    )
 }
 
 pub fn now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 fn tlv(b: &[u8]) -> Option<(u8, &[u8], &[u8])> {
@@ -41,7 +48,10 @@ fn tlv(b: &[u8]) -> Option<(u8, &[u8], &[u8])> {
         if n == 0 || n > 4 || b.len() < n {
             return None;
         }
-        (b[..n].iter().fold(0usize, |a, &x| a << 8 | x as usize), &b[n..])
+        (
+            b[..n].iter().fold(0usize, |a, &x| a << 8 | x as usize),
+            &b[n..],
+        )
     };
     if b.len() < len {
         return None;

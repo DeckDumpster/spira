@@ -149,7 +149,9 @@ fn run(cmd: &mut impl crate::gitport::Argv, what: &str) -> Result<String, String
 }
 
 fn run_status(cmd: &mut impl crate::gitport::Argv) -> bool {
-    crate::gitport::status(cmd).map(|s| s.success()).unwrap_or(false)
+    crate::gitport::status(cmd)
+        .map(|s| s.success())
+        .unwrap_or(false)
 }
 
 /// The repo registry (`spira_config::repos::Registry::from_env`, sp-k6lku "wave 4.13"),
@@ -215,15 +217,34 @@ pub fn lcq(env: &Env, args: &[&str]) -> Result<String, String> {
 
 /// Sets the round's progress record to what `merge` makes of the one stored now, so the keys a
 /// pass wrote stay beside the ones `merge` adds.
-pub fn batch_progress_merge(env: &Env, batch: &str, merge: impl FnOnce(serde_json::Value) -> serde_json::Value) -> Result<(), String> {
-    let bin = env.lc_bin.as_ref().ok_or_else(|| "no spira-lc program".to_string())?;
-    let client = spira_store::lc_call::LcClient::for_bin(&bin.to_string_lossy())?.within(std::time::Duration::from_secs(env.lc_timeout));
+pub fn batch_progress_merge(
+    env: &Env,
+    batch: &str,
+    merge: impl FnOnce(serde_json::Value) -> serde_json::Value,
+) -> Result<(), String> {
+    let bin = env
+        .lc_bin
+        .as_ref()
+        .ok_or_else(|| "no spira-lc program".to_string())?;
+    let client = spira_store::lc_call::LcClient::for_bin(&bin.to_string_lossy())?
+        .within(std::time::Duration::from_secs(env.lc_timeout));
     batch_progress_merge_via(&client, batch, merge)
 }
 
-fn batch_progress_merge_via(client: &spira_store::lc_call::LcClient, batch: &str, merge: impl FnOnce(serde_json::Value) -> serde_json::Value) -> Result<(), String> {
-    let shown: serde_json::Value = serde_json::from_str(&lc_answer(client.call(&["show-batch", batch]))?).map_err(|e| format!("show-batch {batch}: {e}"))?;
-    let body = merge(shown.get("progress").cloned().unwrap_or(serde_json::Value::Null));
+fn batch_progress_merge_via(
+    client: &spira_store::lc_call::LcClient,
+    batch: &str,
+    merge: impl FnOnce(serde_json::Value) -> serde_json::Value,
+) -> Result<(), String> {
+    let shown: serde_json::Value =
+        serde_json::from_str(&lc_answer(client.call(&["show-batch", batch]))?)
+            .map_err(|e| format!("show-batch {batch}: {e}"))?;
+    let body = merge(
+        shown
+            .get("progress")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null),
+    );
     lc_answer(client.call_stdin(&["batch-progress", batch], &body.to_string())).map(|_| ())
 }
 
@@ -240,7 +261,10 @@ pub fn lcq_held(env: &Env, args: &[&str]) -> Result<String, String> {
 /// row carries the `state` and `stack` that `show` does.
 fn show_bead(env: &Env, id: &str) -> Result<String, String> {
     match store_view::shared().and_then(|views| views.show(id)) {
-        Some(shown) => Ok(shown.map_err(|e| format!("could not say: {e}"))?.value.to_string()),
+        Some(shown) => Ok(shown
+            .map_err(|e| format!("could not say: {e}"))?
+            .value
+            .to_string()),
         None => lcq(env, &["show", id]),
     }
 }
@@ -276,20 +300,23 @@ fn lc_answer(
 /// `lc_rows_of`, never by listing the store.
 pub fn lc_rows(env: &Env) -> Result<Vec<serde_json::Value>, String> {
     if let Some(views) = store_view::shared() {
-        let q = store_view::RowQuery { states: &["SUBMITTED", "CERTIFIED"], ..Default::default() };
+        let q = store_view::RowQuery {
+            states: &["SUBMITTED", "CERTIFIED"],
+            ..Default::default()
+        };
         if let Some(rows) = views.rows(&q) {
-            return rows.map(|r| r.value).map_err(|e| format!("could not say: {e}"));
+            return rows
+                .map(|r| r.value)
+                .map_err(|e| format!("could not say: {e}"));
         }
     }
     let mut held = env.lc_rows.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(rows) = held.as_ref() {
         return Ok(rows.clone());
     }
-    let rows: Vec<serde_json::Value> = serde_json::from_str(&lcq(
-        env,
-        &["list", "--state", "SUBMITTED,CERTIFIED"],
-    )?)
-    .map_err(|e| format!("spira-lc list: unparsed reply: {e}"))?;
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(&lcq(env, &["list", "--state", "SUBMITTED,CERTIFIED"])?)
+            .map_err(|e| format!("spira-lc list: unparsed reply: {e}"))?;
     *held = Some(rows.clone());
     Ok(rows)
 }
@@ -299,9 +326,14 @@ pub fn lc_rows_of(env: &Env, ids: &[String]) -> Result<Vec<serde_json::Value>, S
         return Ok(Vec::new());
     }
     if let Some(views) = store_view::shared() {
-        let q = store_view::RowQuery { ids: Some(ids), ..Default::default() };
+        let q = store_view::RowQuery {
+            ids: Some(ids),
+            ..Default::default()
+        };
         if let Some(rows) = views.rows_held(&q) {
-            return rows.map(|r| r.value).map_err(|e| format!("could not say: {e}"));
+            return rows
+                .map(|r| r.value)
+                .map_err(|e| format!("could not say: {e}"));
         }
     }
     serde_json::from_str(&lcq(env, &["list", "--ids", &ids.join(",")])?)
@@ -351,33 +383,56 @@ fn read_stack(env: &Env, id: &str) -> BTreeMap<String, String> {
     };
     let entries: Vec<(String, String)> = stack
         .as_object()
-        .map(|o| o.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string()))).collect())
+        .map(|o| {
+            o.iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                .collect()
+        })
         .unwrap_or_default();
     let ids: Vec<String> = entries.iter().map(|(k, _)| k.clone()).collect();
     let finished = finished_blockers(env, &ids);
-    entries.into_iter().filter(|(k, _)| !finished.contains(k)).collect()
+    entries
+        .into_iter()
+        .filter(|(k, _)| !finished.contains(k))
+        .collect()
 }
 
 /// Of `ids`, those finished by the claim rule (`spira_config::edges::blocker_finished`): by their
 /// lifecycle row, or with none by their content. A failed read leaves the ids live.
 fn finished_blockers(env: &Env, ids: &[String]) -> std::collections::BTreeSet<String> {
     let mut finished = std::collections::BTreeSet::new();
-    let Ok(rows) = lc_rows_of(env, ids) else { return finished };
+    let Ok(rows) = lc_rows_of(env, ids) else {
+        return finished;
+    };
     let mut states: BTreeMap<&str, Option<lifecycle::bead::BeadState>> = BTreeMap::new();
     for r in &rows {
-        let Some(id) = r.get("bead_id").and_then(|x| x.as_str()) else { continue };
-        let state = r.get("state").and_then(|x| x.as_str()).and_then(lifecycle::bead::BeadState::from_str);
+        let Some(id) = r.get("bead_id").and_then(|x| x.as_str()) else {
+            continue;
+        };
+        let state = r
+            .get("state")
+            .and_then(|x| x.as_str())
+            .and_then(lifecycle::bead::BeadState::from_str);
         states.insert(id, state);
         if spira_config::edges::blocker_finished(state, None) {
             finished.insert(id.to_string());
         }
     }
-    let rowless: Vec<String> = ids.iter().filter(|i| !states.contains_key(i.as_str())).cloned().collect();
+    let rowless: Vec<String> = ids
+        .iter()
+        .filter(|i| !states.contains_key(i.as_str()))
+        .cloned()
+        .collect();
     if let Ok(serde_json::Value::Array(items)) = bd_show(env, &rowless) {
         for it in &items {
-            let Some(id) = it.get("id").and_then(|x| x.as_str()) else { continue };
+            let Some(id) = it.get("id").and_then(|x| x.as_str()) else {
+                continue;
+            };
             let text = |k: &str| it.get(k).and_then(|x| x.as_str());
-            if spira_config::edges::blocker_finished(None, Some((text("issue_type"), text("status")))) {
+            if spira_config::edges::blocker_finished(
+                None,
+                Some((text("issue_type"), text("status"))),
+            ) {
                 finished.insert(id.to_string());
             }
         }
@@ -409,21 +464,48 @@ type PoolRow = (String, String, u64, bool, Vec<String>, bool);
 pub enum Cause {
     Held(Vec<String>),
     EjectedRed,
-    RoundRed { cause: String },
-    TipMoved { branch_tip: String },
-    Blocked { dep: String },
-    StackedOn { prereq: String },
+    RoundRed {
+        cause: String,
+    },
+    TipMoved {
+        branch_tip: String,
+    },
+    Blocked {
+        dep: String,
+    },
+    StackedOn {
+        prereq: String,
+    },
     NoContentRow,
-    Refused { kind: String },
+    Refused {
+        kind: String,
+    },
     NoSift,
-    RoundFull { cap: usize },
-    OutsideFeature { root: String },
-    GateUnjudged { paths: Vec<String> },
-    NotInForce { dep: String },
-    InForceUnread { dep: String, error: String },
+    RoundFull {
+        cap: usize,
+    },
+    OutsideFeature {
+        root: String,
+    },
+    GateUnjudged {
+        paths: Vec<String>,
+    },
+    NotInForce {
+        dep: String,
+    },
+    InForceUnread {
+        dep: String,
+        error: String,
+    },
     Uncertified,
-    RoundHeld { key: String },
-    Partner { partner: String, partner_cause: String, via: String },
+    RoundHeld {
+        key: String,
+    },
+    Partner {
+        partner: String,
+        partner_cause: String,
+        via: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -594,7 +676,13 @@ pub fn cut_left_out(
             continue;
         }
         let tip = tips.get(&r.id).cloned().unwrap_or_else(|| "none".into());
-        left.push(LeftOut { id: r.id.clone(), tip, cause: Cause::Blocked { dep: r.blocker.clone() } });
+        left.push(LeftOut {
+            id: r.id.clone(),
+            tip,
+            cause: Cause::Blocked {
+                dep: r.blocker.clone(),
+            },
+        });
     }
     left
 }
@@ -617,7 +705,10 @@ fn moved_tips(pool: &[PoolRow], branches: &BTreeMap<String, String>) -> Vec<Left
             id: id.clone(),
             tip: tip.clone(),
             cause: Cause::TipMoved {
-                branch_tip: branches.get(id).cloned().unwrap_or_else(|| "no branch".into()),
+                branch_tip: branches
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_else(|| "no branch".into()),
             },
         })
         .collect()
@@ -629,7 +720,10 @@ fn hold_kinds(r: &serde_json::Value) -> Vec<String> {
         Some(serde_json::Value::String(t)) => serde_json::from_str(t).unwrap_or_default(),
         _ => Vec::new(),
     };
-    let mut kinds: Vec<String> = arr.iter().filter_map(|k| k.as_str().map(str::to_string)).collect();
+    let mut kinds: Vec<String> = arr
+        .iter()
+        .filter_map(|k| k.as_str().map(str::to_string))
+        .collect();
     if kinds.is_empty() {
         kinds.push("unknown".into());
     }
@@ -639,7 +733,10 @@ fn hold_kinds(r: &serde_json::Value) -> Vec<String> {
 fn round_red_at_tip(r: &serde_json::Value) -> Option<String> {
     let tip = r.get("round_red_tip").and_then(|t| t.as_str())?;
     (r.get("tip").and_then(|t| t.as_str()) == Some(tip)).then(|| {
-        r.get("round_red_cause").and_then(|c| c.as_str()).unwrap_or("a round").to_string()
+        r.get("round_red_cause")
+            .and_then(|c| c.as_str())
+            .unwrap_or("a round")
+            .to_string()
     })
 }
 
@@ -651,7 +748,11 @@ fn pool_rows(rows: &[serde_json::Value], repo: &str, land: Land) -> (Vec<PoolRow
     let mut left = Vec::new();
     let mut pool: Vec<PoolRow> = rows
         .iter()
-        .filter(|r| r.get("repo").and_then(|v| v.as_str()).is_none_or(|name| name == repo))
+        .filter(|r| {
+            r.get("repo")
+                .and_then(|v| v.as_str())
+                .is_none_or(|name| name == repo)
+        })
         .filter(|r| in_pool_states(r))
         .filter_map(|r| {
             let id = r.get("bead_id")?.as_str()?.to_string();
@@ -661,15 +762,27 @@ fn pool_rows(rows: &[serde_json::Value], repo: &str, land: Land) -> (Vec<PoolRow
                 .unwrap_or("none")
                 .to_string();
             if !holds_empty(r) {
-                left.push(LeftOut { id, tip, cause: Cause::Held(hold_kinds(r)) });
+                left.push(LeftOut {
+                    id,
+                    tip,
+                    cause: Cause::Held(hold_kinds(r)),
+                });
                 return None;
             }
             if r.get("ejected_red_tip").and_then(|t| t.as_str()) == Some(tip.as_str()) {
-                left.push(LeftOut { id, tip, cause: Cause::EjectedRed });
+                left.push(LeftOut {
+                    id,
+                    tip,
+                    cause: Cause::EjectedRed,
+                });
                 return None;
             }
             if let Some(cause) = round_red_at_tip(r) {
-                left.push(LeftOut { id, tip, cause: Cause::RoundRed { cause } });
+                left.push(LeftOut {
+                    id,
+                    tip,
+                    cause: Cause::RoundRed { cause },
+                });
                 return None;
             }
             let epoch = [r.get("since"), r.get("updated_at")]
@@ -699,8 +812,15 @@ fn pool_rows(rows: &[serde_json::Value], repo: &str, land: Land) -> (Vec<PoolRow
             let provisional = r.get("state").and_then(|s| s.as_str()) == Some("SUBMITTED");
             let reason = r.get("reason").and_then(|s| s.as_str());
             // A forge cut is refused whole for one member the queue would not admit.
-            if provisional && land == Land::Forge && !certifies_nothing(BeadState::Submitted, reason) {
-                left.push(LeftOut { id, tip, cause: Cause::Uncertified });
+            if provisional
+                && land == Land::Forge
+                && !certifies_nothing(BeadState::Submitted, reason)
+            {
+                left.push(LeftOut {
+                    id,
+                    tip,
+                    cause: Cause::Uncertified,
+                });
                 return None;
             }
             Some((id, tip, epoch, express, blocked_by, provisional))
@@ -722,14 +842,24 @@ fn gate_own_left_out(
     let mut left = Vec::new();
     for row in pool {
         let paths: Vec<String> = if row.5 {
-            changed.get(&row.0).into_iter().flatten().filter(|p| own.owns(p)).cloned().collect()
+            changed
+                .get(&row.0)
+                .into_iter()
+                .flatten()
+                .filter(|p| own.owns(p))
+                .cloned()
+                .collect()
         } else {
             Vec::new()
         };
         if paths.is_empty() {
             kept.push(row);
         } else {
-            left.push(LeftOut { id: row.0, tip: row.1, cause: Cause::GateUnjudged { paths } });
+            left.push(LeftOut {
+                id: row.0,
+                tip: row.1,
+                cause: Cause::GateUnjudged { paths },
+            });
         }
     }
     (kept, left)
@@ -746,13 +876,23 @@ fn gate_own_apply(
     let Some(text) = text else {
         return (pool, Vec::new());
     };
-    let unjudged = |r: PoolRow, why: String| LeftOut { id: r.0, tip: r.1, cause: Cause::GateUnjudged { paths: vec![why] } };
+    let unjudged = |r: PoolRow, why: String| LeftOut {
+        id: r.0,
+        tip: r.1,
+        cause: Cause::GateUnjudged { paths: vec![why] },
+    };
     let def = match gate::def::parse(text) {
         Ok(d) => d,
         Err(e) => {
             let why = format!("{} on the landing ref does not read: {e}", gate::def::PATH);
             let (provisional, certified): (Vec<_>, Vec<_>) = pool.into_iter().partition(|r| r.5);
-            return (certified, provisional.into_iter().map(|r| unjudged(r, why.clone())).collect());
+            return (
+                certified,
+                provisional
+                    .into_iter()
+                    .map(|r| unjudged(r, why.clone()))
+                    .collect(),
+            );
         }
     };
     let mut map = BTreeMap::new();
@@ -768,7 +908,10 @@ fn gate_own_apply(
                 map.insert(r.0.clone(), paths);
                 readable.push(r);
             }
-            Err(e) => left.push(unjudged(r, format!("its changed paths could not be read: {e}"))),
+            Err(e) => left.push(unjudged(
+                r,
+                format!("its changed paths could not be read: {e}"),
+            )),
         }
     }
     let (kept, owned) = gate_own_left_out(readable, &def, &map);
@@ -779,13 +922,20 @@ fn gate_own_apply(
 /// `gate.steps` at the landing ref: None when the ref has none, Err when git cannot say.
 fn gate_def_at(repo: &Repo, rev: &str) -> Result<Option<String>, String> {
     let listed = run(
-        Command::new("git").arg("-C").arg(&repo.path).args(["ls-tree", "--name-only", rev, gate::def::PATH]),
+        Command::new("git").arg("-C").arg(&repo.path).args([
+            "ls-tree",
+            "--name-only",
+            rev,
+            gate::def::PATH,
+        ]),
         "git ls-tree gate definition",
     )?;
     if listed.trim().is_empty() {
         return Ok(None);
     }
-    file_at(repo, rev, gate::def::PATH).map(Some).ok_or_else(|| format!("{} on {rev} could not be read", gate::def::PATH))
+    file_at(repo, rev, gate::def::PATH)
+        .map(Some)
+        .ok_or_else(|| format!("{} on {rev} could not be read", gate::def::PATH))
 }
 
 fn gate_own_check(repo: &Repo, pool: Vec<PoolRow>) -> Result<(Vec<PoolRow>, Vec<LeftOut>), String> {
@@ -794,7 +944,9 @@ fn gate_own_check(repo: &Repo, pool: Vec<PoolRow>) -> Result<(Vec<PoolRow>, Vec<
     }
     let base_sha = resolve_base_sha(repo)?;
     let text = gate_def_at(repo, &base_sha)?;
-    Ok(gate_own_apply(pool, text.as_deref(), &mut |r| changed_paths_checked(repo, &base_sha, &r.1)))
+    Ok(gate_own_apply(pool, text.as_deref(), &mut |r| {
+        changed_paths_checked(repo, &base_sha, &r.1)
+    }))
 }
 
 /// Beads that carry their commits into whatever stacks on them yet may not be batched
@@ -861,7 +1013,11 @@ fn drop_stacked_on_barred(
             .cloned()
             .unwrap_or_default();
         eprintln!("batcher: skipped {}: stacked on held {p}", m.id);
-        dropped.push(LeftOut { id: m.id.clone(), tip: m.tip.clone(), cause: Cause::StackedOn { prereq: p } });
+        dropped.push(LeftOut {
+            id: m.id.clone(),
+            tip: m.tip.clone(),
+            cause: Cause::StackedOn { prereq: p },
+        });
         barred.insert(m.id);
     }
 }
@@ -954,7 +1110,10 @@ pub fn certified_pool(env: &Env, repo: &Repo) -> Result<Vec<Member>, String> {
 }
 
 /// [`certified_pool`] and every bead it left out, for the cut to announce once with the rest.
-pub fn certified_pool_left_out(env: &Env, repo: &Repo) -> Result<(Vec<Member>, Vec<LeftOut>), String> {
+pub fn certified_pool_left_out(
+    env: &Env,
+    repo: &Repo,
+) -> Result<(Vec<Member>, Vec<LeftOut>), String> {
     let (certified, mut left) = read_pool(env, repo)?;
     let branches = repo_branch_tips(repo)?;
     left.extend(moved_tips(&certified, &branches));
@@ -1018,7 +1177,11 @@ pub fn certified_pool_left_out(env: &Env, repo: &Repo) -> Result<(Vec<Member>, V
     let mut out = Vec::new();
     for (id, tip, epoch, express, mut blocked_by, provisional) in certified {
         let Some((priority, title)) = by_id.get(&id) else {
-            left.push(LeftOut { id, tip, cause: Cause::NoContentRow });
+            left.push(LeftOut {
+                id,
+                tip,
+                cause: Cause::NoContentRow,
+            });
             continue;
         };
         for dep in content_blockers.get(&id).into_iter().flatten() {
@@ -1068,7 +1231,10 @@ fn left_out_not_in_force(
     members: Vec<Member>,
     content_blockers: &BTreeMap<String, Vec<String>>,
 ) -> (Vec<Member>, Vec<LeftOut>) {
-    let pooled: BTreeMap<String, String> = members.iter().map(|m| (m.id.clone(), m.tip.clone())).collect();
+    let pooled: BTreeMap<String, String> = members
+        .iter()
+        .map(|m| (m.id.clone(), m.tip.clone()))
+        .collect();
     let deps: Vec<String> = members
         .iter()
         .flat_map(|m| content_blockers.get(&m.id).into_iter().flatten())
@@ -1082,14 +1248,20 @@ fn left_out_not_in_force(
         .iter()
         .flatten()
         .filter(|r| r.get("state").and_then(|s| s.as_str()) == Some("LANDED"))
-        .filter(|r| r.get("repo").and_then(|s| s.as_str()).is_none_or(|n| n == repo.name))
+        .filter(|r| {
+            r.get("repo")
+                .and_then(|s| s.as_str())
+                .is_none_or(|n| n == repo.name)
+        })
         .filter_map(|r| {
             let id = r.get("bead_id")?.as_str()?.to_string();
             let tip = r.get("tip").and_then(|t| t.as_str()).unwrap_or("");
             let sha = if lifecycle::bead::is_full_sha(tip) {
                 Ok(tip.to_string())
             } else {
-                Err(format!("its LANDED row for {id} carries no full-sha tip (`{tip}`)"))
+                Err(format!(
+                    "its LANDED row for {id} carries no full-sha tip (`{tip}`)"
+                ))
             };
             Some((id, sha))
         })
@@ -1101,7 +1273,12 @@ fn left_out_not_in_force(
             (Some(t), _) => (t.clone(), true),
             (None, Some(Ok(t))) => (t.clone(), false),
             (None, Some(Err(e))) => return Some(Err(e.clone())),
-            (None, None) => return rows.as_ref().err().map(|e| Err(format!("its blocker's state could not be read: {e}"))),
+            (None, None) => {
+                return rows
+                    .as_ref()
+                    .err()
+                    .map(|e| Err(format!("its blocker's state could not be read: {e}")))
+            }
         };
         if let Some(v) = verdict.get(dep) {
             return Some(v.clone());
@@ -1125,13 +1302,24 @@ fn left_out_not_in_force(
     let mut kept = Vec::new();
     let mut left = Vec::new();
     for m in members {
-        let held = content_blockers.get(&m.id).into_iter().flatten().find_map(|d| match check(d) {
-            Some(Ok(true)) => Some(Cause::NotInForce { dep: d.clone() }),
-            Some(Err(error)) => Some(Cause::InForceUnread { dep: d.clone(), error }),
-            None | Some(Ok(false)) => None,
-        });
+        let held = content_blockers
+            .get(&m.id)
+            .into_iter()
+            .flatten()
+            .find_map(|d| match check(d) {
+                Some(Ok(true)) => Some(Cause::NotInForce { dep: d.clone() }),
+                Some(Err(error)) => Some(Cause::InForceUnread {
+                    dep: d.clone(),
+                    error,
+                }),
+                None | Some(Ok(false)) => None,
+            });
         match held {
-            Some(cause) => left.push(LeftOut { id: m.id, tip: m.tip, cause }),
+            Some(cause) => left.push(LeftOut {
+                id: m.id,
+                tip: m.tip,
+                cause,
+            }),
             None => kept.push(m),
         }
     }
@@ -1146,34 +1334,54 @@ fn not_in_force_setup(env: &Env, repo: &Repo) -> Result<NotInForceSetup, String>
     let commit = env.commit.clone()?;
     let release_repo = env.repo.clone()?;
     let base_sha = resolve_base_sha(repo)?;
-    let Some(text) = gate_def_at(repo, &base_sha)? else { return Ok((None, base_sha, commit)) };
-    let def = gate::def::parse(&text).map_err(|e| format!("{} on the landing ref does not read: {e}", gate::def::PATH))?;
+    let Some(text) = gate_def_at(repo, &base_sha)? else {
+        return Ok((None, base_sha, commit));
+    };
+    let def = gate::def::parse(&text)
+        .map_err(|e| format!("{} on the landing ref does not read: {e}", gate::def::PATH))?;
     let ours = release_repo == repo.name && !def.own.is_empty();
     Ok((ours.then_some(def), base_sha, commit))
 }
 
 fn is_ancestor(repo: &Repo, a: &str, b: &str) -> Result<bool, String> {
-    let out = crate::gitport::output(spira_config::bounded::bounded("git")
-        .arg("-C")
-        .arg(&repo.path)
-        .args(["merge-base", "--is-ancestor", a, b]))
-        .map_err(|e| format!("git merge-base: {e}"))?;
+    let out = crate::gitport::output(
+        spira_config::bounded::bounded("git")
+            .arg("-C")
+            .arg(&repo.path)
+            .args(["merge-base", "--is-ancestor", a, b]),
+    )
+    .map_err(|e| format!("git merge-base: {e}"))?;
     match out.status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
-        _ => Err(format!("git merge-base --is-ancestor {a} {b}: {}", String::from_utf8_lossy(&out.stderr).trim())),
+        _ => Err(format!(
+            "git merge-base --is-ancestor {a} {b}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )),
     }
 }
 
 /// The paths a LANDED member's change touched that the release `commit` lacks: `None` when `sha`
 /// is off the landing ref or already in `commit`; else its landing merge's diff against its first
 /// parent, or `commit...sha` when no merge took it in.
-fn landed_paths(repo: &Repo, base_sha: &str, commit: &str, sha: &str) -> Result<Option<Vec<String>>, String> {
+fn landed_paths(
+    repo: &Repo,
+    base_sha: &str,
+    commit: &str,
+    sha: &str,
+) -> Result<Option<Vec<String>>, String> {
     if !is_ancestor(repo, sha, base_sha)? || is_ancestor(repo, sha, commit)? {
         return Ok(None);
     }
     let merges = run(
-        Command::new("git").arg("-C").arg(&repo.path).args(["rev-list", "--merges", "--parents", "--reverse", "--ancestry-path", &format!("{sha}..{base_sha}")]),
+        Command::new("git").arg("-C").arg(&repo.path).args([
+            "rev-list",
+            "--merges",
+            "--parents",
+            "--reverse",
+            "--ancestry-path",
+            &format!("{sha}..{base_sha}"),
+        ]),
         "git rev-list landing merges",
     )?;
     let merge = merges.lines().find_map(|l| {
@@ -1183,7 +1391,13 @@ fn landed_paths(repo: &Repo, base_sha: &str, commit: &str, sha: &str) -> Result<
     });
     let paths = match merge {
         Some(m) => run(
-            Command::new("git").arg("-C").arg(&repo.path).args(["diff", "--name-only", "--no-renames", &format!("{m}^1"), &m]),
+            Command::new("git").arg("-C").arg(&repo.path).args([
+                "diff",
+                "--name-only",
+                "--no-renames",
+                &format!("{m}^1"),
+                &m,
+            ]),
             "git diff landing merge",
         )?
         .lines()
@@ -1499,7 +1713,9 @@ pub fn base_moved_at(env: &Env, repo: &str, current_base_sha: &str) -> u64 {
 // ---------------------------------------------------------------------------------------
 
 pub fn resolve_base_sha(repo: &Repo) -> Result<String, String> {
-    if let spira_config::git_refs::Ref::Sha(sha) = spira_config::git_refs::read_ref_in(&repo.path, &repo.base) {
+    if let spira_config::git_refs::Ref::Sha(sha) =
+        spira_config::git_refs::read_ref_in(&repo.path, &repo.base)
+    {
         return Ok(sha);
     }
     let out = run(
@@ -1561,7 +1777,12 @@ pub fn worktree_reset(repo: &Repo, wt: &Path, at_sha: &str) -> Result<Option<Str
     worktree_reset_with(repo, wt, at_sha, &|| live_round_units(repo))
 }
 
-pub fn worktree_reset_with(repo: &Repo, wt: &Path, at_sha: &str, live_units: &dyn Fn() -> Result<Vec<String>, String>) -> Result<Option<String>, String> {
+pub fn worktree_reset_with(
+    repo: &Repo,
+    wt: &Path,
+    at_sha: &str,
+    live_units: &dyn Fn() -> Result<Vec<String>, String>,
+) -> Result<Option<String>, String> {
     let _ = run(
         Command::new("git")
             .arg("-C")
@@ -1606,11 +1827,17 @@ pub fn worktree_reset_with(repo: &Repo, wt: &Path, at_sha: &str, live_units: &dy
 }
 
 fn live_round_units(repo: &Repo) -> Result<Vec<String>, String> {
-    let units = runtime::units::SystemdUnits::connect(std::sync::Arc::new(runtime::ports::WallClock)).map_err(|e| e.0)?;
+    let units =
+        runtime::units::SystemdUnits::connect(std::sync::Arc::new(runtime::ports::WallClock))
+            .map_err(|e| e.0)?;
     runtime::units::live_repo_round_units(&units, &repo.name)
 }
 
-fn clear_unregistered(repo: &Repo, wt: &Path, live_units: &dyn Fn() -> Result<Vec<String>, String>) -> Result<Option<String>, String> {
+fn clear_unregistered(
+    repo: &Repo,
+    wt: &Path,
+    live_units: &dyn Fn() -> Result<Vec<String>, String>,
+) -> Result<Option<String>, String> {
     if fs::symlink_metadata(wt).is_err() {
         return Ok(None);
     }
@@ -1629,7 +1856,13 @@ fn clear_unregistered(repo: &Repo, wt: &Path, live_units: &dyn Fn() -> Result<Ve
     if registered {
         return Ok(None);
     }
-    let live = live_units().map_err(|e| format!("{} is not a worktree of {} and the round units cannot be listed: {e}; not clearing it", wt.display(), repo.name))?;
+    let live = live_units().map_err(|e| {
+        format!(
+            "{} is not a worktree of {} and the round units cannot be listed: {e}; not clearing it",
+            wt.display(),
+            repo.name
+        )
+    })?;
     if !live.is_empty() {
         return Err(format!(
             "{} is not a worktree of {} and round unit(s) {} are live; not clearing it",
@@ -1655,7 +1888,11 @@ pub fn worktree_remove(repo: &Repo, wt: &Path) -> Result<(), String> {
     worktree_remove_with(repo, wt, &|| live_round_units(repo))
 }
 
-pub fn worktree_remove_with(repo: &Repo, wt: &Path, live_units: &dyn Fn() -> Result<Vec<String>, String>) -> Result<(), String> {
+pub fn worktree_remove_with(
+    repo: &Repo,
+    wt: &Path,
+    live_units: &dyn Fn() -> Result<Vec<String>, String>,
+) -> Result<(), String> {
     if wt.join(".git").exists() {
         run(
             Command::new("git")
@@ -1742,11 +1979,13 @@ pub fn sibling_conflict(
     winners: &[(String, String)],
 ) -> Option<(String, Vec<String>)> {
     for (id, tip) in winners {
-        let o = crate::gitport::output(spira_config::bounded::bounded("git")
-            .arg("-C")
-            .arg(&repo.path)
-            .args(["diff", "--name-only", &format!("{base_sha}...{tip}")]))
-            .ok()?;
+        let o = crate::gitport::output(
+            spira_config::bounded::bounded("git")
+                .arg("-C")
+                .arg(&repo.path)
+                .args(["diff", "--name-only", &format!("{base_sha}...{tip}")]),
+        )
+        .ok()?;
         let touched = String::from_utf8_lossy(&o.stdout).to_string();
         let shared: Vec<String> = files
             .iter()
@@ -1771,20 +2010,22 @@ pub fn base_conflict(repo: &Repo, base_sha: &str, tip: &str) -> Option<Vec<Strin
 
 /// The paths `tip` conflicts on with `side`, per `merge-tree --write-tree`; None when clean.
 pub fn conflict_files(dir: &Path, side: &str, tip: &str) -> Option<Vec<String>> {
-    let o = crate::gitport::output(spira_config::bounded::bounded("git")
-        .arg("-C")
-        .arg(dir)
-        .args([
-            "-c",
-            &format!("attr.tree={side}"),
-            "merge-tree",
-            "--write-tree",
-            "--name-only",
-            "--no-messages",
-            side,
-            tip,
-        ]))
-        .ok()?;
+    let o = crate::gitport::output(
+        spira_config::bounded::bounded("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                &format!("attr.tree={side}"),
+                "merge-tree",
+                "--write-tree",
+                "--name-only",
+                "--no-messages",
+                side,
+                tip,
+            ]),
+    )
+    .ok()?;
     let out = String::from_utf8_lossy(&o.stdout).to_string();
     let mut lines = out.lines();
     let first = lines.next().unwrap_or("");
@@ -1849,9 +2090,8 @@ pub fn lc_certify_round(env: &Env, members: &[(String, String)], round_key: &str
 /// A CERTIFIED member whose tip is already an ancestor of the landing ref is recorded LANDED
 /// there, so no later cut sets it aside again. Anything else is left as it stands.
 pub fn lc_land_on_base(env: &Env, repo: &Repo, id: &str, tip: &str, base_sha: &str) {
-    let fail = |why: String| {
-        eprintln!("batcher: LIFECYCLE: {id} not recorded LANDED on spira-lc: {why}")
-    };
+    let fail =
+        |why: String| eprintln!("batcher: LIFECYCLE: {id} not recorded LANDED on spira-lc: {why}");
     if !head_on_base(repo, tip) {
         return;
     }
@@ -1872,10 +2112,22 @@ pub fn lc_land_on_base(env: &Env, repo: &Repo, id: &str, tip: &str, base_sha: &s
     }) else {
         return fail("show: no version".into());
     };
-    let kind = serde_json::json!({"ContentOnBase": {"proof": format!("ancestry:{base_sha}")}})
-        .to_string();
+    let kind =
+        serde_json::json!({"ContentOnBase": {"proof": format!("ancestry:{base_sha}")}}).to_string();
     let version = version.to_string();
-    let args = ["event", "bead", id, "--expect", "CERTIFIED", "--version", &version, "--actor", "batcher", "--kind", &kind];
+    let args = [
+        "event",
+        "bead",
+        id,
+        "--expect",
+        "CERTIFIED",
+        "--version",
+        &version,
+        "--actor",
+        "batcher",
+        "--kind",
+        &kind,
+    ];
     if let Err(e) = lcq(env, &args) {
         fail(e);
     }
@@ -1999,11 +2251,32 @@ pub fn lc_gate_red(env: &Env, id: &str, tip: &str, reason: &str) -> Result<(), S
 /// Records `text` as the reason `id` was sent back at `tip`, as `actor`.
 pub fn lc_send_back(env: &Env, id: &str, tip: &str, text: &str, actor: &str) -> Result<(), String> {
     let cause = spira_config::send_back::encode(tip, text);
-    lcq(env, &["fact", "add", id, "--kind", spira_config::fact_kind::SEND_BACK.as_str(), "--actor", actor, "--cause", &cause]).map(|_| ())
+    lcq(
+        env,
+        &[
+            "fact",
+            "add",
+            id,
+            "--kind",
+            spira_config::fact_kind::SEND_BACK.as_str(),
+            "--actor",
+            actor,
+            "--cause",
+            &cause,
+        ],
+    )
+    .map(|_| ())
 }
 
 /// [`lc_gate_red`] carrying the step that was red and its message; an empty one is left off.
-pub fn lc_gate_red_at(env: &Env, id: &str, tip: &str, reason: &str, step: &str, message: &str) -> Result<(), String> {
+pub fn lc_gate_red_at(
+    env: &Env,
+    id: &str,
+    tip: &str,
+    reason: &str,
+    step: &str,
+    message: &str,
+) -> Result<(), String> {
     let v: serde_json::Value = serde_json::from_str(&lcq(env, &["show", id])?)
         .map_err(|e| format!("show: unparsed reply: {e}"))?;
     let bead = v.get("bead").cloned().unwrap_or_default();
@@ -2159,21 +2432,44 @@ const CONFIG_DELTA_DIR: &str = "spira/config-delta.d";
 
 /// `path` at `rev`; `None` when `rev` has no such file.
 pub fn file_at(repo: &Repo, rev: &str, path: &str) -> Option<String> {
-    run(Command::new("git").arg("-C").arg(&repo.path).args(["show", &format!("{rev}:{path}")]), "git show file").ok()
+    run(
+        Command::new("git")
+            .arg("-C")
+            .arg(&repo.path)
+            .args(["show", &format!("{rev}:{path}")]),
+        "git show file",
+    )
+    .ok()
 }
 
-fn diff_names(repo: &Repo, base_sha: &str, tip: &str, no_renames: bool) -> Result<Vec<String>, String> {
+fn diff_names(
+    repo: &Repo,
+    base_sha: &str,
+    tip: &str,
+    no_renames: bool,
+) -> Result<Vec<String>, String> {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(&repo.path).args(["diff", "--name-only"]);
     if no_renames {
         cmd.arg("--no-renames");
     }
-    let out = run(cmd.arg(format!("{base_sha}...{tip}")), "git diff changed paths")?;
-    Ok(out.lines().filter(|l| !l.is_empty()).map(str::to_string).collect())
+    let out = run(
+        cmd.arg(format!("{base_sha}...{tip}")),
+        "git diff changed paths",
+    )?;
+    Ok(out
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect())
 }
 
 /// Like `changed_paths`, but a rename lists its old path too and a git failure is an error.
-pub fn changed_paths_checked(repo: &Repo, base_sha: &str, tip: &str) -> Result<Vec<String>, String> {
+pub fn changed_paths_checked(
+    repo: &Repo,
+    base_sha: &str,
+    tip: &str,
+) -> Result<Vec<String>, String> {
     diff_names(repo, base_sha, tip, true)
 }
 
@@ -2184,21 +2480,26 @@ pub fn changed_paths(repo: &Repo, base_sha: &str, tip: &str) -> Vec<String> {
 }
 
 fn patch_id(repo: &Repo, base_sha: &str, tip: &str) -> Option<String> {
-    let diff = crate::gitport::output(spira_config::bounded::bounded("git")
-        .arg("-C")
-        .arg(&repo.path)
-        .args(["diff", &format!("{base_sha}...{tip}")]))
-        .ok()?;
+    let diff = crate::gitport::output(
+        spira_config::bounded::bounded("git")
+            .arg("-C")
+            .arg(&repo.path)
+            .args(["diff", &format!("{base_sha}...{tip}")]),
+    )
+    .ok()?;
     if !diff.status.success() {
         return None;
     }
-    let (child, fed) = crate::gitport::start_fed(spira_config::bounded::bounded("git")
-        .arg("-C")
-        .arg(&repo.path)
-        .args(["patch-id", "--stable"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped()), &diff.stdout)
-        .ok()?;
+    let (child, fed) = crate::gitport::start_fed(
+        spira_config::bounded::bounded("git")
+            .arg("-C")
+            .arg(&repo.path)
+            .args(["patch-id", "--stable"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped()),
+        &diff.stdout,
+    )
+    .ok()?;
     fed.ok()?;
     let out = child.wait_with_output().ok()?;
     out.status.success().then(|| {
@@ -2226,7 +2527,10 @@ pub fn moved_members(repo: &Repo, base_sha: &str, members: &[Member]) -> Vec<Str
 
 pub fn set_branch(repo: &Repo, branch: &str, sha: &str) -> Result<(), String> {
     run(
-        spira_config::bounded::bounded("git").arg("-C").arg(&repo.path).args(["branch", "-f", branch, sha]),
+        spira_config::bounded::bounded("git")
+            .arg("-C")
+            .arg(&repo.path)
+            .args(["branch", "-f", branch, sha]),
         "git branch -f",
     )
     .map(|_| ())
@@ -2254,11 +2558,13 @@ pub fn local_branches(repo: &Repo, prefix: &str) -> Vec<String> {
 pub fn reap_branches(repo: &Repo, prefix: &str) -> (Vec<String>, Vec<(String, String)>) {
     let (mut deleted, mut failed) = (Vec::new(), Vec::new());
     for b in local_branches(repo, prefix) {
-        let out = crate::gitport::output(spira_config::bounded::bounded("git")
-            .arg("-C")
-            .arg(&repo.path)
-            .args(["branch", "-D", &b])
-            .env("SPIRA_REF_SANCTIONED", "1"));
+        let out = crate::gitport::output(
+            spira_config::bounded::bounded("git")
+                .arg("-C")
+                .arg(&repo.path)
+                .args(["branch", "-D", &b])
+                .env("SPIRA_REF_SANCTIONED", "1"),
+        );
         match out {
             Ok(o) if o.status.success() => deleted.push(b),
             Ok(o) => failed.push((b, String::from_utf8_lossy(&o.stderr).trim().to_string())),
@@ -2314,21 +2620,32 @@ pub fn head_of(wt: &Path) -> Result<String, String> {
 /// newest commit since it. `None` while the round still sits on the base.
 pub fn base_move(repo: &Repo, wt: &Path) -> Option<(String, String, String)> {
     let git = |args: &[&str]| {
-        run(spira_config::bounded::bounded("git").arg("-C").arg(&repo.path).args(args), "git").ok().map(|s| s.trim().to_string())
+        run(
+            spira_config::bounded::bounded("git")
+                .arg("-C")
+                .arg(&repo.path)
+                .args(args),
+            "git",
+        )
+        .ok()
+        .map(|s| s.trim().to_string())
     };
     let new = resolve_base_sha(repo).ok()?;
     let head = head_of(wt).ok()?;
-    let sits_on_it = crate::gitport::status(spira_config::bounded::bounded("git")
-        .arg("-C")
-        .arg(&repo.path)
-        .args(["merge-base", "--is-ancestor", &new, &head]))
-        .map(|s| s.success())
-        .unwrap_or(true);
+    let sits_on_it = crate::gitport::status(
+        spira_config::bounded::bounded("git")
+            .arg("-C")
+            .arg(&repo.path)
+            .args(["merge-base", "--is-ancestor", &new, &head]),
+    )
+    .map(|s| s.success())
+    .unwrap_or(true);
     if sits_on_it {
         return None;
     }
     let old = git(&["merge-base", &new, &head])?;
-    let landing = git(&["log", "-1", "--format=%h %s", &format!("{old}..{new}")]).unwrap_or_default();
+    let landing =
+        git(&["log", "-1", "--format=%h %s", &format!("{old}..{new}")]).unwrap_or_default();
     Some((old, new, landing))
 }
 
@@ -2467,18 +2784,21 @@ pub fn eject_member(
 }
 
 /// [`eject_member`] with the note already written.
-pub fn eject_member_noted(env: &Env, repo_name: &str, id: &str, suites: &[String], note: &str, owner: bool) {
+pub fn eject_member_noted(
+    env: &Env,
+    repo_name: &str,
+    id: &str,
+    suites: &[String],
+    note: &str,
+    owner: bool,
+) {
     let suites_csv = suites.join(",");
     let cause = if owner {
         "queue-eject-local"
     } else {
         EJECT_COLLATERAL_CAUSE
     };
-    let _ = lib_call(
-        env,
-        "bead_reopen",
-        [id, cause, note, suites_csv.as_str()],
-    );
+    let _ = lib_call(env, "bead_reopen", [id, cause, note, suites_csv.as_str()]);
     lc_withdraw(env, id);
     if let Ok(mut f) = fs::OpenOptions::new()
         .create(true)
@@ -2502,13 +2822,21 @@ pub fn package_graph(metadata_json: &str) -> Option<batcher::unitattr::PackageGr
     let packages = v["packages"].as_array()?;
     for p in packages {
         let dir = Path::new(p["manifest_path"].as_str()?).parent()?.to_str()?;
-        g.dirs.insert(p["name"].as_str()?.to_string(), dir.strip_prefix(root)?.trim_start_matches('/').to_string());
+        g.dirs.insert(
+            p["name"].as_str()?.to_string(),
+            dir.strip_prefix(root)?.trim_start_matches('/').to_string(),
+        );
     }
     for p in packages {
         for t in p["targets"].as_array().into_iter().flatten() {
-            let is_test = t["kind"].as_array().is_some_and(|k| k.iter().any(|k| k == "test"));
+            let is_test = t["kind"]
+                .as_array()
+                .is_some_and(|k| k.iter().any(|k| k == "test"));
             if let (true, Some(name)) = (is_test, t["name"].as_str()) {
-                g.tests.entry(name.to_string()).or_default().push(p["name"].as_str()?.to_string());
+                g.tests
+                    .entry(name.to_string())
+                    .or_default()
+                    .push(p["name"].as_str()?.to_string());
             }
         }
     }
@@ -2537,7 +2865,11 @@ mod local_red_ref_tests {
 
 /// The saved output of each red suite as (suite, text): from `results`, else from the corpus
 /// `pass` an attribution follows. A suite with no saved output contributes nothing.
-pub fn red_suite_steps(results: &Path, pass: Option<&Path>, suites: &[String]) -> Vec<(String, String)> {
+pub fn red_suite_steps(
+    results: &Path,
+    pass: Option<&Path>,
+    suites: &[String],
+) -> Vec<(String, String)> {
     suites
         .iter()
         .filter_map(|s| {
@@ -2549,9 +2881,20 @@ pub fn red_suite_steps(results: &Path, pass: Option<&Path>, suites: &[String]) -
 
 /// The failing tests, findings and compiler errors of the suites a member turned red, recorded on
 /// the bead for the builder's next brief. Best-effort: a refusal is said and never blocks the eject.
-pub fn record_ejection(env: &Env, id: &str, tip: &str, files: &[String], (results_dir, pass): (&Path, Option<&Path>), suites: &[String], fails: &[(String, String)]) {
+pub fn record_ejection(
+    env: &Env,
+    id: &str,
+    tip: &str,
+    files: &[String],
+    (results_dir, pass): (&Path, Option<&Path>),
+    suites: &[String],
+    fails: &[(String, String)],
+) {
     let steps = red_suite_steps(results_dir, pass, suites);
-    let why: Vec<String> = fails.iter().map(|(suite, line)| format!("{suite}: {line}")).collect();
+    let why: Vec<String> = fails
+        .iter()
+        .map(|(suite, line)| format!("{suite}: {line}"))
+        .collect();
     let lc = |args: &[String]| lcq(env, &args.iter().map(String::as_str).collect::<Vec<_>>());
     if let Err(e) = spira_config::ejection::record(&lc, id, tip, files, &why, &steps, "batcher") {
         eprintln!("batcher: {id} failure not recorded on spira-lc: {e}");
@@ -2567,9 +2910,17 @@ fn flat_files(dir: &Path, prefix: &str, out: &mut Vec<(String, Vec<u8>)>) {
         let name = e.file_name().to_string_lossy().into_owned();
         let path = e.path();
         if path.is_dir() {
-            for f in fs::read_dir(&path).into_iter().flatten().flatten().filter(|f| f.path().is_file()) {
+            for f in fs::read_dir(&path)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|f| f.path().is_file())
+            {
                 if let Ok(bytes) = fs::read(f.path()) {
-                    out.push((format!("{prefix}-{name}-{}", f.file_name().to_string_lossy()), bytes));
+                    out.push((
+                        format!("{prefix}-{name}-{}", f.file_name().to_string_lossy()),
+                        bytes,
+                    ));
                 }
             }
         } else if path.is_file() {
@@ -2593,7 +2944,10 @@ pub fn send_back_files(evidence: &Path, pass: Option<&Path>) -> Vec<(String, Vec
 
 /// The round's send-back entry id: `make` runs on the first call only and its answer is kept in
 /// `cache`, so every eject of one process names one entry.
-pub fn send_back_entry(cache: &mut Option<String>, make: impl FnOnce() -> Result<String, String>) -> Option<String> {
+pub fn send_back_entry(
+    cache: &mut Option<String>,
+    make: impl FnOnce() -> Result<String, String>,
+) -> Option<String> {
     if cache.is_none() {
         match make() {
             Ok(id) => *cache = Some(id),
@@ -2604,12 +2958,21 @@ pub fn send_back_entry(cache: &mut Option<String>, make: impl FnOnce() -> Result
 }
 
 /// Keeps the round's output once and references it from `bead`'s facts.
-pub fn reference_round_logs(env: &Env, cache: &mut Option<String>, evidence: &Path, pass: Option<&Path>, bead: &str) {
+pub fn reference_round_logs(
+    env: &Env,
+    cache: &mut Option<String>,
+    evidence: &Path,
+    pass: Option<&Path>,
+    bead: &str,
+) {
     let lc = |args: &[String]| lcq(env, &args.iter().map(String::as_str).collect::<Vec<_>>());
     let id = send_back_entry(cache, || {
         let days = spira_config::process::cfg_parse::<u32>("SPIRA_SENDBACK_KEEP_DAYS")?;
         let files = send_back_files(evidence, pass);
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
         spira_config::sendback::keep(&env.run, "round", &files, days, now)
     });
     if let Some(id) = id {
@@ -2641,11 +3004,24 @@ pub fn suite_first_fail(results_dir: &Path, pass: Option<&Path>, suite: &str) ->
 /// Copies the round VM's results (every suite's `.out` and `.result`, nested run directories
 /// included) into `<run>/rounds/<batch>.results`, where a red round's Concierge and
 /// attribution step read them. Returns that directory.
-pub fn keep_round_results(run: &Path, batch: &str, from: &Path, prune: Option<&RoundsPrune>) -> PathBuf {
+pub fn keep_round_results(
+    run: &Path,
+    batch: &str,
+    from: &Path,
+    prune: Option<&RoundsPrune>,
+) -> PathBuf {
     if let Some(p) = prune {
-        p.retention.prune_rounds("batcher", &run.join("rounds"), &p.scope, spira_config::vtime::now_epoch());
+        p.retention.prune_rounds(
+            "batcher",
+            &run.join("rounds"),
+            &p.scope,
+            spira_config::vtime::now_epoch(),
+        );
     }
-    spira_config::red_pass::keep(&round_results_dir(run, batch), &spira_config::red_pass::dir(&run.join("rounds"), batch));
+    spira_config::red_pass::keep(
+        &round_results_dir(run, batch),
+        &spira_config::red_pass::dir(&run.join("rounds"), batch),
+    );
     let _ = fs::remove_dir_all(round_results_dir(run, batch));
     overlay_round_results(run, batch, from)
 }
@@ -2654,7 +3030,8 @@ pub fn keep_round_results(run: &Path, batch: &str, from: &Path, prune: Option<&R
 /// stays as it is: `keep_round_results` empties the destination before it copies.
 pub fn keep_attributed_pass(run: &Path, batch: &str, pass: &Path, prune: Option<&RoundsPrune>) {
     let kept = round_results_dir(run, batch);
-    let same = pass == kept || matches!((pass.canonicalize(), kept.canonicalize()), (Ok(a), Ok(b)) if a == b);
+    let same = pass == kept
+        || matches!((pass.canonicalize(), kept.canonicalize()), (Ok(a), Ok(b)) if a == b);
     if !same {
         keep_round_results(run, batch, pass, prune);
     }
@@ -2671,12 +3048,22 @@ pub fn rounds_prune(env: &Env, batch: &str) -> RoundsPrune {
     rounds_prune_over(env, &registry(env), batch)
 }
 
-fn rounds_prune_over(env: &Env, registry: &spira_config::repos::Registry, batch: &str) -> RoundsPrune {
+fn rounds_prune_over(
+    env: &Env,
+    registry: &spira_config::repos::Registry,
+    batch: &str,
+) -> RoundsPrune {
     let mut scope = RoundsScope::read(registry, &mut |repo| {
-        Ok(open_rounds_named(env, repo)?.into_iter().map(|r| r.id).collect())
+        Ok(open_rounds_named(env, repo)?
+            .into_iter()
+            .map(|r| r.id)
+            .collect())
     });
     scope.writing.push(batch.to_string());
-    RoundsPrune { scope, retention: env.results_retention }
+    RoundsPrune {
+        scope,
+        retention: env.results_retention,
+    }
 }
 
 /// Copies `from` into the round's kept results without removing what is already there; a file
@@ -2709,7 +3096,13 @@ pub fn overlay_round_results(run: &Path, batch: &str, from: &Path) -> PathBuf {
 
 /// The end of an attribution: with a pass behind it the pass's kept output stays and the
 /// attribution's is laid over it; without one the attribution's output replaces the kept dir.
-pub fn keep_attribution_results(run: &Path, batch: &str, from: &Path, after_pass: bool, prune: Option<&RoundsPrune>) -> PathBuf {
+pub fn keep_attribution_results(
+    run: &Path,
+    batch: &str,
+    from: &Path,
+    after_pass: bool,
+    prune: Option<&RoundsPrune>,
+) -> PathBuf {
     if after_pass {
         overlay_round_results(run, batch, from)
     } else {
@@ -2721,11 +3114,14 @@ pub fn keep_attribution_results(run: &Path, batch: &str, from: &Path, after_pass
 /// where the round's next certify reads it.
 pub fn keep_attribution_deny_list(run: &Path, batch: &str, evidence: &Path) -> Result<(), String> {
     let file = crate::vm::DenySnapshot::FILE;
-    let text = fs::read_to_string(evidence.join(file)).map_err(|e| format!("{}: {e}", evidence.join(file).display()))?;
+    let text = fs::read_to_string(evidence.join(file))
+        .map_err(|e| format!("{}: {e}", evidence.join(file).display()))?;
     let kept = round_results_dir(run, batch);
     fs::create_dir_all(&kept).map_err(|e| format!("{}: {e}", kept.display()))?;
     let (tmp, to) = (kept.join(format!("{file}.tmp")), kept.join(file));
-    fs::write(&tmp, text).and_then(|()| fs::rename(&tmp, &to)).map_err(|e| format!("{}: {e}", to.display()))
+    fs::write(&tmp, text)
+        .and_then(|()| fs::rename(&tmp, &to))
+        .map_err(|e| format!("{}: {e}", to.display()))
 }
 
 /// Where a batchless pass keeps its red test output, beside its evidence.
@@ -2739,9 +3135,16 @@ pub fn keep_red_test_output(pass: &Path, to: &Path) -> Option<PathBuf> {
 
 /// Keeps the red output of `pass` in the round's record under `<run>/rounds`, named by `batch`; without a
 /// batch, beside `evidence`.
-pub fn keep_red_pass(run: &Path, batch: Option<&str>, pass: &Path, evidence: &Path) -> Option<PathBuf> {
+pub fn keep_red_pass(
+    run: &Path,
+    batch: Option<&str>,
+    pass: &Path,
+    evidence: &Path,
+) -> Option<PathBuf> {
     match batch {
-        Some(b) => spira_config::red_pass::keep(pass, &spira_config::red_pass::dir(&run.join("rounds"), b)),
+        Some(b) => {
+            spira_config::red_pass::keep(pass, &spira_config::red_pass::dir(&run.join("rounds"), b))
+        }
         None => keep_red_test_output(pass, &evidence.parent()?.join(RED_PASS_DIR)),
     }
 }
@@ -2749,8 +3152,13 @@ pub fn keep_red_pass(run: &Path, batch: Option<&str>, pass: &Path, evidence: &Pa
 /// The bead-body line naming where a red's test output is kept.
 pub fn red_output_line(kept: Option<&Path>) -> String {
     match kept {
-        Some(d) => format!("Red test output (each failing test's nextest block in *-failures.out): {}", d.display()),
-        None => "Red test output: none — the round's local results hold no red test phase".to_string(),
+        Some(d) => format!(
+            "Red test output (each failing test's nextest block in *-failures.out): {}",
+            d.display()
+        ),
+        None => {
+            "Red test output: none — the round's local results hold no red test phase".to_string()
+        }
     }
 }
 
@@ -2761,13 +3169,18 @@ pub fn round_results_dir(run: &Path, batch: &str) -> PathBuf {
 /// The failed tests and failure excerpt of each red test phase (`unit.json`, `integration.json`)
 /// in the round's results, read from that phase's own output.
 fn red_test_results(results: &Path) -> Vec<(&'static str, serde_json::Value)> {
-    [("unit.json", "unit-tests"), ("integration.json", "integration-tests")]
-        .into_iter()
-        .filter_map(|(file, stage)| {
-            let v = fs::read_to_string(results.join(file)).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())?;
-            (v["verdict"] == "red").then_some((stage, v))
-        })
-        .collect()
+    [
+        ("unit.json", "unit-tests"),
+        ("integration.json", "integration-tests"),
+    ]
+    .into_iter()
+    .filter_map(|(file, stage)| {
+        let v = fs::read_to_string(results.join(file))
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())?;
+        (v["verdict"] == "red").then_some((stage, v))
+    })
+    .collect()
 }
 
 fn test_phase_evidence(results: &Path) -> Vec<String> {
@@ -2778,14 +3191,26 @@ fn test_phase_evidence(results: &Path) -> Vec<String> {
                 Some("unfinished") => "did not finish".to_string(),
                 e => format!("then {}", e.unwrap_or("?")),
             };
-            lines.push(format!("{} ran over {} s, {end}", l["test"].as_str().unwrap_or("?"), l["over_secs"]));
+            lines.push(format!(
+                "{} ran over {} s, {end}",
+                l["test"].as_str().unwrap_or("?"),
+                l["over_secs"]
+            ));
         }
-        let names: Vec<&str> = v["failed"].as_array().into_iter().flatten().filter_map(|n| n.as_str()).collect();
+        let names: Vec<&str> = v["failed"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|n| n.as_str())
+            .collect();
         if !names.is_empty() {
             lines.push(format!("{stage} failed: {}", names.join(", ")));
         }
         if let Some((_, text)) = red_suite_steps(results, None, &[stage.to_string()]).pop() {
-            lines.push(format!("{stage}:\n{}", spira_config::sendback::failure_excerpt(&text)));
+            lines.push(format!(
+                "{stage}:\n{}",
+                spira_config::sendback::failure_excerpt(&text)
+            ));
         }
     }
     lines
@@ -2794,42 +3219,82 @@ fn test_phase_evidence(results: &Path) -> Vec<String> {
 /// The first `<stage> failed: <names>` line of the newest kept round results under `run`, with
 /// the panic line the failure excerpt holds, if any.
 pub fn red_test_line(run: &Path) -> Option<String> {
-    let newest = fs::read_dir(run.join("rounds")).ok()?.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".results")).filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).max()?.1;
+    let newest = fs::read_dir(run.join("rounds"))
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".results"))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .max()?
+        .1;
     let lines = test_phase_evidence(&newest);
     let failed = lines.iter().find(|l| l.contains(" failed: "))?.clone();
-    let panic = lines.iter().flat_map(|l| l.lines()).map(str::trim).find(|l| l.contains("panicked at"));
+    let panic = lines
+        .iter()
+        .flat_map(|l| l.lines())
+        .map(str::trim)
+        .find(|l| l.contains("panicked at"));
     Some(panic.map_or(failed.clone(), |p| format!("{failed}; {p}")))
 }
 
 /// The failing tests' names and each red suite's first FAIL line, kept under the send-back
 /// store, which the next pass's wipe of the round's results does not reach. Returns the kept
 /// path, or why nothing was kept.
-pub fn keep_eject_evidence(run: &Path, batch: &str, headline: &str, reds: &[String], days: u32) -> Result<(PathBuf, String), String> {
+pub fn keep_eject_evidence(
+    run: &Path,
+    batch: &str,
+    headline: &str,
+    reds: &[String],
+    days: u32,
+) -> Result<(PathBuf, String), String> {
     let results = round_results_dir(run, batch);
     let mut lines: Vec<String> = reds
         .iter()
         .map(|s| {
             let line = suite_first_fail(&results, None, s);
-            format!("{s}: {}", line.unwrap_or_else(|| "(no FAIL line in its output)".into()))
+            format!(
+                "{s}: {}",
+                line.unwrap_or_else(|| "(no FAIL line in its output)".into())
+            )
         })
         .collect();
     lines.extend(test_phase_evidence(&results));
     let body = lines.join("\n");
-    let at = spira_config::sendback::keep_text(run, "red", "red-evidence", &format!("{headline}\n{body}\n"), days)?;
+    let at = spira_config::sendback::keep_text(
+        run,
+        "red",
+        "red-evidence",
+        &format!("{headline}\n{body}\n"),
+        days,
+    )?;
     Ok((at, body))
 }
 
 /// Keeps a red round's evidence (see [`keep_eject_evidence`]) and appends its lines to `why`, naming
 /// where it is kept (law-a-failure-carries-its-own-explanation).
-pub fn keep_red_evidence(run: &Path, batch: &str, why: &str, reds: &[String], days: Result<u32, String>) -> String {
+pub fn keep_red_evidence(
+    run: &Path,
+    batch: &str,
+    why: &str,
+    reds: &[String],
+    days: Result<u32, String>,
+) -> String {
     if reds.is_empty() || batch.is_empty() {
         return why.to_string();
     }
-    named_evidence(why, days.and_then(|d| keep_eject_evidence(run, batch, why, reds, d)))
+    named_evidence(
+        why,
+        days.and_then(|d| keep_eject_evidence(run, batch, why, reds, d)),
+    )
 }
 
 fn keep_ejected_red(env: &Env, batch: &str, reason: &str, suites: &[String]) -> String {
-    keep_red_evidence(&env.run, batch, reason, suites, spira_config::process::cfg_parse::<u32>("SPIRA_SENDBACK_KEEP_DAYS"))
+    keep_red_evidence(
+        &env.run,
+        batch,
+        reason,
+        suites,
+        spira_config::process::cfg_parse::<u32>("SPIRA_SENDBACK_KEEP_DAYS"),
+    )
 }
 
 fn named_evidence(why: &str, kept: Result<(PathBuf, String), String>) -> String {
@@ -2911,30 +3376,57 @@ pub fn close_superseded_reds(repo: &Repo, round: &str, head: &str) {
     cmd.args(["supersede-red", &repo.name, head, round]);
     match run(&mut cmd, "incident.sh supersede-red") {
         Ok(said) => println!("batcher {}: {}", repo.name, said.trim()),
-        Err(e) => eprintln!("batcher {}: could not close the superseded local reds: {e}", repo.name),
+        Err(e) => eprintln!(
+            "batcher {}: could not close the superseded local reds: {e}",
+            repo.name
+        ),
     }
 }
 
 /// The distinct beads the test registry's rows name.
 pub fn registry_row_beads(env: &Env) -> Result<Vec<String>, String> {
-    let bin = env.test_registry_bin.as_ref().ok_or("no test-registry configured")?;
-    spira_config::git_refs::held_registry(&format!("row-beads:{}", bin.display()), || registry_row_beads_read(env, bin))
+    let bin = env
+        .test_registry_bin
+        .as_ref()
+        .ok_or("no test-registry configured")?;
+    spira_config::git_refs::held_registry(&format!("row-beads:{}", bin.display()), || {
+        registry_row_beads_read(env, bin)
+    })
 }
 
 fn registry_row_beads_read(env: &Env, bin: &Path) -> Result<Vec<String>, String> {
     // FORK-EDGE: machine leg test-registry (list --json: the registry's rows are read only through its binary)
-    let out = crate::gitport::output(spira_config::bounded::bounded(bin)
-        .args(["list", "--json"])
-        .env("SPIRA_HOME", &env.home)
-        .stdin(Stdio::null()))
-        .map_err(|e| format!("{} list: {e}", bin.display()))?;
-    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout).trim(), String::from_utf8_lossy(&out.stderr).trim());
+    let out = crate::gitport::output(
+        spira_config::bounded::bounded(bin)
+            .args(["list", "--json"])
+            .env("SPIRA_HOME", &env.home)
+            .stdin(Stdio::null()),
+    )
+    .map_err(|e| format!("{} list: {e}", bin.display()))?;
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout).trim(),
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
     if !out.status.success() {
-        return Err(format!("{} list --json exited {}: {said}", bin.display(), out.status.code().unwrap_or(-1)));
+        return Err(format!(
+            "{} list --json exited {}: {said}",
+            bin.display(),
+            out.status.code().unwrap_or(-1)
+        ));
     }
-    let body: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| format!("{} list --json: unparsed reply: {e}", bin.display()))?;
-    let rows = body.get("rows").and_then(|r| r.as_array()).ok_or_else(|| format!("{} list --json: no rows in {said}", bin.display()))?;
-    let mut beads: Vec<String> = rows.iter().filter_map(|r| r.get("bead").and_then(|b| b.as_str())).filter(|b| !b.is_empty() && *b != "-").map(String::from).collect();
+    let body: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .map_err(|e| format!("{} list --json: unparsed reply: {e}", bin.display()))?;
+    let rows = body
+        .get("rows")
+        .and_then(|r| r.as_array())
+        .ok_or_else(|| format!("{} list --json: no rows in {said}", bin.display()))?;
+    let mut beads: Vec<String> = rows
+        .iter()
+        .filter_map(|r| r.get("bead").and_then(|b| b.as_str()))
+        .filter(|b| !b.is_empty() && *b != "-")
+        .map(String::from)
+        .collect();
     beads.sort();
     beads.dedup();
     Ok(beads)
@@ -2942,20 +3434,29 @@ fn registry_row_beads_read(env: &Env, bin: &Path) -> Result<Vec<String>, String>
 
 /// `test-registry clear-landed` for `beads`: the registry rows naming them are over. Returns the cleared test ids.
 pub fn clear_landed_rows(env: &Env, beads: &[String]) -> Result<Vec<String>, String> {
-    let bin = env.test_registry_bin.as_ref().ok_or("no test-registry configured")?;
+    let bin = env
+        .test_registry_bin
+        .as_ref()
+        .ok_or("no test-registry configured")?;
     // FORK-EDGE: machine leg test-registry (clear-landed: the row delete and its history row are one transaction only the registry's binary makes)
     let mut cmd = spira_config::bounded::bounded(bin);
     cmd.arg("clear-landed");
     for b in beads {
         cmd.args(["--bead", b]);
     }
-    let out = crate::gitport::output(cmd
-        .args(["--actor", "batcher"])
-        .env("SPIRA_HOME", &env.home)
-        .stdin(Stdio::null()))
-        .map_err(|e| format!("{} clear-landed: {e}", bin.display()))?;
+    let out = crate::gitport::output(
+        cmd.args(["--actor", "batcher"])
+            .env("SPIRA_HOME", &env.home)
+            .stdin(Stdio::null()),
+    )
+    .map_err(|e| format!("{} clear-landed: {e}", bin.display()))?;
     if out.status.success() {
-        return Ok(String::from_utf8_lossy(&out.stdout).lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect());
+        return Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(String::from)
+            .collect());
     }
     Err(format!(
         "{} clear-landed exited {}: {}{}",
@@ -3056,7 +3557,11 @@ pub fn hold_blocking(env: &Env, repo: &str, key: &str) -> Option<String> {
 /// so the folded base lands with the round and the directory does not grow. Any failure puts
 /// the delta files back as the round merged them: a half-folded tree must not be tested.
 /// Returns the sha of the commit it made, or none when there was nothing to fold.
-pub fn fold_config_delta(env: &Env, wt: &Path, members: &[Member]) -> Result<Option<String>, String> {
+pub fn fold_config_delta(
+    env: &Env,
+    wt: &Path,
+    members: &[Member],
+) -> Result<Option<String>, String> {
     let git = |args: &[&str]| {
         run(
             spira_config::bounded::bounded("git")
@@ -3083,7 +3588,11 @@ pub fn fold_config_delta(env: &Env, wt: &Path, members: &[Member]) -> Result<Opt
             "commit",
             "-q",
             "-m",
-            &format!("round: fold {} config delta fragment(s) into {CONFIG_DELTA}\n\nMembers: {}\n", folded.len(), ids.join(" ")),
+            &format!(
+                "round: fold {} config delta fragment(s) into {CONFIG_DELTA}\n\nMembers: {}\n",
+                folded.len(),
+                ids.join(" ")
+            ),
         ])?;
         Ok(Some(git(&["rev-parse", "HEAD"])?.trim().to_string()))
     };
@@ -3159,7 +3668,8 @@ pub fn integration_fix(
     ]);
     c.args(["commit", "-q", "-F", "-"])
         .stdin(std::process::Stdio::piped());
-    let (mut child, fed) = crate::gitport::start_fed(&mut c, msg.as_bytes()).map_err(|e| format!("git commit: {e}"))?;
+    let (mut child, fed) = crate::gitport::start_fed(&mut c, msg.as_bytes())
+        .map_err(|e| format!("git commit: {e}"))?;
     fed.map_err(|e| e.to_string())?;
     if !child.wait().map_err(|e| e.to_string())?.success() {
         return Err("git commit of the integration fix failed".into());
@@ -3262,13 +3772,15 @@ fn forge_run(repo: &Repo, verb: &str, args: &[&str]) -> Result<forge::client::Re
         forge::client::Route::InProcess => Ok(forge::client::call(verb, &repo.path, args, None)),
         forge::client::Route::Program(script) => {
             // FORK-EDGE: fixture stand-in — a declared SPIRA_FORGE script (suites only; production holds `forge`)
-            let o = crate::gitport::output(spira_config::bounded::bounded("bash")
-                .arg(&script)
-                .arg(verb)
-                .arg(&repo.path)
-                .args(args)
-                .stdin(std::process::Stdio::null()))
-                .map_err(|e| format!("forge {verb}: {e}"))?;
+            let o = crate::gitport::output(
+                spira_config::bounded::bounded("bash")
+                    .arg(&script)
+                    .arg(verb)
+                    .arg(&repo.path)
+                    .args(args)
+                    .stdin(std::process::Stdio::null()),
+            )
+            .map_err(|e| format!("forge {verb}: {e}"))?;
             Ok(forge::client::Reply {
                 code: o.status.code().unwrap_or(-1),
                 out: String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -3283,7 +3795,11 @@ pub fn forge_pr_comment(repo: &Repo, pr: &str, body: &str) -> Result<(), String>
     if r.ok() {
         Ok(())
     } else {
-        Err(format!("forge pr-comment {pr} exited {}: {}", r.code, format!("{}{}", r.out, r.err).trim()))
+        Err(format!(
+            "forge pr-comment {pr} exited {}: {}",
+            r.code,
+            format!("{}{}", r.out, r.err).trim()
+        ))
     }
 }
 
@@ -3337,7 +3853,8 @@ fn queue_verb(
         "queue {}",
         args.iter().take(2).copied().collect::<Vec<_>>().join(" ")
     );
-    let (child, fed) = crate::gitport::start_fed(&mut cmd, stdin.as_bytes()).map_err(|e| format!("{what}: {e}"))?;
+    let (child, fed) = crate::gitport::start_fed(&mut cmd, stdin.as_bytes())
+        .map_err(|e| format!("{what}: {e}"))?;
     match fed {
         Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => {
             return Err(format!("{what}: stdin: {e}"));
@@ -3535,7 +4052,11 @@ pub fn round_eject(
     resolution: Option<(&ResolutionPaths, Fault)>,
 ) -> Result<(), String> {
     let reason = eject_reason(id, suites, first_fails, owner, None, resolution);
-    let reason = if owner { keep_ejected_red(env, batch, &reason, suites) } else { reason };
+    let reason = if owner {
+        keep_ejected_red(env, batch, &reason, suites)
+    } else {
+        reason
+    };
     let csv = if owner {
         suites.join(",")
     } else {
@@ -3571,7 +4092,10 @@ pub fn round_failed(env: &Env, repo: &Repo, batch: &str, suite: &str) -> Result<
 }
 
 pub fn returned_lead(suites: &[String], pass: u32, batch: &str, why: &str) -> String {
-    format!("Returned by the mender of {} in pass {pass} of {batch}: {why}", suites.join(", "))
+    format!(
+        "Returned by the mender of {} in pass {pass} of {batch}: {why}",
+        suites.join(", ")
+    )
 }
 
 /// A mender's return leads with its diagnosis; any other ejection says which red it turned, and
@@ -3584,7 +4108,10 @@ pub fn eject_reason(
     returned: Option<&str>,
     resolution: Option<(&ResolutionPaths, Fault)>,
 ) -> String {
-    let fails: String = first_fails.iter().map(|(s, l)| format!(" First FAIL, {s}: {l}")).collect();
+    let fails: String = first_fails
+        .iter()
+        .map(|(s, l)| format!(" First FAIL, {s}: {l}"))
+        .collect();
     match returned {
         Some(lead) => format!("{lead}{fails}"),
         None => format!(
@@ -3655,7 +4182,11 @@ pub fn gate_red_rows(env: &Env, ids: &[String]) -> Vec<(String, String, String)>
 
 /// Whether the gate's mark (its reason, then any failing lines) names a red that bars the tip: a timeout or a no-rebase ejects nobody.
 pub fn mark_bars_tip(mark: &str) -> bool {
-    lifecycle::bead::mark_bars_tip(mark.split(|c: char| c.is_whitespace() || c == ';').next().unwrap_or(""))
+    lifecycle::bead::mark_bars_tip(
+        mark.split(|c: char| c.is_whitespace() || c == ';')
+            .next()
+            .unwrap_or(""),
+    )
 }
 
 /// The ejectable red mark on one lifecycle row: IN_DELIVERY, its own gate not passed (no gate key), and a reason that bars the tip, so a timeout, a no-rebase or a passed gate preempts nothing.
@@ -3695,8 +4226,12 @@ pub fn round_eject_gate_red(
 
 /// The lifecycle state in a `show` reply.
 pub fn shown_state(reply: &str) -> Result<String, String> {
-    let v: serde_json::Value = serde_json::from_str(reply).map_err(|e| format!("show: unparsed reply: {e}"))?;
-    Ok(v.pointer("/bead/state").and_then(|s| s.as_str()).unwrap_or("").to_string())
+    let v: serde_json::Value =
+        serde_json::from_str(reply).map_err(|e| format!("show: unparsed reply: {e}"))?;
+    Ok(v.pointer("/bead/state")
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_string())
 }
 
 /// Sends `id` back for a rebase and reads the state to see it is in rework before it leaves the round.
@@ -3704,12 +4239,20 @@ pub fn send_back_unmerged(env: &Env, id: &str, tip: &str) -> Result<(), String> 
     lc_gate_red(env, id, tip, "no-rebase")?;
     match shown_state(&lcq(env, &["show", id])?)?.as_str() {
         "REWORK" => Ok(()),
-        other => Err(format!("{id} is {other:?} after its send-back, not REWORK; it stays in the round")),
+        other => Err(format!(
+            "{id} is {other:?} after its send-back, not REWORK; it stays in the round"
+        )),
     }
 }
 
 /// Takes out of the round, uncharged, a member whose conflict no mender resolved; its lifecycle row is already sent back.
-pub fn round_eject_unmerged(env: &Env, repo: &Repo, batch: &str, id: &str, reason: &str) -> Result<(), String> {
+pub fn round_eject_unmerged(
+    env: &Env,
+    repo: &Repo,
+    batch: &str,
+    id: &str,
+    reason: &str,
+) -> Result<(), String> {
     round_eject_with(env, repo, batch, id, reason, "")
 }
 
@@ -3788,15 +4331,28 @@ fn eject_result(run: &VerbRun, id: &str, reason: &str, csv: &str) -> Result<(), 
     match run.code {
         Some(0) => Ok(()),
         Some(QUEUE_PASS_RUNNING_EXIT) => {
-            let held = HeldEject { id: id.into(), reason: reason.into(), csv: csv.into(), said: verb_failed("queue round eject", run) };
-            Err(format!("{EJECT_HELD}{}", serde_json::to_string(&held).unwrap_or_default()))
+            let held = HeldEject {
+                id: id.into(),
+                reason: reason.into(),
+                csv: csv.into(),
+                said: verb_failed("queue round eject", run),
+            };
+            Err(format!(
+                "{EJECT_HELD}{}",
+                serde_json::to_string(&held).unwrap_or_default()
+            ))
         }
         _ => Err(verb_failed("queue round eject", run)),
     }
 }
 
 /// The eject a [`HeldEject`] stands for, issued again.
-pub fn round_eject_held(env: &Env, repo: &Repo, batch: &str, held: &HeldEject) -> Result<(), String> {
+pub fn round_eject_held(
+    env: &Env,
+    repo: &Repo,
+    batch: &str,
+    held: &HeldEject,
+) -> Result<(), String> {
     round_eject_with(env, repo, batch, &held.id, &held.reason, &held.csv)
 }
 
@@ -3931,7 +4487,11 @@ pub struct OpenRound {
 
 /// The suite names of a round record's `red` value.
 fn red_suites_of(red: &str) -> Vec<String> {
-    red.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()
+    red.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
 }
 
 /// The bead ids of a round record's `ejected` value: space-separated, as `queue round eject` writes it.
@@ -3941,7 +4501,11 @@ fn ejected_of(ejected: &str) -> Vec<String> {
 
 /// `members` as `queue round status` writes them, `id:tip` apiece, split into ids and tips.
 fn split_members(members: &str) -> (Vec<String>, Vec<String>) {
-    members.split_whitespace().map(|m| m.split_once(':').map_or((m, ""), |(i, t)| (i, t))).map(|(i, t)| (i.to_string(), t.to_string())).unzip()
+    members
+        .split_whitespace()
+        .map(|m| m.split_once(':').map_or((m, ""), |(i, t)| (i, t)))
+        .map(|(i, t)| (i.to_string(), t.to_string()))
+        .unzip()
 }
 
 /// Every open round of the repo, as `queue round status` lists them: the first is unprefixed,
@@ -3956,7 +4520,13 @@ fn open_rounds_named(env: &Env, repo: &str) -> Result<Vec<OpenRound>, String> {
         return views
             .round_view(repo)
             .map_err(|e| format!("could not say: {e}"))
-            .map(|v| v.value.rounds.iter().map(|r| open_round_of(r, now)).collect());
+            .map(|v| {
+                v.value
+                    .rounds
+                    .iter()
+                    .map(|r| open_round_of(r, now))
+                    .collect()
+            });
     }
     let run = round_verb(env, &["status", repo], "")?;
     if run.code != Some(0) {
@@ -3981,7 +4551,9 @@ pub fn open_round_of(r: &store_view::Round, now: u64) -> OpenRound {
         red_suites: red_suites_of(get("red")),
         ejected: ejected_of(get("ejected")),
         ejected_by: ejected_of(get("ejected_by")),
-        age_secs: get("opened").parse().map_or(0, |t: u64| now.saturating_sub(t)),
+        age_secs: get("opened")
+            .parse()
+            .map_or(0, |t: u64| now.saturating_sub(t)),
     }
 }
 
@@ -4035,11 +4607,13 @@ pub fn round_certifiable(env: &Env, repo: &Repo, batch: &str) -> Result<(), Stri
 }
 
 fn git_head(dir: &Path) -> Option<String> {
-    let o = crate::gitport::output(spira_config::bounded::bounded("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["rev-parse", "HEAD"]))
-        .ok()?;
+    let o = crate::gitport::output(
+        spira_config::bounded::bounded("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["rev-parse", "HEAD"]),
+    )
+    .ok()?;
     o.status
         .success()
         .then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -4121,7 +4695,13 @@ pub fn round_pass_start(env: &Env, repo: &Repo, batch: &str) {
 
 /// [`round_pass_start`], with the refusal returned: the batcher's own leg does not start its unit on a pass the queue did not record.
 pub fn try_round_pass_start(env: &Env, repo: &Repo, batch: &str) -> Result<(), String> {
-    let verbs: [(&str, Vec<&str>); 2] = [("pass-start", vec!["pass-start", "--resume", batch, &repo.name]), ("suites-started", vec!["suites-started", batch, &repo.name])];
+    let verbs: [(&str, Vec<&str>); 2] = [
+        (
+            "pass-start",
+            vec!["pass-start", "--resume", batch, &repo.name],
+        ),
+        ("suites-started", vec!["suites-started", batch, &repo.name]),
+    ];
     for (name, args) in &verbs {
         match round_verb(env, args, "") {
             Ok(r) if r.code == Some(0) => {}
@@ -4135,24 +4715,55 @@ pub fn try_round_pass_start(env: &Env, repo: &Repo, batch: &str) -> Result<(), S
 /// An attribution that ended without an outcome leaves its failure text on the batch as the
 /// pass's incomplete verdict; a pass that already has its verdict ignores it.
 pub fn round_attribution_failed(env: &Env, repo: &Repo, batch: &str, why: &str) {
-    round_pass_incomplete(env, repo, batch, &format!("the attribution leg failed: {why}"));
+    round_pass_incomplete(
+        env,
+        repo,
+        batch,
+        &format!("the attribution leg failed: {why}"),
+    );
 }
 
 /// The corpus pass ended red without the queue hearing a verdict: recording it takes the round
 /// out of `CI_RUNNING`, where no eject is admitted.
 pub fn round_corpus_ended_red(env: &Env, repo: &Repo, batch: &str) {
-    round_pass_incomplete(env, repo, batch, "the corpus pass ended red; its members are attributed");
+    round_pass_incomplete(
+        env,
+        repo,
+        batch,
+        "the corpus pass ended red; its members are attributed",
+    );
 }
 
 /// The corpus re-run the attribution opened ended: its pass is incomplete, and certify owns any green.
 pub fn round_attribution_rerun_ended(env: &Env, repo: &Repo, batch: &str) {
-    round_pass_incomplete(env, repo, batch, "the attribution's corpus re-run ended; its members are probed");
+    round_pass_incomplete(
+        env,
+        repo,
+        batch,
+        "the attribution's corpus re-run ended; its members are probed",
+    );
 }
 
 fn round_pass_incomplete(env: &Env, repo: &Repo, batch: &str, reason: &str) {
-    match round_verb(env, &["pass-verdict", "--verdict", "incomplete", "--reason", reason, batch, &repo.name], "") {
+    match round_verb(
+        env,
+        &[
+            "pass-verdict",
+            "--verdict",
+            "incomplete",
+            "--reason",
+            reason,
+            batch,
+            &repo.name,
+        ],
+        "",
+    ) {
         Ok(r) if r.code == Some(0) => {}
-        Ok(r) => eprintln!("batcher {}: {}", repo.name, verb_failed("queue round pass-verdict", &r)),
+        Ok(r) => eprintln!(
+            "batcher {}: {}",
+            repo.name,
+            verb_failed("queue round pass-verdict", &r)
+        ),
         Err(e) => eprintln!("batcher {}: {e}", repo.name),
     }
 }
@@ -4163,7 +4774,9 @@ pub fn abandon_considered(cause: &str, ejected: Option<usize>) -> String {
     match ejected {
         None => format!("the batcher's {cause} abandon"),
         Some(0) => format!("the batcher's {cause} abandon; no member was ejected"),
-        Some(n) => format!("the batcher's {cause} abandon, after ejecting {n} member(s) it could implicate"),
+        Some(n) => format!(
+            "the batcher's {cause} abandon, after ejecting {n} member(s) it could implicate"
+        ),
     }
 }
 
@@ -4173,14 +4786,38 @@ pub fn round_abandon(env: &Env, repo: &Repo, batch: &str, why: &str, cause: &str
 }
 
 /// `ejected` is how many members the caller ejected from the round before abandoning it, when it knows.
-pub fn round_abandon_ejecting(env: &Env, repo: &Repo, batch: &str, why: &str, cause: &str, ejected: Option<usize>) -> bool {
-    round_abandon_considered(env, repo, batch, why, cause, &abandon_considered(cause, ejected))
+pub fn round_abandon_ejecting(
+    env: &Env,
+    repo: &Repo,
+    batch: &str,
+    why: &str,
+    cause: &str,
+    ejected: Option<usize>,
+) -> bool {
+    round_abandon_considered(
+        env,
+        repo,
+        batch,
+        why,
+        cause,
+        &abandon_considered(cause, ejected),
+    )
 }
 
 /// [`round_abandon_ejecting`] with the text `queue round abandon` is told the batcher considered.
-pub fn round_abandon_considered(env: &Env, repo: &Repo, batch: &str, why: &str, cause: &str, considered: &str) -> bool {
+pub fn round_abandon_considered(
+    env: &Env,
+    repo: &Repo,
+    batch: &str,
+    why: &str,
+    cause: &str,
+    considered: &str,
+) -> bool {
     if spira_config::round_ended::is_ended(&env.run, batch) {
-        println!("batcher {}: round {batch} has already ended — no second abandon", repo.name);
+        println!(
+            "batcher {}: round {batch} has already ended — no second abandon",
+            repo.name
+        );
         let files = crate::pace::Files::new(&env.run, &repo.name);
         if files.abandon_refused().is_some_and(|(b, _, _)| b == batch) {
             files.clear_abandon_refused();
@@ -4217,7 +4854,10 @@ pub fn round_abandon_considered(env: &Env, repo: &Repo, batch: &str, why: &str, 
         repo.name
     );
     if let Err(e) = files.record_abandon_refused(batch, cause, why) {
-        println!("batcher {}: could not record the refused abandon: {e}", repo.name);
+        println!(
+            "batcher {}: could not record the refused abandon: {e}",
+            repo.name
+        );
     }
     false
 }
@@ -4265,9 +4905,12 @@ fn round_verb_bg(env: &Env, args: &[&str], stdin: &str) -> Result<BgVerb, String
     cmd.stdin(Stdio::piped())
         .stdout(file(&out)?)
         .stderr(file(&err)?);
-    let (child, fed) = crate::gitport::start_fed(&mut cmd, stdin.as_bytes()).map_err(|e| format!("{what}: {e}"))?;
+    let (child, fed) = crate::gitport::start_fed(&mut cmd, stdin.as_bytes())
+        .map_err(|e| format!("{what}: {e}"))?;
     fed.map_err(|e| format!("{what}: stdin: {e}"))?;
-    child.answer_into(&out, &err).map_err(|e| format!("{what}: {e}"))?;
+    child
+        .answer_into(&out, &err)
+        .map_err(|e| format!("{what}: {e}"))?;
     Ok(BgVerb {
         child,
         what,
@@ -4481,7 +5124,13 @@ pub fn land_release_refused(code: Option<i32>) -> bool {
 }
 
 /// `queue round eject` of a member whose files the release refusal names.
-pub fn round_eject_release_refused(env: &Env, repo: &Repo, batch: &str, id: &str, line: &str) -> Result<(), String> {
+pub fn round_eject_release_refused(
+    env: &Env,
+    repo: &Repo,
+    batch: &str,
+    id: &str,
+    line: &str,
+) -> Result<(), String> {
     let reason = format!("Ejected by the merge queue's local round: the release built from the green round failed `release build` or `release verify`, and its output names files {id} changed. Evidence: {line}");
     round_eject_with(env, repo, batch, id, &reason, "release-verify")
 }
@@ -4647,11 +5296,13 @@ pub fn deny_list_snapshot(env: &Env, at: u64) -> Result<String, String> {
 pub fn deny_list_from(bin: &str, env: &Env, at: u64) -> Result<String, String> {
     // batch-job: a registry read, bounded by the registry's own busy timeout
     // FORK-EDGE: machine leg test-registry (deny-list snapshot at the cut)
-    let out = crate::gitport::output(Command::new(bin)
-        .args(["deny-list", "--at", &at.to_string()])
-        .env("SPIRA_HOME", &env.home)
-        .stdin(Stdio::null()))
-        .map_err(|e| format!("{bin} deny-list: {e}"))?;
+    let out = crate::gitport::output(
+        Command::new(bin)
+            .args(["deny-list", "--at", &at.to_string()])
+            .env("SPIRA_HOME", &env.home)
+            .stdin(Stdio::null()),
+    )
+    .map_err(|e| format!("{bin} deny-list: {e}"))?;
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
@@ -4707,7 +5358,11 @@ pub fn file_judgement(
         repo.name,
         j.suites.join(",")
     );
-    let body = format!("{}{}\n", judgement_body(&repo.name, j, members, evidence), red_output_line(red_output));
+    let body = format!(
+        "{}{}\n",
+        judgement_body(&repo.name, j, members, evidence),
+        red_output_line(red_output)
+    );
     let tmp_dir = env.run.join("tmp");
     fs::create_dir_all(&tmp_dir).map_err(|e| format!("{}: {e}", tmp_dir.display()))?;
     let tmp = tmp_dir.join(format!("judgement-{}-{}.txt", repo.name, now()));
@@ -4757,7 +5412,9 @@ pub fn flip_body(test: &str, round_branch: &str, red_output: Option<&Path>) -> S
         None => String::new(),
         Some(d) => match spira_config::red_pass::failing_block(d, test) {
             Some(block) => format!("\n\nFailing lines of {test} in the red pass:\n{block}"),
-            None => format!("\n\nThe red pass kept no failing block for {test} in round {round_branch}."),
+            None => format!(
+                "\n\nThe red pass kept no failing block for {test} in round {round_branch}."
+            ),
         },
     };
     format!(
@@ -4766,15 +5423,43 @@ pub fn flip_body(test: &str, round_branch: &str, red_output: Option<&Path>) -> S
     )
 }
 
-fn file_batcher_bead(env: &Env, repo: &Repo, tag: &str, title: &str, body: &str) -> Result<String, String> {
-    gate::flip::file_bead_via(&|c| crate::gitport::output(c), &env.run.join("tmp"), &repo.name, "batcher", tag, title, body)
+fn file_batcher_bead(
+    env: &Env,
+    repo: &Repo,
+    tag: &str,
+    title: &str,
+    body: &str,
+) -> Result<String, String> {
+    gate::flip::file_bead_via(
+        &|c| crate::gitport::output(c),
+        &env.run.join("tmp"),
+        &repo.name,
+        "batcher",
+        tag,
+        title,
+        body,
+    )
 }
 
 pub use gate::flip::{parse_disabled_row, DisabledRow};
 
 /// `test-registry disable` of `test` for the registry's own hold, as the batcher.
-pub fn registry_disable(bin: &str, env: &Env, test: &str, bead: &str, reason: &str) -> Result<DisabledRow, String> {
-    gate::flip::registry_disable_via(&|c| crate::gitport::output(c), bin, &env.home, test, bead, reason, "batcher")
+pub fn registry_disable(
+    bin: &str,
+    env: &Env,
+    test: &str,
+    bead: &str,
+    reason: &str,
+) -> Result<DisabledRow, String> {
+    gate::flip::registry_disable_via(
+        &|c| crate::gitport::output(c),
+        bin,
+        &env.home,
+        test,
+        bead,
+        reason,
+        "batcher",
+    )
 }
 
 fn flips_path(run: &Path, batch: &str) -> PathBuf {
@@ -4784,19 +5469,29 @@ fn flips_path(run: &Path, batch: &str) -> PathBuf {
 /// The registry ids each flip judgement of `batch` disabled, one judgement per line.
 pub fn flip_judgements(run: &Path, batch: &str) -> Vec<Vec<String>> {
     let text = fs::read_to_string(flips_path(run, batch)).unwrap_or_default();
-    text.lines().filter(|l| !l.is_empty()).map(|l| l.split(',').map(String::from).collect()).collect()
+    text.lines()
+        .filter(|l| !l.is_empty())
+        .map(|l| l.split(',').map(String::from).collect())
+        .collect()
 }
 
 /// Adds one judgement's disabled ids to the round's, which its later passes read.
 pub fn keep_flip_judgement(run: &Path, batch: &str, ids: &[String]) -> Result<(), String> {
     use std::io::Write;
     let path = flips_path(run, batch);
-    let mut file = fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     writeln!(file, "{}", ids.join(",")).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// `registry_disable` as the closure `disable_flips_with` takes.
-pub fn through_registry<'a>(bin: &'a str, env: &'a Env) -> impl FnMut(&str, &str, &str) -> Result<DisabledRow, String> + 'a {
+pub fn through_registry<'a>(
+    bin: &'a str,
+    env: &'a Env,
+) -> impl FnMut(&str, &str, &str) -> Result<DisabledRow, String> + 'a {
     move |test, bead, reason| registry_disable(bin, env, test, bead, reason)
 }
 
@@ -4811,8 +5506,10 @@ pub fn disable_flips_with(
 ) -> Result<Vec<DisabledRow>, String> {
     let mut rows = vec![];
     for (id, diagnosis) in flips {
-        let bead = file_bead(id).map_err(|e| format!("cannot file the follow-up for flipped {id}: {e}"))?;
-        let reason = format!("{id} flipped in {round_branch}; its mender answered flaky: {diagnosis}");
+        let bead = file_bead(id)
+            .map_err(|e| format!("cannot file the follow-up for flipped {id}: {e}"))?;
+        let reason =
+            format!("{id} flipped in {round_branch}; its mender answered flaky: {diagnosis}");
         let row = disable(id, &bead, &reason)
             .map_err(|e| format!("cannot disable flipped {id} (follow-up {bead}): {e}"))?;
         let list = crate::vm::DenySnapshot::from_pass(results)
@@ -4827,7 +5524,15 @@ pub fn disable_flips_with(
 
 /// [`disable_flips_with`] for the batcher's own round: each flip's bead quotes the failing lines
 /// of `red`, the red pass's kept output, and its row goes through `registry`.
-pub fn disable_flips_quoting(env: &Env, repo: &Repo, registry: &str, results: &Path, round_branch: &str, red: Option<&Path>, flips: &[(String, String)]) -> Result<Vec<DisabledRow>, String> {
+pub fn disable_flips_quoting(
+    env: &Env,
+    repo: &Repo,
+    registry: &str,
+    results: &Path,
+    round_branch: &str,
+    red: Option<&Path>,
+    flips: &[(String, String)],
+) -> Result<Vec<DisabledRow>, String> {
     disable_flips_with(
         &mut |id| file_flip_bead(env, repo, id, round_branch, red),
         &mut through_registry(registry, env),
@@ -4839,8 +5544,13 @@ pub fn disable_flips_quoting(env: &Env, repo: &Repo, registry: &str, results: &P
 
 /// Adds `row` to the deny list a pass of the round reads from `results`.
 pub fn add_row_to_pass(results: &Path, row: &crate::vm::LiftedRow) -> Result<(), String> {
-    let list = crate::vm::DenySnapshot::from_pass(results)
-        .ok_or_else(|| format!("{} holds no deny list to add {} to", results.display(), row.test))?;
+    let list = crate::vm::DenySnapshot::from_pass(results).ok_or_else(|| {
+        format!(
+            "{} holds no deny list to add {} to",
+            results.display(),
+            row.test
+        )
+    })?;
     let path = results.join(crate::vm::DenySnapshot::FILE);
     let next = list.with_row(&row.state, &row.test, &row.bead, row.until);
     fs::write(&path, &next.text).map_err(|e| format!("{}: {e}", path.display()))
@@ -4852,8 +5562,17 @@ pub fn member_claims(repo: &Repo, base_sha: &str, tip: &str, rows: &[String]) ->
     if rows.is_empty() {
         return vec![];
     }
-    let paths: Vec<String> = changed_paths_checked(repo, base_sha, tip).unwrap_or_default().into_iter().filter(|p| p.ends_with(".rs")).collect();
-    let read = |rev: &str| -> Vec<(String, Vec<u8>)> { paths.iter().filter_map(|p| file_at(repo, rev, p).map(|t| (p.clone(), t.into_bytes()))).collect() };
+    let paths: Vec<String> = changed_paths_checked(repo, base_sha, tip)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| p.ends_with(".rs"))
+        .collect();
+    let read = |rev: &str| -> Vec<(String, Vec<u8>)> {
+        paths
+            .iter()
+            .filter_map(|p| file_at(repo, rev, p).map(|t| (p.clone(), t.into_bytes())))
+            .collect()
+    };
     crate::claim::claimed_rows(rows, &read(base_sha), &read(tip))
 }
 
@@ -4861,11 +5580,15 @@ pub fn member_claims(repo: &Repo, base_sha: &str, tip: &str, rows: &[String]) ->
 pub fn registry_activate(bin: &str, env: &Env, test: &str, reason: &str) -> Result<(), String> {
     // batch-job: a registry write, bounded by the registry's own busy timeout
     // FORK-EDGE: machine leg test-registry (activate a claimed row the round landed green)
-    let out = crate::gitport::output(Command::new(bin)
-        .args(["activate", "--test", test, "--reason", reason, "--actor", "batcher"])
-        .env("SPIRA_HOME", &env.home)
-        .stdin(Stdio::null()))
-        .map_err(|e| format!("{bin} activate: {e}"))?;
+    let out = crate::gitport::output(
+        Command::new(bin)
+            .args([
+                "activate", "--test", test, "--reason", reason, "--actor", "batcher",
+            ])
+            .env("SPIRA_HOME", &env.home)
+            .stdin(Stdio::null()),
+    )
+    .map_err(|e| format!("{bin} activate: {e}"))?;
     if out.status.success() {
         return Ok(());
     }
@@ -4879,7 +5602,11 @@ pub fn registry_activate(bin: &str, env: &Env, test: &str, reason: &str) -> Resu
 
 /// Clears each claimed row a landed round left standing: one `activate` per row. Returns the
 /// rows it could not clear, with why; a failed clear never undoes the landing.
-pub fn activate_claimed_with(activate: &mut dyn FnMut(&str, &str) -> Result<(), String>, round: &str, claims: &[(String, String)]) -> Vec<(String, String)> {
+pub fn activate_claimed_with(
+    activate: &mut dyn FnMut(&str, &str) -> Result<(), String>,
+    round: &str,
+    claims: &[(String, String)],
+) -> Vec<(String, String)> {
     claims
         .iter()
         .filter_map(|(test, member)| {
@@ -4898,7 +5625,10 @@ pub struct LiftedRows {
 
 impl LiftedRows {
     pub fn new(rows: Vec<crate::vm::LiftedRow>) -> Self {
-        LiftedRows { rows, ..Default::default() }
+        LiftedRows {
+            rows,
+            ..Default::default()
+        }
     }
 
     /// (test, owner) of each row still lifted.
@@ -4906,7 +5636,12 @@ impl LiftedRows {
         self.rows
             .iter()
             .filter(|r| !self.restored.contains(&r.test))
-            .map(|r| (r.test.clone(), r.claimed_by.clone().unwrap_or_else(|| r.bead.clone())))
+            .map(|r| {
+                (
+                    r.test.clone(),
+                    r.claimed_by.clone().unwrap_or_else(|| r.bead.clone()),
+                )
+            })
             .collect()
     }
 
@@ -4922,7 +5657,11 @@ impl LiftedRows {
 
     /// Puts `owner`'s lifted rows back in the pass's deny list.
     pub fn restore_rows_of(&mut self, owner: &str, results: &Path) -> Result<(), String> {
-        for row in self.rows.iter().filter(|r| r.claimed_by.as_deref().unwrap_or(&r.bead) == owner) {
+        for row in self
+            .rows
+            .iter()
+            .filter(|r| r.claimed_by.as_deref().unwrap_or(&r.bead) == owner)
+        {
             if !self.restored.insert(row.test.clone()) {
                 continue;
             }
@@ -4935,9 +5674,15 @@ impl LiftedRows {
 /// The local calendar date of an epoch second.
 pub fn date_of(epoch: i64) -> String {
     // EXTERNAL: date — the local calendar date; std has no local time zone
-    run(Command::new("date").arg("-d").arg(format!("@{epoch}")).arg("+%F"), "date")
-        .map(|d| d.trim().to_string())
-        .unwrap_or_else(|_| epoch.to_string())
+    run(
+        Command::new("date")
+            .arg("-d")
+            .arg(format!("@{epoch}"))
+            .arg("+%F"),
+        "date",
+    )
+    .map(|d| d.trim().to_string())
+    .unwrap_or_else(|_| epoch.to_string())
 }
 
 // ---------------------------------------------------------------------------------------
@@ -5210,13 +5955,28 @@ mod pool_parity_tests {
     #[test_id(ts535y8)]
     #[test]
     fn an_eject_refused_for_a_running_pass_is_held_with_what_it_takes_to_issue_it_again() {
-        let run = |code| VerbRun { code: Some(code), out: String::new(), err: "queue round eject: a pass of round b is running (x.scope)\n".into() };
-        let held = eject_result(&run(QUEUE_PASS_RUNNING_EXIT), "sp-a", "why\nit", "s1,s2").unwrap_err();
+        let run = |code| VerbRun {
+            code: Some(code),
+            out: String::new(),
+            err: "queue round eject: a pass of round b is running (x.scope)\n".into(),
+        };
+        let held =
+            eject_result(&run(QUEUE_PASS_RUNNING_EXIT), "sp-a", "why\nit", "s1,s2").unwrap_err();
         let h = HeldEject::parse(&format!("eject of sp-a refused: {held}")).expect("held");
-        assert_eq!((h.id.as_str(), h.reason.as_str(), h.csv.as_str()), ("sp-a", "why\nit", "s1,s2"));
-        assert!(h.said.contains("a pass of round b is running"), "{}", h.said);
+        assert_eq!(
+            (h.id.as_str(), h.reason.as_str(), h.csv.as_str()),
+            ("sp-a", "why\nit", "s1,s2")
+        );
+        assert!(
+            h.said.contains("a pass of round b is running"),
+            "{}",
+            h.said
+        );
         let other = eject_result(&run(1), "sp-a", "r", "").unwrap_err();
-        assert!(HeldEject::parse(&other).is_none() && !other.contains(EJECT_HELD), "{other}");
+        assert!(
+            HeldEject::parse(&other).is_none() && !other.contains(EJECT_HELD),
+            "{other}"
+        );
         assert!(eject_result(&run(0), "sp-a", "r", "").is_ok());
     }
 
@@ -5241,71 +6001,162 @@ mod pool_parity_tests {
             serde_json::json!({"bead_id": "sp-c", "state": "CERTIFIED", "tip": "tc", "holds": []}),
         ];
         let (pool, left) = pool_rows(&rows, "spira", Land::Forge);
-        assert_eq!(pool.iter().map(|p| (p.0.as_str(), p.5)).collect::<Vec<_>>(), [("sp-c", false), ("sp-n", true)]);
-        assert_eq!(left, [LeftOut { id: "sp-u".into(), tip: "tu".into(), cause: Cause::Uncertified }]);
-        assert!(left[0].line("spira").contains("not certified"), "{}", left[0].line("spira"));
+        assert_eq!(
+            pool.iter().map(|p| (p.0.as_str(), p.5)).collect::<Vec<_>>(),
+            [("sp-c", false), ("sp-n", true)]
+        );
+        assert_eq!(
+            left,
+            [LeftOut {
+                id: "sp-u".into(),
+                tip: "tu".into(),
+                cause: Cause::Uncertified
+            }]
+        );
+        assert!(
+            left[0].line("spira").contains("not certified"),
+            "{}",
+            left[0].line("spira")
+        );
         let (pool, left) = pool_rows(&rows, "spira", Land::Local);
-        assert_eq!(pool.iter().map(|p| (p.0.as_str(), p.5)).collect::<Vec<_>>(), [("sp-c", false), ("sp-n", true), ("sp-u", true)]);
+        assert_eq!(
+            pool.iter().map(|p| (p.0.as_str(), p.5)).collect::<Vec<_>>(),
+            [("sp-c", false), ("sp-n", true), ("sp-u", true)]
+        );
         assert!(left.is_empty(), "{left:?}");
     }
 
     #[test_id(tw514ey)]
     #[test]
     fn a_member_stacked_on_an_uncertified_or_moved_row_is_left_out_with_it() {
-        let rows = [serde_json::json!({"bead_id": "sp-u", "state": "SUBMITTED", "tip": "tu", "holds": []})];
+        let rows = [
+            serde_json::json!({"bead_id": "sp-u", "state": "SUBMITTED", "tip": "tu", "holds": []}),
+        ];
         let mut left = pool_rows(&rows, "spira", Land::Forge).1;
-        left.push(LeftOut { id: "sp-m".into(), tip: "tm".into(), cause: Cause::TipMoved { branch_tip: "new".into() } });
-        left.push(LeftOut { id: "sp-w".into(), tip: "tw".into(), cause: Cause::NoContentRow });
-        let member = |id: &str, on: &str| Member { id: id.into(), tip: format!("t-{id}"), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: BTreeMap::from([(on.to_string(), "t".to_string())]), blocked_by: vec![], provisional: false, entangled: vec![] };
-        let (kept, dropped) = drop_stacked_on_barred(vec![member("sp-a", "sp-u"), member("sp-b", "sp-m"), member("sp-c", "sp-w")], barred_by_left(&left));
-        assert_eq!(kept.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["sp-c"]);
+        left.push(LeftOut {
+            id: "sp-m".into(),
+            tip: "tm".into(),
+            cause: Cause::TipMoved {
+                branch_tip: "new".into(),
+            },
+        });
+        left.push(LeftOut {
+            id: "sp-w".into(),
+            tip: "tw".into(),
+            cause: Cause::NoContentRow,
+        });
+        let member = |id: &str, on: &str| Member {
+            id: id.into(),
+            tip: format!("t-{id}"),
+            title: String::new(),
+            priority: None,
+            express: false,
+            base_fix: false,
+            certified_at: 0,
+            stack: BTreeMap::from([(on.to_string(), "t".to_string())]),
+            blocked_by: vec![],
+            provisional: false,
+            entangled: vec![],
+        };
+        let (kept, dropped) = drop_stacked_on_barred(
+            vec![
+                member("sp-a", "sp-u"),
+                member("sp-b", "sp-m"),
+                member("sp-c", "sp-w"),
+            ],
+            barred_by_left(&left),
+        );
+        assert_eq!(
+            kept.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["sp-c"]
+        );
         assert_eq!(ids_of(&dropped), ["sp-a", "sp-b"]);
     }
 
-    fn gate_own_pool(rows: &[serde_json::Value], changed: &[(&str, &[&str])]) -> (Vec<PoolRow>, Vec<LeftOut>) {
+    fn gate_own_pool(
+        rows: &[serde_json::Value],
+        changed: &[(&str, &[&str])],
+    ) -> (Vec<PoolRow>, Vec<LeftOut>) {
         let own = gate::def::parse("own gate.steps\nown gate/\nstep a\n").unwrap();
-        let changed = changed.iter().map(|(id, ps)| (id.to_string(), ps.iter().map(|p| p.to_string()).collect())).collect();
+        let changed = changed
+            .iter()
+            .map(|(id, ps)| (id.to_string(), ps.iter().map(|p| p.to_string()).collect()))
+            .collect();
         gate_own_left_out(pool_rows(rows, "spira", Land::Local).0, &own, &changed)
     }
 
     #[test_id(tl062tz)]
     #[test]
     fn a_submitted_item_touching_a_gate_own_file_is_left_out_naming_the_paths() {
-        let row = serde_json::json!({"bead_id": "sp-g", "state": "SUBMITTED", "tip": "tg", "holds": []});
-        let (pool, left) = gate_own_pool(std::slice::from_ref(&row), &[("sp-g", &["a.rs", "gate.steps"])]);
+        let row =
+            serde_json::json!({"bead_id": "sp-g", "state": "SUBMITTED", "tip": "tg", "holds": []});
+        let (pool, left) = gate_own_pool(
+            std::slice::from_ref(&row),
+            &[("sp-g", &["a.rs", "gate.steps"])],
+        );
         assert!(pool.is_empty());
-        assert_eq!(left, [LeftOut { id: "sp-g".into(), tip: "tg".into(), cause: Cause::GateUnjudged { paths: vec!["gate.steps".into()] } }]);
+        assert_eq!(
+            left,
+            [LeftOut {
+                id: "sp-g".into(),
+                tip: "tg".into(),
+                cause: Cause::GateUnjudged {
+                    paths: vec!["gate.steps".into()]
+                }
+            }]
+        );
         let (pool, left) = gate_own_pool(&[row], &[("sp-g", &["gate/src/fence.rs"])]);
         assert!(pool.is_empty());
-        assert_eq!(left[0].cause, Cause::GateUnjudged { paths: vec!["gate/src/fence.rs".into()] });
+        assert_eq!(
+            left[0].cause,
+            Cause::GateUnjudged {
+                paths: vec!["gate/src/fence.rs".into()]
+            }
+        );
     }
 
     #[test_id(tgkorkl)]
     #[test]
     fn the_same_item_certified_at_its_tip_is_cut() {
-        let row = serde_json::json!({"bead_id": "sp-g", "state": "CERTIFIED", "tip": "tg", "holds": []});
+        let row =
+            serde_json::json!({"bead_id": "sp-g", "state": "CERTIFIED", "tip": "tg", "holds": []});
         let (pool, left) = gate_own_pool(&[row], &[("sp-g", &["gate.steps"])]);
         assert!(left.is_empty());
-        assert_eq!(pool.iter().map(|p| (p.0.as_str(), p.5)).collect::<Vec<_>>(), [("sp-g", false)]);
+        assert_eq!(
+            pool.iter().map(|p| (p.0.as_str(), p.5)).collect::<Vec<_>>(),
+            [("sp-g", false)]
+        );
     }
 
     #[test_id(tfsco9o)]
     #[test]
     fn a_submitted_item_touching_no_gate_own_file_is_cut_provisional_as_today() {
-        let plain = serde_json::json!({"bead_id": "sp-o", "state": "SUBMITTED", "tip": "to", "holds": []});
+        let plain =
+            serde_json::json!({"bead_id": "sp-o", "state": "SUBMITTED", "tip": "to", "holds": []});
         let express = serde_json::json!({"bead_id": "sp-x", "state": "SUBMITTED", "tip": "tx", "holds": [], "express": true});
         let express_gate = serde_json::json!({"bead_id": "sp-y", "state": "SUBMITTED", "tip": "ty", "holds": [], "express": true});
         let (pool, left) = gate_own_pool(
             &[plain, express, express_gate],
-            &[("sp-o", &["spira-lc/src/work.rs"]), ("sp-x", &["spira-lc/src/work.rs"]), ("sp-y", &["gate.steps"])],
+            &[
+                ("sp-o", &["spira-lc/src/work.rs"]),
+                ("sp-x", &["spira-lc/src/work.rs"]),
+                ("sp-y", &["gate.steps"]),
+            ],
         );
-        assert_eq!(pool.iter().map(|p| (p.0.as_str(), p.5)).collect::<Vec<_>>(), [("sp-o", true), ("sp-x", true)]);
-        assert_eq!(left.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["sp-y"]);
+        assert_eq!(
+            pool.iter().map(|p| (p.0.as_str(), p.5)).collect::<Vec<_>>(),
+            [("sp-o", true), ("sp-x", true)]
+        );
+        assert_eq!(
+            left.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(),
+            ["sp-y"]
+        );
     }
 
     #[test_id(t7mjel7)]
     #[test]
-    fn an_unreadable_gate_definition_or_diff_leaves_out_provisional_rows_and_keeps_certified_ones() {
+    fn an_unreadable_gate_definition_or_diff_leaves_out_provisional_rows_and_keeps_certified_ones()
+    {
         let rows = [
             serde_json::json!({"bead_id": "sp-p", "state": "SUBMITTED", "tip": "tp", "holds": []}),
             serde_json::json!({"bead_id": "sp-c", "state": "CERTIFIED", "tip": "tc", "holds": []}),
@@ -5313,13 +6164,26 @@ mod pool_parity_tests {
         let pool = || pool_rows(&rows, "spira", Land::Local).0;
         let ids = |p: &[PoolRow]| p.iter().map(|r| r.0.clone()).collect::<Vec<_>>();
         let (kept, left) = gate_own_apply(pool(), Some("nonsense\n"), &mut |_| Ok(vec![]));
-        assert_eq!((ids(&kept), ids_of(&left)), (vec!["sp-c".to_string()], vec!["sp-p".to_string()]));
-        let (kept, left) = gate_own_apply(pool(), Some("own gate/\nstep a\n"), &mut |_| Err("boom".into()));
-        assert_eq!((ids(&kept), ids_of(&left)), (vec!["sp-c".to_string()], vec!["sp-p".to_string()]));
-        let (kept, left) = gate_own_apply(pool(), None, &mut |_| panic!("an ungated repo reads no diff"));
+        assert_eq!(
+            (ids(&kept), ids_of(&left)),
+            (vec!["sp-c".to_string()], vec!["sp-p".to_string()])
+        );
+        let (kept, left) = gate_own_apply(pool(), Some("own gate/\nstep a\n"), &mut |_| {
+            Err("boom".into())
+        });
+        assert_eq!(
+            (ids(&kept), ids_of(&left)),
+            (vec!["sp-c".to_string()], vec!["sp-p".to_string()])
+        );
+        let (kept, left) = gate_own_apply(pool(), None, &mut |_| {
+            panic!("an ungated repo reads no diff")
+        });
         assert_eq!((kept.len(), left.len()), (2, 0));
         let mut asked = Vec::new();
-        gate_own_apply(pool(), Some("own gate/\nstep a\n"), &mut |r| { asked.push(r.0.clone()); Ok(vec![]) });
+        gate_own_apply(pool(), Some("own gate/\nstep a\n"), &mut |r| {
+            asked.push(r.0.clone());
+            Ok(vec![])
+        });
         assert_eq!(asked, ["sp-p"]);
     }
 
@@ -5331,11 +6195,22 @@ mod pool_parity_tests {
     #[test]
     fn a_gate_unjudged_item_is_noted_once_per_tip() {
         let run = testkit::TempDir::new("batcher-cut-gate-unjudged");
-        let at = |tip: &str| [LeftOut { id: "sp-g".into(), tip: tip.into(), cause: Cause::GateUnjudged { paths: vec!["gate.steps".into()] } }];
+        let at = |tip: &str| {
+            [LeftOut {
+                id: "sp-g".into(),
+                tip: tip.into(),
+                cause: Cause::GateUnjudged {
+                    paths: vec!["gate.steps".into()],
+                },
+            }]
+        };
         let announce = |left: &[LeftOut]| announce_with(run.path(), "r", left, &mut |_, _| Ok(()));
         let first = announce(&at("t1"));
         assert_eq!(first.len(), 1);
-        assert!(first[0].contains("gate.steps") && first[0].contains("CERTIFIED"), "{first:?}");
+        assert!(
+            first[0].contains("gate.steps") && first[0].contains("CERTIFIED"),
+            "{first:?}"
+        );
         assert!(announce(&at("t1")).is_empty());
         assert_eq!(announce(&at("t2")).len(), 1);
     }
@@ -5362,18 +6237,35 @@ mod pool_parity_tests {
         for state in ["SUBMITTED", "CERTIFIED"] {
             let (pool, left) = pool_rows(&[row(state, "tr")], "spira", Land::Local);
             assert!(pool.is_empty(), "{state}");
-            assert_eq!(left[0].cause, Cause::RoundRed { cause: "round b-9 pass 2: tkfuiq1".into() });
-            assert!(left[0].line("spira").contains("round b-9 pass 2"), "{}", left[0].line("spira"));
+            assert_eq!(
+                left[0].cause,
+                Cause::RoundRed {
+                    cause: "round b-9 pass 2: tkfuiq1".into()
+                }
+            );
+            assert!(
+                left[0].line("spira").contains("round b-9 pass 2"),
+                "{}",
+                left[0].line("spira")
+            );
             let (pool, left) = pool_rows(&[row(state, "tnew")], "spira", Land::Local);
-            assert_eq!((pool.len(), left.len()), (1, 0), "{state}: a new tip is cut");
+            assert_eq!(
+                (pool.len(), left.len()),
+                (1, 0),
+                "{state}: a new tip is cut"
+            );
         }
     }
 
     #[test_id(tks4234)]
     #[test]
-    fn a_prerequisite_carrying_a_rounds_red_at_its_tip_bars_what_stacks_on_it_and_one_at_a_new_tip_does_not() {
+    fn a_prerequisite_carrying_a_rounds_red_at_its_tip_bars_what_stacks_on_it_and_one_at_a_new_tip_does_not(
+    ) {
         let row = |id: &str, tip: &str| serde_json::json!({"bead_id": id, "state": "CERTIFIED", "tip": tip, "holds": [], "round_red_tip": "tr"});
-        assert_eq!(barred_of(&[row("sp-r", "tr"), row("sp-m", "tm")]), ["sp-r".to_string()].into());
+        assert_eq!(
+            barred_of(&[row("sp-r", "tr"), row("sp-m", "tm")]),
+            ["sp-r".to_string()].into()
+        );
     }
 
     #[test_id(t6ohgxl)]
@@ -5387,8 +6279,14 @@ mod pool_parity_tests {
             row("cb-c", "cubby", "CERTIFIED", &[]),
         ];
         let (pool, left) = pool_rows(&rows, "spira", Land::Local);
-        assert_eq!(pool.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), ["sp-sc"]);
-        assert_eq!(left.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["sp-sh"]);
+        assert_eq!(
+            pool.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(),
+            ["sp-sc"]
+        );
+        assert_eq!(
+            left.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(),
+            ["sp-sh"]
+        );
         let branches = BTreeMap::from([("sp-sc".to_string(), "t".to_string())]);
         assert!(moved_tips(&pool, &branches).is_empty());
     }
@@ -5398,23 +6296,50 @@ mod pool_parity_tests {
     fn only_an_in_delivery_red_mark_that_bars_the_tip_and_follows_no_gate_pass_is_ejectable() {
         let row = |reason: &str, gate_key: serde_json::Value| serde_json::json!({"state": "IN_DELIVERY", "tip": "t", "reason": reason, "gate_key": gate_key});
         let null = serde_json::Value::Null;
-        assert_eq!(gate_red_of("sp-a", &row("gate-red: suites-failed", null.clone())), Some(("sp-a".into(), "t".into(), "suites-failed".into())));
-        assert_eq!(gate_red_of("sp-a", &row("gate-red: timeout", null.clone())), None, "a killed run says nothing about the tree");
-        assert_eq!(gate_red_of("sp-a", &row("gate-red: no-rebase", null.clone())), None);
-        assert_eq!(gate_red_of("sp-a", &row("gate-red: suites-failed", "round:k".into())), None, "a member whose gate passed is never preempted on a later mark");
-        assert_eq!(gate_red_of("sp-a", &row("delivered-from-submitted", null)), None);
+        assert_eq!(
+            gate_red_of("sp-a", &row("gate-red: suites-failed", null.clone())),
+            Some(("sp-a".into(), "t".into(), "suites-failed".into()))
+        );
+        assert_eq!(
+            gate_red_of("sp-a", &row("gate-red: timeout", null.clone())),
+            None,
+            "a killed run says nothing about the tree"
+        );
+        assert_eq!(
+            gate_red_of("sp-a", &row("gate-red: no-rebase", null.clone())),
+            None
+        );
+        assert_eq!(
+            gate_red_of("sp-a", &row("gate-red: suites-failed", "round:k".into())),
+            None,
+            "a member whose gate passed is never preempted on a later mark"
+        );
+        assert_eq!(
+            gate_red_of("sp-a", &row("delivered-from-submitted", null)),
+            None
+        );
     }
 
     #[test_id(tolbuup)]
     #[test]
     fn a_blocked_bead_is_named_with_its_dependency_once_per_tip() {
         let run = testkit::TempDir::new("batcher-cut-blocked");
-        let left = [LeftOut { id: "sp-c".into(), tip: "tc".into(), cause: Cause::Blocked { dep: "sp-p".into() } }];
+        let left = [LeftOut {
+            id: "sp-c".into(),
+            tip: "tc".into(),
+            cause: Cause::Blocked { dep: "sp-p".into() },
+        }];
         let announce = |left: &[LeftOut]| announce_with(run.path(), "r", left, &mut |_, _| Ok(()));
         let first = announce(&left);
         assert_eq!(first.len(), 1);
-        assert!(first[0].contains("sp-c") && first[0].contains("sp-p"), "{first:?}");
-        assert_eq!(fs::read_to_string(left_out_dir(run.path(), "r").join("sp-c")).unwrap(), "blocked tc\n");
+        assert!(
+            first[0].contains("sp-c") && first[0].contains("sp-p"),
+            "{first:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(left_out_dir(run.path(), "r").join("sp-c")).unwrap(),
+            "blocked tc\n"
+        );
         assert!(announce(&left).is_empty());
     }
 
@@ -5422,17 +6347,39 @@ mod pool_parity_tests {
     #[test]
     fn the_cut_names_every_bead_it_refuses_with_its_own_cause() {
         let pool_left = vec![
-            LeftOut { id: "sp-s".into(), tip: "ts".into(), cause: Cause::StackedOn { prereq: "sp-h".into() } },
-            LeftOut { id: "sp-n".into(), tip: "tn".into(), cause: Cause::NoContentRow },
+            LeftOut {
+                id: "sp-s".into(),
+                tip: "ts".into(),
+                cause: Cause::StackedOn {
+                    prereq: "sp-h".into(),
+                },
+            },
+            LeftOut {
+                id: "sp-n".into(),
+                tip: "tn".into(),
+                cause: Cause::NoContentRow,
+            },
         ];
         let tips: BTreeMap<String, String> = [("sp-c".to_string(), "tc".to_string())].into();
-        let refusals = [batcher::core::BlockedRefusal { id: "sp-c".into(), blocker: "sp-p".into() }];
+        let refusals = [batcher::core::BlockedRefusal {
+            id: "sp-c".into(),
+            blocker: "sp-p".into(),
+        }];
         let left = cut_left_out(pool_left, &tips, &refusals);
-        let causes: Vec<_> = left.iter().map(|l| (l.id.as_str(), l.tip.as_str(), l.cause.clone())).collect();
+        let causes: Vec<_> = left
+            .iter()
+            .map(|l| (l.id.as_str(), l.tip.as_str(), l.cause.clone()))
+            .collect();
         assert_eq!(
             causes,
             [
-                ("sp-s", "ts", Cause::StackedOn { prereq: "sp-h".into() }),
+                (
+                    "sp-s",
+                    "ts",
+                    Cause::StackedOn {
+                        prereq: "sp-h".into()
+                    }
+                ),
                 ("sp-n", "tn", Cause::NoContentRow),
                 ("sp-c", "tc", Cause::Blocked { dep: "sp-p".into() }),
             ]
@@ -5459,9 +6406,21 @@ mod pool_parity_tests {
             serde_json::json!({"bead_id": "sp-e", "state": "CERTIFIED", "tip": "te", "holds": [], "ejected_red_tip": "te"}),
         ];
         let (pool, left) = pool_rows(&rows, "spira", Land::Local);
-        assert_eq!(pool.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), ["sp-p"]);
-        let causes: Vec<_> = left.iter().map(|l| (l.id.as_str(), l.cause.clone())).collect();
-        assert_eq!(causes, [("sp-h", Cause::Held(vec!["manual".into()])), ("sp-e", Cause::EjectedRed)]);
+        assert_eq!(
+            pool.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(),
+            ["sp-p"]
+        );
+        let causes: Vec<_> = left
+            .iter()
+            .map(|l| (l.id.as_str(), l.cause.clone()))
+            .collect();
+        assert_eq!(
+            causes,
+            [
+                ("sp-h", Cause::Held(vec!["manual".into()])),
+                ("sp-e", Cause::EjectedRed)
+            ]
+        );
 
         let run = testkit::TempDir::new("batcher-cut-left-out");
         let noted = std::cell::RefCell::new(Vec::new());
@@ -5472,21 +6431,57 @@ mod pool_parity_tests {
             })
         };
         assert_eq!(announce(&left).len(), 2);
-        assert!(announce(&left).is_empty(), "an unchanged cause is named once");
+        assert!(
+            announce(&left).is_empty(),
+            "an unchanged cause is named once"
+        );
         let mut moved = left.clone();
         moved[1].tip = "te2".into();
         assert_eq!(announce(&moved).len(), 1, "a changed tip is named again");
-        moved[0].cause = Cause::TipMoved { branch_tip: "bt".into() };
+        moved[0].cause = Cause::TipMoved {
+            branch_tip: "bt".into(),
+        };
         let lines = announce(&moved);
-        assert!(lines.len() == 1 && lines[0].contains("spira/sp-h at bt"), "{lines:?}");
+        assert!(
+            lines.len() == 1 && lines[0].contains("spira/sp-h at bt"),
+            "{lines:?}"
+        );
         assert!(announce(&moved[..1]).is_empty());
-        assert!(!left_out_dir(run.path(), "r").join("sp-e").exists(), "a bead back in the pool loses its record");
-        assert_eq!(announce(&left).len(), 2, "and is named again if it is left out again");
+        assert!(
+            !left_out_dir(run.path(), "r").join("sp-e").exists(),
+            "a bead back in the pool loses its record"
+        );
+        assert_eq!(
+            announce(&left).len(),
+            2,
+            "and is named again if it is left out again"
+        );
 
-        let failing = announce_with(run.path(), "r", &left[..1].iter().cloned().map(|mut l| { l.id = "sp-n".into(); l }).collect::<Vec<_>>(), &mut |_, _| Err("down".into()));
+        let failing = announce_with(
+            run.path(),
+            "r",
+            &left[..1]
+                .iter()
+                .cloned()
+                .map(|mut l| {
+                    l.id = "sp-n".into();
+                    l
+                })
+                .collect::<Vec<_>>(),
+            &mut |_, _| Err("down".into()),
+        );
         assert_eq!(failing.len(), 1);
         assert_eq!(
-            announce_with(run.path(), "r", &[LeftOut { id: "sp-n".into(), ..left[0].clone() }], &mut |_, _| Ok(())).len(),
+            announce_with(
+                run.path(),
+                "r",
+                &[LeftOut {
+                    id: "sp-n".into(),
+                    ..left[0].clone()
+                }],
+                &mut |_, _| Ok(())
+            )
+            .len(),
             1,
             "a failed note leaves no record, so the line comes back"
         );
@@ -5496,18 +6491,58 @@ mod pool_parity_tests {
     #[test]
     fn each_cut_cause_line_names_what_readmits_the_bead() {
         let causes = [
-            (Cause::Refused { kind: "integration".into() }, "refused-integration", "(integration)", "a new tip"),
-            (Cause::Refused { kind: "image-absent".into() }, "refused-image-absent", "(image-absent)", "the host's store holding its testenv image"),
-            (Cause::NoSift, "no-sift", "no sift pass", "a sift pass at t1"),
-            (Cause::RoundFull { cap: 7 }, "round-full", "full at 7", "a later round"),
-            (Cause::OutsideFeature { root: "sp-f".into() }, "outside-feature", "feature sp-f", "the next cut"),
+            (
+                Cause::Refused {
+                    kind: "integration".into(),
+                },
+                "refused-integration",
+                "(integration)",
+                "a new tip",
+            ),
+            (
+                Cause::Refused {
+                    kind: "image-absent".into(),
+                },
+                "refused-image-absent",
+                "(image-absent)",
+                "the host's store holding its testenv image",
+            ),
+            (
+                Cause::NoSift,
+                "no-sift",
+                "no sift pass",
+                "a sift pass at t1",
+            ),
+            (
+                Cause::RoundFull { cap: 7 },
+                "round-full",
+                "full at 7",
+                "a later round",
+            ),
+            (
+                Cause::OutsideFeature {
+                    root: "sp-f".into(),
+                },
+                "outside-feature",
+                "feature sp-f",
+                "the next cut",
+            ),
         ];
         for (cause, tag, why, exit) in causes {
-            let l = LeftOut { id: "sp-a".into(), tip: "t1".into(), cause };
+            let l = LeftOut {
+                id: "sp-a".into(),
+                tip: "t1".into(),
+                cause,
+            };
             let line = l.line("r");
             assert_eq!(l.tag(), tag);
-            let (head, tail) = line.split_once(" — ").unwrap_or_else(|| panic!("no exit in {line}"));
-            assert!(head.starts_with("batcher r: sp-a left out of the cut: ") && head.contains(why), "{line}");
+            let (head, tail) = line
+                .split_once(" — ")
+                .unwrap_or_else(|| panic!("no exit in {line}"));
+            assert!(
+                head.starts_with("batcher r: sp-a left out of the cut: ") && head.contains(why),
+                "{line}"
+            );
             assert!(tail.contains(exit), "{line}");
         }
     }
@@ -5516,15 +6551,31 @@ mod pool_parity_tests {
     #[test]
     fn a_certified_tip_the_branch_moved_past_is_left_out_naming_the_branch_tip() {
         let row = |id: &str, tip: &str| (id.to_string(), tip.to_string(), 0, false, vec![], false);
-        let branches = BTreeMap::from([("sp-m".to_string(), "new".to_string()), ("sp-s".to_string(), "same".to_string())]);
+        let branches = BTreeMap::from([
+            ("sp-m".to_string(), "new".to_string()),
+            ("sp-s".to_string(), "same".to_string()),
+        ]);
         let pool = [row("sp-m", "old"), row("sp-s", "same"), row("sp-x", "gone")];
         let left = moved_tips(&pool, &branches);
-        let got: Vec<_> = left.iter().map(|l| (l.id.as_str(), l.cause.clone())).collect();
+        let got: Vec<_> = left
+            .iter()
+            .map(|l| (l.id.as_str(), l.cause.clone()))
+            .collect();
         assert_eq!(
             got,
             [
-                ("sp-m", Cause::TipMoved { branch_tip: "new".into() }),
-                ("sp-x", Cause::TipMoved { branch_tip: "no branch".into() })
+                (
+                    "sp-m",
+                    Cause::TipMoved {
+                        branch_tip: "new".into()
+                    }
+                ),
+                (
+                    "sp-x",
+                    Cause::TipMoved {
+                        branch_tip: "no branch".into()
+                    }
+                )
             ]
         );
     }
@@ -5565,8 +6616,8 @@ mod pool_parity_tests {
                 .into_iter()
                 .collect(),
             blocked_by: vec![],
-        provisional: false,
-        entangled: vec![],
+            provisional: false,
+            entangled: vec![],
         };
         let pool = || {
             vec![
@@ -5583,8 +6634,18 @@ mod pool_parity_tests {
         assert_eq!(
             causes,
             [
-                ("sp-q".to_string(), Cause::StackedOn { prereq: "sp-p".into() }),
-                ("sp-r".to_string(), Cause::StackedOn { prereq: "sp-q".into() }),
+                (
+                    "sp-q".to_string(),
+                    Cause::StackedOn {
+                        prereq: "sp-p".into()
+                    }
+                ),
+                (
+                    "sp-r".to_string(),
+                    Cause::StackedOn {
+                        prereq: "sp-q".into()
+                    }
+                ),
             ]
         );
         let (lifted, none) = drop_stacked_on_barred(pool(), Default::default());
@@ -5607,13 +6668,27 @@ mod result_path_tests {
         fs::write(ev.path().join("key1").join("test-b.sh.out"), "b").unwrap();
         let files = send_back_files(ev.path(), Some(pass.path()));
         let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
-        assert!(names.contains(&"pass-spira-lint.out") && names.contains(&"attribution-test-a.sh.out") && names.contains(&"attribution-key1-test-b.sh.out"), "{names:?}");
+        assert!(
+            names.contains(&"pass-spira-lint.out")
+                && names.contains(&"attribution-test-a.sh.out")
+                && names.contains(&"attribution-key1-test-b.sh.out"),
+            "{names:?}"
+        );
         assert!(names.iter().all(|n| !n.contains('/')));
         let mut cache = None;
         let mut made = 0;
-        let a = send_back_entry(&mut cache, || { made += 1; Ok("round-1-0".into()) });
-        let b = send_back_entry(&mut cache, || { made += 1; Ok("round-2-0".into()) });
-        assert_eq!((a, b, made), (Some("round-1-0".into()), Some("round-1-0".into()), 1));
+        let a = send_back_entry(&mut cache, || {
+            made += 1;
+            Ok("round-1-0".into())
+        });
+        let b = send_back_entry(&mut cache, || {
+            made += 1;
+            Ok("round-2-0".into())
+        });
+        assert_eq!(
+            (a, b, made),
+            (Some("round-1-0".into()), Some("round-1-0".into()), 1)
+        );
     }
 
     fn tmpdir(tag: &str) -> testkit::TempDir {
@@ -5788,7 +6863,12 @@ mod fail_line_tests {
         fs::write(results.join("test-b.sh.out"), "not ok 2 - b broke\n").unwrap();
         let reds = vec!["test-a.sh".to_string(), "test-b.sh".to_string()];
         let why = keep_red_evidence(run.path(), "b1", "judged red: VERDICT", &reds, Ok(7));
-        let at = why.lines().last().unwrap().strip_prefix("evidence kept: ").expect(&why);
+        let at = why
+            .lines()
+            .last()
+            .unwrap()
+            .strip_prefix("evidence kept: ")
+            .expect(&why);
         assert!(!at.starts_with(results.to_str().unwrap()), "{at}");
         let kept = fs::read_to_string(at).unwrap();
         for text in [&why, &kept] {
@@ -5814,7 +6894,11 @@ mod fail_line_tests {
         )
         .unwrap();
         let why = keep_red_evidence(run.path(), "b1", "red", &["unit-tests".to_string()], Ok(7));
-        assert!(why.contains("a::slow ran over 60 s, then passed") && why.contains("a::lost ran over 120 s, did not finish"), "{why}");
+        assert!(
+            why.contains("a::slow ran over 60 s, then passed")
+                && why.contains("a::lost ran over 120 s, did not finish"),
+            "{why}"
+        );
     }
 
     #[test_id(tbucgnt)]
@@ -5823,22 +6907,40 @@ mod fail_line_tests {
         let run = testkit::TempDir::new("batcher-cut-prune-results");
         let rounds = run.path().join("rounds");
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86400);
-        for n in ["spira-old.results", "spira-open.results", "cubby-old.results"] {
+        for n in [
+            "spira-old.results",
+            "spira-open.results",
+            "cubby-old.results",
+        ] {
             fs::create_dir_all(rounds.join(n)).unwrap();
-            fs::File::open(rounds.join(n)).unwrap().set_modified(old).unwrap();
+            fs::File::open(rounds.join(n))
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
         }
         fs::write(rounds.join("spira-old.result"), "x").unwrap();
-        fs::File::open(rounds.join("spira-old.result")).unwrap().set_modified(old).unwrap();
+        fs::File::open(rounds.join("spira-old.result"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
         let corpus = run.path().join("corpus");
         fs::create_dir_all(&corpus).unwrap();
         fs::write(corpus.join("test-red.sh.out"), "FAIL\n").unwrap();
         let prune = RoundsPrune {
             scope: RoundsScope {
                 home: "spira".into(),
-                repos: [("spira".to_string(), Ok(vec!["spira-open".to_string()])), ("cubby".to_string(), Ok(Vec::new()))].into(),
+                repos: [
+                    ("spira".to_string(), Ok(vec!["spira-open".to_string()])),
+                    ("cubby".to_string(), Ok(Vec::new())),
+                ]
+                .into(),
                 writing: vec!["spira-b9".into()],
             },
-            retention: spira_config::results_retention::Retention { keep_days: 7, max: 50, rounds_keep: 100 },
+            retention: spira_config::results_retention::Retention {
+                keep_days: 7,
+                max: 50,
+                rounds_keep: 100,
+            },
         };
         let kept = keep_round_results(run.path(), "spira-b9", &corpus, Some(&prune));
         assert!(!rounds.join("spira-old.results").exists());
@@ -5888,13 +6990,32 @@ mod fail_line_tests {
         let results = run.path().join("rounds").join("b1.results");
         fs::create_dir_all(&results).unwrap();
         let test = "the_wal_stays_within_three_checkpoint_intervals_while_reads_never_stop";
-        fs::write(results.join("integration-tests.out"), format!("running 1 test\nFAIL {test}\n    thread 'x' panicked at x.rs:1:1:\n    boom\n")).unwrap();
-        fs::write(results.join("integration.json"), format!(r#"{{"stage":"integration-tests","verdict":"red","failed":["{test}"]}}"#)).unwrap();
+        fs::write(
+            results.join("integration-tests.out"),
+            format!(
+                "running 1 test\nFAIL {test}\n    thread 'x' panicked at x.rs:1:1:\n    boom\n"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            results.join("integration.json"),
+            format!(r#"{{"stage":"integration-tests","verdict":"red","failed":["{test}"]}}"#),
+        )
+        .unwrap();
         let why = keep_red_evidence(run.path(), "b1", "red", &["unit-tests".to_string()], Ok(7));
         fs::remove_dir_all(&results).unwrap();
-        let at = why.lines().last().unwrap().strip_prefix("evidence kept: ").expect(&why);
+        let at = why
+            .lines()
+            .last()
+            .unwrap()
+            .strip_prefix("evidence kept: ")
+            .expect(&why);
         let kept = fs::read_to_string(at).unwrap();
-        assert!(kept.contains(&format!("integration-tests failed: {test}")) && kept.contains(&format!("FAIL {test}")), "{kept}");
+        assert!(
+            kept.contains(&format!("integration-tests failed: {test}"))
+                && kept.contains(&format!("FAIL {test}")),
+            "{kept}"
+        );
         assert!(kept.contains("panicked at x.rs:1:1"), "{kept}");
     }
 
@@ -5904,13 +7025,28 @@ mod fail_line_tests {
         let run = testkit::TempDir::new("batcher-cut-evidence-capture");
         let results = run.path().join("rounds").join("b1.results");
         fs::create_dir_all(&results).unwrap();
-        let capture: Vec<String> = (1..=40).map(|i| format!("    stall-capture: backtrace: #{i} frame_{i}")).collect();
-        let noise: Vec<String> = (1..=100).map(|i| format!("        PASS [   0.001s] ({i}/100) tiny t::quick_{i}")).collect();
+        let capture: Vec<String> = (1..=40)
+            .map(|i| format!("    stall-capture: backtrace: #{i} frame_{i}"))
+            .collect();
+        let noise: Vec<String> = (1..=100)
+            .map(|i| format!("        PASS [   0.001s] ({i}/100) tiny t::quick_{i}"))
+            .collect();
         fs::write(results.join("unit-tests.out"), format!("UNIT-TESTS-RED: TIMEOUT test=t::hangs\nFAIL tiny t::bad\n    panicked at x.rs:1:1\nTIMEOUT tiny t::hangs\n    stall-capture: wchan: thread 7 t::hangs: pipe_read\n    stall-capture: io: rchar: 5\n{}\n--- last output of the log ---\n{}\n", capture.join("\n"), noise.join("\n"))).unwrap();
-        fs::write(results.join("unit.json"), r#"{"stage":"unit-tests","verdict":"red","failed":["t::hangs"]}"#).unwrap();
+        fs::write(
+            results.join("unit.json"),
+            r#"{"stage":"unit-tests","verdict":"red","failed":["t::hangs"]}"#,
+        )
+        .unwrap();
         let why = keep_red_evidence(run.path(), "b1", "red", &["unit-tests".to_string()], Ok(7));
-        assert!(why.contains("stall-capture: wchan: thread 7 t::hangs: pipe_read") && why.contains("stall-capture: io: rchar: 5"), "{why}");
-        assert!(why.contains("frame_40"), "the capture is carried whole, not cut at a panic's length: {why}");
+        assert!(
+            why.contains("stall-capture: wchan: thread 7 t::hangs: pipe_read")
+                && why.contains("stall-capture: io: rchar: 5"),
+            "{why}"
+        );
+        assert!(
+            why.contains("frame_40"),
+            "the capture is carried whole, not cut at a panic's length: {why}"
+        );
     }
 
     fn pass_and_corpus(run: &Path, corpus_has_b: bool) -> (PathBuf, PathBuf) {
@@ -5935,9 +7071,18 @@ mod fail_line_tests {
         keep_round_results(run.path(), "b1", &pass, None);
         fs::remove_dir_all(&pass).unwrap();
         let kept = overlay_round_results(run.path(), "b1", &corpus);
-        assert_eq!(fs::read_to_string(kept.join("test-a.sh.out")).unwrap(), "not ok 1 - broke\n");
-        assert_eq!(fs::read_to_string(kept.join("test-b.sh.out")).unwrap(), "new");
-        assert_eq!(fs::read_to_string(kept.join("test-a.sh.result")).unwrap(), "red\n");
+        assert_eq!(
+            fs::read_to_string(kept.join("test-a.sh.out")).unwrap(),
+            "not ok 1 - broke\n"
+        );
+        assert_eq!(
+            fs::read_to_string(kept.join("test-b.sh.out")).unwrap(),
+            "new"
+        );
+        assert_eq!(
+            fs::read_to_string(kept.join("test-a.sh.result")).unwrap(),
+            "red\n"
+        );
     }
 
     #[test_id(twayf3s)]
@@ -5950,7 +7095,10 @@ mod fail_line_tests {
         assert!(kept.join("test-a.sh.out").is_file());
         let kept = keep_attribution_results(run.path(), "b1", &corpus, false, None);
         assert!(!kept.join("test-a.sh.out").exists());
-        assert_eq!(fs::read_to_string(kept.join("test-b.sh.out")).unwrap(), "new");
+        assert_eq!(
+            fs::read_to_string(kept.join("test-b.sh.out")).unwrap(),
+            "new"
+        );
     }
 
     #[test_id(t92tr1z)]
@@ -5960,8 +7108,14 @@ mod fail_line_tests {
         let (pass, _) = pass_and_corpus(run.path(), true);
         let kept = keep_round_results(run.path(), "b1", &pass, None);
         keep_attributed_pass(run.path(), "b1", &kept, None);
-        assert_eq!(fs::read_to_string(kept.join("test-a.sh.out")).unwrap(), "not ok 1 - broke\n");
-        assert_eq!(fs::read_to_string(kept.join("test-a.sh.result")).unwrap(), "red\n");
+        assert_eq!(
+            fs::read_to_string(kept.join("test-a.sh.out")).unwrap(),
+            "not ok 1 - broke\n"
+        );
+        assert_eq!(
+            fs::read_to_string(kept.join("test-a.sh.result")).unwrap(),
+            "red\n"
+        );
     }
 
     #[test_id(t0jjrkx)]
@@ -5972,7 +7126,10 @@ mod fail_line_tests {
         let kept = keep_round_results(run.path(), "b1", &pass, None);
         let other = kept.join("..").join(kept.file_name().unwrap());
         keep_attributed_pass(run.path(), "b1", &other, None);
-        assert_eq!(fs::read_to_string(kept.join("test-a.sh.result")).unwrap(), "red\n");
+        assert_eq!(
+            fs::read_to_string(kept.join("test-a.sh.result")).unwrap(),
+            "red\n"
+        );
     }
 
     #[test_id(tnilu09)]
@@ -5983,7 +7140,10 @@ mod fail_line_tests {
         keep_round_results(run.path(), "b1", &pass, None);
         fs::remove_dir_all(&pass).unwrap();
         let kept = overlay_round_results(run.path(), "b1", &corpus);
-        assert_eq!(fs::read_to_string(kept.join("test-a.sh.out")).unwrap(), "not ok 1 - broke\n");
+        assert_eq!(
+            fs::read_to_string(kept.join("test-a.sh.out")).unwrap(),
+            "not ok 1 - broke\n"
+        );
         let why = keep_red_evidence(run.path(), "b1", "red", &["test-a.sh".to_string()], Ok(7));
         assert!(why.contains("test-a.sh: not ok 1 - broke"), "{why}");
     }
@@ -5994,9 +7154,18 @@ mod fail_line_tests {
         let d = testkit::TempDir::new("batcher-cut-ejection");
         fs::write(d.path().join("test-a.sh.out"), "---- t::boom stdout ----\nthread 't::boom' panicked at x/y.rs:7:1:\nit broke\n\nfailures:\n").unwrap();
         fs::write(d.path().join("test-green.sh.out"), "all fine\n").unwrap();
-        let steps = red_suite_steps(d.path(), None, &["test-a.sh".to_string(), "test-missing.sh".to_string()]);
+        let steps = red_suite_steps(
+            d.path(),
+            None,
+            &["test-a.sh".to_string(), "test-missing.sh".to_string()],
+        );
         let digest = spira_config::ejection::digest_steps("t1", &[], &[], &steps);
-        assert!(digest.contains("FAIL t::boom at x/y.rs:7") && digest.contains("it broke") && !digest.contains("all fine"), "{digest}");
+        assert!(
+            digest.contains("FAIL t::boom at x/y.rs:7")
+                && digest.contains("it broke")
+                && !digest.contains("all fine"),
+            "{digest}"
+        );
     }
 
     #[test_id(thmsrbv)]
@@ -6009,7 +7178,13 @@ mod fail_line_tests {
         fs::write(results.path().join("both.out"), "from results\n").unwrap();
         let suites = ["spira-lint".to_string(), "both".to_string()];
         let steps = red_suite_steps(results.path(), Some(pass.path()), &suites);
-        assert_eq!(steps, vec![("spira-lint".to_string(), "pass lint text\n".to_string()), ("both".to_string(), "from results\n".to_string())]);
+        assert_eq!(
+            steps,
+            vec![
+                ("spira-lint".to_string(), "pass lint text\n".to_string()),
+                ("both".to_string(), "from results\n".to_string())
+            ]
+        );
         assert!(red_suite_steps(results.path(), None, &suites[..1]).is_empty());
     }
 
@@ -6018,13 +7193,27 @@ mod fail_line_tests {
     fn a_sole_members_record_has_a_step_per_red_suite_only_when_the_suites_are_named_separately() {
         let results = testkit::TempDir::new("batcher-cut-sole-results");
         let pass = testkit::TempDir::new("batcher-cut-sole-pass");
-        fs::write(pass.path().join("test-a.sh.out"), "ok 1 - fine\nnot ok 2 - it broke\n").unwrap();
+        fs::write(
+            pass.path().join("test-a.sh.out"),
+            "ok 1 - fine\nnot ok 2 - it broke\n",
+        )
+        .unwrap();
         fs::write(pass.path().join("test-b.sh.out"), "not ok 1 - also broke\n").unwrap();
         let digest = |suites: &[String]| {
-            spira_config::ejection::digest_steps("t", &[], &[], &red_suite_steps(results.path(), Some(pass.path()), suites))
+            spira_config::ejection::digest_steps(
+                "t",
+                &[],
+                &[],
+                &red_suite_steps(results.path(), Some(pass.path()), suites),
+            )
         };
         let apart = digest(&["test-a.sh".to_string(), "test-b.sh".to_string()]);
-        for want in ["STEP test-a.sh", "not ok 2 - it broke", "STEP test-b.sh", "not ok 1 - also broke"] {
+        for want in [
+            "STEP test-a.sh",
+            "not ok 2 - it broke",
+            "STEP test-b.sh",
+            "not ok 1 - also broke",
+        ] {
             assert!(apart.contains(want), "{want}: {apart}");
         }
         let joined = digest(&["test-a.sh,test-b.sh".to_string()]);
@@ -6105,7 +7294,10 @@ mod land_exit_tests {
     fn a_base_moved_land_refusal_is_read_from_its_exit() {
         assert!(land_base_moved(Some(LAND_BASE_MOVED_EXIT)));
         assert!(land_release_refused(Some(LAND_RELEASE_REFUSED_EXIT)));
-        assert_eq!(classify_land_exit(Some(LAND_RELEASE_REFUSED_EXIT)), LandOutcome::Refused);
+        assert_eq!(
+            classify_land_exit(Some(LAND_RELEASE_REFUSED_EXIT)),
+            LandOutcome::Refused
+        );
         assert!(!land_base_moved(Some(1)) && !land_base_moved(Some(7)) && !land_base_moved(None));
     }
 
@@ -6126,7 +7318,9 @@ mod land_exit_tests {
         );
         assert!(r[1].why.ends_with("paths: a.rs"), "{r:?}");
         assert!(r.iter().all(|r| r.image.is_none()), "{r:?}");
-        let r = parse_refused("refused=sp-a kind=image-absent image=53aa why=sp-a: build it image=prose\n");
+        let r = parse_refused(
+            "refused=sp-a kind=image-absent image=53aa why=sp-a: build it image=prose\n",
+        );
         assert_eq!(
             (r[0].kind.as_str(), r[0].image.as_deref(), r[0].why.as_str()),
             ("image-absent", Some("53aa"), "sp-a: build it image=prose")
@@ -6168,28 +7362,55 @@ mod land_exit_tests {
 
     #[test_id(tcl1a2b)]
     #[test]
-    fn a_member_that_edits_inside_a_disabled_tests_body_claims_its_row_and_one_that_edits_another_test_does_not() {
+    fn a_member_that_edits_inside_a_disabled_tests_body_claims_its_row_and_one_that_edits_another_test_does_not(
+    ) {
         let rows = vec!["test:t0aaaaa".to_string()];
         let repo = repo_at(Path::new("fx"));
         let git = claims_member(vec![("a.rs", CLAIM_BASE.replace("one()", "three()"))]);
         assert_eq!(member_claims(&repo, "base", "tip", &rows), ["test:t0aaaaa"]);
         drop(git);
         let _git = claims_member(vec![("a.rs", CLAIM_BASE.replace("two()", "three()"))]);
-        assert_eq!(member_claims(&repo, "base", "tip", &rows), Vec::<String>::new());
+        assert_eq!(
+            member_claims(&repo, "base", "tip", &rows),
+            Vec::<String>::new()
+        );
     }
 
     #[test_id(tcl3c4d)]
     #[test]
     fn a_member_that_renames_and_moves_the_test_with_an_identical_body_claims_nothing() {
-        let _git = claims_member(vec![("sub/b.rs", CLAIM_BASE.replace("fn t()", "fn renamed()"))]);
-        assert_eq!(member_claims(&repo_at(Path::new("fx")), "base", "tip", &["test:t0aaaaa".to_string()]), Vec::<String>::new());
+        let _git = claims_member(vec![(
+            "sub/b.rs",
+            CLAIM_BASE.replace("fn t()", "fn renamed()"),
+        )]);
+        assert_eq!(
+            member_claims(
+                &repo_at(Path::new("fx")),
+                "base",
+                "tip",
+                &["test:t0aaaaa".to_string()]
+            ),
+            Vec::<String>::new()
+        );
     }
 
     #[test_id(tcl5e6f)]
     #[test]
     fn a_landing_with_a_claimed_row_standing_activates_it_once_naming_the_member_and_round() {
-        let row = |claimed_by: Option<&str>| crate::vm::LiftedRow { state: "disabled".into(), test: "test:t0aaaaa".into(), bead: "sp-own".into(), until: -1, claimed_by: claimed_by.map(String::from) };
-        let rows = LiftedRows::new(vec![row(Some("sp-m")), crate::vm::LiftedRow { test: "test:t0bbbbb".into(), ..row(None) }]);
+        let row = |claimed_by: Option<&str>| crate::vm::LiftedRow {
+            state: "disabled".into(),
+            test: "test:t0aaaaa".into(),
+            bead: "sp-own".into(),
+            until: -1,
+            claimed_by: claimed_by.map(String::from),
+        };
+        let rows = LiftedRows::new(vec![
+            row(Some("sp-m")),
+            crate::vm::LiftedRow {
+                test: "test:t0bbbbb".into(),
+                ..row(None)
+            },
+        ]);
         let mut seen = vec![];
         let failed = activate_claimed_with(
             &mut |t, r| {
@@ -6200,8 +7421,18 @@ mod land_exit_tests {
             &rows.standing_claims(),
         );
         assert!(failed.is_empty());
-        assert_eq!(seen, [("test:t0aaaaa".to_string(), "body changed by sp-m; green in round r9".to_string())]);
-        assert_eq!(rows.standing()[0], ("test:t0aaaaa".to_string(), "sp-m".to_string()), "the claimer owns the row for the round");
+        assert_eq!(
+            seen,
+            [(
+                "test:t0aaaaa".to_string(),
+                "body changed by sp-m; green in round r9".to_string()
+            )]
+        );
+        assert_eq!(
+            rows.standing()[0],
+            ("test:t0aaaaa".to_string(), "sp-m".to_string()),
+            "the claimer owns the row for the round"
+        );
     }
 
     #[test_id(tb7u376)]
@@ -6311,12 +7542,39 @@ mod land_exit_tests {
         let record = store_view::Record {
             id: "r2".into(),
             state: "CI_RUNNING".into(),
-            fields: [("head", "bbb"), ("base", "aaa"), ("members", "sp-c:tc sp-d:td"), ("worktree", "w2"), ("opened", "1000"), ("red", "test-x.sh"), ("ejected", "sp-a sp-b "), ("ejected_by", "batcher concierge ")].map(|(k, v)| (k.to_string(), v.to_string())).to_vec(),
+            fields: [
+                ("head", "bbb"),
+                ("base", "aaa"),
+                ("members", "sp-c:tc sp-d:td"),
+                ("worktree", "w2"),
+                ("opened", "1000"),
+                ("red", "test-x.sh"),
+                ("ejected", "sp-a sp-b "),
+                ("ejected_by", "batcher concierge "),
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .to_vec(),
         };
-        let round = store_view::Round { phase: "certifying".into(), record };
+        let round = store_view::Round {
+            phase: "certifying".into(),
+            record,
+        };
         assert_eq!(
             open_round_of(&round, 1090),
-            OpenRound { id: "r2".into(), members: vec!["sp-c".into(), "sp-d".into()], tips: vec!["tc".into(), "td".into()], head: "bbb".into(), base: "aaa".into(), worktree: "w2".into(), phase: "certifying".into(), red: true, red_suites: vec!["test-x.sh".into()], ejected: vec!["sp-a".into(), "sp-b".into()], ejected_by: vec!["batcher".into(), "concierge".into()], age_secs: 90 }
+            OpenRound {
+                id: "r2".into(),
+                members: vec!["sp-c".into(), "sp-d".into()],
+                tips: vec!["tc".into(), "td".into()],
+                head: "bbb".into(),
+                base: "aaa".into(),
+                worktree: "w2".into(),
+                phase: "certifying".into(),
+                red: true,
+                red_suites: vec!["test-x.sh".into()],
+                ejected: vec!["sp-a".into(), "sp-b".into()],
+                ejected_by: vec!["batcher".into(), "concierge".into()],
+                age_secs: 90
+            }
         );
     }
 
@@ -6332,10 +7590,19 @@ mod land_exit_tests {
                 .collect::<Vec<_>>(),
             [("r1", "h1", false, 90), ("r2", "h2", true, 30)]
         );
-        assert_eq!(rounds.iter().map(|r| r.base.as_str()).collect::<Vec<_>>(), ["b0", "h1"]);
+        assert_eq!(
+            rounds.iter().map(|r| r.base.as_str()).collect::<Vec<_>>(),
+            ["b0", "h1"]
+        );
         assert_eq!(rounds[0].members, ["sp-a", "sp-b"]);
         assert_eq!(rounds[0].tips, ["ta", "tb"]);
-        assert_eq!(split_members("sp-a:ta sp-b"), (vec!["sp-a".to_string(), "sp-b".to_string()], vec!["ta".to_string(), String::new()]));
+        assert_eq!(
+            split_members("sp-a:ta sp-b"),
+            (
+                vec!["sp-a".to_string(), "sp-b".to_string()],
+                vec!["ta".to_string(), String::new()]
+            )
+        );
         assert!(open_rounds_of("round=none\nrepo=spira\n").is_empty());
     }
 
@@ -6344,7 +7611,13 @@ mod land_exit_tests {
     fn status_lists_the_beads_a_round_has_had_ejected() {
         let out = "round=open\nbatch_id=r1\nejected=sp-a sp-b \nround2=open\nround2_batch_id=r2\nround2_ejected=sp-c \n";
         let rounds = open_rounds_of(out);
-        assert_eq!((rounds[0].ejected.clone(), rounds[1].ejected.clone()), (vec!["sp-a".to_string(), "sp-b".to_string()], vec!["sp-c".to_string()]));
+        assert_eq!(
+            (rounds[0].ejected.clone(), rounds[1].ejected.clone()),
+            (
+                vec!["sp-a".to_string(), "sp-b".to_string()],
+                vec!["sp-c".to_string()]
+            )
+        );
     }
 
     #[test_id(tp6mqdm)]
@@ -6457,7 +7730,11 @@ pub fn lifecycle_tests_env(dir: &Path) -> Env {
         pause_lift_after: 900,
         round_slack: 600,
         land_unpause: None,
-        results_retention: spira_config::results_retention::Retention { keep_days: 7, max: 50, rounds_keep: 100 },
+        results_retention: spira_config::results_retention::Retention {
+            keep_days: 7,
+            max: 50,
+            rounds_keep: 100,
+        },
         commit: Err("no release".into()),
         repo: Err("no release".into()),
     }
@@ -6547,25 +7824,61 @@ mod port_start_tests {
     fn a_background_round_verb_is_fed_its_members_and_its_wait_reads_the_answer_from_its_files() {
         let d = testkit::TempDir::new("io-bg-verb");
         let env = lifecycle_tests_env(d.path());
-        let repo = Repo { name: "alpha".into(), path: PathBuf::new(), base: "main".into(), forge: PathBuf::new(), land: Land::Local };
+        let repo = Repo {
+            name: "alpha".into(),
+            path: PathBuf::new(),
+            base: "main".into(),
+            forge: PathBuf::new(),
+            land: Land::Local,
+        };
         let port = Fake::install(|c| match c.args[1].as_str() {
             "stage" => Some(Ok("batch=r2\n".into())),
             "stage-test" => Some(Err("refused: red\n".into())),
             _ => None,
         });
-        let member = Member { id: "sp-a".into(), tip: "t1".into(), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: Default::default(), blocked_by: vec![], provisional: false, entangled: vec![] };
-        let files = || fs::read_dir(d.path()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("round-bg-")).count();
+        let member = Member {
+            id: "sp-a".into(),
+            tip: "t1".into(),
+            title: String::new(),
+            priority: None,
+            express: false,
+            base_fix: false,
+            certified_at: 0,
+            stack: Default::default(),
+            blocked_by: vec![],
+            provisional: false,
+            entangled: vec![],
+        };
+        let files = || {
+            fs::read_dir(d.path())
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with("round-bg-"))
+                .count()
+        };
         let staged = round_stage_spawn(&env, &repo, Path::new("wt"), &[member]).unwrap();
         assert_eq!(files(), 2);
         let run = staged.wait().unwrap();
-        assert_eq!((run.code, run.out.as_str(), run.err.as_str()), (Some(0), "batch=r2\n", ""));
+        assert_eq!(
+            (run.code, run.out.as_str(), run.err.as_str()),
+            (Some(0), "batch=r2\n", "")
+        );
         let run = round_stage_test_spawn(&env, &repo).unwrap().wait().unwrap();
-        assert_eq!((run.code, run.out.as_str(), run.err.as_str()), (Some(1), "", "refused: red\n"));
+        assert_eq!(
+            (run.code, run.out.as_str(), run.err.as_str()),
+            (Some(1), "", "refused: red\n")
+        );
         assert_eq!(files(), 0, "wait removes what it read");
         let calls = port.calls();
-        assert_eq!(calls[0].line(), "round stage alpha --members-file - --worktree wt");
+        assert_eq!(
+            calls[0].line(),
+            "round stage alpha --members-file - --worktree wt"
+        );
         assert_eq!(calls[0].stdin, b"sp-a:t1\n");
-        assert_eq!((calls[1].line().as_str(), calls[1].stdin.len()), ("round stage-test alpha", 0));
+        assert_eq!(
+            (calls[1].line().as_str(), calls[1].stdin.len()),
+            ("round stage-test alpha", 0)
+        );
     }
 
     #[test_id(txdmlmq)]
@@ -6573,15 +7886,35 @@ mod port_start_tests {
     fn a_flip_bead_is_filed_through_the_port_and_its_id_is_read_from_the_json() {
         let d = testkit::TempDir::new("io-file-flip-bead");
         let env = lifecycle_tests_env(d.path());
-        let repo = Repo { name: "alpha".into(), path: PathBuf::new(), base: "main".into(), forge: PathBuf::new(), land: Land::Local };
+        let repo = Repo {
+            name: "alpha".into(),
+            path: PathBuf::new(),
+            base: "main".into(),
+            forge: PathBuf::new(),
+            land: Land::Local,
+        };
         // Filing puts the release's own tools on the child's PATH, which takes a config to name.
-        let toml = spira_config::process::fixture_toml(d.path(), &[]).display().to_string();
+        let toml = spira_config::process::fixture_toml(d.path(), &[])
+            .display()
+            .to_string();
         let release = d.path().join("release").display().to_string();
-        let _env = testkit::env(&[("SPIRA_TOML", Some(&toml)), (spira_config::RELEASE_ENV, Some(&release))]);
-        let port = Fake::install(|c| (c.program == "bead.sh").then(|| Ok("{\"id\":\"sp-new\"}\n".into())));
-        assert_eq!(file_flip_bead(&env, &repo, "test:t0aaaaa", "spira/queue/1", None), Ok("sp-new".to_string()));
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", Some(&toml)),
+            (spira_config::RELEASE_ENV, Some(&release)),
+        ]);
+        let port =
+            Fake::install(|c| (c.program == "bead.sh").then(|| Ok("{\"id\":\"sp-new\"}\n".into())));
+        assert_eq!(
+            file_flip_bead(&env, &repo, "test:t0aaaaa", "spira/queue/1", None),
+            Ok("sp-new".to_string())
+        );
         let line = port.lines().join("\n");
-        assert!(line.starts_with("file alpha: test:t0aaaaa flipped in a batcher round") && line.contains("--for batcher --repo alpha --harness-title --body-file") && line.ends_with("--json"), "{line}");
+        assert!(
+            line.starts_with("file alpha: test:t0aaaaa flipped in a batcher round")
+                && line.contains("--for batcher --repo alpha --harness-title --body-file")
+                && line.ends_with("--json"),
+            "{line}"
+        );
     }
 }
 
@@ -6592,7 +7925,8 @@ mod forge_release_tests {
     #[test_id(tmh5ivt)]
     #[test]
     fn a_declared_forge_script_is_a_stand_in_run_with_bash_and_the_default_runs_in_process() {
-        let port = crate::gitport::Fake::install(|c| (c.program == "bash").then(|| Ok("armed\n".into())));
+        let port =
+            crate::gitport::Fake::install(|c| (c.program == "bash").then(|| Ok("armed\n".into())));
         let repo = Repo {
             name: "r".into(),
             path: PathBuf::from("tmp/r"),
@@ -6602,7 +7936,10 @@ mod forge_release_tests {
         };
         let r = forge_run(&repo, "pr-arm-queue", &["merge"]).unwrap();
         assert_eq!((r.code, r.out.as_str()), (0, "armed\n"));
-        assert_eq!(port.lines(), ["tmp/forge-fixture.sh pr-arm-queue tmp/r merge"]);
+        assert_eq!(
+            port.lines(),
+            ["tmp/forge-fixture.sh pr-arm-queue tmp/r merge"]
+        );
         assert_eq!(
             forge::client::route_of(Path::new("forge")),
             forge::client::Route::InProcess
@@ -6629,7 +7966,8 @@ mod forge_release_tests {
             lc_answer(Ok(Reply {
                 code: 0,
                 out: "[]".into(),
-                err: String::new(), read_ended: false
+                err: String::new(),
+                read_ended: false
             })),
             Ok("[]".into())
         );
@@ -6637,7 +7975,8 @@ mod forge_release_tests {
             lc_answer(Ok(Reply {
                 code: 3,
                 out: "x\nrefused: held\n".into(),
-                err: String::new(), read_ended: false
+                err: String::new(),
+                read_ended: false
             })),
             Err("spira-lc exited 3: refused: held".into())
         );
@@ -6686,8 +8025,14 @@ mod forge_release_tests {
     fn a_certify_failure_is_typed_by_its_exit_code_and_never_by_its_words() {
         let kind = |code, said: &str| certify_failure(code, said.into()).kind;
         assert_eq!(kind(Some(CERTIFY_ENV_RC), "no VM"), CutKind::Infra);
-        assert_eq!(kind(Some(CERTIFY_LOST_RC), "INCOMPLETE reason=vm-lost"), CutKind::Infra);
-        assert_eq!(kind(Some(3), "certify exited 4 in words only"), CutKind::Other);
+        assert_eq!(
+            kind(Some(CERTIFY_LOST_RC), "INCOMPLETE reason=vm-lost"),
+            CutKind::Infra
+        );
+        assert_eq!(
+            kind(Some(3), "certify exited 4 in words only"),
+            CutKind::Other
+        );
         assert_eq!(kind(None, ""), CutKind::Other);
     }
 }
@@ -6709,16 +8054,29 @@ mod abandon_hold_tests {
     fn fake_queue() -> QueueFake {
         let (live, refuse) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(true)));
         let (l, r) = (live.clone(), refuse.clone());
-        let port = Fake::install(move |c| match c.args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-            ["round", "abandon", ..] if c.program == "queue" && r.get() => Some(Err("queue round abandon: refused\n".into())),
-            ["round", "abandon", ..] if c.program == "queue" => {
-                l.set(false);
-                Some(Ok(String::new()))
-            }
-            ["round", "status", ..] if c.program == "queue" => Some(Ok(if l.get() { "round=open\nbatch_id=r1\nphase=opened\n".into() } else { "round=none\n".into() })),
-            _ => None,
-        });
-        QueueFake { _port: port, live, refuse }
+        let port =
+            Fake::install(
+                move |c| match c.args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                    ["round", "abandon", ..] if c.program == "queue" && r.get() => {
+                        Some(Err("queue round abandon: refused\n".into()))
+                    }
+                    ["round", "abandon", ..] if c.program == "queue" => {
+                        l.set(false);
+                        Some(Ok(String::new()))
+                    }
+                    ["round", "status", ..] if c.program == "queue" => Some(Ok(if l.get() {
+                        "round=open\nbatch_id=r1\nphase=opened\n".into()
+                    } else {
+                        "round=none\n".into()
+                    })),
+                    _ => None,
+                },
+            );
+        QueueFake {
+            _port: port,
+            live,
+            refuse,
+        }
     }
 
     fn repo(name: &str) -> Repo {
@@ -6736,18 +8094,41 @@ mod abandon_hold_tests {
     fn a_batcher_prune_keeps_each_registered_repos_open_round_and_the_one_being_written() {
         let d = testkit::TempDir::new("batcher-prune-scope");
         let _queue = Fake::install(|c| {
-            (c.program == "queue").then(|| Ok(if c.args[2] == "beta" { "round=open\nbatch_id=hand-beta\n".into() } else { "round=none\n".into() }))
+            (c.program == "queue").then(|| {
+                Ok(if c.args[2] == "beta" {
+                    "round=open\nbatch_id=hand-beta\n".into()
+                } else {
+                    "round=none\n".into()
+                })
+            })
         });
         let rounds = d.path().join("rounds");
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86400);
-        for n in ["hand-beta.results", "hand-writing.results", "beta-old.results", "alpha-old.results"] {
+        for n in [
+            "hand-beta.results",
+            "hand-writing.results",
+            "beta-old.results",
+            "alpha-old.results",
+        ] {
             fs::create_dir_all(rounds.join(n)).unwrap();
-            fs::File::open(rounds.join(n)).unwrap().set_modified(old).unwrap();
+            fs::File::open(rounds.join(n))
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
         }
         let home = [("SPIRA_HOME_REPO".to_string(), "alpha".to_string())].into();
-        let registry = spira_config::repos::Registry::new(Some("alpha | a | queue.local\nbeta | b | queue.local\n"), &home, Path::new("harness"));
+        let registry = spira_config::repos::Registry::new(
+            Some("alpha | a | queue.local\nbeta | b | queue.local\n"),
+            &home,
+            Path::new("harness"),
+        );
         let prune = rounds_prune_over(&lifecycle_tests_env(d.path()), &registry, "hand-writing");
-        prune.retention.prune_rounds("batcher", &rounds, &prune.scope, spira_config::vtime::now_epoch());
+        prune.retention.prune_rounds(
+            "batcher",
+            &rounds,
+            &prune.scope,
+            spira_config::vtime::now_epoch(),
+        );
         assert!(rounds.join("hand-beta.results").exists());
         assert!(rounds.join("hand-writing.results").exists());
         assert!(!rounds.join("beta-old.results").exists());
@@ -6772,9 +8153,20 @@ mod abandon_hold_tests {
         let d = testkit::TempDir::new("flip-judgements");
         std::fs::create_dir_all(d.path().join("rounds")).unwrap();
         assert!(flip_judgements(d.path(), "r1").is_empty());
-        keep_flip_judgement(d.path(), "r1", &["test:t0facta".into(), "test:t0factb".into()]).unwrap();
+        keep_flip_judgement(
+            d.path(),
+            "r1",
+            &["test:t0facta".into(), "test:t0factb".into()],
+        )
+        .unwrap();
         keep_flip_judgement(d.path(), "r1", &["test:t0factc".into()]).unwrap();
-        assert_eq!(flip_judgements(d.path(), "r1"), vec![vec!["test:t0facta".to_string(), "test:t0factb".into()], vec!["test:t0factc".to_string()]]);
+        assert_eq!(
+            flip_judgements(d.path(), "r1"),
+            vec![
+                vec!["test:t0facta".to_string(), "test:t0factb".into()],
+                vec!["test:t0factc".to_string()]
+            ]
+        );
         assert!(flip_judgements(d.path(), "r2").is_empty());
     }
 
@@ -6785,13 +8177,27 @@ mod abandon_hold_tests {
         let queue = fake_queue();
         let e = lifecycle_tests_env(d.path());
         let r = repo("alpha");
-        assert_eq!(abandon_hold(&e, &r), None, "control: nothing refused, nothing held");
+        assert_eq!(
+            abandon_hold(&e, &r),
+            None,
+            "control: nothing refused, nothing held"
+        );
         assert!(!round_abandon(&e, &r, "r1", "red", "ci-red"));
-        assert_eq!(abandon_hold(&e, &r).as_deref(), Some("r1"), "still refused: the cut holds");
+        assert_eq!(
+            abandon_hold(&e, &r).as_deref(),
+            Some("r1"),
+            "still refused: the cut holds"
+        );
         queue.refuse.set(false);
-        assert_eq!(abandon_hold(&e, &r), None, "the retry abandoned it: the cut proceeds");
+        assert_eq!(
+            abandon_hold(&e, &r),
+            None,
+            "the retry abandoned it: the cut proceeds"
+        );
         assert!(
-            crate::pace::Files::new(&e.run, "alpha").abandon_refused().is_none(),
+            crate::pace::Files::new(&e.run, "alpha")
+                .abandon_refused()
+                .is_none(),
             "the record is gone once the round is"
         );
     }
@@ -6802,19 +8208,51 @@ mod abandon_hold_tests {
         let d = testkit::TempDir::new("abandon-considered");
         let port = Fake::install(|c| (c.program == "queue").then(|| Ok(String::new())));
         let e = lifecycle_tests_env(d.path());
-        assert!(round_abandon_considered(&e, &repo("alpha"), "r1", "red", "round-flip-limit", "8 probes named no member (8 red on the failing tests, 0 green, 0 with no verdict)"));
+        assert!(round_abandon_considered(
+            &e,
+            &repo("alpha"),
+            "r1",
+            "red",
+            "round-flip-limit",
+            "8 probes named no member (8 red on the failing tests, 0 green, 0 with no verdict)"
+        ));
         let abandon = port.calls().remove(0);
         let argv = abandon.line();
-        assert!(argv.contains("abandon r1 alpha") && argv.contains("--cause round-flip-limit"), "{argv}");
-        assert_eq!(abandon.var("QUEUE_ABANDON_CONSIDERED"), Some("8 probes named no member (8 red on the failing tests, 0 green, 0 with no verdict)"));
+        assert!(
+            argv.contains("abandon r1 alpha") && argv.contains("--cause round-flip-limit"),
+            "{argv}"
+        );
+        assert_eq!(
+            abandon.var("QUEUE_ABANDON_CONSIDERED"),
+            Some(
+                "8 probes named no member (8 red on the failing tests, 0 green, 0 with no verdict)"
+            )
+        );
     }
 
     struct Lc(std::sync::Mutex<Vec<(Vec<String>, Option<String>)>>);
     impl spira_store::lc_call::Transport for Lc {
-        fn exchange(&self, argv: &[String], stdin: Option<&str>, _: std::time::Duration) -> Result<spira_store::lc_call::Reply, String> {
-            self.0.lock().unwrap().push((argv.to_vec(), stdin.map(str::to_string)));
-            let out = if argv[0] == "show-batch" { r#"{"progress":{"passes":2}}"# } else { "" };
-            Ok(spira_store::lc_call::Reply { code: 0, out: out.into(), err: String::new(), read_ended: false })
+        fn exchange(
+            &self,
+            argv: &[String],
+            stdin: Option<&str>,
+            _: std::time::Duration,
+        ) -> Result<spira_store::lc_call::Reply, String> {
+            self.0
+                .lock()
+                .unwrap()
+                .push((argv.to_vec(), stdin.map(str::to_string)));
+            let out = if argv[0] == "show-batch" {
+                r#"{"progress":{"passes":2}}"#
+            } else {
+                ""
+            };
+            Ok(spira_store::lc_call::Reply {
+                code: 0,
+                out: out.into(),
+                err: String::new(),
+                read_ended: false,
+            })
         }
     }
 
@@ -6844,7 +8282,10 @@ mod abandon_hold_tests {
         let r = repo("alpha");
         assert!(!round_abandon(&e, &r, "r1", "red", "ci-red"));
         let files = crate::pace::Files::new(&e.run, "alpha");
-        assert!(files.abandon_refused().is_some(), "control: the refusal was recorded");
+        assert!(
+            files.abandon_refused().is_some(),
+            "control: the refusal was recorded"
+        );
         spira_config::round_ended::mark_abandoned(&e.run, "r1");
         assert!(round_abandon(&e, &r, "r1", "red", "ci-red"));
         assert!(files.abandon_refused().is_none());
@@ -6885,7 +8326,6 @@ mod abandon_hold_tests {
         assert_eq!(g.tests["solo"], ["other"]);
         assert!(!g.tests.contains_key("store"));
     }
-
 }
 
 #[cfg(test)]
@@ -6894,23 +8334,36 @@ mod leftover_path_tests {
     use crate::gitport::FakeGit;
 
     fn repo() -> Repo {
-        Repo { name: "alpha".into(), path: "fx/repo".into(), base: "main".into(), forge: PathBuf::new(), land: Land::Local }
+        Repo {
+            name: "alpha".into(),
+            path: "fx/repo".into(),
+            base: "main".into(),
+            forge: PathBuf::new(),
+            land: Land::Local,
+        }
     }
 
     /// A repository whose worktree list names `registered`; `worktree add` makes the worktree.
     fn worktrees(registered: Option<PathBuf>) -> FakeGit {
-        FakeGit::install(move |c| match c.args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-            ["worktree", "prune"] | ["reset", "-q", "--hard", "sha"] | ["clean", "-qfd"] => Some(Ok(String::new())),
-            ["worktree", "list", "--porcelain"] => {
-                let mine = registered.as_ref().map(|p| format!("worktree {}\n", p.display())).unwrap_or_default();
-                Some(Ok(format!("worktree fx/repo\n{mine}")))
-            }
-            ["worktree", "add", "-q", "--detach", wt, "sha"] => {
-                std::fs::create_dir_all(Path::new(wt).join(".git")).unwrap();
-                Some(Ok(String::new()))
-            }
-            _ => None,
-        })
+        FakeGit::install(
+            move |c| match c.args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                ["worktree", "prune"] | ["reset", "-q", "--hard", "sha"] | ["clean", "-qfd"] => {
+                    Some(Ok(String::new()))
+                }
+                ["worktree", "list", "--porcelain"] => {
+                    let mine = registered
+                        .as_ref()
+                        .map(|p| format!("worktree {}\n", p.display()))
+                        .unwrap_or_default();
+                    Some(Ok(format!("worktree fx/repo\n{mine}")))
+                }
+                ["worktree", "add", "-q", "--detach", wt, "sha"] => {
+                    std::fs::create_dir_all(Path::new(wt).join(".git")).unwrap();
+                    Some(Ok(String::new()))
+                }
+                _ => None,
+            },
+        )
     }
 
     #[test_id(ta0ptym)]
@@ -6922,8 +8375,14 @@ mod leftover_path_tests {
         std::fs::write(wt.join("target/release/leftover"), "x").unwrap();
         let _git = worktrees(None);
         let cleared = worktree_reset_with(&repo(), &wt, "sha", &|| Ok(vec![])).unwrap();
-        assert!(cleared.is_some_and(|c| c.contains("not a worktree")), "the outcome names the clearing");
-        assert!(wt.join(".git").exists(), "a worktree stands at the path now");
+        assert!(
+            cleared.is_some_and(|c| c.contains("not a worktree")),
+            "the outcome names the clearing"
+        );
+        assert!(
+            wt.join(".git").exists(),
+            "a worktree stands at the path now"
+        );
         assert!(!wt.join("target").exists(), "the leftover files are gone");
     }
 
@@ -6936,9 +8395,15 @@ mod leftover_path_tests {
         std::fs::write(wt.join("target/leftover"), "x").unwrap();
         let _git = worktrees(None);
         let before = runtime::ports::thread_read_calls().expect("syscr is readable");
-        let err = clear_unregistered(&repo(), &wt, &|| Ok(vec!["spira-run-batcher.local-alpha.abc.leg.service".into()])).unwrap_err();
+        let err = clear_unregistered(&repo(), &wt, &|| {
+            Ok(vec!["spira-run-batcher.local-alpha.abc.leg.service".into()])
+        })
+        .unwrap_err();
         let reads = runtime::ports::read_calls_since(before).unwrap();
-        assert!(err.contains("spira-run-batcher.local-alpha.abc.leg.service"), "{err}");
+        assert!(
+            err.contains("spira-run-batcher.local-alpha.abc.leg.service"),
+            "{err}"
+        );
         assert!(wt.join("target/leftover").exists(), "nothing was removed");
         assert!(reads <= 2, "the fixture reads at most its own files; a process-table walk reads every pid, this made {reads} reads");
     }
@@ -6963,9 +8428,23 @@ mod leftover_path_tests {
         std::fs::create_dir_all(wt.join(".git")).unwrap();
         std::fs::write(wt.join("kept-untracked"), "x").unwrap();
         let git = worktrees(Some(wt.clone()));
-        assert_eq!(worktree_reset_with(&repo(), &wt, "sha", &|| Ok(vec![])), Ok(None));
-        assert!(wt.join("kept-untracked").exists(), "nothing was removed by hand");
-        assert_eq!(git.lines(), ["worktree prune", "worktree list --porcelain", "reset -q --hard sha", "clean -qfd"]);
+        assert_eq!(
+            worktree_reset_with(&repo(), &wt, "sha", &|| Ok(vec![])),
+            Ok(None)
+        );
+        assert!(
+            wt.join("kept-untracked").exists(),
+            "nothing was removed by hand"
+        );
+        assert_eq!(
+            git.lines(),
+            [
+                "worktree prune",
+                "worktree list --porcelain",
+                "reset -q --hard sha",
+                "clean -qfd"
+            ]
+        );
     }
 }
 
@@ -6975,35 +8454,71 @@ mod config_key_tests {
     use crate::gitport::FakeGit;
 
     fn repo() -> Repo {
-        Repo { name: "alpha".into(), path: "fx/config-keys".into(), base: "main".into(), forge: PathBuf::new(), land: Land::Local }
+        Repo {
+            name: "alpha".into(),
+            path: "fx/config-keys".into(),
+            base: "main".into(),
+            forge: PathBuf::new(),
+            land: Land::Local,
+        }
     }
 
     #[test_id(t3tb7o2)]
     #[test]
-    fn gate_own_check_leaves_out_a_provisional_row_that_moves_an_owned_file_and_skips_an_ungated_ref() {
+    fn gate_own_check_leaves_out_a_provisional_row_that_moves_an_owned_file_and_skips_an_ungated_ref(
+    ) {
         let landing_ref = |gated: bool| {
             FakeGit::install(move |c| {
                 Some(Ok(match c.line().as_str() {
                     "rev-parse main" => "base\n".to_string(),
-                    "ls-tree --name-only base gate.steps" => if gated { "gate.steps\n" } else { "" }.to_string(),
+                    "ls-tree --name-only base gate.steps" => {
+                        if gated { "gate.steps\n" } else { "" }.to_string()
+                    }
                     "show base:gate.steps" => "own spira/fence.sh\nstep true\n".to_string(),
                     // Only --no-renames lists a moved file's old path.
-                    "diff --name-only --no-renames base...mover" => "elsewhere.sh\nspira/fence.sh\n".to_string(),
+                    "diff --name-only --no-renames base...mover" => {
+                        "elsewhere.sh\nspira/fence.sh\n".to_string()
+                    }
                     "diff --name-only --no-renames base...bystander" => "other\n".to_string(),
                     _ => return None,
                 }))
             })
         };
-        let row = |id: &str, tip: &str| (id.to_string(), tip.to_string(), 0u64, false, Vec::<String>::new(), true);
+        let row = |id: &str, tip: &str| {
+            (
+                id.to_string(),
+                tip.to_string(),
+                0u64,
+                false,
+                Vec::<String>::new(),
+                true,
+            )
+        };
         let git = landing_ref(true);
-        let (kept, left) = gate_own_check(&repo(), vec![row("sp-m", "mover"), row("sp-b", "bystander")]).unwrap();
-        assert_eq!(kept.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), vec!["sp-b"]);
+        let (kept, left) = gate_own_check(
+            &repo(),
+            vec![row("sp-m", "mover"), row("sp-b", "bystander")],
+        )
+        .unwrap();
+        assert_eq!(
+            kept.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+            vec!["sp-b"]
+        );
         assert_eq!(left.len(), 1);
-        assert_eq!(left[0].cause, Cause::GateUnjudged { paths: vec!["spira/fence.sh".into()] });
+        assert_eq!(
+            left[0].cause,
+            Cause::GateUnjudged {
+                paths: vec!["spira/fence.sh".into()]
+            }
+        );
         drop(git);
         let _git = landing_ref(false);
         let (kept, left) = gate_own_check(&repo(), vec![row("sp-m", "mover")]).unwrap();
-        assert_eq!((kept.len(), left.len()), (1, 0), "a landing ref with no gate.steps skips the check");
+        assert_eq!(
+            (kept.len(), left.len()),
+            (1, 0),
+            "a landing ref with no gate.steps skips the check"
+        );
     }
 }
 
@@ -7066,11 +8581,25 @@ mod eject_args_tests {
     fn a_returned_members_reason_leads_with_the_mender_and_keeps_the_first_fail_line() {
         let fails = [("test-x.sh".to_string(), "boom at x.rs:9".to_string())];
         let lead = "Returned by the mender of test-x.sh in pass 2 of b-1: bad at x.rs:9";
-        assert_eq!(crate::io::returned_lead(&["test-x.sh".into()], 2, "b-1", "bad at x.rs:9"), lead);
-        let r = crate::io::eject_reason("sp-a", &["test-x.sh".into()], &fails, true, Some(lead), None);
+        assert_eq!(
+            crate::io::returned_lead(&["test-x.sh".into()], 2, "b-1", "bad at x.rs:9"),
+            lead
+        );
+        let r = crate::io::eject_reason(
+            "sp-a",
+            &["test-x.sh".into()],
+            &fails,
+            true,
+            Some(lead),
+            None,
+        );
         assert_eq!(r, format!("{lead} First FAIL, test-x.sh: boom at x.rs:9"));
-        let plain = crate::io::eject_reason("sp-a", &["test-x.sh".into()], &fails, false, None, None);
-        assert!(plain.contains("is stacked on a member that turned"), "{plain}");
+        let plain =
+            crate::io::eject_reason("sp-a", &["test-x.sh".into()], &fails, false, None, None);
+        assert!(
+            plain.contains("is stacked on a member that turned"),
+            "{plain}"
+        );
         assert_eq!(
             plain,
             "Ejected by the merge queue's local attribution (pre-PR): spira/sp-a is stacked on a member that turned red on: test-x.sh. First FAIL, test-x.sh: boom at x.rs:9"
@@ -7078,23 +8607,41 @@ mod eject_args_tests {
     }
 
     fn resolved() -> batcher::pathattr::ResolutionPaths {
-        batcher::pathattr::ResolutionPaths { sha: "abc123".into(), onto_label: "local/main".into(), paths: vec!["x.rs".into()] }
+        batcher::pathattr::ResolutionPaths {
+            sha: "abc123".into(),
+            onto_label: "local/main".into(),
+            paths: vec!["x.rs".into()],
+        }
     }
 
     #[test_id(tz6iqux)]
     #[test]
-    fn a_reason_for_a_member_that_entered_at_a_resolution_names_the_resolution_and_who_is_at_fault() {
+    fn a_reason_for_a_member_that_entered_at_a_resolution_names_the_resolution_and_who_is_at_fault()
+    {
         let fails = [("test-x.sh".to_string(), "boom at x.rs:9".to_string())];
         let suites = ["test-x.sh".to_string()];
-        let own = crate::io::eject_reason("sp-a", &suites, &fails, true, None, Some((&resolved(), batcher::pathattr::Fault::Member)));
+        let own = crate::io::eject_reason(
+            "sp-a",
+            &suites,
+            &fails,
+            true,
+            None,
+            Some((&resolved(), batcher::pathattr::Fault::Member)),
+        );
         assert_eq!(
             own,
             "Ejected by the merge queue's local attribution (pre-PR): spira/sp-a turned red on: test-x.sh. It entered this round at resolution abc123 (conflict with local/main); at fault: the member's own commits. First FAIL, test-x.sh: boom at x.rs:9"
         );
-        let res = crate::io::eject_reason("sp-a", &suites, &fails, true, None, Some((&resolved(), batcher::pathattr::Fault::Resolution)));
+        let res = crate::io::eject_reason(
+            "sp-a",
+            &suites,
+            &fails,
+            true,
+            None,
+            Some((&resolved(), batcher::pathattr::Fault::Resolution)),
+        );
         assert!(res.contains("at fault: the resolution."), "{res}");
     }
-
 }
 
 #[cfg(test)]
@@ -7106,14 +8653,30 @@ mod reap_attribution_tests {
     #[test]
     fn a_branch_git_will_not_delete_comes_back_with_its_reason() {
         let _git = FakeGit::install(|c| match c.line().as_str() {
-            "for-each-ref --format=%(refname:short) refs/heads/spira/batcher-attr/r-*" => Some(Ok("spira/batcher-attr/r-1\n".into())),
-            "branch -D spira/batcher-attr/r-1" => Some(Err("error: cannot delete branch used by worktree\n".into())),
+            "for-each-ref --format=%(refname:short) refs/heads/spira/batcher-attr/r-*" => {
+                Some(Ok("spira/batcher-attr/r-1\n".into()))
+            }
+            "branch -D spira/batcher-attr/r-1" => {
+                Some(Err("error: cannot delete branch used by worktree\n".into()))
+            }
             _ => None,
         });
-        let repo = Repo { name: "r".into(), path: "fx".into(), base: "main".into(), forge: PathBuf::new(), land: Land::Local };
+        let repo = Repo {
+            name: "r".into(),
+            path: "fx".into(),
+            base: "main".into(),
+            forge: PathBuf::new(),
+            land: Land::Local,
+        };
         let (deleted, failed) = reap_branches(&repo, "spira/batcher-attr/r-*");
         assert!(deleted.is_empty());
-        assert_eq!(failed, [("spira/batcher-attr/r-1".to_string(), "error: cannot delete branch used by worktree".to_string())]);
+        assert_eq!(
+            failed,
+            [(
+                "spira/batcher-attr/r-1".to_string(),
+                "error: cannot delete branch used by worktree".to_string()
+            )]
+        );
     }
 }
 
@@ -7135,25 +8698,46 @@ mod ref_file_tests {
         }
         std::fs::create_dir_all(d.join(".git/refs/heads")).unwrap();
         std::fs::write(d.join(".git/packed-refs"), packed).unwrap();
-        let repo = Repo { name: "r".into(), path: d.path().to_path_buf(), base: base.into(), forge: PathBuf::new(), land: Land::Local };
+        let repo = Repo {
+            name: "r".into(),
+            path: d.path().to_path_buf(),
+            base: base.into(),
+            forge: PathBuf::new(),
+            land: Land::Local,
+        };
         (d, repo)
     }
 
     #[test_id(twzryts)]
     #[test]
     fn the_base_sha_is_read_from_a_loose_or_a_packed_ref() {
-        let git = crate::gitport::FakeGit::install(|c| c.line().contains("local/gone").then(|| Err("fatal: Needed a single revision\n".into())));
+        let git = crate::gitport::FakeGit::install(|c| {
+            c.line()
+                .contains("local/gone")
+                .then(|| Err("fatal: Needed a single revision\n".into()))
+        });
         let packed = format!("# pack-refs\n{} refs/heads/local/packed\n", sha('b'));
         let (_d, loose) = headless(&[("local/main", &sha('a'))], &packed, "local/main");
         assert_eq!(resolve_base_sha(&loose), Ok(sha('a')));
         let both = format!("{packed}{} refs/heads/local/main\n", sha('c'));
         let (_d, over) = headless(&[("local/main", &sha('a'))], &both, "local/main");
-        assert_eq!(resolve_base_sha(&over), Ok(sha('a')), "a loose ref over a packed one");
+        assert_eq!(
+            resolve_base_sha(&over),
+            Ok(sha('a')),
+            "a loose ref over a packed one"
+        );
         let (_d, packed_base) = headless(&[], &packed, "local/packed");
         assert_eq!(resolve_base_sha(&packed_base), Ok(sha('b')));
-        assert!(git.calls().is_empty(), "a ref in a file is read with no git: {:?}", git.calls());
+        assert!(
+            git.calls().is_empty(),
+            "a ref in a file is read with no git: {:?}",
+            git.calls()
+        );
         let (_d, absent) = headless(&[], &packed, "local/gone");
-        assert!(resolve_base_sha(&absent).is_err(), "an absent base is git's to refuse");
+        assert!(
+            resolve_base_sha(&absent).is_err(),
+            "an absent base is git's to refuse"
+        );
         assert_eq!(git.calls().len(), 1, "{:?}", git.calls());
     }
 
@@ -7161,11 +8745,31 @@ mod ref_file_tests {
     #[test]
     fn branch_tips_are_read_loose_packed_and_loose_over_packed_by_bead_id() {
         let packed = format!("# pack-refs\n{} refs/heads/spira/sp-packed\n{} refs/heads/spira/sp-both\n{} refs/heads/main\n", sha('1'), sha('2'), sha('3'));
-        let (d, repo) = headless(&[("spira/sp-loose", &sha('4')), ("spira/sp-both", &sha('5')), ("main", &sha('6'))], &packed, "main");
-        let want = BTreeMap::from([("sp-loose".to_string(), sha('4')), ("sp-both".to_string(), sha('5')), ("sp-packed".to_string(), sha('1'))]);
+        let (d, repo) = headless(
+            &[
+                ("spira/sp-loose", &sha('4')),
+                ("spira/sp-both", &sha('5')),
+                ("main", &sha('6')),
+            ],
+            &packed,
+            "main",
+        );
+        let want = BTreeMap::from([
+            ("sp-loose".to_string(), sha('4')),
+            ("sp-both".to_string(), sha('5')),
+            ("sp-packed".to_string(), sha('1')),
+        ]);
         assert_eq!(repo_branch_tips(&repo), Ok(want));
-        std::fs::write(d.join(".git/refs/heads/spira/sp-loose"), format!("{}\n", sha('7'))).unwrap();
-        assert_eq!(repo_branch_tips(&repo).unwrap()["sp-loose"], sha('7'), "nothing is cached between reads");
+        std::fs::write(
+            d.join(".git/refs/heads/spira/sp-loose"),
+            format!("{}\n", sha('7')),
+        )
+        .unwrap();
+        assert_eq!(
+            repo_branch_tips(&repo).unwrap()["sp-loose"],
+            sha('7'),
+            "nothing is cached between reads"
+        );
     }
 }
 
@@ -7175,17 +8779,31 @@ mod red_output_tests {
 
     #[test_id(tynr80j)]
     #[test]
-    fn a_red_pass_keeps_its_failing_blocks_where_the_next_pass_cannot_replace_them_and_the_beads_name_them() {
+    fn a_red_pass_keeps_its_failing_blocks_where_the_next_pass_cannot_replace_them_and_the_beads_name_them(
+    ) {
         let d = testkit::TempDir::new("io-red-output");
         let (pass, round) = (d.join("rounds/b.results"), d.join("batch-results/spira-r1"));
         fs::create_dir_all(&pass).unwrap();
-        fs::write(pass.join("integration.json"), r#"{"stage":"integration-tests","verdict":"red","failed":["t::bad"]}"#).unwrap();
+        fs::write(
+            pass.join("integration.json"),
+            r#"{"stage":"integration-tests","verdict":"red","failed":["t::bad"]}"#,
+        )
+        .unwrap();
         fs::write(pass.join("integration-tests-failures.out"), "        FAIL [   0.010s] (2/4) fx t::bad\n    thread 't::bad' panicked at fx/src/t.rs:9:5:\n").unwrap();
-        let kept = keep_red_test_output(&pass, &round.join(RED_PASS_DIR)).expect("a red pass is kept");
+        let kept =
+            keep_red_test_output(&pass, &round.join(RED_PASS_DIR)).expect("a red pass is kept");
         fs::remove_dir_all(&pass).unwrap();
         assert_eq!(kept, round.join(RED_PASS_DIR));
-        assert!(fs::read_to_string(kept.join("integration-tests-failures.out")).unwrap().contains("panicked at fx/src/t.rs:9:5"));
-        let line = format!("{}: {}", "Red test output (each failing test's nextest block in *-failures.out)", kept.display());
+        assert!(
+            fs::read_to_string(kept.join("integration-tests-failures.out"))
+                .unwrap()
+                .contains("panicked at fx/src/t.rs:9:5")
+        );
+        let line = format!(
+            "{}: {}",
+            "Red test output (each failing test's nextest block in *-failures.out)",
+            kept.display()
+        );
         assert!(flip_body("test:tx", "spira/queue/1", Some(&kept)).contains(&line));
         assert!(red_output_line(Some(&kept)).ends_with(&kept.display().to_string()));
     }
@@ -7196,7 +8814,11 @@ mod red_output_tests {
         let d = testkit::TempDir::new("io-red-output-green");
         let pass = d.join("pass");
         fs::create_dir_all(&pass).unwrap();
-        fs::write(pass.join("unit.json"), r#"{"stage":"unit-tests","verdict":"green"}"#).unwrap();
+        fs::write(
+            pass.join("unit.json"),
+            r#"{"stage":"unit-tests","verdict":"green"}"#,
+        )
+        .unwrap();
         fs::write(pass.join("unit-tests.out"), "stale\n").unwrap();
         assert_eq!(keep_red_test_output(&pass, &d.join("red-pass")), None);
         assert!(!d.join("red-pass").exists());
@@ -7211,7 +8833,10 @@ mod shown_state_tests {
     #[test_id(tfbxkv8)]
     #[test]
     fn the_state_is_read_from_a_show_reply_and_a_missing_one_is_empty() {
-        assert_eq!(shown_state(r#"{"bead":{"state":"REWORK","version":3}}"#).unwrap(), "REWORK");
+        assert_eq!(
+            shown_state(r#"{"bead":{"state":"REWORK","version":3}}"#).unwrap(),
+            "REWORK"
+        );
         assert_eq!(shown_state(r#"{"bead":{}}"#).unwrap(), "");
         assert!(shown_state("not json").is_err());
     }

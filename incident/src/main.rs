@@ -23,22 +23,39 @@ extern crate spira_test_id;
 use std::io::Read;
 use std::process::ExitCode;
 
-use spira_pub::report::Reporter;
 use incident::alarm::Raised;
+use incident::intake::*;
 use incident::ports::{Bd, Clock, Mailer};
 use incident::real::{RealBd, RealClock, RealMailer};
-use incident::intake::*;
 use incident::run;
+use spira_pub::report::Reporter;
 
-fn cmd_alarm(env: &Env, bd: Option<&dyn Bd>, mailer: &dyn Mailer, clock: &dyn Clock, title: &str) -> ExitCode {
+fn cmd_alarm(
+    env: &Env,
+    bd: Option<&dyn Bd>,
+    mailer: &dyn Mailer,
+    clock: &dyn Clock,
+    title: &str,
+) -> ExitCode {
     let mut body = Vec::new();
     let _ = std::io::stdin().read_to_end(&mut body);
-    match incident::alarm::raise(env, &Reporter::new("incident"), bd, mailer, clock, title, &body) {
+    match incident::alarm::raise(
+        env,
+        &Reporter::new("incident"),
+        bd,
+        mailer,
+        clock,
+        title,
+        &body,
+    ) {
         Ok(raised) => {
-            println!("{}", match raised {
-                Raised::Noted => "noted",
-                Raised::Deduped => "deduped",
-            });
+            println!(
+                "{}",
+                match raised {
+                    Raised::Noted => "noted",
+                    Raised::Deduped => "deduped",
+                }
+            );
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -80,7 +97,12 @@ fn cmd_list(env: &Env, bd: &incident::real::RealBd) -> ExitCode {
     if env.db.is_none() {
         return require_db(env);
     }
-    let rows = match bd.list_beads(incident::decide::Scope::Unfinished, Some(&env.labels), None, None) {
+    let rows = match bd.list_beads(
+        incident::decide::Scope::Unfinished,
+        Some(&env.labels),
+        None,
+        None,
+    ) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("incident: list: {e}");
@@ -88,14 +110,24 @@ fn cmd_list(env: &Env, bd: &incident::real::RealBd) -> ExitCode {
         }
     };
     for (row, bead) in rows {
-        let priority = bead.get("priority").and_then(|p| p.as_i64()).map(|p| p.to_string()).unwrap_or_else(|| "?".into());
+        let priority = bead
+            .get("priority")
+            .and_then(|p| p.as_i64())
+            .map(|p| p.to_string())
+            .unwrap_or_else(|| "?".into());
         let title = bead.get("title").and_then(|t| t.as_str()).unwrap_or("");
         println!("{} P{priority} {title}", row.id);
     }
     match bd.incident_rows().list() {
         Ok(unfiled) => {
             for (_, r) in unfiled {
-                println!("unfiled {} ({} event(s)) {} {}", r.payload.reference, r.events, r.standing(), r.payload.title);
+                println!(
+                    "unfiled {} ({} event(s)) {} {}",
+                    r.payload.reference,
+                    r.events,
+                    r.standing(),
+                    r.payload.title
+                );
             }
             ExitCode::SUCCESS
         }
@@ -112,14 +144,20 @@ fn cmd_supersede_red(bd: &RealBd, repo: &str, landing: &str, round: &str) -> Exi
         eprintln!("incident supersede-red: SPIRA_PLAN_LABEL is not set — the plan lane's reds cannot be listed");
         return ExitCode::FAILURE;
     };
-    let s = incident::supersede::RealSuperseder { bd, labels: vec![env_or("SPIRA_INCIDENT_LABEL", "incident"), plan_label] };
+    let s = incident::supersede::RealSuperseder {
+        bd,
+        labels: vec![env_or("SPIRA_INCIDENT_LABEL", "incident"), plan_label],
+    };
     let landed_at = spira_config::vtime::now_epoch() as i64;
     match incident::supersede::supersede(&s, repo, round, landing, landed_at) {
         Ok(outcomes) => {
             for o in &outcomes {
                 ilog(&format!("supersede-red: {o:?}"));
             }
-            let closed = outcomes.iter().filter(|o| matches!(o, incident::supersede::Outcome::Closed(_))).count();
+            let closed = outcomes
+                .iter()
+                .filter(|o| matches!(o, incident::supersede::Outcome::Closed(_)))
+                .count();
             println!("closed {closed} of {}", outcomes.len());
             ExitCode::SUCCESS
         }
@@ -147,7 +185,8 @@ fn cmd_settle(env: &Env, bd: &RealBd) -> ExitCode {
         incident_label: env_or("SPIRA_INCIDENT_LABEL", "incident"),
         home_repo: env.home_repo.clone(),
         registry: spira_config::repos::Registry::from_env(env_map, &home),
-        release_sha: raw_env("SPIRA_RELEASE").and_then(|r| incident::settle_real::release_sha_of(&r)),
+        release_sha: raw_env("SPIRA_RELEASE")
+            .and_then(|r| incident::settle_real::release_sha_of(&r)),
         units: incident::settle_real::host_units(),
         fixes: Default::default(),
     };
@@ -160,7 +199,10 @@ fn cmd_settle(env: &Env, bd: &RealBd) -> ExitCode {
                 ilog(&format!("settle: {o:?}"));
             }
             let _ = std::fs::write(&waiting_path, state);
-            let closed = outcomes.iter().filter(|o| matches!(o, incident::settle::Outcome::Closed { .. })).count();
+            let closed = outcomes
+                .iter()
+                .filter(|o| matches!(o, incident::settle::Outcome::Closed { .. }))
+                .count();
             println!("settled {closed} of {}", outcomes.len());
             ExitCode::SUCCESS
         }
@@ -183,11 +225,17 @@ impl reconciler_engine::lc::Lc for SpiraLc {
 }
 
 fn spira_lc() -> Result<SpiraLc, String> {
-    Ok(SpiraLc { client: spira_store::lc_call::LcClient::configured()? })
+    Ok(SpiraLc {
+        client: spira_store::lc_call::LcClient::configured()?,
+    })
 }
 
 fn alarms_config(env: &Env, fallback: bool) -> Result<incident::alarms_pass::Config, String> {
-    Ok(incident::alarms_pass::Config { run_dir: std::path::PathBuf::from(&env.spira_run), host: hostname(), fallback })
+    Ok(incident::alarms_pass::Config {
+        run_dir: std::path::PathBuf::from(&env.spira_run),
+        host: hostname(),
+        fallback,
+    })
 }
 
 /// Runs `f` with the real ports: spira-lc, mail in-process, the mailbox fallback and the wall clock.
@@ -195,17 +243,27 @@ fn with_ports<R>(f: impl FnOnce(&incident::alarms_pass::Ports) -> R) -> Result<R
     use incident::alarms_pass::{MailPrimary, MaildirFallback, Ports};
     let mail_env = mail::env::Env::load()?;
     let bd = mail::bead::BdCli::configured(mail_env.bd_conn_retries)?;
-    let fallback = MaildirFallback { mail_root: mail_env.mail_root.clone(), mute: mail_env.mute };
+    let fallback = MaildirFallback {
+        mail_root: mail_env.mail_root.clone(),
+        mute: mail_env.mute,
+    };
     let primary = MailPrimary { env: mail_env, bd };
     let lc = spira_lc()?;
-    let ports = Ports { lc: &lc, primary: &primary, fallback: &fallback, clock: &runtime::ports::WallClock };
+    let ports = Ports {
+        lc: &lc,
+        primary: &primary,
+        fallback: &fallback,
+        clock: &runtime::ports::WallClock,
+    };
     Ok(f(&ports))
 }
 
 /// `incident alarms-pass [--no-fallback]`.
 fn cmd_alarms_pass(env: &Env, args: &[String]) -> ExitCode {
     let fallback = !args.iter().any(|a| a == "--no-fallback");
-    let result = alarms_config(env, fallback).and_then(|cfg| with_ports(|p| incident::alarms_pass::run(p, &cfg))).and_then(|r| r);
+    let result = alarms_config(env, fallback)
+        .and_then(|cfg| with_ports(|p| incident::alarms_pass::run(p, &cfg)))
+        .and_then(|r| r);
     match result {
         Ok(r) => {
             println!(
@@ -241,10 +299,21 @@ fn cmd_floor_cleared() -> ExitCode {
 /// primary path alone, once or every S seconds; `incident page --probe-health [--max-age S]` exits
 /// 0 only when the latest probe delivered within S seconds.
 fn cmd_page(env: &Env, args: &[String]) -> ExitCode {
-    let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    let flag = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
     if args.iter().any(|a| a == "--probe-health") {
-        let max_age = flag("--max-age").and_then(|v| v.parse().ok()).unwrap_or(7200);
-        return match incident::alarms_pass::probe_health(std::path::Path::new(&env.spira_run), now_epoch().max(0) as u64, max_age) {
+        let max_age = flag("--max-age")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(7200);
+        return match incident::alarms_pass::probe_health(
+            std::path::Path::new(&env.spira_run),
+            now_epoch().max(0) as u64,
+            max_age,
+        ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 println!("{e}");
@@ -258,13 +327,19 @@ fn cmd_page(env: &Env, args: &[String]) -> ExitCode {
     };
     let interval = flag("--interval").and_then(|v| v.parse::<u64>().ok());
     loop {
-        let r = alarms_config(env, false).and_then(|cfg| with_ports(|p| incident::alarms_pass::probe(p, &cfg, &mailbox))).and_then(|r| r);
+        let r = alarms_config(env, false)
+            .and_then(|cfg| with_ports(|p| incident::alarms_pass::probe(p, &cfg, &mailbox)))
+            .and_then(|r| r);
         match &r {
             Ok(id) => println!("{} probe delivered as {id}", now_iso()),
             Err(e) => println!("{} probe FAILED: {e}", now_iso()),
         }
         let Some(secs) = interval else {
-            return if r.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+            return if r.is_ok() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
         };
         std::thread::sleep(std::time::Duration::from_secs(secs));
     }
@@ -291,7 +366,9 @@ fn main() -> ExitCode {
 
     if args.first().map(String::as_str) == Some("alarm") {
         let Some(title) = args.get(1) else {
-            eprintln!("usage: incident alarm <title> [-|<file>] | incident alarm --clear <reference>");
+            eprintln!(
+                "usage: incident alarm <title> [-|<file>] | incident alarm --clear <reference>"
+            );
             return ExitCode::from(2);
         };
         if title == "--clear" {
@@ -308,7 +385,13 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         };
-        return cmd_alarm(&env_cfg, Some(&bd as &dyn Bd), &RealMailer, &RealClock, title);
+        return cmd_alarm(
+            &env_cfg,
+            Some(&bd as &dyn Bd),
+            &RealMailer,
+            &RealClock,
+            title,
+        );
     }
 
     let bd = match RealBd::from_env() {
@@ -348,7 +431,9 @@ fn main() -> ExitCode {
         Some("retry") => cmd_retry(&bd, args.get(1).map(String::as_str)),
         Some("list") => cmd_list(&env_cfg, &bd),
         Some("supersede-red") => {
-            let (Some(repo), Some(landing), Some(round), None) = (args.get(1), args.get(2), args.get(3), args.get(4)) else {
+            let (Some(repo), Some(landing), Some(round), None) =
+                (args.get(1), args.get(2), args.get(3), args.get(4))
+            else {
                 eprintln!("usage: incident supersede-red <repo> <landing-sha> <round>");
                 return ExitCode::from(2);
             };
@@ -364,7 +449,12 @@ fn main() -> ExitCode {
             cmd_settle(&env_cfg, &bd)
         }
         Some("collapse") => {
-            let (Some(dup), Some("--of"), Some(keep), None) = (args.get(1), args.get(2).map(String::as_str), args.get(3), args.get(4)) else {
+            let (Some(dup), Some("--of"), Some(keep), None) = (
+                args.get(1),
+                args.get(2).map(String::as_str),
+                args.get(3),
+                args.get(4),
+            ) else {
                 eprintln!("usage: incident collapse <dup> --of <keep>");
                 return ExitCode::from(2);
             };
@@ -396,8 +486,16 @@ mod tests {
     #[test_id(tlo7jbk)]
     #[test]
     fn systemd_payload_carries_the_systemctl_facts_and_reads_no_journal() {
-        let p = systemd_payload("spira-x.service", "h", "2026-01-01T00:00:00Z", "Result=exit-code\nExecMainStatus=3\n");
-        assert!(p.contains("Result=exit-code") && p.contains("ExecMainStatus=3"), "{p}");
+        let p = systemd_payload(
+            "spira-x.service",
+            "h",
+            "2026-01-01T00:00:00Z",
+            "Result=exit-code\nExecMainStatus=3\n",
+        );
+        assert!(
+            p.contains("Result=exit-code") && p.contains("ExecMainStatus=3"),
+            "{p}"
+        );
         assert!(p.contains("systemctl --user status spira-x.service"), "{p}");
         assert!(!p.contains("journal"), "{p}");
     }

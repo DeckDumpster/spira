@@ -3,11 +3,11 @@
 //! itself is frozen, wave 4's job, never this bead's). The fixture and fake binaries
 //! the bash suites put on `PATH` work unmodified against it.
 
+use ports::state::{replace_if_changed, Unchanged};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::OnceLock;
-use ports::state::{replace_if_changed, Unchanged};
 use std::time::{Duration, UNIX_EPOCH};
 
 /// The keys `resolve()` computes (or this process itself derives) that [`bootstrap_config`]
@@ -31,7 +31,14 @@ use std::time::{Duration, UNIX_EPOCH};
 ///
 /// Anything this crate still needs from this set for the CHILD-PROCESS registry bridge is
 /// read through [`Boot`]/[`repo_registry`] instead, never `std::env::var`.
-const NEVER_EXPORTED: &[&str] = &["SPIRA_HOME", "SPIRA_REPO", "SPIRA_REPO_DERIVED", "SPIRA_REPO_MAP", "SPIRA_RUNES", "SPIRA_MAX_DWARVES"];
+const NEVER_EXPORTED: &[&str] = &[
+    "SPIRA_HOME",
+    "SPIRA_REPO",
+    "SPIRA_REPO_DERIVED",
+    "SPIRA_REPO_MAP",
+    "SPIRA_RUNES",
+    "SPIRA_MAX_DWARVES",
+];
 
 /// [`bootstrap_config`]'s own answer, cached in-process (never in `std::env`) for the one
 /// call site that still needs a [`NEVER_EXPORTED`] value for a CHILD process:
@@ -101,11 +108,18 @@ pub fn bootstrap_config() {
         .map(PathBuf::from)
         .unwrap_or_else(|| repo_derived.clone());
 
-    let home_repo_default = env_map.get("SPIRA_HOME").filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| home.to_string_lossy().into_owned());
+    let home_repo_default = env_map
+        .get("SPIRA_HOME")
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .unwrap_or_else(|| home.to_string_lossy().into_owned());
     let mut repo_registry_env = env_map.clone();
     repo_registry_env.insert("SPIRA_HOME".into(), home_repo_default);
     repo_registry_env.insert("SPIRA_REPO".into(), repo.to_string_lossy().into_owned());
-    repo_registry_env.insert("SPIRA_REPO_DERIVED".into(), repo_derived.to_string_lossy().into_owned());
+    repo_registry_env.insert(
+        "SPIRA_REPO_DERIVED".into(),
+        repo_derived.to_string_lossy().into_owned(),
+    );
 
     let resolved = spira_config::resolve::resolve_for_process(&home, &repo, &env_map).ok();
 
@@ -117,10 +131,16 @@ pub fn bootstrap_config() {
         })
         .and_then(|p| std::fs::read_to_string(p).ok());
     if let Some(r) = &resolved {
-        repo_registry_env.insert("SPIRA_HOME_REPO".into(), r.get("SPIRA_HOME_REPO").to_string());
+        repo_registry_env.insert(
+            "SPIRA_HOME_REPO".into(),
+            r.get("SPIRA_HOME_REPO").to_string(),
+        );
         repo_registry_env.insert("SPIRA_REPO_MAP".into(), r.get("SPIRA_REPO_MAP").to_string());
     }
-    let _ = BOOT.set(Boot { repo_registry_env, repo_map_text: map_text });
+    let _ = BOOT.set(Boot {
+        repo_registry_env,
+        repo_map_text: map_text,
+    });
 
     let Some(resolved) = resolved else { return };
     for (k, v) in importable(&resolved, &env_map) {
@@ -134,7 +154,10 @@ pub fn bootstrap_config() {
 /// overwritten). Split out as a `BTreeMap`-in-`BTreeMap`-out function, rather than inlined
 /// into a loop over live `std::env` calls, so a unit test can check the rule itself without
 /// mutating this process's real environment.
-fn importable(resolved: &spira_config::resolve::Resolved, already_set: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+fn importable(
+    resolved: &spira_config::resolve::Resolved,
+    already_set: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
     resolved
         .values
         .iter()
@@ -158,7 +181,11 @@ pub fn repo_registry() -> spira_config::repos::Registry {
         // `resolve_for_process` — no bash at all) — `Registry::new` here is safe
         // (`#[doc(hidden)]`, test-only elsewhere) only because this specific caller
         // supplies an already-complete snapshot, not a bare environment.
-        Some(b) => spira_config::repos::Registry::new(b.repo_map_text.as_deref(), &b.repo_registry_env, &home),
+        Some(b) => spira_config::repos::Registry::new(
+            b.repo_map_text.as_deref(),
+            &b.repo_registry_env,
+            &home,
+        ),
         // Never ran bootstrap_config (a unit test exercising this function alone):
         // Registry::from_env resolves the four keys in-process itself, the same one
         // production door every other crate uses now (sp-k6lku, following the
@@ -185,7 +212,10 @@ pub fn run_dir() -> PathBuf {
 }
 
 fn env_or(key: &str, default: &str) -> String {
-    std::env::var(key).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| default.to_string())
+    std::env::var(key)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| default.to_string())
 }
 
 /// `content <args>`: bead content (title, labels, comments) through the store's `content`
@@ -196,13 +226,14 @@ fn env_or(key: &str, default: &str) -> String {
 pub fn content(args: &[&str]) -> Option<String> {
     if let Ok(fixture) = std::env::var("SPIRA_BDJSON_FIXTURE") {
         if !fixture.is_empty() {
-            let out = spira_config::bounded::bounded(spira_config::release_env::tool("bdsim").ok()?)
-                .arg(&fixture)
-                .args(args)
-                .stdin(Stdio::null())
-                .stderr(Stdio::null())
-                .output()
-                .ok()?;
+            let out =
+                spira_config::bounded::bounded(spira_config::release_env::tool("bdsim").ok()?)
+                    .arg(&fixture)
+                    .args(args)
+                    .stdin(Stdio::null())
+                    .stderr(Stdio::null())
+                    .output()
+                    .ok()?;
             if out.status.success() {
                 return Some(String::from_utf8_lossy(&out.stdout).into_owned());
             }
@@ -210,14 +241,23 @@ pub fn content(args: &[&str]) -> Option<String> {
         }
     }
     let lc = crate::store::door().ok()?;
-    let tries: u32 = env_or("SPIRA_BDQ_CONN_RETRIES", "2").parse().unwrap_or(2).max(1);
+    let tries: u32 = env_or("SPIRA_BDQ_CONN_RETRIES", "2")
+        .parse()
+        .unwrap_or(2)
+        .max(1);
     content_on(&lc, args, tries)
 }
 
 /// [`content`] through `lc`: the store's `content` verb, retried up to `tries` times while
 /// bd's answer says its connection was invalid.
-pub fn content_on(lc: &spira_store::lc_call::LcClient, args: &[&str], tries: u32) -> Option<String> {
-    let argv: Vec<&str> = std::iter::once("content").chain(args.iter().copied()).collect();
+pub fn content_on(
+    lc: &spira_store::lc_call::LcClient,
+    args: &[&str],
+    tries: u32,
+) -> Option<String> {
+    let argv: Vec<&str> = std::iter::once("content")
+        .chain(args.iter().copied())
+        .collect();
     let mut attempt: u32 = 1;
     loop {
         let r = lc.call(&argv).ok()?;
@@ -252,12 +292,15 @@ pub const PANE_TTL_SECS: i64 = 60;
 const HISTORY_TTL_SECS: i64 = 600;
 const LOCK_WAIT_MS: u64 = 20_000;
 
-fn merge_rows(parts:&[Option<String>]) -> Option<String> {
+fn merge_rows(parts: &[Option<String>]) -> Option<String> {
     let mut all: Vec<serde_json::Value> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for p in parts {
         for row in json_rows(p.clone())? {
-            let fresh = row.get("id").and_then(|i| i.as_str()).is_none_or(|i| seen.insert(i.to_string()));
+            let fresh = row
+                .get("id")
+                .and_then(|i| i.as_str())
+                .is_none_or(|i| seen.insert(i.to_string()));
             if fresh {
                 all.push(row);
             }
@@ -269,20 +312,39 @@ fn merge_rows(parts:&[Option<String>]) -> Option<String> {
 /// One cross-process read: every probe is its own process, so a memo in memory shares nothing.
 /// A fresh file under `dir` is served; otherwise one process holds the lock and fetches while
 /// the rest wait for its answer.
-pub fn shared_read(dir: &Path, key: &str, ttl: i64, now: i64, fetch: impl FnOnce() -> Option<String>) -> Option<String> {
+pub fn shared_read(
+    dir: &Path,
+    key: &str,
+    ttl: i64,
+    now: i64,
+    fetch: impl FnOnce() -> Option<String>,
+) -> Option<String> {
     let _ = std::fs::create_dir_all(dir);
     let file = dir.join(format!("{key}.json"));
     let lock = dir.join(format!("{key}.lock"));
     let fresh = || {
-        let m = std::fs::metadata(&file).ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
-        (now - m < ttl).then(|| std::fs::read_to_string(&file).ok()).flatten()
+        let m = std::fs::metadata(&file)
+            .ok()?
+            .modified()
+            .ok()?
+            .duration_since(UNIX_EPOCH)
+            .ok()?
+            .as_secs() as i64;
+        (now - m < ttl)
+            .then(|| std::fs::read_to_string(&file).ok())
+            .flatten()
     };
     let started = std::time::Instant::now();
     loop {
         if let Some(hit) = fresh() {
             return Some(hit);
         }
-        if std::fs::OpenOptions::new().write(true).create_new(true).open(&lock).is_ok() {
+        if std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock)
+            .is_ok()
+        {
             let got = fetch();
             if let Some(raw) = &got {
                 let _ = replace_if_changed(&file, raw, Unchanged::Touch);
@@ -290,7 +352,11 @@ pub fn shared_read(dir: &Path, key: &str, ttl: i64, now: i64, fetch: impl FnOnce
             let _ = std::fs::remove_file(&lock);
             return got;
         }
-        let stale = std::fs::metadata(&lock).ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|e| e.as_millis() as u64 > LOCK_WAIT_MS);
+        let stale = std::fs::metadata(&lock)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|e| e.as_millis() as u64 > LOCK_WAIT_MS);
         if stale {
             let _ = std::fs::remove_file(&lock);
         } else if started.elapsed().as_millis() as u64 > LOCK_WAIT_MS {
@@ -309,7 +375,13 @@ fn with_labels(raw: Option<String>, labels: &str) -> Option<String> {
     let kept: Vec<_> = rows
         .into_iter()
         .filter(|r| {
-            let have: Vec<&str> = r.get("labels").and_then(|l| l.as_array()).into_iter().flatten().filter_map(|l| l.as_str()).collect();
+            let have: Vec<&str> = r
+                .get("labels")
+                .and_then(|l| l.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|l| l.as_str())
+                .collect();
             want.iter().all(|w| have.contains(w))
         })
         .collect();
@@ -338,7 +410,11 @@ fn pane_ttl() -> i64 {
 fn live_base() -> Option<String> {
     let fetch = || {
         if fixture_mode() {
-            let sim: Vec<&str> = LIVE_ARGS.iter().copied().filter(|a| *a != "--brief").collect();
+            let sim: Vec<&str> = LIVE_ARGS
+                .iter()
+                .copied()
+                .filter(|a| *a != "--brief")
+                .collect();
             return read_json(&sim);
         }
         live_on(&crate::store::door().ok()?)
@@ -366,9 +442,23 @@ pub const ONLINE_WINDOW_SECS: i64 = 14 * 86_400;
 
 /// Beads carrying `labels` updated in the `window_secs` before `now`, closed ones included, no
 /// descriptions. The window and the label filter are the store's.
-pub fn history_on(lc: &spira_store::lc_call::LcClient, labels: &str, window_secs: i64, now: i64) -> Option<String> {
+pub fn history_on(
+    lc: &spira_store::lc_call::LcClient,
+    labels: &str,
+    window_secs: i64,
+    now: i64,
+) -> Option<String> {
     let since = bead::claimdesc::iso_of(now - window_secs);
-    let mut args = vec!["list", "--all", "--brief", "--limit", "0", "--json", "--updated-after", &since];
+    let mut args = vec![
+        "list",
+        "--all",
+        "--brief",
+        "--limit",
+        "0",
+        "--json",
+        "--updated-after",
+        &since,
+    ];
     if !labels.is_empty() {
         args.extend(["--label", labels]);
     }
@@ -389,14 +479,26 @@ pub fn window_end(now: i64) -> i64 {
 /// reads it at most once per `SPIRA_HISTORY_READ_TTL` per label set and window.
 pub fn history_beads(labels: &str, window_secs: i64) -> Option<String> {
     let ttl = ttl_from_env("SPIRA_HISTORY_READ_TTL", HISTORY_TTL_SECS);
-    let key = format!("history-{}-{window_secs}", labels.replace(|c: char| !c.is_ascii_alphanumeric(), "_"));
+    let key = format!(
+        "history-{}-{window_secs}",
+        labels.replace(|c: char| !c.is_ascii_alphanumeric(), "_")
+    );
     let fetch = || {
         if fixture_mode() {
             return read_json(&["list", "--all", "--closed-after", "1970-01-01", "--json"]);
         }
-        history_on(&crate::store::door().ok()?, labels, window_secs, window_end(now()))
+        history_on(
+            &crate::store::door().ok()?,
+            labels,
+            window_secs,
+            window_end(now()),
+        )
     };
-    let all = if store_view::watched() { fetch() } else { base_read(&key, ttl, fetch) };
+    let all = if store_view::watched() {
+        fetch()
+    } else {
+        base_read(&key, ttl, fetch)
+    };
     with_labels(merge_rows(&[live_base(), all]), labels)
 }
 
@@ -425,7 +527,9 @@ pub fn lib_call(home: &Path, func: &str, args: &[&str]) -> Option<String> {
     match func {
         "spira_runes" => roster().map(|r| spira_config::runes::spira_runes(home, Some(&r))),
         "rune_get" => roster().map(|_| spira_config::runes::rune_get(home, arg(0), arg(1), arg(2))),
-        "persona_model" => roster().map(|_| spira_config::runes::persona_model(arg(0), Some(arg(1)))),
+        "persona_model" => {
+            roster().map(|_| spira_config::runes::persona_model(arg(0), Some(arg(1))))
+        }
         "dwarf_named" => Some(dwarf::naming::dwarf_named(Path::new(arg(0)))),
         "dwarves_live_total" => {
             let cfg = strand::config::Config::resolve(&strand::config::Live::load()).ok()?;
@@ -438,8 +542,16 @@ pub fn lib_call(home: &Path, func: &str, args: &[&str]) -> Option<String> {
 /// The `slots` row, appended in-process exactly as `tsd-write --family slots --root <run>
 /// --field k=v ...` appends it: each value typed as `--field` types it, under the family
 /// file's exclusive lock.
-pub fn slots_row(run: &Path, fields: &[(&str, String)], ts: &str, host: &str) -> Result<(), String> {
-    let parsed = fields.iter().map(|(k, v)| tsd::parse_field(&format!("{k}={v}"))).collect::<Result<Vec<_>, _>>()?;
+pub fn slots_row(
+    run: &Path,
+    fields: &[(&str, String)],
+    ts: &str,
+    host: &str,
+) -> Result<(), String> {
+    let parsed = fields
+        .iter()
+        .map(|(k, v)| tsd::parse_field(&format!("{k}={v}")))
+        .collect::<Result<Vec<_>, _>>()?;
     let line = tsd::build_row(ts, host, "slots", &parsed)?;
     tsd::append_line(&tsd::family_path(run, "slots"), &line)
 }
@@ -448,14 +560,29 @@ pub fn slots_row(run: &Path, fields: &[(&str, String)], ts: &str, host: &str) ->
 /// it is asked again only after a ref moved. An exit git itself answered is held; a spawn failure or a
 /// deadline is not, and is asked again next pass.
 pub fn git_held(repo: &Path, args: &[&str]) -> Option<String> {
-    let Some(digest) = spira_config::git_refs::refs_digest(repo) else { return git(repo, args) };
-    spira_config::git_refs::held(repo, &format!("git {}", args.join("\u{1f}")), &digest.to_string(), || git_answer(repo, args)).unwrap_or(None)
+    let Some(digest) = spira_config::git_refs::refs_digest(repo) else {
+        return git(repo, args);
+    };
+    spira_config::git_refs::held(
+        repo,
+        &format!("git {}", args.join("\u{1f}")),
+        &digest.to_string(),
+        || git_answer(repo, args),
+    )
+    .unwrap_or(None)
 }
 
 /// `Ok` is what git answered (`None` for a non-zero exit); `Err` is a run that gave no answer: no
 /// spawn, a deadline, a signal.
 fn git_answer(repo: &Path, args: &[&str]) -> Result<Option<String>, String> {
-    let out = spira_config::bounded::bounded("git").arg("-C").arg(repo).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().map_err(|e| e.to_string())?;
+    let out = spira_config::bounded::bounded("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
     match out.status.code() {
         Some(0) => Ok(Some(String::from_utf8_lossy(&out.stdout).into_owned())),
         None | Some(124) => Err("git gave no answer".into()),
@@ -493,7 +620,10 @@ fn units() -> Option<&'static dyn runtime::units::Units> {
         static UNITS: OnceLock<Option<Box<dyn runtime::units::Units>>> = OnceLock::new();
         UNITS
             .get_or_init(|| {
-                let units = runtime::units::SystemdUnits::connect(std::sync::Arc::new(runtime::ports::WallClock)).ok()?;
+                let units = runtime::units::SystemdUnits::connect(std::sync::Arc::new(
+                    runtime::ports::WallClock,
+                ))
+                .ok()?;
                 Some(Box::new(units) as Box<dyn runtime::units::Units>)
             })
             .as_deref()
@@ -537,7 +667,9 @@ pub fn run_tool(name: &str, args: &[&str], stdin: Option<&str>) -> Option<String
 }
 
 pub fn read_trim(path: &Path) -> Option<String> {
-    std::fs::read_to_string(path).ok().map(|s| s.trim_end_matches('\n').to_string())
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim_end_matches('\n').to_string())
 }
 
 pub fn mtime_age_secs(path: &Path) -> Option<i64> {
@@ -555,11 +687,20 @@ pub fn proc_started(pid: i64) -> Option<i64> {
 }
 
 fn start_ticks(stat: &str) -> Option<i64> {
-    stat[stat.rfind(')')? + 1..].split_whitespace().nth(19)?.parse().ok()
+    stat[stat.rfind(')')? + 1..]
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()
 }
 
 fn started_from(stat: &str, system_stat: &str, ticks: i64) -> Option<i64> {
-    let boot: i64 = system_stat.lines().find_map(|l| l.strip_prefix("btime "))?.trim().parse().ok()?;
+    let boot: i64 = system_stat
+        .lines()
+        .find_map(|l| l.strip_prefix("btime "))?
+        .trim()
+        .parse()
+        .ok()?;
     Some(boot + start_ticks(stat)? / ticks.max(1))
 }
 
@@ -590,7 +731,11 @@ mod tests {
         units.install("spira-ops.timer", failed);
         assert_eq!(unit_active_on(&units, "spira-sentinel.timer"), Some(true));
         assert_eq!(unit_active_on(&units, "spira-ops.timer"), Some(false));
-        assert_eq!(unit_active_on(&units, "spira-nothing.timer"), Some(false), "an unknown unit is inactive, as is-active said");
+        assert_eq!(
+            unit_active_on(&units, "spira-nothing.timer"),
+            Some(false),
+            "an unknown unit is inactive, as is-active said"
+        );
         assert_eq!(unit_active_on(&units, "?"), None);
         assert!(units.calls().is_empty(), "a read starts and stops nothing");
     }
@@ -599,15 +744,26 @@ mod tests {
     #[test]
     fn a_history_window_start_holds_within_the_hour_and_never_shortens_the_window() {
         let hour = 3_600 * 500_000;
-        assert_eq!([hour, hour + 1, hour + 3_599].map(window_end), [hour; 3], "one read within the hour");
-        assert_eq!(window_end(hour + 3_600), hour + 3_600, "the next hour is a new read");
+        assert_eq!(
+            [hour, hour + 1, hour + 3_599].map(window_end),
+            [hour; 3],
+            "one read within the hour"
+        );
+        assert_eq!(
+            window_end(hour + 3_600),
+            hour + 3_600,
+            "the next hour is a new read"
+        );
     }
 
     #[test_id(tnttjuj)]
     #[test]
     fn a_start_time_is_the_boot_time_plus_the_start_tick_and_does_not_move_between_reads() {
         let stat = "4242 (a (weird) name) S 1 4242 4242 0 -1 4194560 100 0 0 0 5 3 0 0 20 0 1 0 50000 1000 200";
-        assert_eq!(started_from(stat, "cpu 1 2\nbtime 1800000000\n", 100), Some(1_800_000_500));
+        assert_eq!(
+            started_from(stat, "cpu 1 2\nbtime 1800000000\n", 100),
+            Some(1_800_000_500)
+        );
         assert_eq!(started_from(stat, "cpu 1 2\n", 100), None);
         let me = std::process::id() as i64;
         assert!(proc_started(me).is_some());
@@ -618,7 +774,11 @@ mod tests {
     #[test]
     fn the_slots_row_is_appended_in_process_as_tsd_write_wrote_it() {
         let dir = testkit::TempDir::new("cockpit-collect-slots-row");
-        let fields = [("live", "3".to_string()), ("ceiling", "4".to_string()), ("capacity_paused", "?".to_string())];
+        let fields = [
+            ("live", "3".to_string()),
+            ("ceiling", "4".to_string()),
+            ("capacity_paused", "?".to_string()),
+        ];
         slots_row(dir.path(), &fields, "2026-11-03T12:00:00Z", "h1").unwrap();
         let text = std::fs::read_to_string(tsd::family_path(dir.path(), "slots")).unwrap();
         let row: serde_json::Value = serde_json::from_str(text.trim()).unwrap();
@@ -634,9 +794,19 @@ mod tests {
         let dir = testkit::TempDir::new("cockpit-collect-dwarf-named");
         let pid = dir.path().join("dwarf-builder-1.pid");
         std::fs::write(dir.path().join("dwarf-builder-1.name"), "Brokk").unwrap();
-        assert_eq!(lib_call(dir.path(), "dwarf_named", &[pid.to_str().unwrap()]), Some("Brokk".to_string()));
-        assert_eq!(lib_call(dir.path(), "dwarf_named", &["nonexistent/x.pid"]), Some("?".to_string()));
-        std::fs::write(dir.path().join("lib.sh"), "queue_certified_list() { echo reached-lib-sh; }\n").unwrap();
+        assert_eq!(
+            lib_call(dir.path(), "dwarf_named", &[pid.to_str().unwrap()]),
+            Some("Brokk".to_string())
+        );
+        assert_eq!(
+            lib_call(dir.path(), "dwarf_named", &["nonexistent/x.pid"]),
+            Some("?".to_string())
+        );
+        std::fs::write(
+            dir.path().join("lib.sh"),
+            "queue_certified_list() { echo reached-lib-sh; }\n",
+        )
+        .unwrap();
         assert_eq!(lib_call(dir.path(), "queue_certified_list", &["r"]), None);
     }
 
@@ -659,7 +829,10 @@ mod tests {
 
     fn resolved_with(pairs: &[(&str, &str)]) -> spira_config::resolve::Resolved {
         spira_config::resolve::Resolved {
-            values: pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            values: pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
             warnings: vec![],
         }
     }
@@ -687,7 +860,10 @@ mod tests {
     #[test]
     fn importable_never_overrides_an_already_set_key() {
         let r = resolved_with(&[("SPIRA_ASK_LABEL", "from-resolve")]);
-        let already = BTreeMap::from([("SPIRA_ASK_LABEL".to_string(), "from-a-test-fixture".to_string())]);
+        let already = BTreeMap::from([(
+            "SPIRA_ASK_LABEL".to_string(),
+            "from-a-test-fixture".to_string(),
+        )]);
         let got = importable(&r, &already);
         assert!(!got.contains_key("SPIRA_ASK_LABEL"), "{got:?}");
     }
@@ -695,7 +871,10 @@ mod tests {
     #[test_id(t0spuen)]
     #[test]
     fn importable_passes_through_every_other_resolved_key() {
-        let r = resolved_with(&[("SPIRA_ASK_LABEL", "needs-ryan"), ("SPIRA_CI_PARK_MAX", "5")]); // literal-ok: fixture/fallback
+        let r = resolved_with(&[
+            ("SPIRA_ASK_LABEL", "needs-ryan"),
+            ("SPIRA_CI_PARK_MAX", "5"),
+        ]); // literal-ok: fixture/fallback
         let got = importable(&r, &BTreeMap::new());
         assert_eq!(got.get("SPIRA_ASK_LABEL"), Some(&"needs-ryan".to_string())); // literal-ok: fixture/fallback
         assert_eq!(got.get("SPIRA_CI_PARK_MAX"), Some(&"5".to_string()));
@@ -742,9 +921,20 @@ mod pane_read_tests {
             include_str!("probes/mod.rs"),
             include_str!("probes/unsent.rs"),
         ];
-        let bounding = ["--id", "--parent", "--updated-after", "--closed-after", "--created-after"].map(|f| format!("\"{f}\""));
+        let bounding = [
+            "--id",
+            "--parent",
+            "--updated-after",
+            "--closed-after",
+            "--created-after",
+        ]
+        .map(|f| format!("\"{f}\""));
         // The unit judged is the argument list: the innermost brackets round the flag.
-        fn unmatched(mut bytes: impl Iterator<Item = u8>, nest: &[u8], leave: &[u8]) -> Option<usize> {
+        fn unmatched(
+            mut bytes: impl Iterator<Item = u8>,
+            nest: &[u8],
+            leave: &[u8],
+        ) -> Option<usize> {
             let mut depth = 0;
             bytes.position(|b| {
                 let found = leave.contains(&b) && depth == 0;
@@ -758,15 +948,28 @@ mod pane_read_tests {
                 .filter(|&(at, _)| {
                     let before = unmatched(code[..at].bytes().rev(), b"])", b"[(");
                     let after = unmatched(code[at..].bytes(), b"[(", b"])");
-                    let args = &code[before.map_or(0, |n| at - n)..after.map_or(code.len(), |n| at + n)];
-                    !bounding.iter().any(|b| args.contains(b.as_str())) && !args.contains("\"--limit\",\"1\"")
+                    let args =
+                        &code[before.map_or(0, |n| at - n)..after.map_or(code.len(), |n| at + n)];
+                    !bounding.iter().any(|b| args.contains(b.as_str()))
+                        && !args.contains("\"--limit\",\"1\"")
                 })
                 .count()
         };
-        for planted in ["x(&[\"list\", \"--all\", \"--limit\", \"0\"])", "x(&[\"list\", \"--all\", \"--limit\", \"100000\"])", "x(&[\n    \"list\",\n    \"--all\",\n]); y(&[\"--id\"])"] {
-            assert_eq!(hits(planted), 1, "matcher must see a planted offender: {planted}");
+        for planted in [
+            "x(&[\"list\", \"--all\", \"--limit\", \"0\"])",
+            "x(&[\"list\", \"--all\", \"--limit\", \"100000\"])",
+            "x(&[\n    \"list\",\n    \"--all\",\n]); y(&[\"--id\"])",
+        ] {
+            assert_eq!(
+                hits(planted),
+                1,
+                "matcher must see a planted offender: {planted}"
+            );
         }
-        assert_eq!(hits("x(&[\n    \"--all\",\n    f(a),\n    \"--updated-after\",\n    d,\n])"), 0);
+        assert_eq!(
+            hits("x(&[\n    \"--all\",\n    f(a),\n    \"--updated-after\",\n    d,\n])"),
+            0
+        );
         for p in probes {
             assert_eq!(hits(p), 0);
         }
@@ -784,19 +987,32 @@ mod history_tests {
     fn history_reads_only_the_window_it_names() {
         let now = 1_794_000_000;
         let row = |id: &str, at: i64| serde_json::json!({"id": id, "status": "closed", "labels": ["plan"], "updated_at": bead::claimdesc::iso_of(at)});
-        let fake = Arc::new(Content::new(vec![row("old", now - 30 * 86_400), row("new", now - 3_600)]));
+        let fake = Arc::new(Content::new(vec![
+            row("old", now - 30 * 86_400),
+            row("new", now - 3_600),
+        ]));
         let lc = LcClient::over(fake.clone(), true);
         let got = history_on(&lc, "plan", DAY_WINDOW_SECS, now).unwrap();
-        let ids: Vec<String> = json_rows(Some(got)).unwrap().iter().map(|r| r["id"].as_str().unwrap().to_string()).collect();
+        let ids: Vec<String> = json_rows(Some(got))
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().to_string())
+            .collect();
         assert_eq!(ids, ["new"]);
         for req in fake.requests() {
-            assert!(req.iter().any(|a| a == "--updated-after") && req.iter().any(|a| a == "--brief"), "{req:?}");
-            let limits: Vec<&String> = req.windows(2).filter(|w| w[0] == "--limit").map(|w| &w[1]).collect();
+            assert!(
+                req.iter().any(|a| a == "--updated-after") && req.iter().any(|a| a == "--brief"),
+                "{req:?}"
+            );
+            let limits: Vec<&String> = req
+                .windows(2)
+                .filter(|w| w[0] == "--limit")
+                .map(|w| &w[1])
+                .collect();
             assert!(limits.iter().all(|l| *l == "0"), "{req:?}");
         }
     }
 
-    
     #[test_id(ti3a3n9)]
     #[test]
     fn live_read_asks_the_store_for_brief_rows_without_a_limit() {
@@ -809,6 +1025,10 @@ mod history_tests {
         assert_eq!(reqs.len(), 1);
         assert!(reqs[0].iter().any(|a| a == "list"), "{:?}", reqs[0]);
         assert!(reqs[0].iter().any(|a| a == "--brief"), "{:?}", reqs[0]);
-        assert!(reqs[0].windows(2).any(|w| w[0] == "--limit" && w[1] == "0"), "{:?}", reqs[0]);
+        assert!(
+            reqs[0].windows(2).any(|w| w[0] == "--limit" && w[1] == "0"),
+            "{:?}",
+            reqs[0]
+        );
     }
 }

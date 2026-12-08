@@ -20,7 +20,11 @@ pub fn outwait_a_slow_capture(config: &str) -> String {
 
 /// The built wrapper, beside the running test executable; the calling crate declares `spira-config` in its `test-bins`.
 fn built() -> PathBuf {
-    crate::built_beside(&crate::manifest_dir(), &std::env::current_exe().expect("current_exe"), "stall-capture")
+    crate::built_beside(
+        &crate::manifest_dir(),
+        &std::env::current_exe().expect("current_exe"),
+        "stall-capture",
+    )
 }
 
 /// Where the nextest config looks for the wrapper in a crate at `dir` built under `profile_dir`.
@@ -41,14 +45,32 @@ pub fn install_wrapper(dir: &Path, profile_dir: &str) {
 pub fn hide_backtrace_program(dir: &Path, profile_dir: &str) {
     let to = installed(dir, profile_dir);
     std::fs::remove_file(&to).unwrap();
-    crate::write_exe(&to, &format!("#!/bin/sh\nPATH=/nonexistent exec {} \"$@\"\n", built().display()));
+    crate::write_exe(
+        &to,
+        &format!(
+            "#!/bin/sh\nPATH=/nonexistent exec {} \"$@\"\n",
+            built().display()
+        ),
+    );
 }
 
 /// The block under `test`'s `TIMEOUT` line in a nextest log: up to the next status line.
 pub fn timeout_block<'a>(log: &'a str, test: &str) -> Option<&'a str> {
-    let at = log.lines().position(|l| l.trim_start().starts_with("TIMEOUT") && l.contains(test))?;
+    let at = log
+        .lines()
+        .position(|l| l.trim_start().starts_with("TIMEOUT") && l.contains(test))?;
     let rest: Vec<&str> = log.lines().skip(at).collect();
-    let end = rest.iter().skip(1).position(|l| l.split_whitespace().next().is_some_and(|w| w.chars().all(|c| c.is_ascii_uppercase() || c == '-') && w.len() > 3 && l.contains('['))).map_or(rest.len(), |p| p + 1);
+    let end = rest
+        .iter()
+        .skip(1)
+        .position(|l| {
+            l.split_whitespace().next().is_some_and(|w| {
+                w.chars().all(|c| c.is_ascii_uppercase() || c == '-')
+                    && w.len() > 3
+                    && l.contains('[')
+            })
+        })
+        .map_or(rest.len(), |p| p + 1);
     let start = log.lines().take(at).map(|l| l.len() + 1).sum::<usize>();
     let len = rest[..end].iter().map(|l| l.len() + 1).sum::<usize>();
     Some(&log[start..(start + len).min(log.len())])
@@ -57,12 +79,31 @@ pub fn timeout_block<'a>(log: &'a str, test: &str) -> Option<&'a str> {
 /// Panics unless the slow timeout ended `test` and its `TIMEOUT` block carries every part of the
 /// capture, each line saying what it read or why it could not.
 pub fn assert_capture(log: &str, test: &str) {
-    let block = timeout_block(log, test).unwrap_or_else(|| panic!("no TIMEOUT line for {test}: {log}"));
-    for want in ["is being ended at its slow timeout", "stall-capture: wchan: thread ", "stall-capture: kernel stack: ", "stall-capture: io: rchar: ", "stall-capture: io: wchar: ", "stall-capture: pressure io: some ", "stall-capture: pressure cpu: some "] {
-        assert!(block.contains(want), "the TIMEOUT block lacks {want:?}: {log}");
+    let block =
+        timeout_block(log, test).unwrap_or_else(|| panic!("no TIMEOUT line for {test}: {log}"));
+    for want in [
+        "is being ended at its slow timeout",
+        "stall-capture: wchan: thread ",
+        "stall-capture: kernel stack: ",
+        "stall-capture: io: rchar: ",
+        "stall-capture: io: wchar: ",
+        "stall-capture: pressure io: some ",
+        "stall-capture: pressure cpu: some ",
+    ] {
+        assert!(
+            block.contains(want),
+            "the TIMEOUT block lacks {want:?}: {log}"
+        );
     }
-    assert!(!block.contains("wchan: unreadable"), "wchan unreadable: {log}");
-    let named = block.lines().any(|l| l.contains("stall-capture: backtrace: ") && l.contains(BLOCKED_FN));
-    let says_why = ["eu-stack is not on PATH", "eu-stack did not finish in "].iter().any(|why| block.contains(&format!("stall-capture: backtrace: unavailable: {why}")));
+    assert!(
+        !block.contains("wchan: unreadable"),
+        "wchan unreadable: {log}"
+    );
+    let named = block
+        .lines()
+        .any(|l| l.contains("stall-capture: backtrace: ") && l.contains(BLOCKED_FN));
+    let says_why = ["eu-stack is not on PATH", "eu-stack did not finish in "]
+        .iter()
+        .any(|why| block.contains(&format!("stall-capture: backtrace: unavailable: {why}")));
     assert!(named || says_why, "no backtrace names {BLOCKED_FN}: {log}");
 }

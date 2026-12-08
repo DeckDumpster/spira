@@ -185,7 +185,11 @@ fn capture(out: &mut impl Write, pid: u32, path: Option<std::ffi::OsString>) {
         &format!("test process {pid} is being ended at its slow timeout; what it was blocked on:"),
     );
     say_threads(out, pid);
-    say_file(out, &format!("{}/{pid}/stack", system_paths::PROC), "kernel stack");
+    say_file(
+        out,
+        &format!("{}/{pid}/stack", system_paths::PROC),
+        "kernel stack",
+    );
     say_file(out, &format!("{}/{pid}/io", system_paths::PROC), "io");
     for kind in ["io", "cpu"] {
         say_file(

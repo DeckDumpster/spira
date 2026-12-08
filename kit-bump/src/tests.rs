@@ -29,8 +29,14 @@ fn requirements_follow_cargos_ranges() {
 fn the_requirement_and_lock_are_read_from_the_lines_naming_the_crate() {
     let m = "[dependencies]\nserde = \"9\"\ndumpster-kit-extra = \"7\"\ndumpster-kit = { version = \"0.3\", registry = \"r\" }\n";
     assert_eq!(parse_requirement(m, "dumpster-kit").as_deref(), Some("0.3"));
-    assert_eq!(parse_requirement("dumpster-kit = \"1.2\"\n", "dumpster-kit").as_deref(), Some("1.2"));
-    assert_eq!(parse_requirement("dumpster-kit = { git = \"u\" }", "dumpster-kit"), None);
+    assert_eq!(
+        parse_requirement("dumpster-kit = \"1.2\"\n", "dumpster-kit").as_deref(),
+        Some("1.2")
+    );
+    assert_eq!(
+        parse_requirement("dumpster-kit = { git = \"u\" }", "dumpster-kit"),
+        None
+    );
     let lock = "[[package]]\nname = \"dumpster-kit-extra\"\nversion = \"7.0.0\"\n\n[[package]]\nname = \"dumpster-kit\"\nversion = \"0.3.4\"\n";
     assert_eq!(parse_locked(lock, "dumpster-kit").as_deref(), Some("0.3.4"));
     assert_eq!(parse_locked(lock, "absent"), None);

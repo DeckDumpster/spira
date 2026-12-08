@@ -145,7 +145,8 @@ where
 /// The testenv limits the VM would otherwise take from the tree's test fixture.
 pub(crate) fn testenv_limits() -> Result<String, String> {
     let env: BTreeMap<String, String> = std::env::vars().collect();
-    let home = spira_config::resolve::locate_home_for_process().map_err(|e| format!("round-vm: {e}"))?;
+    let home =
+        spira_config::resolve::locate_home_for_process().map_err(|e| format!("round-vm: {e}"))?;
     testenv_limits_in(&env, &home)
 }
 
@@ -158,8 +159,12 @@ fn testenv_limits_in(env: &BTreeMap<String, String>, home: &Path) -> Result<Stri
         ("testenv_load_wait", "SPIRA_TESTENV_LOAD_WAIT"),
         ("testenv_slot_wait", "SPIRA_TESTENV_SLOT_WAIT"),
     ] {
-        let raw = spira_config::resolve::resolve_key(env, home, name).map_err(|e| format!("round-vm: {e}"))?;
-        let v: u64 = raw.trim().parse().map_err(|e| format!("round-vm: {name} = {raw:?} does not parse: {e}"))?;
+        let raw = spira_config::resolve::resolve_key(env, home, name)
+            .map_err(|e| format!("round-vm: {e}"))?;
+        let v: u64 = raw
+            .trim()
+            .parse()
+            .map_err(|e| format!("round-vm: {name} = {raw:?} does not parse: {e}"))?;
         out.push_str(&format!("{key} = {v}\n"));
     }
     Ok(out)
@@ -169,7 +174,9 @@ fn testenv_limits_in(env: &BTreeMap<String, String>, home: &Path) -> Result<Stri
 pub(crate) fn maxpar_or_vcpus(raw: &str, vcpus: u32) -> Result<u32, String> {
     match raw.trim() {
         "" => Ok(vcpus),
-        v => v.parse().map_err(|_| format!("round-vm: SPIRA_ROUND_VM_MAXPAR: not a number: {v:?}")),
+        v => v
+            .parse()
+            .map_err(|_| format!("round-vm: SPIRA_ROUND_VM_MAXPAR: not a number: {v:?}")),
     }
 }
 
@@ -179,24 +186,38 @@ fn num_env<T: std::str::FromStr>(key: &str, default: T) -> Result<T, String> {
     match std::env::var(key) {
         Err(_) => Ok(default),
         Ok(v) if v.trim().is_empty() => Ok(default),
-        Ok(v) => v.trim().parse().map_err(|_| format!("{key}: not a number: {v:?}")),
+        Ok(v) => v
+            .trim()
+            .parse()
+            .map_err(|_| format!("{key}: not a number: {v:?}")),
     }
 }
 
 /// A string-valued knob with no default: None when unset or blank.
 pub fn str_env_opt(key: &str) -> Option<String> {
-    std::env::var(key).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+    std::env::var(key)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
 }
 
 /// A key `spira/conf.d` declares and the environment may override: the environment when set,
 /// else spira.toml's value. None when both are blank or the config cannot be resolved.
 pub fn declared(key: &str) -> Option<String> {
-    str_env_opt(key).or_else(|| cfg(key).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()))
+    str_env_opt(key).or_else(|| {
+        cfg(key)
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    })
 }
 
 /// [`num_env`] for a string-valued knob.
 fn str_env(key: &str, default: &str) -> String {
-    std::env::var(key).ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| default.to_string())
+    std::env::var(key)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| default.to_string())
 }
 
 /// `SPIRA_ROUND_VM_CACHE_HOME` is declared TOML-only (`spira/conf.toml.d`), not in
@@ -229,7 +250,10 @@ impl Config {
     /// Everything else here is one of round-vm's own knobs, not declared in `spira/conf.d`;
     /// those keep reading the environment with their existing defaults.
     pub fn load() -> Result<Config, String> {
-        let host_addr = match spira_config::hostaddr::resolve(&must_cfg("SPIRA_ROUND_VM_HOST_ADDR")?, spira_config::hostaddr::PROBE) {
+        let host_addr = match spira_config::hostaddr::resolve(
+            &must_cfg("SPIRA_ROUND_VM_HOST_ADDR")?,
+            spira_config::hostaddr::PROBE,
+        ) {
             Ok(a) => Some(a),
             Err(e) => {
                 eprintln!("round-vm: this host's address does not resolve: {e}");
@@ -259,7 +283,9 @@ impl Config {
 
             // Not declared in spira/conf.d — round-vm's own per-invocation knobs, read
             // straight from the environment; defaults unchanged by this migration.
-            spira_home: std::env::var("SPIRA_HOME").ok().filter(|v| !v.trim().is_empty()),
+            spira_home: std::env::var("SPIRA_HOME")
+                .ok()
+                .filter(|v| !v.trim().is_empty()),
             cache_home: cache_home_from_env_or_toml(),
             cargo_home: declared("SPIRA_CARGO_HOME"),
             resume_url: toml_only("SPIRA_ROUND_VM_RESUME_URL"),
@@ -351,15 +377,21 @@ pub fn parse_env_file(text: &str) -> BTreeMap<String, String> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let line = line.strip_prefix("export ").map(str::trim_start).unwrap_or(line);
-        let Some((k, v)) = line.split_once('=') else { continue };
+        let line = line
+            .strip_prefix("export ")
+            .map(str::trim_start)
+            .unwrap_or(line);
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
         let k = k.trim();
         if k.is_empty() || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             continue;
         }
         let v = v.trim();
         let v = if v.len() >= 2
-            && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\'')))
+            && ((v.starts_with('"') && v.ends_with('"'))
+                || (v.starts_with('\'') && v.ends_with('\'')))
         {
             &v[1..v.len() - 1]
         } else {
@@ -378,11 +410,24 @@ impl PveEnv {
             Ok(t) => parse_env_file(&t),
             Err(_) => BTreeMap::new(),
         };
-        let get = |k: &str| file.get(k).cloned().filter(|v| !v.is_empty()).or_else(|| env(k).filter(|v| !v.is_empty()));
-        let need = |k: &str| {
-            get(k).ok_or_else(|| format!("round-vm: {k} not set — is {} present and readable?", path.display()))
+        let get = |k: &str| {
+            file.get(k)
+                .cloned()
+                .filter(|v| !v.is_empty())
+                .or_else(|| env(k).filter(|v| !v.is_empty()))
         };
-        let cacert = PathBuf::from(get("PVE_CACERT").unwrap_or_else(|| format!("{}/pve-root-ca.pem", system_paths::guest::ETC_PVE)));
+        let need = |k: &str| {
+            get(k).ok_or_else(|| {
+                format!(
+                    "round-vm: {k} not set — is {} present and readable?",
+                    path.display()
+                )
+            })
+        };
+        let cacert = PathBuf::from(
+            get("PVE_CACERT")
+                .unwrap_or_else(|| format!("{}/pve-root-ca.pem", system_paths::guest::ETC_PVE)),
+        );
         let token_id = need("PVE_TOKEN_ID")?;
         let token_secret = need("PVE_TOKEN_SECRET")?;
         let node = need("PVE_NODE")?;
@@ -396,7 +441,9 @@ impl PveEnv {
         }
         let api_port = match get("PVE_API_PORT") {
             None => 8006,
-            Some(v) => v.parse().map_err(|_| format!("round-vm: PVE_API_PORT not a port: {v:?}"))?,
+            Some(v) => v
+                .parse()
+                .map_err(|_| format!("round-vm: PVE_API_PORT not a port: {v:?}"))?,
         };
         Ok(PveEnv {
             api_host: get("PVE_API_HOST").unwrap_or_else(|| "localhost".into()),
@@ -485,7 +532,10 @@ mod tests {
         assert_eq!(c.host_key, PathBuf::from("r/round-vm/host_key"));
         assert_eq!(c.host_pubkey, PathBuf::from("r/round-vm/host_key.pub"));
         assert_eq!(c.ssh_user, "root");
-        assert_eq!((c.vcpus, c.maxpar, c.mirror_port, c.max_retries), (16, 16, 9430, 0));
+        assert_eq!(
+            (c.vcpus, c.maxpar, c.mirror_port, c.max_retries),
+            (16, 16, 9430, 0)
+        );
         assert_eq!(c.retry_interval, Duration::from_secs(60));
         assert_eq!(c.mailbox, "operator");
         assert!(c.host_addr.is_none());
@@ -496,19 +546,31 @@ mod tests {
     #[test_id(tfz8a7y)]
     #[test]
     fn the_testenv_pids_limit_is_carried_and_a_blank_one_is_refused_by_name() {
-        let c = Config::build(Fields { pids_limit: 12345, ..base_fields() });
+        let c = Config::build(Fields {
+            pids_limit: 12345,
+            ..base_fields()
+        });
         assert_eq!(c.pids_limit, 12345);
 
         let load = |declared: &str| {
             let d = TempDir::new();
-            let toml = spira_config::process::fixture_toml(d.path(), &[("SPIRA_TESTENV_PIDS_LIMIT", declared), ("SPIRA_ROUND_VM_HOST_ADDR", "192.0.2.1")]);
+            let toml = spira_config::process::fixture_toml(
+                d.path(),
+                &[
+                    ("SPIRA_TESTENV_PIDS_LIMIT", declared),
+                    ("SPIRA_ROUND_VM_HOST_ADDR", "192.0.2.1"),
+                ],
+            );
             let _env = testkit::env(&[(spira_config::process::TOML_ENV, toml.to_str())]);
             // Read fresh: the process pins its first config, which may be another test's.
             spira_config::process::with_fresh(Config::load).unwrap()
         };
         assert_eq!(load("23456").unwrap().pids_limit, 23456);
         let e = load(" ").unwrap_err();
-        assert!(e.starts_with("round-vm: ") && e.contains("SPIRA_TESTENV_PIDS_LIMIT"), "{e}");
+        assert!(
+            e.starts_with("round-vm: ") && e.contains("SPIRA_TESTENV_PIDS_LIMIT"),
+            "{e}"
+        );
     }
 
     #[test_id(t4idd1a)]
@@ -517,7 +579,10 @@ mod tests {
         let mut f = base_fields();
         f.testenv_registry = Some("registry.example/spira".into());
         let c = Config::build(f);
-        assert_eq!(c.testenv_registry.as_deref(), Some("registry.example/spira"));
+        assert_eq!(
+            c.testenv_registry.as_deref(),
+            Some("registry.example/spira")
+        );
     }
 
     #[test_id(tzmluqy)]
@@ -539,7 +604,10 @@ mod tests {
         let p = dir.path().join("pve.env");
         std::fs::write(
             &p,
-            format!("PVE_NODE=pve\nPVE_TOKEN_ID=id\nPVE_TOKEN_SECRET=s\nPVE_CACERT={}\n{extra}", ca.display()),
+            format!(
+                "PVE_NODE=pve\nPVE_TOKEN_ID=id\nPVE_TOKEN_SECRET=s\nPVE_CACERT={}\n{extra}",
+                ca.display()
+            ),
         )
         .unwrap();
         p

@@ -13,13 +13,20 @@
 
 use lifecycle::{batch, bead};
 
-
 pub(crate) const REFUSED: i32 = 3;
 
 /// A lifecycle key: `prefix`, `-`, then a non-empty tail of alphanumerics, `.`, `-` or `_` not ending in `-`.
 pub fn is_row_key(prefix: &str, x: &str) -> bool {
-    let tail = x.split_at_checked(prefix.len()).filter(|(head, _)| head.eq_ignore_ascii_case(prefix)).and_then(|(_, rest)| rest.strip_prefix('-'));
-    tail.is_some_and(|t| !t.is_empty() && !t.ends_with('-') && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')))
+    let tail = x
+        .split_at_checked(prefix.len())
+        .filter(|(head, _)| head.eq_ignore_ascii_case(prefix))
+        .and_then(|(_, rest)| rest.strip_prefix('-'));
+    tail.is_some_and(|t| {
+        !t.is_empty()
+            && !t.ends_with('-')
+            && t.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    })
 }
 
 /// This installation's bead id prefix, pinned at the first successful read; a refusal is not kept.
@@ -42,10 +49,18 @@ pub type PlanReader<'a> = dyn FnMut(&[&str]) -> Result<Vec<serde_json::Value>, S
 /// …), named; `None` lets the create go ahead. The type is the planning plane's, read through
 /// `read`; a bead the planning plane cannot answer for is created, so a filing is never stranded
 /// rowless by a planning read that failed.
-pub fn refuse_no_record_type(prefix: &str, args: &[String], read: &mut PlanReader) -> Option<(i32, String)> {
+pub fn refuse_no_record_type(
+    prefix: &str,
+    args: &[String],
+    read: &mut PlanReader,
+) -> Option<(i32, String)> {
     let id = args.first().filter(|i| is_row_key(prefix, i))?;
     let items = read(&[id.as_str()]).ok()?;
-    let kind = items.iter().find(|i| i.get("id").and_then(serde_json::Value::as_str) == Some(id.as_str()))?.get("issue_type")?.as_str()?;
+    let kind = items
+        .iter()
+        .find(|i| i.get("id").and_then(serde_json::Value::as_str) == Some(id.as_str()))?
+        .get("issue_type")?
+        .as_str()?;
     (!spira_config::nonwork::is_work_type(Some(kind))).then(|| {
         (REFUSED, format!("create-bead: {id} is a {kind}, a type with no lifecycle record (its state is the planning plane's) — nothing created"))
     })
@@ -57,12 +72,23 @@ pub fn inline_stdin_payload(args: Vec<String>) -> Vec<String> {
     inline_payload_from(args, &mut std::io::stdin())
 }
 
-pub(crate) fn inline_payload_from(mut args: Vec<String>, input: &mut dyn std::io::Read) -> Vec<String> {
-    if args.first().map(String::as_str) == Some("git-fact") && args.get(1).map(String::as_str) == Some("put") && args.last().map(String::as_str) == Some("--json") {
+pub(crate) fn inline_payload_from(
+    mut args: Vec<String>,
+    input: &mut dyn std::io::Read,
+) -> Vec<String> {
+    if args.first().map(String::as_str) == Some("git-fact")
+        && args.get(1).map(String::as_str) == Some("put")
+        && args.last().map(String::as_str) == Some("--json")
+    {
         args.pop();
     }
-    let verb = (args.first().map(String::as_str), args.get(1).map(String::as_str));
-    let carries_stdin_request = verb.0 == Some("work-request") && matches!(verb.1, Some("put" | "finish")) && !args.iter().any(|a| a == "--stdin");
+    let verb = (
+        args.first().map(String::as_str),
+        args.get(1).map(String::as_str),
+    );
+    let carries_stdin_request = verb.0 == Some("work-request")
+        && matches!(verb.1, Some("put" | "finish"))
+        && !args.iter().any(|a| a == "--stdin");
     let reads_stdin = matches!(
         verb,
         (Some("batch-progress" | "publish-readiness"), _)
@@ -77,7 +103,12 @@ pub(crate) fn inline_payload_from(mut args: Vec<String>, input: &mut dyn std::io
     }
     // `rc <verb> --json -`: the body is stdin, carried inline so the service reads it too.
     if args.first().map(String::as_str) == Some(spira_lc::rc::VERB) {
-        if let Some(i) = args.iter().position(|a| a == "--json").map(|i| i + 1).filter(|&i| args.get(i).is_some_and(|b| b == "-")) {
+        if let Some(i) = args
+            .iter()
+            .position(|a| a == "--json")
+            .map(|i| i + 1)
+            .filter(|&i| args.get(i).is_some_and(|b| b == "-"))
+        {
             let mut body = String::new();
             let _ = input.read_to_string(&mut body);
             args[i] = body;
@@ -89,11 +120,16 @@ pub(crate) fn inline_payload_from(mut args: Vec<String>, input: &mut dyn std::io
         args.push("--stdin".into());
         args.push(body);
     }
-    let ids_on_stdin = args.first().is_some_and(|v| v == "plan") && args.windows(2).any(|w| w[0] == "--ids" && w[1] == "-");
+    let ids_on_stdin = args.first().is_some_and(|v| v == "plan")
+        && args.windows(2).any(|w| w[0] == "--ids" && w[1] == "-");
     if ids_on_stdin {
         let mut body = String::new();
         let _ = input.read_to_string(&mut body);
-        let ids = body.split(|c: char| c == ',' || c.is_whitespace()).filter(|x| !x.is_empty()).collect::<Vec<_>>().join(",");
+        let ids = body
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|x| !x.is_empty())
+            .collect::<Vec<_>>()
+            .join(",");
         if let Some(i) = args.windows(2).position(|w| w[0] == "--ids" && w[1] == "-") {
             args[i + 1] = ids;
         }
@@ -110,14 +146,26 @@ pub(crate) fn branch_containment<B: state_store::Backend>(
     members: &[(String, String)],
 ) -> std::collections::BTreeSet<(String, String)> {
     let mut edges = std::collections::BTreeSet::new();
-    let Some(base) = batch_row.base.as_deref() else { return edges };
+    let Some(base) = batch_row.base.as_deref() else {
+        return edges;
+    };
     let ranges: Vec<(&String, std::collections::BTreeSet<String>)> = members
         .iter()
-        .filter_map(|(id, tip)| store.git_fact_range(&batch_row.repo, base, tip).ok().flatten().map(|c| (id, c)))
+        .filter_map(|(id, tip)| {
+            store
+                .git_fact_range(&batch_row.repo, base, tip)
+                .ok()
+                .flatten()
+                .map(|c| (id, c))
+        })
         .collect();
     for (dependent, theirs) in &ranges {
         for (prereq, ours) in &ranges {
-            if dependent != prereq && !ours.is_empty() && ours.len() < theirs.len() && ours.is_subset(theirs) {
+            if dependent != prereq
+                && !ours.is_empty()
+                && ours.len() < theirs.len()
+                && ours.is_subset(theirs)
+            {
                 edges.insert(((*dependent).clone(), (*prereq).clone()));
             }
         }
@@ -140,7 +188,10 @@ pub(crate) fn stacked_dependents_from(
             if visited.contains(id) {
                 continue;
             }
-            let declared = row.stack.get(&prereq).is_some_and(|given_tip| tips.get(&prereq) == Some(given_tip));
+            let declared = row
+                .stack
+                .get(&prereq)
+                .is_some_and(|given_tip| tips.get(&prereq) == Some(given_tip));
             if declared || contained.contains(&(id.clone(), prereq.clone())) {
                 visited.insert(id.clone());
                 dependents.push((id.clone(), prereq.clone()));
@@ -169,10 +220,23 @@ mod row_key_tests {
     #[test_id(txz9fca)]
     #[test]
     fn under_the_sp_prefix_the_tail_and_case_rules_hold() {
-        for key in ["sp-a", "SP-a", "Sp-A1", "sp-a.1", "sp-a-b", "sp-a_b", "sp-a.", "sp-_", "sp--a"] {
+        for key in [
+            "sp-a", "SP-a", "Sp-A1", "sp-a.1", "sp-a-b", "sp-a_b", "sp-a.", "sp-_", "sp--a",
+        ] {
             assert!(is_row_key("sp", key), "{key}");
         }
-        for not in ["", "sp", "sp-", "spa", "sp-a b", "sp-a-", "-x", "s\u{e9}-a", "sp-\u{e9}", "see sp-a"] {
+        for not in [
+            "",
+            "sp",
+            "sp-",
+            "spa",
+            "sp-a b",
+            "sp-a-",
+            "-x",
+            "s\u{e9}-a",
+            "sp-\u{e9}",
+            "see sp-a",
+        ] {
             assert!(!is_row_key("sp", not), "{not:?}");
         }
     }
@@ -200,16 +264,36 @@ mod containment_tests {
 
     fn store() -> Store<MemBackend> {
         let clock = VirtualClock::new(100_000);
-        Store::new(Contract::open(MemBackend::new(), Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: 1_000 }).unwrap(), 1_000)
+        Store::new(
+            Contract::open(
+                MemBackend::new(),
+                Ports::virtual_clock(&clock),
+                Config {
+                    min_lock_ttl_ms: 1_000,
+                },
+            )
+            .unwrap(),
+            1_000,
+        )
     }
 
     fn record(s: &Store<MemBackend>, repo: &str, tip: &str, commits: &[&str]) {
         let commits: Vec<String> = commits.iter().map(|c| c.to_string()).collect();
-        s.put_git_fact_range(repo, "base", tip, &commits, &Request::new(&format!("t/{repo}/{tip}"), "batcher", "t")).unwrap();
+        s.put_git_fact_range(
+            repo,
+            "base",
+            tip,
+            &commits,
+            &Request::new(&format!("t/{repo}/{tip}"), "batcher", "t"),
+        )
+        .unwrap();
     }
 
     fn members() -> Vec<(String, String)> {
-        vec![("sp-dep".into(), "tip-dep".into()), ("sp-pre".into(), "tip-pre".into())]
+        vec![
+            ("sp-dep".into(), "tip-dep".into()),
+            ("sp-pre".into(), "tip-pre".into()),
+        ]
     }
 
     #[test_id(t1jwe9w)]
@@ -220,7 +304,10 @@ mod containment_tests {
         record(&s, "dumpstar", "tip-dep", &["c1", "c2"]);
         let row = lifecycle::batch::BatchRow::cut("b1", "dumpstar", "h", "base");
         let edges = branch_containment(&s, &row, &members());
-        assert_eq!(edges, std::collections::BTreeSet::from([("sp-dep".to_string(), "sp-pre".to_string())]));
+        assert_eq!(
+            edges,
+            std::collections::BTreeSet::from([("sp-dep".to_string(), "sp-pre".to_string())])
+        );
     }
 
     #[test_id(tr82fg4)]
@@ -230,7 +317,10 @@ mod containment_tests {
         let row = lifecycle::batch::BatchRow::cut("b1", "dumpstar", "h", "base");
         assert!(branch_containment(&s, &row, &members()).is_empty());
         record(&s, "dumpstar", "tip-dep", &["c1", "c2"]);
-        assert!(branch_containment(&s, &row, &members()).is_empty(), "one range alone contains nothing");
+        assert!(
+            branch_containment(&s, &row, &members()).is_empty(),
+            "one range alone contains nothing"
+        );
     }
 
     #[test_id(t3ofcac)]

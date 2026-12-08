@@ -52,7 +52,12 @@ impl Retained {
     /// `client_id` must be one no other client of the broker has.
     pub fn on(socket: &Path, filter: &str, client_id: &str) -> Result<Retained, String> {
         let shared = Arc::new(Shared::default());
-        let (held, socket, filter, client_id) = (shared.clone(), socket.to_path_buf(), filter.to_string(), client_id.to_string());
+        let (held, socket, filter, client_id) = (
+            shared.clone(),
+            socket.to_path_buf(),
+            filter.to_string(),
+            client_id.to_string(),
+        );
         std::thread::Builder::new()
             .name("retained-mirror".into())
             .spawn(move || listen(&socket, &filter, &client_id, &held))
@@ -61,11 +66,23 @@ impl Retained {
     }
 
     /// [`on`](Retained::on) the broker `cfg` names, as a client called `name` and made unique.
-    pub fn configured(filter: &str, name: &str, cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<Retained, String> {
+    pub fn configured(
+        filter: &str,
+        name: &str,
+        cfg: &dyn Fn(&str) -> Result<String, String>,
+    ) -> Result<Retained, String> {
         let socket = configured_socket(cfg).map_err(|e| e.to_string())?;
         let seed = configured_seed(cfg, &ports::os_seed).map_err(|e| e.to_string())?;
         // The broker drops the older of two clients sharing an id.
-        Retained::on(Path::new(&socket), filter, &format!("{name}-{}-{:016x}", std::process::id(), SeededRng::new(seed).next_u64()))
+        Retained::on(
+            Path::new(&socket),
+            filter,
+            &format!(
+                "{name}-{}-{:016x}",
+                std::process::id(),
+                SeededRng::new(seed).next_u64()
+            ),
+        )
     }
 
     /// The values, waiting at most `wait` for the retained burst to end.
@@ -74,11 +91,22 @@ impl Retained {
     }
 
     /// [`values`](Retained::values) once they satisfy `until`.
-    pub fn wait_for(&self, wait: Duration, until: impl Fn(&Values) -> bool) -> Result<Values, String> {
+    pub fn wait_for(
+        &self,
+        wait: Duration,
+        until: impl Fn(&Values) -> bool,
+    ) -> Result<Values, String> {
         let view = self.shared.view();
-        let (view, _) = self.shared.changed.wait_timeout_while(view, wait, |v| !(v.synced && until(&v.values))).unwrap_or_else(|e| e.into_inner());
+        let (view, _) = self
+            .shared
+            .changed
+            .wait_timeout_while(view, wait, |v| !(v.synced && until(&v.values)))
+            .unwrap_or_else(|e| e.into_inner());
         if !view.synced {
-            return Err(format!("the broker's retained values are not mirrored: {}", view.why));
+            return Err(format!(
+                "the broker's retained values are not mirrored: {}",
+                view.why
+            ));
         }
         if !until(&view.values) {
             return Err("the mirrored values did not come to what was waited for".into());
@@ -89,7 +117,11 @@ impl Retained {
     /// Returns once the broker is not mirrored, or after `wait`.
     pub fn wait_lost(&self, wait: Duration) {
         let view = self.shared.view();
-        drop(self.shared.changed.wait_timeout_while(view, wait, |v| v.synced));
+        drop(
+            self.shared
+                .changed
+                .wait_timeout_while(view, wait, |v| v.synced),
+        );
     }
 }
 
@@ -103,12 +135,20 @@ fn listen(socket: &Path, filter: &str, client_id: &str, shared: &Shared) {
         watch.drain();
         let attempt = |_| {
             let ended = session(socket, filter, client_id, shared);
-            if ended.refused { Err(ended) } else { Ok(ended) }
+            if ended.refused {
+                Err(ended)
+            } else {
+                Ok(ended)
+            }
         };
-        let ended = wait_out_refusal(announced, CONNECT_DEADLINE, attempt, |_| true).unwrap_or_else(|refused| refused);
+        let ended = wait_out_refusal(announced, CONNECT_DEADLINE, attempt, |_| true)
+            .unwrap_or_else(|refused| refused);
         let was_up = shared.view().synced;
         shared.change(|v| {
-            *v = View { why: ended.why, ..View::default() };
+            *v = View {
+                why: ended.why,
+                ..View::default()
+            };
         });
         // Once at once, in case only this connection went.
         announced = false;
@@ -127,8 +167,16 @@ struct Ended {
 
 /// One connection, from the attempt to its end.
 fn session(socket: &Path, filter: &str, client_id: &str, shared: &Shared) -> Ended {
-    let ended = |why: String| Ended { why, refused: false };
-    let Some(path) = socket.to_str() else { return ended(format!("the broker's socket path {} is not UTF-8", socket.display())) };
+    let ended = |why: String| Ended {
+        why,
+        refused: false,
+    };
+    let Some(path) = socket.to_str() else {
+        return ended(format!(
+            "the broker's socket path {} is not UTF-8",
+            socket.display()
+        ));
+    };
     let mut options = MqttOptions::new(client_id, path, 0);
     options.set_transport(Transport::Unix);
     options.set_keep_alive(Duration::ZERO);
@@ -138,8 +186,12 @@ fn session(socket: &Path, filter: &str, client_id: &str, shared: &Shared) -> End
     match connection.recv_timeout(CONNECT_DEADLINE) {
         Ok(Ok(Event::Incoming(Packet::ConnAck(_)))) => {}
         other => {
-            let refused = matches!(&other, Ok(Err(ConnectionError::Io(io))) if nothing_listening(io));
-            return Ended { why: format!("no connection to the broker: {other:?}"), refused };
+            let refused =
+                matches!(&other, Ok(Err(ConnectionError::Io(io))) if nothing_listening(io));
+            return Ended {
+                why: format!("no connection to the broker: {other:?}"),
+                refused,
+            };
         }
     }
     // The broker works through one connection in order, so what `filter` holds is sent ahead of
@@ -154,7 +206,9 @@ fn session(socket: &Path, filter: &str, client_id: &str, shared: &Shared) -> End
     }
     loop {
         match connection.recv() {
-            Ok(Ok(Event::Incoming(Packet::Publish(p)))) if p.topic == end => shared.change(|v| v.synced = true),
+            Ok(Ok(Event::Incoming(Packet::Publish(p)))) if p.topic == end => {
+                shared.change(|v| v.synced = true)
+            }
             Ok(Ok(Event::Incoming(Packet::Publish(p)))) => shared.change(|v| {
                 // An empty payload is a clearing.
                 if p.payload.is_empty() {

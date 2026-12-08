@@ -36,14 +36,24 @@ pub fn measure(rows: &[Value], now: u64) -> Reading {
     let gates: Vec<&Value> = rows
         .iter()
         .filter(|r| ts_of(r).is_some_and(|t| t > from && t <= now))
-        .filter(|r| matches!(text(r, "status"), Some("PASS" | "FAIL" | "NO_VERDICT" | "BASE_FAIL")))
+        .filter(|r| {
+            matches!(
+                text(r, "status"),
+                Some("PASS" | "FAIL" | "NO_VERDICT" | "BASE_FAIL")
+            )
+        })
         .collect();
     let ran = |r: &Value| num(r, "ran_secs").unwrap_or(0.0);
-    let lost: Vec<&&Value> = gates.iter().filter(|r| text(r, "status") == Some("NO_VERDICT")).collect();
+    let lost: Vec<&&Value> = gates
+        .iter()
+        .filter(|r| text(r, "status") == Some("NO_VERDICT"))
+        .collect();
     let share = |part: f64, whole: f64| if whole > 0.0 { part / whole } else { 0.0 };
     let mut by_cause: Vec<(String, u64)> = Vec::new();
     for r in &lost {
-        let cause = text(r, "reason").filter(|c| !c.is_empty()).unwrap_or(UNSPECIFIED);
+        let cause = text(r, "reason")
+            .filter(|c| !c.is_empty())
+            .unwrap_or(UNSPECIFIED);
         match by_cause.iter_mut().find(|(c, _)| c == cause) {
             Some((_, n)) => *n += 1,
             None => by_cause.push((cause.to_string(), 1)),
@@ -54,7 +64,10 @@ pub fn measure(rows: &[Value], now: u64) -> Reading {
         recent: recent(rows, now),
         gates: gates.len() as u64,
         no_verdict_share: share(lost.len() as f64, gates.len() as f64),
-        no_verdict_hours_share: share(lost.iter().map(|r| ran(r)).sum(), gates.iter().map(|r| ran(r)).sum()),
+        no_verdict_hours_share: share(
+            lost.iter().map(|r| ran(r)).sum(),
+            gates.iter().map(|r| ran(r)).sum(),
+        ),
         by_cause,
     }
 }
@@ -66,20 +79,45 @@ type Stamp = (u64, usize);
 fn recent(rows: &[Value], now: u64) -> Vec<(String, Vec<Value>)> {
     let from = now.saturating_sub(RECENT_WINDOW);
     let mut by_repo: std::collections::BTreeMap<String, Vec<(Stamp, Value)>> = Default::default();
-    for (i, r) in rows.iter().enumerate().filter(|(_, r)| matches!(text(r, "status"), Some("PASS" | "FAIL" | "NO_VERDICT" | "BASE_FAIL"))) {
-        let (Some(t), Some(repo)) = (ts_of(r), text(r, "repo")) else { continue };
+    for (i, r) in rows.iter().enumerate().filter(|(_, r)| {
+        matches!(
+            text(r, "status"),
+            Some("PASS" | "FAIL" | "NO_VERDICT" | "BASE_FAIL")
+        )
+    }) {
+        let (Some(t), Some(repo)) = (ts_of(r), text(r, "repo")) else {
+            continue;
+        };
         if t <= from || t > now {
             continue;
         }
-        let keep = |k: &str| (k.to_string(), Value::String(text(r, k).unwrap_or("").to_string()));
-        let row: serde_json::Map<String, Value> = ["bead", "status", "reason", "red_unit", "red_line"].into_iter().map(keep).collect();
-        by_repo.entry(repo.to_string()).or_default().push(((t, i), Value::Object(row)));
+        let keep = |k: &str| {
+            (
+                k.to_string(),
+                Value::String(text(r, k).unwrap_or("").to_string()),
+            )
+        };
+        let row: serde_json::Map<String, Value> =
+            ["bead", "status", "reason", "red_unit", "red_line"]
+                .into_iter()
+                .map(keep)
+                .collect();
+        by_repo
+            .entry(repo.to_string())
+            .or_default()
+            .push(((t, i), Value::Object(row)));
     }
     by_repo
         .into_iter()
         .map(|(repo, mut v)| {
             v.sort_by_key(|a| std::cmp::Reverse(a.0));
-            (repo, v.into_iter().take(RECENT_PER_REPO).map(|(_, r)| r).collect())
+            (
+                repo,
+                v.into_iter()
+                    .take(RECENT_PER_REPO)
+                    .map(|(_, r)| r)
+                    .collect(),
+            )
         })
         .collect()
 }
@@ -131,14 +169,28 @@ pub fn run(lc: &dyn Lc, now: u64, rows: &[Value]) -> Result<Reading, String> {
     let name = format!("{}/{}", kind::NAME, kind::SECTION);
     let (code, v) = lc.call(&argv(&["section", "get", &name]));
     let prev = match code {
-        0 => Some(parse_section(&v["section"]).map_err(|r| format!("{name} is unreadable: {r:?}"))?),
+        0 => {
+            Some(parse_section(&v["section"]).map_err(|r| format!("{name} is unreadable: {r:?}"))?)
+        }
         1 => None,
         _ => return Err(format!("section get {name}: exit {code}: {v}")),
     };
-    let rev = prev.as_ref().and_then(|s| s.metadata.resource_version.clone()).unwrap_or_else(|| "0".into());
+    let rev = prev
+        .as_ref()
+        .and_then(|s| s.metadata.resource_version.clone())
+        .unwrap_or_else(|| "0".into());
     let reading = measure(rows, now);
     let body = section_body(&status_of(prev.as_ref(), &reading), now).to_string();
-    match lc.call(&argv(&["section", "publish-status", "--actor", kind::OWNER, "--expect-rev", &rev, "--json", &body])) {
+    match lc.call(&argv(&[
+        "section",
+        "publish-status",
+        "--actor",
+        kind::OWNER,
+        "--expect-rev",
+        &rev,
+        "--json",
+        &body,
+    ])) {
         (0, _) => Ok(reading),
         (code, v) => Err(format!("publish {name}: exit {code}: {v}")),
     }
@@ -146,6 +198,10 @@ pub fn run(lc: &dyn Lc, now: u64, rows: &[Value]) -> Result<Reading, String> {
 
 /// One worker tick's publish, gating or not: the hour's rows under `run`, then [`run`].
 pub fn publish(lc: &dyn Lc, run: &std::path::Path, now: u64) -> Result<Reading, String> {
-    let read = tsd::query::Source { reader: None, root: run }.rows(crate::telemetry::FAMILY, now.saturating_sub(RECENT_WINDOW));
+    let read = tsd::query::Source {
+        reader: None,
+        root: run,
+    }
+    .rows(crate::telemetry::FAMILY, now.saturating_sub(RECENT_WINDOW));
     self::run(lc, now, &gate_rows(read)?)
 }

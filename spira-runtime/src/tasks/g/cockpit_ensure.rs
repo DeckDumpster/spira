@@ -74,17 +74,35 @@ pub fn decide(carry: &Carry, obs: &Observation, now_ms: u64) -> (Carry, Vec<Effe
     let idle_ms = idle_ms(obs.conf.idle_secs);
     let due = match &carry.held {
         None => true,
-        Some(held) => held != obs || (idle_ms > 0 && now_ms.saturating_sub(carry.started_ms) >= idle_ms),
+        Some(held) => {
+            held != obs || (idle_ms > 0 && now_ms.saturating_sub(carry.started_ms) >= idle_ms)
+        }
     };
     if !due {
         return (carry.clone(), vec![]);
     }
     let input = serde_json::to_string(&UnitHandle::named(UNIT)).unwrap_or_default();
-    (Carry { held: Some(obs.clone()), started_ms: now_ms }, vec![EffectSpec::keyed(UNIT_START_INSTALLED, format!("{NAME}:{now_ms}"), input, START_DEADLINE_MS)])
+    (
+        Carry {
+            held: Some(obs.clone()),
+            started_ms: now_ms,
+        },
+        vec![EffectSpec::keyed(
+            UNIT_START_INSTALLED,
+            format!("{NAME}:{now_ms}"),
+            input,
+            START_DEADLINE_MS,
+        )],
+    )
 }
 
 fn mtime_ns(path: &Path) -> Option<u64> {
-    let d = std::fs::metadata(path).ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    let d = std::fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?;
     u64::try_from(d.as_nanos()).ok()
 }
 
@@ -96,20 +114,40 @@ pub fn observe_at(conf: &cockpit_ops::layout::Conf) -> Result<Observation, Strin
         down: conf.down_marker().exists(),
         health_mtime_ns: mtime_ns(&bin.join(cockpit_ops::layout::HEALTH_BIN)),
         layout_mtime_ns: mtime_ns(&bin.join("layout")),
-        conf: Conf { right_pct: conf.right_pct, mouse: conf.mouse_on, clipboard: conf.clipboard_on, idle_secs: conf.idle_secs },
+        conf: Conf {
+            right_pct: conf.right_pct,
+            mouse: conf.mouse_on,
+            clipboard: conf.clipboard_on,
+            idle_secs: conf.idle_secs,
+        },
     })
 }
 
 /// What [`observe_at`] stats under `conf`, and the config layers its values come from.
 pub fn watched(conf: &cockpit_ops::layout::Conf) -> Vec<std::path::PathBuf> {
     let layers = spira_config::process::spec().unwrap_or_default();
-    let fixed = [conf.down_marker(), Path::new(&conf.spira_release).join("bin"), cockpit_hooks::stamp(&conf.run), cockpit_hooks::socket_dir()];
-    fixed.into_iter().chain(layers.split(':').filter(|l| !l.is_empty()).map(std::path::PathBuf::from)).collect()
+    let fixed = [
+        conf.down_marker(),
+        Path::new(&conf.spira_release).join("bin"),
+        cockpit_hooks::stamp(&conf.run),
+        cockpit_hooks::socket_dir(),
+    ];
+    fixed
+        .into_iter()
+        .chain(
+            layers
+                .split(':')
+                .filter(|l| !l.is_empty())
+                .map(std::path::PathBuf::from),
+        )
+        .collect()
 }
 
 /// [`watched`] for the cockpit's own conf; none when it does not resolve.
 pub fn files(_: &crate::Settings) -> Vec<std::path::PathBuf> {
-    cockpit_ops::layout::Conf::from_env().map(|c| watched(&c)).unwrap_or_default()
+    cockpit_ops::layout::Conf::from_env()
+        .map(|c| watched(&c))
+        .unwrap_or_default()
 }
 
 /// The idle-client detach: when the start `carry` holds turns `idle_secs` old, if it ever does.
@@ -132,7 +170,13 @@ impl CockpitEnsure {
     }
 
     pub fn registration(self) -> Registration {
-        Registration::new(NAME, self).with_rows(RowCodec { stream: STREAM, also: &[], tag: STATE, split: runtime::rows::split_whole, join: runtime::rows::join_whole })
+        Registration::new(NAME, self).with_rows(RowCodec {
+            stream: STREAM,
+            also: &[],
+            tag: STATE,
+            split: runtime::rows::split_whole,
+            join: runtime::rows::join_whole,
+        })
     }
 }
 
@@ -147,13 +191,25 @@ impl Handler for CockpitEnsure {
         }
         if ev.kind.tag == TICK && ev.kind.body == BOOT {
             let first = ev.at + BOOT_DELAY_MS;
-            return vec![Command::Timer { at: first, kind: EventKind::new(TICK, "") }, Command::Due { at: first }];
+            return vec![
+                Command::Timer {
+                    at: first,
+                    kind: EventKind::new(TICK, ""),
+                },
+                Command::Due { at: first },
+            ];
         }
         let carry = carried::<Carry>(view, &ev.stream, STATE);
         if ev.kind.tag == TICK {
-            return vec![Command::Probe(EffectSpec::probe(OBSERVE, String::new(), OBSERVE_DEADLINE_MS))];
+            return vec![Command::Probe(EffectSpec::probe(
+                OBSERVE,
+                String::new(),
+                OBSERVE_DEADLINE_MS,
+            ))];
         }
-        let Some(obs) = pattern::answer::<Observation>(view, ev, OBSERVE) else { return vec![] };
+        let Some(obs) = pattern::answer::<Observation>(view, ev, OBSERVE) else {
+            return vec![];
+        };
         let (next, acts) = decide(&carry, &obs, ev.at);
         let mut out = pattern::commands(STATE, &carry, &next, acts);
         out.extend(detach_at(&next).map(|at| Command::Due { at }));
@@ -174,12 +230,20 @@ pub(crate) mod tests {
             down: false,
             health_mtime_ns: Some(5),
             layout_mtime_ns: Some(6),
-            conf: Conf { right_pct: 33, mouse: true, clipboard: true, idle_secs: 21_600 },
+            conf: Conf {
+                right_pct: 33,
+                mouse: true,
+                clipboard: true,
+                idle_secs: 21_600,
+            },
         }
     }
 
     fn held(o: &Observation) -> Carry {
-        Carry { held: Some(o.clone()), started_ms: NOW }
+        Carry {
+            held: Some(o.clone()),
+            started_ms: NOW,
+        }
     }
 
     fn starts(carry: &Carry, o: &Observation, now: u64) -> usize {
@@ -191,7 +255,15 @@ pub(crate) mod tests {
     fn the_first_tick_starts_the_unit_once_and_names_it() {
         let (next, acts) = decide(&Carry::default(), &obs(), NOW);
         assert_eq!(acts.len(), 1);
-        assert_eq!((acts[0].name.as_str(), acts[0].input.as_str()), (UNIT_START_INSTALLED, serde_json::to_string(&UnitHandle::named(UNIT)).unwrap().as_str()));
+        assert_eq!(
+            (acts[0].name.as_str(), acts[0].input.as_str()),
+            (
+                UNIT_START_INSTALLED,
+                serde_json::to_string(&UnitHandle::named(UNIT))
+                    .unwrap()
+                    .as_str()
+            )
+        );
         assert_eq!(next, held(&obs()));
     }
 
@@ -225,11 +297,19 @@ pub(crate) mod tests {
             change(&mut o);
             let (next, acts) = decide(&held(&base), &o, NOW + 60_000);
             assert_eq!(acts.len(), 1, "{what}");
-            assert_eq!(starts(&next, &o, NOW + 120_000), 0, "{what}: held after its start");
+            assert_eq!(
+                starts(&next, &o, NOW + 120_000),
+                0,
+                "{what}: held after its start"
+            );
         }
         let mut down = base.clone();
         down.down = true;
-        assert_eq!(starts(&held(&down), &base, NOW + 60_000), 1, "down marker removed");
+        assert_eq!(
+            starts(&held(&down), &base, NOW + 60_000),
+            1,
+            "down marker removed"
+        );
     }
 
     #[test_id(txucole)]
@@ -254,7 +334,11 @@ pub(crate) mod tests {
         let (next, acts) = decide(&held(&obs()), &o, NOW + 60_000);
         assert_eq!(acts.len(), 1);
         assert_eq!(next.held.as_ref(), Some(&o));
-        assert_eq!(starts(&next, &o, NOW + 120_000), 0, "the unit's failure is not an input");
+        assert_eq!(
+            starts(&next, &o, NOW + 120_000),
+            0,
+            "the unit's failure is not an input"
+        );
     }
 
     #[test_id(trz0d8o)]
@@ -271,7 +355,7 @@ pub(crate) mod tests {
             run: run.clone(),
             cwd: String::new(),
             right_pct: 41,
-           
+
             idle_secs: 99,
             mouse_on: false,
             clipboard_on: false,
@@ -280,12 +364,26 @@ pub(crate) mod tests {
             runtime_dir: None,
         };
         let before = observe_at(&conf).unwrap();
-        assert_eq!((before.down, before.health_mtime_ns, before.layout_mtime_ns), (false, None, None));
-        assert_eq!(before.conf, Conf { right_pct: 41, mouse: false, clipboard: false, idle_secs: 99 });
+        assert_eq!(
+            (before.down, before.health_mtime_ns, before.layout_mtime_ns),
+            (false, None, None)
+        );
+        assert_eq!(
+            before.conf,
+            Conf {
+                right_pct: 41,
+                mouse: false,
+                clipboard: false,
+                idle_secs: 99
+            }
+        );
         std::fs::write(conf.down_marker(), "").unwrap();
         std::fs::write(release.join("bin/lc-view"), "").unwrap();
         let after = observe_at(&conf).unwrap();
-        assert!(after.down && after.health_mtime_ns.is_some() && after.layout_mtime_ns.is_none(), "{after:?}");
+        assert!(
+            after.down && after.health_mtime_ns.is_some() && after.layout_mtime_ns.is_none(),
+            "{after:?}"
+        );
         assert_ne!(before, after);
     }
 
@@ -301,10 +399,25 @@ pub(crate) mod tests {
         let _env = testkit::env(&[("TMUX_TMPDIR", Some(socks.to_str().unwrap()))]);
         let tmux_dir = cockpit_hooks::socket_dir();
         std::fs::create_dir_all(&tmux_dir).unwrap();
-        let conf = cockpit_ops::layout::Conf { spira_release: release.display().to_string(), cock: dir.join("cockpit"), run: run.clone(), cwd: String::new(), right_pct: 41, idle_secs: 99, mouse_on: false, clipboard_on: false, spira_repo: String::new(), spira_conf: None, runtime_dir: None };
+        let conf = cockpit_ops::layout::Conf {
+            spira_release: release.display().to_string(),
+            cock: dir.join("cockpit"),
+            run: run.clone(),
+            cwd: String::new(),
+            right_pct: 41,
+            idle_secs: 99,
+            mouse_on: false,
+            clipboard_on: false,
+            spira_repo: String::new(),
+            spira_conf: None,
+            runtime_dir: None,
+        };
         let listener = UnixListener::bind(tmux_dir.join("default")).unwrap();
         let first = observe_at(&conf).unwrap();
-        assert!(first.socket.is_some() && first.moved_ns.is_none(), "{first:?}");
+        assert!(
+            first.socket.is_some() && first.moved_ns.is_none(),
+            "{first:?}"
+        );
         assert_eq!(observe_at(&conf).unwrap(), first, "nothing moved");
 
         std::fs::write(cockpit_hooks::stamp(&run), "").unwrap();
@@ -313,17 +426,27 @@ pub(crate) mod tests {
         assert!(stamped.moved_ns.is_some());
 
         drop(listener);
-        assert_eq!(observe_at(&conf).unwrap().socket, None, "a refused connect is no server");
+        assert_eq!(
+            observe_at(&conf).unwrap().socket,
+            None,
+            "a refused connect is no server"
+        );
         std::fs::remove_file(tmux_dir.join("default")).unwrap();
         let _rebound = UnixListener::bind(tmux_dir.join("default")).unwrap();
         let rebound = observe_at(&conf).unwrap();
-        assert!(rebound.socket.is_some() && rebound.socket != first.socket, "a new inode is another server");
+        assert!(
+            rebound.socket.is_some() && rebound.socket != first.socket,
+            "a new inode is another server"
+        );
     }
 
     #[test_id(t092cnj)]
     #[test]
     fn the_unit_it_starts_is_one_the_installer_ships() {
         let m = install::manifest::build(&install::manifest::Inputs::default());
-        assert!(m.units.iter().any(|u| u.name == UNIT), "{UNIT} is not in the manifest");
+        assert!(
+            m.units.iter().any(|u| u.name == UNIT),
+            "{UNIT} is not in the manifest"
+        );
     }
 }

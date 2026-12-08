@@ -34,7 +34,10 @@ fn str_of<'a>(v: &'a Value, k: &str) -> &'a str {
 }
 
 fn labels_of(b: &Value) -> Vec<&str> {
-    b.get("labels").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default()
+    b.get("labels")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default()
 }
 
 fn bead_entry<'a>(state: &'a mut Value, id: &str, default: Value) -> &'a mut Value {
@@ -43,8 +46,12 @@ fn bead_entry<'a>(state: &'a mut Value, id: &str, default: Value) -> &'a mut Val
 
 fn list(state: &Value, argv: &[String]) -> String {
     #[allow(clippy::type_complexity)]
-    let (mut statuses, mut label, mut closed_after, mut ids): (Vec<&str>, Option<&str>, Option<&str>, Option<BTreeSet<&str>>) =
-        (Vec::new(), None, None, None);
+    let (mut statuses, mut label, mut closed_after, mut ids): (
+        Vec<&str>,
+        Option<&str>,
+        Option<&str>,
+        Option<BTreeSet<&str>>,
+    ) = (Vec::new(), None, None, None);
     let mut i = 1;
     while i < argv.len() {
         let val = argv.get(i + 1).map(String::as_str).unwrap_or("");
@@ -68,7 +75,10 @@ fn list(state: &Value, argv: &[String]) -> String {
             _ => i += 1,
         }
     }
-    let external_ref = argv.iter().position(|a| a == "--external-ref").and_then(|i| argv.get(i + 1));
+    let external_ref = argv
+        .iter()
+        .position(|a| a == "--external-ref")
+        .and_then(|i| argv.get(i + 1));
     let want: Vec<&str> = label.map(|l| l.split(',').collect()).unwrap_or_default();
     let rows: Vec<Value> = state["beads"]
         .as_object()
@@ -104,7 +114,10 @@ fn sql(state: &mut Value, query: &str) -> Option<String> {
         state["events"].as_array_mut()?.push(ev);
         return None;
     }
-    let count = Regex::new(r"SELECT COUNT\(\*\) FROM events WHERE issue_id='([^']*)' AND event_type='([^']*)'").unwrap();
+    let count = Regex::new(
+        r"SELECT COUNT\(\*\) FROM events WHERE issue_id='([^']*)' AND event_type='([^']*)'",
+    )
+    .unwrap();
     let m = count.captures(query)?;
     let n = state["events"]
         .as_array()?
@@ -116,29 +129,54 @@ fn sql(state: &mut Value, query: &str) -> Option<String> {
 
 /// Runs one invocation; `Ok(stdout)`.
 pub fn run(argv: &[String], stdin: &mut dyn Read) -> Result<String, String> {
-    let argv: &[String] = if argv.first().map(String::as_str) == Some("-C") { argv.get(2..).unwrap_or(&[]) } else { argv };
+    let argv: &[String] = if argv.first().map(String::as_str) == Some("-C") {
+        argv.get(2..).unwrap_or(&[])
+    } else {
+        argv
+    };
     if let Ok(log) = std::env::var("STUB_BD_LOG") {
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+        {
             let _ = writeln!(f, "{}", argv.join(" "));
         }
     }
-    let state_path = std::env::var("STUB_BD_STATE").map_err(|_| "incident-stub-bd: STUB_BD_STATE is not set".to_string())?;
+    let state_path = std::env::var("STUB_BD_STATE")
+        .map_err(|_| "incident-stub-bd: STUB_BD_STATE is not set".to_string())?;
     let mut state = load_state(&state_path);
-    let Some(cmd) = argv.first() else { return Ok(String::new()) };
-    let arg = |n: usize| argv.get(n).map(String::as_str).ok_or_else(|| format!("incident-stub-bd: {cmd}: missing argument {n}"));
+    let Some(cmd) = argv.first() else {
+        return Ok(String::new());
+    };
+    let arg = |n: usize| {
+        argv.get(n)
+            .map(String::as_str)
+            .ok_or_else(|| format!("incident-stub-bd: {cmd}: missing argument {n}"))
+    };
     let mut out = String::new();
     match cmd.as_str() {
         "seed" => {
             let mut text = String::new();
             stdin.read_to_string(&mut text).map_err(|e| e.to_string())?;
-            let bead: Value = serde_json::from_str(&text).map_err(|e| format!("incident-stub-bd: seed: {e}"))?;
-            let id = bead.get("id").and_then(Value::as_str).ok_or("incident-stub-bd: seed: no id")?.to_string();
+            let bead: Value =
+                serde_json::from_str(&text).map_err(|e| format!("incident-stub-bd: seed: {e}"))?;
+            let id = bead
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or("incident-stub-bd: seed: no id")?
+                .to_string();
             beads(&mut state).insert(id, bead);
         }
         "list" => return Ok(format!("{}\n", list(&state, argv))),
         "create" => {
             let title = argv.get(1).cloned().unwrap_or_default();
-            let (mut labels, mut ext_ref, mut itype, mut priority) = (Vec::new(), String::new(), "bug".to_string(), "2".to_string());
+            let (mut labels, mut ext_ref, mut itype, mut priority) = (
+                Vec::new(),
+                String::new(),
+                "bug".to_string(),
+                "2".to_string(),
+            );
             let mut i = 2;
             while i < argv.len() {
                 let val = argv.get(i + 1).cloned().unwrap_or_default();
@@ -165,7 +203,10 @@ pub fn run(argv: &[String], stdin: &mut dyn Read) -> Result<String, String> {
             out = format!("{bid}\n");
         }
         "show" => {
-            let b = state["beads"].get(arg(1)?).cloned().unwrap_or_else(|| json!({}));
+            let b = state["beads"]
+                .get(arg(1)?)
+                .cloned()
+                .unwrap_or_else(|| json!({}));
             return Ok(format!("{b}\n"));
         }
         "label" => {
@@ -174,7 +215,9 @@ pub fn run(argv: &[String], stdin: &mut dyn Read) -> Result<String, String> {
             if bead.get("labels").is_none() {
                 bead["labels"] = json!([]);
             }
-            let labs = bead["labels"].as_array_mut().ok_or("incident-stub-bd: labels is not a list")?;
+            let labs = bead["labels"]
+                .as_array_mut()
+                .ok_or("incident-stub-bd: labels is not a list")?;
             match sub {
                 "add" => {
                     let lab = json!(arg(3)?);
@@ -188,7 +231,15 @@ pub fn run(argv: &[String], stdin: &mut dyn Read) -> Result<String, String> {
                         labs.remove(p);
                     }
                 }
-                "list" => return Ok(format!("{}\n", labs.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"))),
+                "list" => {
+                    return Ok(format!(
+                        "{}\n",
+                        labs.iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    ))
+                }
                 _ => {}
             }
         }
@@ -196,7 +247,11 @@ pub fn run(argv: &[String], stdin: &mut dyn Read) -> Result<String, String> {
             let (bid, text) = (arg(1)?, arg(2)?);
             let bead = bead_entry(&mut state, bid, json!({"id": bid, "notes": ""}));
             let prev = str_of(bead, "notes").to_string();
-            bead["notes"] = json!(if prev.is_empty() { text.to_string() } else { format!("{prev}\n\n{text}") });
+            bead["notes"] = json!(if prev.is_empty() {
+                text.to_string()
+            } else {
+                format!("{prev}\n\n{text}")
+            });
         }
         "set-state" => {
             let (bid, kv) = (arg(1)?, arg(2)?);
@@ -228,10 +283,26 @@ mod tests {
     fn a_second_call_sees_the_first_calls_writes() {
         let d = testkit::TempDir::new("stub-bd");
         let (state, log) = (d.join("state.json"), d.join("bd.log"));
-        let _env = testkit::env(&[("STUB_BD_STATE", state.to_str()), ("STUB_BD_LOG", log.to_str())]);
-        assert_eq!(call(&["-C", "db", "create", "t", "--labels", "a,b", "--external-ref", "r"]), "sp-stub1\n");
+        let _env = testkit::env(&[
+            ("STUB_BD_STATE", state.to_str()),
+            ("STUB_BD_LOG", log.to_str()),
+        ]);
+        assert_eq!(
+            call(&[
+                "-C",
+                "db",
+                "create",
+                "t",
+                "--labels",
+                "a,b",
+                "--external-ref",
+                "r"
+            ]),
+            "sp-stub1\n"
+        );
         assert_eq!(call(&["create", "u"]), "sp-stub2\n");
-        let listed: Value = serde_json::from_str(&call(&["list", "--label", "a,b", "--json"])).unwrap();
+        let listed: Value =
+            serde_json::from_str(&call(&["list", "--label", "a,b", "--json"])).unwrap();
         assert_eq!(listed.as_array().unwrap().len(), 1);
         call(&["label", "add", "sp-stub2", "x"]);
         call(&["label", "add", "sp-stub2", "x"]);
@@ -242,8 +313,20 @@ mod tests {
         assert_eq!(shown["notes"], "one\n\ntwo");
         call(&["set-state", "sp-stub2", "status=closed"]);
         assert_eq!(call(&["show", "sp-nope"]), "{}\n");
-        call(&["sql", "INSERT INTO events (a) VALUES ('1', 'sp-stub1', 'ev', 'me', 'v', NOW())"]);
-        assert_eq!(call(&["sql", "SELECT COUNT(*) FROM events WHERE issue_id='sp-stub1' AND event_type='ev'"]), "header\n----\n1\n");
-        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().next(), Some("create t --labels a,b --external-ref r"));
+        call(&[
+            "sql",
+            "INSERT INTO events (a) VALUES ('1', 'sp-stub1', 'ev', 'me', 'v', NOW())",
+        ]);
+        assert_eq!(
+            call(&[
+                "sql",
+                "SELECT COUNT(*) FROM events WHERE issue_id='sp-stub1' AND event_type='ev'"
+            ]),
+            "header\n----\n1\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap().lines().next(),
+            Some("create t --labels a,b --external-ref r")
+        );
     }
 }

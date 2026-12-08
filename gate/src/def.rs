@@ -53,12 +53,14 @@ pub struct Def {
 
 fn is_var(s: &str) -> bool {
     s.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
-        && s.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        && s.chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
 fn is_package(s: &str) -> bool {
     s.starts_with(|c: char| c.is_ascii_lowercase())
-        && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
 /// Parse a definition. Every refusal names the line: a definition the gate cannot read is
@@ -112,7 +114,9 @@ pub fn parse(text: &str) -> Result<Def, String> {
         }
     }
     if d.steps.is_empty() {
-        return Err(format!("{PATH} names no step — a gate that runs nothing judges nothing"));
+        return Err(format!(
+            "{PATH} names no step — a gate that runs nothing judges nothing"
+        ));
     }
     Ok(d)
 }
@@ -121,7 +125,13 @@ impl Def {
     /// Whether `path` is one of the gate's own files: an exact `own` entry, or under an
     /// `own` directory entry (one ending in `/`).
     pub fn owns(&self, path: &str) -> bool {
-        self.own.iter().any(|o| if o.ends_with('/') { path.starts_with(o.as_str()) } else { path == o })
+        self.own.iter().any(|o| {
+            if o.ends_with('/') {
+                path.starts_with(o.as_str())
+            } else {
+                path == o
+            }
+        })
     }
 
     /// The gate string: the steps, in order, joined as one `&&` chain.
@@ -157,14 +167,31 @@ impl Def {
     /// (`$VAR` or `${VAR`), so the tools phase builds what runs and not what only a suites step
     /// read. A definition left with no step runs `true`.
     pub fn fences_only(&self) -> Def {
-        let mut steps: Vec<String> =
-            self.steps.iter().filter(|s| !crate::compose::is_suites_step(s)).cloned().collect();
+        let mut steps: Vec<String> = self
+            .steps
+            .iter()
+            .filter(|s| !crate::compose::is_suites_step(s))
+            .cloned()
+            .collect();
         if steps.is_empty() {
             steps.push("true".into());
         }
-        let reads = |v: &str| steps.iter().any(|s| s.contains(&format!("${v}")) || s.contains(&format!("${{{v}")));
-        let bins = self.bins.iter().filter(|b| reads(&b.var)).cloned().collect();
-        Def { bins, steps, own: self.own.clone() }
+        let reads = |v: &str| {
+            steps
+                .iter()
+                .any(|s| s.contains(&format!("${v}")) || s.contains(&format!("${{{v}")))
+        };
+        let bins = self
+            .bins
+            .iter()
+            .filter(|b| reads(&b.var))
+            .cloned()
+            .collect();
+        Def {
+            bins,
+            steps,
+            own: self.own.clone(),
+        }
     }
 
     /// Every package this definition builds.
@@ -179,8 +206,15 @@ impl Def {
         if self.bins.is_empty() {
             return None;
         }
-        let pkgs = self.bins.iter().fold(String::new(), |acc, b| acc + " -p " + &b.package);
-        Some(format!("cargo build -j {jobs} {}{pkgs}{}", spira_config::build::one_shot_words("dev"), self.tool_proofs()))
+        let pkgs = self
+            .bins
+            .iter()
+            .fold(String::new(), |acc, b| acc + " -p " + &b.package);
+        Some(format!(
+            "cargo build -j {jobs} {}{pkgs}{}",
+            spira_config::build::one_shot_words("dev"),
+            self.tool_proofs()
+        ))
     }
 
     /// What follows a tools build: each `bin` package's binary exists.
@@ -209,7 +243,10 @@ pub enum Resolved {
     Column(String),
     /// The repository declares a full CI in `.spira/testenv.toml`: the gate runs its default
     /// tiers through testenv, `build` first when the declaration has a build tier.
-    Testenv { tiers: Vec<String>, build_tier: bool },
+    Testenv {
+        tiers: Vec<String>,
+        build_tier: bool,
+    },
     /// The definition cannot be read. `branch` says whose fault: true when the base's own
     /// definition reads (the branch broke it), false when the base's is broken too.
     Refused { branch: bool, why: String },
@@ -226,7 +263,13 @@ pub struct Side<'a> {
 
 impl Side<'_> {
     pub fn source(&self, land: &str, column: &str) -> Result<GateSource, String> {
-        gate_source::resolve(self.steps.is_some(), self.declaration, self.containerfile, land, column)
+        gate_source::resolve(
+            self.steps.is_some(),
+            self.declaration,
+            self.containerfile,
+            land,
+            column,
+        )
     }
 }
 
@@ -239,12 +282,14 @@ pub fn resolve(base: Side, tree: Side, land: &str, column: &str) -> Resolved {
             .map_err(|_| format!("{PATH} is not UTF-8"))
             .and_then(parse)
     };
-    let steps_refused = |t: Option<&[u8]>| match (base.steps, t) {
+    let steps_refused = |t: Option<&[u8]>| {
+        match (base.steps, t) {
         (Some(_), None) => Some(Resolved::Refused {
             branch: true,
             why: format!("the landing ref has {PATH} and the tree under test does not — deleting the gate definition is not a way through it"),
         }),
         _ => None,
+    }
     };
     if let Some(r) = steps_refused(tree.steps) {
         return r;
@@ -254,7 +299,10 @@ pub fn resolve(base: Side, tree: Side, land: &str, column: &str) -> Resolved {
             Ok(d) => Resolved::Tree(d),
             Err(e) => {
                 let base_ok = base.steps.map(|b| read(b).is_ok()).unwrap_or(true);
-                Resolved::Refused { branch: base_ok, why: e }
+                Resolved::Refused {
+                    branch: base_ok,
+                    why: e,
+                }
             }
         };
     }
@@ -303,22 +351,54 @@ mod tests {
     fn the_checked_in_gate_expects_spira_lint_not_the_wrapper_that_runs_it() {
         let d = checked_in();
         let direct = crate::fence::expected(&d.command());
-        assert!(direct.iter().any(|f| f == "spira-lint") && !direct.iter().any(|f| f == "lint-staged"), "{direct:?}");
-        let comp = crate::compose::gate_string(&crate::compose::Composition::Unit { touched: vec![], crates: vec![], targets: Default::default(), dropped: vec![], test_bins: vec![] }, &d.command()).0;
+        assert!(
+            direct.iter().any(|f| f == "spira-lint") && !direct.iter().any(|f| f == "lint-staged"),
+            "{direct:?}"
+        );
+        let comp = crate::compose::gate_string(
+            &crate::compose::Composition::Unit {
+                touched: vec![],
+                crates: vec![],
+                targets: Default::default(),
+                dropped: vec![],
+                test_bins: vec![],
+            },
+            &d.command(),
+        )
+        .0;
         let composed = crate::fence::expected(&comp);
-        assert!(composed.iter().any(|f| f == "spira-lint") && !composed.iter().any(|f| f == "lint-staged"), "{composed:?}");
+        assert!(
+            composed.iter().any(|f| f == "spira-lint")
+                && !composed.iter().any(|f| f == "lint-staged"),
+            "{composed:?}"
+        );
     }
 
     #[test_id(t895t7e)]
     #[test]
     fn every_fence_a_bash_step_is_expected_to_print_is_printed_by_its_script() {
         let d = checked_in();
-        let unit = crate::compose::gate_string(&crate::compose::Composition::Unit { touched: vec![], crates: vec![], targets: Default::default(), dropped: vec![], test_bins: vec![] }, &d.command()).0;
+        let unit = crate::compose::gate_string(
+            &crate::compose::Composition::Unit {
+                touched: vec![],
+                crates: vec![],
+                targets: Default::default(),
+                dropped: vec![],
+                test_bins: vec![],
+            },
+            &d.command(),
+        )
+        .0;
         for s in [d.command(), unit] {
             let paths = crate::parse::bash_paths(&s);
             for name in crate::fence::expected(&s) {
-                for path in paths.iter().filter(|p| std::path::Path::new(p.as_str()).file_stem().is_some_and(|st| st == name.as_str())) {
-                    let text = std::fs::read_to_string(root().join(path)).unwrap_or_else(|e| panic!("{path}: {e}"));
+                for path in paths.iter().filter(|p| {
+                    std::path::Path::new(p.as_str())
+                        .file_stem()
+                        .is_some_and(|st| st == name.as_str())
+                }) {
+                    let text = std::fs::read_to_string(root().join(path))
+                        .unwrap_or_else(|e| panic!("{path}: {e}"));
                     let want = format!("fence: {name} checked");
                     assert!(
                         text.lines().any(|l| !l.trim().starts_with('#') && l.contains(&want)),
@@ -333,9 +413,18 @@ mod tests {
     #[test]
     fn parse_reads_steps_bins_comments_and_blanks() {
         let d = parse("# c\n\nbin SPIRA_LINT_BIN spira-lint\nstep  bash a.sh  \nstep \"$SPIRA_LINT_BIN\" --only x\n").unwrap();
-        assert_eq!(d.bins, [Bin { var: "SPIRA_LINT_BIN".into(), package: "spira-lint".into() }]);
+        assert_eq!(
+            d.bins,
+            [Bin {
+                var: "SPIRA_LINT_BIN".into(),
+                package: "spira-lint".into()
+            }]
+        );
         assert_eq!(d.command(), r#"bash a.sh && "$SPIRA_LINT_BIN" --only x"#);
-        assert_eq!(d.key_text(), "bash a.sh && \"$SPIRA_LINT_BIN\" --only x\n# bin SPIRA_LINT_BIN spira-lint");
+        assert_eq!(
+            d.key_text(),
+            "bash a.sh && \"$SPIRA_LINT_BIN\" --only x\n# bin SPIRA_LINT_BIN spira-lint"
+        );
     }
 
     #[test_id(tbnlznv)]
@@ -345,7 +434,12 @@ mod tests {
         assert_eq!(d.own, ["gate.steps", "gate/"]);
         assert_eq!(d.key_text(), parse("step a\n").unwrap().key_text());
         assert!(d.owns("gate.steps") && d.owns("gate/src/def.rs"));
-        assert!(!d.owns("gate.steps.bak") && !d.owns("gatex/a.rs") && !d.owns("gate") && !d.owns("spira/gate.steps"));
+        assert!(
+            !d.owns("gate.steps.bak")
+                && !d.owns("gatex/a.rs")
+                && !d.owns("gate")
+                && !d.owns("spira/gate.steps")
+        );
     }
 
     #[test_id(t88dax7)]
@@ -354,8 +448,13 @@ mod tests {
         let d = parse("bin SPIRA_LINT_BIN spira-lint\nbin SPIRA_GUARD_BIN lifecycle-guard\nbin SPIRA_PICK_BIN pick\nbin SPIRA_TESTENV_BIN testenv\nstep \"$SPIRA_LINT_BIN\"\nstep \"${SPIRA_GUARD_BIN}\" --gate .\nstep bash spira/build-fence.sh\nstep { \"$SPIRA_PICK_BIN\" gate x && \"$SPIRA_TESTENV_BIN\" --suites y; }\n").unwrap();
         let f = d.fences_only();
         assert_eq!(f.packages(), ["spira-lint", "lifecycle-guard"]);
-        assert_eq!(f.command(), "\"$SPIRA_LINT_BIN\" && \"${SPIRA_GUARD_BIN}\" --gate . && bash spira/build-fence.sh");
-        let only = parse("bin SPIRA_TESTENV_BIN testenv\nstep { \"$SPIRA_TESTENV_BIN\" gate; }\n").unwrap().fences_only();
+        assert_eq!(
+            f.command(),
+            "\"$SPIRA_LINT_BIN\" && \"${SPIRA_GUARD_BIN}\" --gate . && bash spira/build-fence.sh"
+        );
+        let only = parse("bin SPIRA_TESTENV_BIN testenv\nstep { \"$SPIRA_TESTENV_BIN\" gate; }\n")
+            .unwrap()
+            .fences_only();
         assert_eq!((only.command(), only.bins.len()), ("true".to_string(), 0));
     }
 
@@ -387,7 +486,12 @@ mod tests {
     fn tools_command_builds_each_bin_and_proves_it() {
         let d = parse("bin SPIRA_LINT_BIN spira-lint\nstep a\n").unwrap();
         let c = d.tools_command(4).unwrap();
-        assert!(c.starts_with("cargo build -j 4 --config profile.dev.incremental=false -p spira-lint && "), "{c}");
+        assert!(
+            c.starts_with(
+                "cargo build -j 4 --config profile.dev.incremental=false -p spira-lint && "
+            ),
+            "{c}"
+        );
         // path-ok: asserting the tools phase's own proof of the binary it built.
         assert!(c.contains("[ -x target/debug/spira-lint ]"), "{c}");
         assert_eq!(parse("step a\n").unwrap().tools_command(4), None);
@@ -404,13 +508,23 @@ mod tests {
         fn opts_out(src: &str) -> bool {
             let words = spira_config::build::one_shot_words("dev");
             src.lines()
-                .find(|l| ["\"$CARGO_BIN\" check ", "cargo build "].iter().any(|w| l.trim_start().starts_with(w)))
+                .find(|l| {
+                    ["\"$CARGO_BIN\" check ", "cargo build "]
+                        .iter()
+                        .any(|w| l.trim_start().starts_with(w))
+                })
                 .is_some_and(|l| l.contains(&words))
         }
         let words = spira_config::build::one_shot_words("dev");
         let src = include_str!("../../spira/build-fence.sh");
-        assert!(opts_out(src), "build-fence.sh: its cargo line lacks {words}");
-        assert!(!opts_out(&src.replace(&words, "")), "the matcher passed a line without the override");
+        assert!(
+            opts_out(src),
+            "build-fence.sh: its cargo line lacks {words}"
+        );
+        assert!(
+            !opts_out(&src.replace(&words, "")),
+            "the matcher passed a line without the override"
+        );
     }
 
     #[test_id(trz6ip5)]
@@ -418,34 +532,70 @@ mod tests {
     fn resolution_falls_to_the_column_only_for_a_repository_that_never_adopted() {
         let good = b"step bash a.sh\n".as_slice();
         let bad = b"nonsense\n".as_slice();
-        let steps = |b: &'static [u8]| Side { steps: Some(b), ..Side::default() };
+        let steps = |b: &'static [u8]| Side {
+            steps: Some(b),
+            ..Side::default()
+        };
         let none = Side::default();
         let r = |base: Side, tree: Side| resolve(base, tree, "queue.local", "col");
         assert_eq!(r(none, none), Resolved::Column("col".into()));
         assert!(matches!(r(none, steps(good)), Resolved::Tree(_)));
         assert!(matches!(r(steps(good), steps(good)), Resolved::Tree(_)));
         // The base has one and the tree dropped it: the branch's refusal, never the column.
-        assert!(matches!(r(steps(good), none), Resolved::Refused { branch: true, .. }));
+        assert!(matches!(
+            r(steps(good), none),
+            Resolved::Refused { branch: true, .. }
+        ));
         // An unreadable tree definition: the branch's when the base's reads, not otherwise.
-        assert!(matches!(r(steps(good), steps(bad)), Resolved::Refused { branch: true, .. }));
-        assert!(matches!(r(steps(bad), steps(bad)), Resolved::Refused { branch: false, .. }));
-        assert!(matches!(r(none, steps(bad)), Resolved::Refused { branch: true, .. }));
-        assert_eq!(resolve_base(none, "queue.local", "col"), Ok(Resolved::Column("col".into())));
+        assert!(matches!(
+            r(steps(good), steps(bad)),
+            Resolved::Refused { branch: true, .. }
+        ));
+        assert!(matches!(
+            r(steps(bad), steps(bad)),
+            Resolved::Refused { branch: false, .. }
+        ));
+        assert!(matches!(
+            r(none, steps(bad)),
+            Resolved::Refused { branch: true, .. }
+        ));
+        assert_eq!(
+            resolve_base(none, "queue.local", "col"),
+            Ok(Resolved::Column("col".into()))
+        );
         assert!(resolve_base(steps(bad), "queue.local", "col").is_err());
     }
 
-    const DECL: &str = "ci_entry = \"bash gate.sh\"\ndefault = [\"gate\"]\n[tier.gate]\ncmd = \"x\"\n";
+    const DECL: &str =
+        "ci_entry = \"bash gate.sh\"\ndefault = [\"gate\"]\n[tier.gate]\ncmd = \"x\"\n";
 
     fn declared(text: &str) -> Side<'_> {
-        Side { declaration: Some(text), ..Side::default() }
+        Side {
+            declaration: Some(text),
+            ..Side::default()
+        }
     }
 
     #[test_id(t1bzu6p)]
     #[test]
     fn a_declaration_with_a_ci_entry_gates_a_queue_local_repository_whatever_its_column() {
-        let want = Resolved::Testenv { tiers: vec!["gate".into()], build_tier: false };
-        assert_eq!(resolve(Side::default(), declared(DECL), "queue.local", ""), want);
-        assert_eq!(resolve(declared(DECL), declared(DECL), "queue.local", "bash gate.sh"), want);
+        let want = Resolved::Testenv {
+            tiers: vec!["gate".into()],
+            build_tier: false,
+        };
+        assert_eq!(
+            resolve(Side::default(), declared(DECL), "queue.local", ""),
+            want
+        );
+        assert_eq!(
+            resolve(
+                declared(DECL),
+                declared(DECL),
+                "queue.local",
+                "bash gate.sh"
+            ),
+            want
+        );
         assert_eq!(resolve_base(declared(DECL), "queue.local", ""), Ok(want));
         let forge = resolve(declared(DECL), declared(DECL), "queue", "col");
         assert_eq!(forge, Resolved::Column("col".into()));
@@ -455,18 +605,30 @@ mod tests {
     #[test]
     fn deleting_the_declaration_or_its_ci_entry_is_the_branchs_refusal() {
         let gone = resolve(declared(DECL), Side::default(), "queue.local", "");
-        assert!(matches!(gone, Resolved::Refused { branch: true, .. }), "{gone:?}");
+        assert!(
+            matches!(gone, Resolved::Refused { branch: true, .. }),
+            "{gone:?}"
+        );
         let no_entry = "default = [\"gate\"]\n[tier.gate]\ncmd = \"x\"\n";
         let dropped = resolve(declared(DECL), declared(no_entry), "queue.local", "");
-        assert!(matches!(dropped, Resolved::Refused { branch: true, .. }), "{dropped:?}");
+        assert!(
+            matches!(dropped, Resolved::Refused { branch: true, .. }),
+            "{dropped:?}"
+        );
     }
 
     #[test_id(tsr96u0)]
     #[test]
     fn an_unreadable_declaration_is_refused_and_blames_the_branch_only_when_the_base_reads() {
         let bad = "ci_entry = [";
-        assert!(matches!(resolve(declared(DECL), declared(bad), "queue.local", ""), Resolved::Refused { branch: true, .. }));
-        assert!(matches!(resolve(declared(bad), declared(bad), "queue.local", ""), Resolved::Refused { branch: false, .. }));
+        assert!(matches!(
+            resolve(declared(DECL), declared(bad), "queue.local", ""),
+            Resolved::Refused { branch: true, .. }
+        ));
+        assert!(matches!(
+            resolve(declared(bad), declared(bad), "queue.local", ""),
+            Resolved::Refused { branch: false, .. }
+        ));
         assert!(resolve_base(declared(bad), "queue.local", "").is_err());
     }
 
@@ -481,9 +643,16 @@ mod tests {
             .into_iter()
             .filter(|p| !root().join(p).is_file())
             .collect();
-        assert!(missing.is_empty(), "gate.steps names files the tree lacks: {missing:?}");
+        assert!(
+            missing.is_empty(),
+            "gate.steps names files the tree lacks: {missing:?}"
+        );
         for b in &d.bins {
-            assert!(root().join(&b.package).join("Cargo.toml").is_file(), "bin {} names no package dir", b.package);
+            assert!(
+                root().join(&b.package).join("Cargo.toml").is_file(),
+                "bin {} names no package dir",
+                b.package
+            );
         }
     }
 
@@ -491,13 +660,27 @@ mod tests {
     #[test]
     fn the_checked_in_definition_owns_itself_its_crate_and_every_fence_script_it_runs() {
         let d = checked_in();
-        assert!(d.own.iter().any(|o| o == PATH) && d.own.iter().any(|o| o == "gate/"), "{:?}", d.own);
+        assert!(
+            d.own.iter().any(|o| o == PATH) && d.own.iter().any(|o| o == "gate/"),
+            "{:?}",
+            d.own
+        );
         for p in crate::parse::bash_paths(&d.command()) {
-            assert!(d.own.contains(&p), "gate.steps runs {p} but does not `own` it");
+            assert!(
+                d.own.contains(&p),
+                "gate.steps runs {p} but does not `own` it"
+            );
         }
         for o in &d.own {
             let at = root().join(o);
-            assert!(if o.ends_with('/') { at.is_dir() } else { at.is_file() }, "own {o} names nothing the tree carries");
+            assert!(
+                if o.ends_with('/') {
+                    at.is_dir()
+                } else {
+                    at.is_file()
+                },
+                "own {o} names nothing the tree carries"
+            );
         }
     }
 
@@ -509,7 +692,9 @@ mod tests {
     fn the_checked_in_definition_keeps_a_compile_check_and_proves_its_fences() {
         let d = checked_in();
         assert!(
-            d.steps.iter().any(|s| s == crate::compose::BUILD_FENCE_STEP),
+            d.steps
+                .iter()
+                .any(|s| s == crate::compose::BUILD_FENCE_STEP),
             "gate.steps has no `step {}`",
             crate::compose::BUILD_FENCE_STEP
         );
@@ -526,20 +711,44 @@ mod tests {
     fn the_checked_in_definition_runs_the_lifecycle_guard_over_the_whole_tree() {
         let d = checked_in();
         assert!(
-            d.bins.iter().any(|b| b.var == "SPIRA_GUARD_BIN" && b.package == "lifecycle-guard"),
+            d.bins
+                .iter()
+                .any(|b| b.var == "SPIRA_GUARD_BIN" && b.package == "lifecycle-guard"),
             "gate.steps does not build the tree's lifecycle-guard: {:?}",
             d.bins
         );
-        let steps: Vec<&String> = d.steps.iter().filter(|s| s.contains("SPIRA_GUARD_BIN")).collect();
+        let steps: Vec<&String> = d
+            .steps
+            .iter()
+            .filter(|s| s.contains("SPIRA_GUARD_BIN"))
+            .collect();
         assert_eq!(
             steps,
             [&r#""$SPIRA_GUARD_BIN" --gate ."#.to_string()],
             "the guard runs once, in gate mode, over the tree root, with no rules or allow-list"
         );
         let fences = crate::fence::expected(&d.command());
-        assert!(fences.iter().any(|f| f == crate::fence::GUARD), "{fences:?}");
+        assert!(
+            fences.iter().any(|f| f == crate::fence::GUARD),
+            "{fences:?}"
+        );
         // It is a fence of every composition: the unit composition drops only the build fence.
-        let unit = crate::compose::gate_string(&crate::compose::Composition::Unit { touched: Vec::new(), crates: Vec::new(), targets: Default::default(), dropped: Vec::new(), test_bins: Vec::new() }, &d.command()).0;
-        assert!(crate::fence::expected(&unit).iter().any(|f| f == crate::fence::GUARD), "{unit}");
+        let unit = crate::compose::gate_string(
+            &crate::compose::Composition::Unit {
+                touched: Vec::new(),
+                crates: Vec::new(),
+                targets: Default::default(),
+                dropped: Vec::new(),
+                test_bins: Vec::new(),
+            },
+            &d.command(),
+        )
+        .0;
+        assert!(
+            crate::fence::expected(&unit)
+                .iter()
+                .any(|f| f == crate::fence::GUARD),
+            "{unit}"
+        );
     }
 }

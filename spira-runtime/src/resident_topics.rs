@@ -37,7 +37,11 @@ impl ResidentTopics {
     /// names that were not held before.
     pub fn hold(&self, topics: Topics) -> Topics {
         let mut held = lock(&self.held);
-        let unsaid = topics.iter().filter(|(t, _)| !held.contains_key(*t)).map(|(t, v)| (t.clone(), v.clone())).collect();
+        let unsaid = topics
+            .iter()
+            .filter(|(t, _)| !held.contains_key(*t))
+            .map(|(t, v)| (t.clone(), v.clone()))
+            .collect();
         *held = topics;
         unsaid
     }
@@ -51,7 +55,10 @@ impl ResidentTopics {
     /// publisher and is not the effect's failure: the state goes out on reconnect.
     pub fn publish(&self, input: &str) -> Result<String, String> {
         let topics: Topics = serde_json::from_str(input).map_err(|e| e.to_string())?;
-        let sent = topics.iter().filter(|(topic, payload)| self.publisher.publish(Class::State, topic, payload).is_ok()).count();
+        let sent = topics
+            .iter()
+            .filter(|(topic, payload)| self.publisher.publish(Class::State, topic, payload).is_ok())
+            .count();
         let total = topics.len();
         // Held only after the publishes: the connect hook takes this lock while they wait.
         lock(&self.held).extend(topics);

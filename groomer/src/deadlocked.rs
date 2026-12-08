@@ -67,7 +67,14 @@ pub fn candidates_json(candidates: &[Candidate]) -> String {
 
 fn git_ref_exists(path: &str, branch: &str) -> bool {
     spira_config::bounded::bounded("git")
-        .args(["-C", path, "show-ref", "--verify", "-q", &format!("refs/heads/{branch}")])
+        .args([
+            "-C",
+            path,
+            "show-ref",
+            "--verify",
+            "-q",
+            &format!("refs/heads/{branch}"),
+        ])
         .stdin(Stdio::null())
         .status()
         .map(|s| s.success())
@@ -76,7 +83,15 @@ fn git_ref_exists(path: &str, branch: &str) -> bool {
 
 fn git_log_subjects(path: &str, branch: &str, n: u32) -> String {
     spira_config::bounded::bounded("git")
-        .args(["-C", path, "log", "--format=%s%n%b", "-n", &n.to_string(), branch])
+        .args([
+            "-C",
+            path,
+            "log",
+            "--format=%s%n%b",
+            "-n",
+            &n.to_string(),
+            branch,
+        ])
         .stdin(Stdio::null())
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
@@ -85,7 +100,16 @@ fn git_log_subjects(path: &str, branch: &str, n: u32) -> String {
 
 fn git_merges_cleanly(path: &str, base: &str, branch: &str) -> bool {
     spira_config::bounded::bounded("git")
-        .args(["-C", path, "-c", &format!("attr.tree={base}"), "merge-tree", "--write-tree", base, branch])
+        .args([
+            "-C",
+            path,
+            "-c",
+            &format!("attr.tree={base}"),
+            "merge-tree",
+            "--write-tree",
+            base,
+            branch,
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -102,23 +126,59 @@ pub fn judge_one(seam: &dyn Seam, id: &str) -> Candidate {
     let repo = seam.bead_repo(id).unwrap_or_default().trim().to_string();
     let path = seam.repo_root(&repo).unwrap_or_default().trim().to_string();
     if path.is_empty() {
-        return Candidate { id: id.to_string(), ok: false, why: format!("repo:{repo} is not in the repo map — cannot look at its branch"), branch, base: String::new() };
+        return Candidate {
+            id: id.to_string(),
+            ok: false,
+            why: format!("repo:{repo} is not in the repo map — cannot look at its branch"),
+            branch,
+            base: String::new(),
+        };
     }
     if !git_ref_exists(&path, &branch) {
-        return Candidate { id: id.to_string(), ok: false, why: format!("no branch {branch} in {repo} — nothing was committed"), branch, base: String::new() };
+        return Candidate {
+            id: id.to_string(),
+            ok: false,
+            why: format!("no branch {branch} in {repo} — nothing was committed"),
+            branch,
+            base: String::new(),
+        };
     }
     let base = seam.land_base(&path).unwrap_or_default().trim().to_string();
     if base.is_empty() {
-        return Candidate { id: id.to_string(), ok: false, why: format!("{repo} cannot say what it lands on — not judging its branch"), branch, base };
+        return Candidate {
+            id: id.to_string(),
+            ok: false,
+            why: format!("{repo} cannot say what it lands on — not judging its branch"),
+            branch,
+            base,
+        };
     }
     let subjects = git_log_subjects(&path, &branch, 200);
     if !subjects.contains(id) {
-        return Candidate { id: id.to_string(), ok: false, why: format!("{branch} exists but no commit on it names {id}"), branch, base };
+        return Candidate {
+            id: id.to_string(),
+            ok: false,
+            why: format!("{branch} exists but no commit on it names {id}"),
+            branch,
+            base,
+        };
     }
     if !git_merges_cleanly(&path, &base, &branch) {
-        return Candidate { id: id.to_string(), ok: false, why: format!("{branch} does not merge into {base} — a person has to resolve it"), branch, base };
+        return Candidate {
+            id: id.to_string(),
+            ok: false,
+            why: format!("{branch} does not merge into {base} — a person has to resolve it"),
+            branch,
+            base,
+        };
     }
-    Candidate { id: id.to_string(), ok: true, why: String::new(), branch, base }
+    Candidate {
+        id: id.to_string(),
+        ok: true,
+        why: String::new(),
+        branch,
+        base,
+    }
 }
 
 /// `groomer deadlocked [--apply]`: gather every poisoned candidate across the whole
@@ -137,7 +197,10 @@ pub fn run(seam: &dyn Seam, apply: bool, spira_claim_bin: &str) -> (i32, String)
 
     let tmp = std::env::temp_dir().join(format!(".groomer-deadlocked.{}.json", std::process::id()));
     if let Err(e) = std::fs::write(&tmp, &json) {
-        return (1, format!("groomer: deadlocked: could not write merge-status: {e}\n"));
+        return (
+            1,
+            format!("groomer: deadlocked: could not write merge-status: {e}\n"),
+        );
     }
     let mut args: Vec<&str> = vec!["deadlocked"];
     if apply {
@@ -146,7 +209,10 @@ pub fn run(seam: &dyn Seam, apply: bool, spira_claim_bin: &str) -> (i32, String)
     args.extend(["--actor", "groomer", "--merge-status"]);
     let tmp_str = tmp.to_string_lossy().into_owned();
     args.push(&tmp_str);
-    let out = spira_config::bounded::bounded(spira_claim_bin).args(&args).stdin(Stdio::null()).output();
+    let out = spira_config::bounded::bounded(spira_claim_bin)
+        .args(&args)
+        .stdin(Stdio::null())
+        .output();
     let _ = std::fs::remove_file(&tmp);
     match out {
         Ok(o) => {
@@ -154,7 +220,10 @@ pub fn run(seam: &dyn Seam, apply: bool, spira_claim_bin: &str) -> (i32, String)
             text.push_str(&String::from_utf8_lossy(&o.stderr));
             (o.status.code().unwrap_or(1), text)
         }
-        Err(e) => (1, format!("groomer: deadlocked: could not run {spira_claim_bin}: {e}\n")),
+        Err(e) => (
+            1,
+            format!("groomer: deadlocked: could not run {spira_claim_bin}: {e}\n"),
+        ),
     }
 }
 
@@ -166,7 +235,13 @@ mod tests {
     #[test_id(t31w9a2)]
     #[test]
     fn candidate_json_round_trips_the_shape_spira_claim_expects() {
-        let c = Candidate { id: "sp-1".into(), ok: true, why: String::new(), branch: "spira/sp-1".into(), base: "origin/main".into() };
+        let c = Candidate {
+            id: "sp-1".into(),
+            ok: true,
+            why: String::new(),
+            branch: "spira/sp-1".into(),
+            base: "origin/main".into(),
+        };
         let json = candidates_json(&[c]);
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v[0]["id"], "sp-1");
@@ -178,7 +253,13 @@ mod tests {
     #[test_id(twwcay9)]
     #[test]
     fn candidate_json_escapes_quotes_and_backslashes_in_why() {
-        let c = Candidate { id: "sp-1".into(), ok: false, why: "does not merge into \"base\" — a \\ person".into(), branch: "spira/sp-1".into(), base: String::new() };
+        let c = Candidate {
+            id: "sp-1".into(),
+            ok: false,
+            why: "does not merge into \"base\" — a \\ person".into(),
+            branch: "spira/sp-1".into(),
+            base: String::new(),
+        };
         let json = candidates_json(&[c]);
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v[0]["why"], "does not merge into \"base\" — a \\ person");
@@ -194,7 +275,9 @@ mod tests {
     #[test]
     fn judge_one_refuses_a_bead_whose_repo_is_unmapped() {
         let seam = FakeSeam::new();
-        seam.repos.borrow_mut().insert("sp-1".into(), "ghost-repo".into());
+        seam.repos
+            .borrow_mut()
+            .insert("sp-1".into(), "ghost-repo".into());
         // no entry in `roots` for "ghost-repo" -> repo_root returns empty
         let c = judge_one(&seam, "sp-1");
         assert!(!c.ok);

@@ -11,17 +11,35 @@ fn a_door_check_that_overruns_its_bound_is_killed_with_its_children_and_cannot_t
     let release = testkit::TempDir::new("bead-door-contract");
     let bin = release.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let (argv, grandchild) = (release.path().join("argv"), release.path().join("grandchild"));
+    let (argv, grandchild) = (
+        release.path().join("argv"),
+        release.path().join("grandchild"),
+    );
     testkit::write_exe(
         bin.join("repo-contract"),
         &format!("#!/bin/sh\necho \"$@\" > {}\nsetsid sleep 600 >/dev/null 2>&1 &\necho $! > {}\nsleep 600\n", argv.display(), grandchild.display()),
     );
     let _env = testkit::env(&[("SPIRA_RELEASE", release.path().to_str())]);
 
-    let refusal = contract_guard("deck", &[], &Contract::door("home", Duration::from_secs(2)), &|_| None).expect_err("filing admitted");
+    let refusal = contract_guard(
+        "deck",
+        &[],
+        &Contract::door("home", Duration::from_secs(2)),
+        &|_| None,
+    )
+    .expect_err("filing admitted");
 
     assert!(refusal.text.contains("cannot tell whether deck meets the landing contract: repo-contract check gave exit 124"), "{}", refusal.text);
-    assert_eq!(std::fs::read_to_string(argv).unwrap().trim(), "check --cached-shell deck");
-    let pid = std::fs::read_to_string(grandchild).unwrap().trim().to_string();
-    assert!(testkit::gone(pid.parse().expect("the stub reported a pid")), "grandchild {pid} outlived the bound");
+    assert_eq!(
+        std::fs::read_to_string(argv).unwrap().trim(),
+        "check --cached-shell deck"
+    );
+    let pid = std::fs::read_to_string(grandchild)
+        .unwrap()
+        .trim()
+        .to_string();
+    assert!(
+        testkit::gone(pid.parse().expect("the stub reported a pid")),
+        "grandchild {pid} outlived the bound"
+    );
 }

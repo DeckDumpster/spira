@@ -92,9 +92,17 @@ pub fn alarm_if_due(run_dir: &std::path::Path, now: i64, f: &Finding) -> AlarmOu
     alarm_if_due_with(run_dir, now, f, alarm_outcome)
 }
 
-fn alarm_if_due_with(run_dir: &std::path::Path, now: i64, f: &Finding, call: impl FnOnce(&Finding) -> AlarmOutcome) -> AlarmOutcome {
+fn alarm_if_due_with(
+    run_dir: &std::path::Path,
+    now: i64,
+    f: &Finding,
+    call: impl FnOnce(&Finding) -> AlarmOutcome,
+) -> AlarmOutcome {
     let state = std::fs::read_to_string(run_dir.join("incident-alarms.tsv")).unwrap_or_default();
-    let reference = f.reference.clone().unwrap_or_else(|| format!("incident:{}", f.title));
+    let reference = f
+        .reference
+        .clone()
+        .unwrap_or_else(|| format!("incident:{}", f.title));
     if !::incident::alarm::decide(&state, &reference, now).0 {
         return AlarmOutcome::Deduped;
     }
@@ -103,7 +111,9 @@ fn alarm_if_due_with(run_dir: &std::path::Path, now: i64, f: &Finding, call: imp
 
 /// The references the intake holds an alarm for, read from its state file.
 pub fn noted(run_dir: &std::path::Path) -> Vec<String> {
-    ::incident::alarm::references(&std::fs::read_to_string(run_dir.join("incident-alarms.tsv")).unwrap_or_default())
+    ::incident::alarm::references(
+        &std::fs::read_to_string(run_dir.join("incident-alarms.tsv")).unwrap_or_default(),
+    )
 }
 
 /// Tells the intake (`incident alarm --clear`) that each held reference `ended` picks has
@@ -114,11 +124,17 @@ pub fn clear_ended(run_dir: &std::path::Path, ended: impl Fn(&str) -> bool) -> b
     clear_ended_with(run_dir, ended, clear)
 }
 
-fn clear_ended_with(run_dir: &std::path::Path, ended: impl Fn(&str) -> bool, mut call: impl FnMut(&str) -> Result<(), String>) -> bool {
+fn clear_ended_with(
+    run_dir: &std::path::Path,
+    ended: impl Fn(&str) -> bool,
+    mut call: impl FnMut(&str) -> Result<(), String>,
+) -> bool {
     let mut all = true;
     for reference in noted(run_dir).iter().filter(|r| ended(r)) {
         if let Err(e) = call(reference) {
-            crate::log::log(&format!("watchtower: {reference} ended but was not cleared: {e}"));
+            crate::log::log(&format!(
+                "watchtower: {reference} ended but was not cleared: {e}"
+            ));
             all = false;
         }
     }
@@ -144,8 +160,15 @@ pub enum AlarmOutcome {
 /// `alarm`, reporting whether the condition was newly noted or was already noted within the
 /// reminder interval.
 pub fn alarm_outcome(f: &Finding) -> AlarmOutcome {
-    if let Some(cause) = f.cause.as_deref().filter(|c| crate::ctrl_gate::condition_suspended(c)) {
-        crate::log::log(&format!("watchtower: {cause} is suspended in the control plane — not filing {}", f.title));
+    if let Some(cause) = f
+        .cause
+        .as_deref()
+        .filter(|c| crate::ctrl_gate::condition_suspended(c))
+    {
+        crate::log::log(&format!(
+            "watchtower: {cause} is suspended in the control plane — not filing {}",
+            f.title
+        ));
         return AlarmOutcome::Failed;
     }
     #[cfg(test)]
@@ -153,7 +176,15 @@ pub fn alarm_outcome(f: &Finding) -> AlarmOutcome {
         return AlarmOutcome::Noted;
     }
     let raised = RealBd::from_env().and_then(|bd| {
-        ::incident::alarm::raise(&intake_env(f), &Reporter::new("incident"), Some(&bd), &RealMailer, &RealClock, &f.title, f.body.as_bytes())
+        ::incident::alarm::raise(
+            &intake_env(f),
+            &Reporter::new("incident"),
+            Some(&bd),
+            &RealMailer,
+            &RealClock,
+            &f.title,
+            f.body.as_bytes(),
+        )
     });
     match raised {
         Ok(Raised::Noted) => AlarmOutcome::Noted,
@@ -209,7 +240,11 @@ pub(crate) mod recorder {
     }
 
     pub(crate) fn calls() -> Vec<Call> {
-        CALLS.with(|c| c.borrow().clone().expect("recorder::start was not called on this thread"))
+        CALLS.with(|c| {
+            c.borrow()
+                .clone()
+                .expect("recorder::start was not called on this thread")
+        })
     }
 
     /// Each raise as its reference, priority, title and body.
@@ -217,7 +252,13 @@ pub(crate) mod recorder {
         calls()
             .iter()
             .filter_map(|c| match c {
-                Call::Raised(f) => Some(format!("{}|{}|{}\n{}\n", f.reference.as_deref().unwrap_or_default(), f.priority, f.title, f.body)),
+                Call::Raised(f) => Some(format!(
+                    "{}|{}|{}\n{}\n",
+                    f.reference.as_deref().unwrap_or_default(),
+                    f.priority,
+                    f.title,
+                    f.body
+                )),
                 Call::Cleared(_) => None,
             })
             .collect()
@@ -225,7 +266,14 @@ pub(crate) mod recorder {
 
     pub(super) fn took(call: impl FnOnce() -> Call) -> bool {
         let call = call();
-        CALLS.with(|c| c.borrow_mut().as_mut().unwrap_or_else(|| panic!("a unit test reached the intake without recorder::start: {call:?}")).push(call));
+        CALLS.with(|c| {
+            c.borrow_mut()
+                .as_mut()
+                .unwrap_or_else(|| {
+                    panic!("a unit test reached the intake without recorder::start: {call:?}")
+                })
+                .push(call)
+        });
         true
     }
 }
@@ -252,7 +300,11 @@ mod tests {
     #[test]
     fn a_reference_noted_within_the_reminder_interval_is_not_handed_to_the_intake() {
         let r = ::incident::alarm::REMINDER_S;
-        assert!(!due_call(Some("incident:x\t1000\n"), "incident:x", 1000 + r - 1));
+        assert!(!due_call(
+            Some("incident:x\t1000\n"),
+            "incident:x",
+            1000 + r - 1
+        ));
         assert!(due_call(Some("incident:x\t1000\n"), "incident:x", 1000 + r));
         assert!(due_call(Some("incident:x\t1000\n"), "incident:y", 1001));
         assert!(due_call(None, "incident:x", 1001));
@@ -263,16 +315,37 @@ mod tests {
     fn every_field_of_a_finding_reaches_the_intake_over_what_it_loaded() {
         let mut env = Env::load();
         env.fenrir_exempt = true;
-        let mut f = Finding::new("a-db", "a-repo", "t", "b").priority(4).reference("incident:r").cause("a cause!").delivers_action();
+        let mut f = Finding::new("a-db", "a-repo", "t", "b")
+            .priority(4)
+            .reference("incident:r")
+            .cause("a cause!")
+            .delivers_action();
         (f.incident_type, f.actor, f.fenrir_exempt) = ("chore".into(), "an-actor".into(), false);
 
         set_finding(&mut env, &f);
 
-        assert_eq!((env.db.as_deref(), env.repo.as_deref(), env.actor.as_deref()), (Some("a-db"), Some("a-repo"), Some("an-actor")));
-        assert_eq!((env.kind.as_str(), env.priority.as_str(), env.fenrir_exempt), ("chore", "4", false));
-        assert_eq!((env.reference.as_deref(), env.cause.as_str(), env.delivers_pref.as_deref()), (Some("incident:r"), "a-cause", Some("action")));
+        assert_eq!(
+            (env.db.as_deref(), env.repo.as_deref(), env.actor.as_deref()),
+            (Some("a-db"), Some("a-repo"), Some("an-actor"))
+        );
+        assert_eq!(
+            (env.kind.as_str(), env.priority.as_str(), env.fenrir_exempt),
+            ("chore", "4", false)
+        );
+        assert_eq!(
+            (
+                env.reference.as_deref(),
+                env.cause.as_str(),
+                env.delivers_pref.as_deref()
+            ),
+            (Some("incident:r"), "a-cause", Some("action"))
+        );
         set_finding(&mut env, &Finding::new("", "", "t", "b"));
-        assert_eq!((env.db, env.repo, env.reference), (None, None, None), "an empty field is unset, never an empty name");
+        assert_eq!(
+            (env.db, env.repo, env.reference),
+            (None, None, None),
+            "an empty field is unset, never an empty name"
+        );
     }
 
     /// The scar, reproduced: lib.sh ships non-executable in a release (`-r--r--r--`), and
@@ -295,7 +368,10 @@ mod tests {
     #[test_id(teqi609)]
     #[test]
     fn which_returns_none_when_not_on_any_path_entry() {
-        let found = which_in("definitely-not-a-real-tool-name.sh", "does/not/exist:/also/not/here");
+        let found = which_in(
+            "definitely-not-a-real-tool-name.sh",
+            "does/not/exist:/also/not/here",
+        );
         assert_eq!(found, None);
     }
 
@@ -303,17 +379,29 @@ mod tests {
     #[test]
     fn only_a_held_reference_that_ended_is_cleared_and_a_failed_clear_is_said() {
         let d = testkit::TempDir::new("wt-clear-ended");
-        std::fs::write(d.join("incident-alarms.tsv"), "incident:a\t1\t1\ta\nincident:b\t1\t1\tb\n").unwrap();
+        std::fs::write(
+            d.join("incident-alarms.tsv"),
+            "incident:a\t1\t1\ta\nincident:b\t1\t1\tb\n",
+        )
+        .unwrap();
         let mut asked = Vec::new();
         let mut ask = |ended: &str, answer: Result<(), String>| {
-            clear_ended_with(d.path(), |r| r == ended, |r| {
-                asked.push(r.to_string());
-                answer.clone()
-            })
+            clear_ended_with(
+                d.path(),
+                |r| r == ended,
+                |r| {
+                    asked.push(r.to_string());
+                    answer.clone()
+                },
+            )
         };
         assert!(ask("incident:never-held", Ok(())));
         assert!(ask("incident:b", Ok(())));
         assert!(!ask("incident:a", Err("broker down".into())));
-        assert_eq!(asked, ["incident:b", "incident:a"], "nothing is started for a reference the intake does not hold");
+        assert_eq!(
+            asked,
+            ["incident:b", "incident:a"],
+            "nothing is started for a reference the intake does not hold"
+        );
     }
 }

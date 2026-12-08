@@ -27,7 +27,12 @@ fn run(seed: u64, hours: u64, extra: Option<Registration>) -> Run {
     let proc = CountingProc::refusing();
     let forks = proc.clone();
     let doubles = Arc::new(sim::doubles::service().double("fork", move |_| {
-        let spec = ProcSpec { prog: "planted".into(), args: vec![], stdin: vec![], deadline: std::time::Duration::from_secs(1) };
+        let spec = ProcSpec {
+            prog: "planted".into(),
+            args: vec![],
+            stdin: vec![],
+            deadline: std::time::Duration::from_secs(1),
+        };
         forks.run(&spec).map(|_| String::new())
     }));
     let mut sim = Sim::new(seed);
@@ -44,7 +49,11 @@ fn run(seed: u64, hours: u64, extra: Option<Registration>) -> Run {
     }
     sim.run_until(hours * HOUR);
     assert!(sim.effects_run() > 0);
-    Run { trace: sim.workflow_trace(), asked: doubles.asked(), spawned: proc.spawned() }
+    Run {
+        trace: sim.workflow_trace(),
+        asked: doubles.asked(),
+        spawned: proc.spawned(),
+    }
 }
 
 #[test_id(teq4vj2)]
@@ -56,10 +65,16 @@ fn the_task_table_runs_virtual_hours_deterministically_and_spawns_nothing() {
     let a = run(3, 2, None);
     let b = run(3, 2, None);
     assert_eq!(a.trace, b.trace, "same seed, same journal");
-    assert_eq!(a.asked, b.asked, "same seed, same effects in the same order");
+    assert_eq!(
+        a.asked, b.asked,
+        "same seed, same effects in the same order"
+    );
     assert!(!a.asked.is_empty());
     let distinct: std::collections::BTreeSet<&String> = a.asked.iter().collect();
-    assert!(distinct.len() >= 10, "most tasks reached their observe: {distinct:?}");
+    assert!(
+        distinct.len() >= 10,
+        "most tasks reached their observe: {distinct:?}"
+    );
     assert_eq!(a.spawned, 0, "no process is spawned for an in-process task");
 }
 
@@ -70,7 +85,12 @@ impl Handler for Plant {
         &["plant"]
     }
     fn handle(&self, _: &Ctx, _: &Projection, _: &Event) -> Vec<Command> {
-        vec![Command::Effect(EffectSpec::keyed("fork", "fork", String::new(), 1000))]
+        vec![Command::Effect(EffectSpec::keyed(
+            "fork",
+            "fork",
+            String::new(),
+            1000,
+        ))]
     }
 }
 
@@ -79,5 +99,8 @@ impl Handler for Plant {
 fn a_double_that_forks_is_counted() {
     let r = run(3, 1, Some(Registration::new("plant", Plant)));
     assert_eq!(r.spawned, 1);
-    assert!(r.trace.iter().any(|t| t.2 == runtime::EFFECT_FAILED), "the refused fork is answered as a failure");
+    assert!(
+        r.trace.iter().any(|t| t.2 == runtime::EFFECT_FAILED),
+        "the refused fork is answered as a failure"
+    );
 }

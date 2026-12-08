@@ -79,7 +79,8 @@ exit codes:
      configuration
 ";
 
-const AT_REMOVED: &str = "--at is gone: record a promise with `duty add --text \"<what>\" --by <instant>`";
+const AT_REMOVED: &str =
+    "--at is gone: record a promise with `duty add --text \"<what>\" --by <instant>`";
 
 pub const DEFAULT_NAME: &str = "concierge";
 
@@ -89,12 +90,24 @@ pub const RESUMED: &str = "--resumed";
 #[derive(Debug, PartialEq)]
 pub enum Command {
     Run,
-    Add { filter: String, note: String, once: bool, batch_s: Option<u64> },
-    Drop { id: String },
-    Set { id: String, batch_s: Option<u64> },
+    Add {
+        filter: String,
+        note: String,
+        once: bool,
+        batch_s: Option<u64>,
+    },
+    Drop {
+        id: String,
+    },
+    Set {
+        id: String,
+        batch_s: Option<u64>,
+    },
     List,
     Follow,
-    Channel { resumed: Option<String> },
+    Channel {
+        resumed: Option<String>,
+    },
     Hello,
 }
 
@@ -104,7 +117,9 @@ pub enum Parsed {
     Command { name: String, command: Command },
 }
 
-const VERBS: [&str; 8] = ["run", "add", "set", "drop", "list", "follow", "channel", "hello"];
+const VERBS: [&str; 8] = [
+    "run", "add", "set", "drop", "list", "follow", "channel", "hello",
+];
 
 fn interval(text: &str) -> Result<u64, String> {
     spira_config::amendment::parse_duration(text)
@@ -123,9 +138,14 @@ pub fn parse(argv: &[String]) -> Result<Parsed, String> {
     if argv.iter().any(|a| a == "-h" || a == "--help") {
         return Ok(Parsed::Help);
     }
-    let (verb, rest) = argv.split_first().ok_or_else(|| format!("a verb is required: {}", VERBS.join(", ")))?;
+    let (verb, rest) = argv
+        .split_first()
+        .ok_or_else(|| format!("a verb is required: {}", VERBS.join(", ")))?;
     if !VERBS.contains(&verb.as_str()) {
-        return Err(format!("unknown verb {verb:?}: it is one of {}", VERBS.join(", ")));
+        return Err(format!(
+            "unknown verb {verb:?}: it is one of {}",
+            VERBS.join(", ")
+        ));
     }
     // The one operand a verb takes, and the flag that also names it.
     let operand_flag = match verb.as_str() {
@@ -152,19 +172,27 @@ pub fn parse(argv: &[String]) -> Result<Parsed, String> {
             "--note" if verb == "add" => &mut note,
             "--at" if verb == "add" => &mut at,
             flag if Some(flag) == operand_flag => &mut operand,
-            other if other.starts_with('-') => return Err(format!("{verb} takes no {other:?}; see -h")),
+            other if other.starts_with('-') => {
+                return Err(format!("{verb} takes no {other:?}; see -h"))
+            }
             bare => match operand_flag {
                 Some(_) if operand.is_none() => {
                     operand = Some(bare.to_string());
                     continue;
                 }
                 _ => {
-                    let meant = if verb == "add" { "should it follow --note?" } else { "should it follow --as?" };
+                    let meant = if verb == "add" {
+                        "should it follow --note?"
+                    } else {
+                        "should it follow --as?"
+                    };
                     return Err(format!("unexpected bare argument {bare:?}: {meant}"));
                 }
             },
         };
-        let value = words.next().ok_or_else(|| format!("{word} needs a value"))?;
+        let value = words
+            .next()
+            .ok_or_else(|| format!("{word} needs a value"))?;
         if slot.replace(value.clone()).is_some() {
             return Err(format!("{word} was given twice"));
         }
@@ -175,8 +203,15 @@ pub fn parse(argv: &[String]) -> Result<Parsed, String> {
         "run" => Command::Run,
         "add" if at.is_some() => return Err(AT_REMOVED.to_string()),
         "add" => match operand {
-            Some(_) if once && batch_s.is_some() => return Err("--batch conflicts with --once: give one".to_string()),
-            Some(filter) => Command::Add { filter, note: note.unwrap_or_default(), once, batch_s },
+            Some(_) if once && batch_s.is_some() => {
+                return Err("--batch conflicts with --once: give one".to_string())
+            }
+            Some(filter) => Command::Add {
+                filter,
+                note: note.unwrap_or_default(),
+                once,
+                batch_s,
+            },
             None => return Err("add needs a <filter>".to_string()),
         },
         "set" => {
@@ -186,7 +221,9 @@ pub fn parse(argv: &[String]) -> Result<Parsed, String> {
             }
             Command::Set { id, batch_s }
         }
-        "drop" => Command::Drop { id: operand.ok_or("drop needs an <id>")? },
+        "drop" => Command::Drop {
+            id: operand.ok_or("drop needs an <id>")?,
+        },
         "list" => Command::List,
         "channel" => Command::Channel { resumed },
         "hello" => Command::Hello,
@@ -207,36 +244,105 @@ mod tests {
     #[test_id(tj5ow00)]
     #[test]
     fn the_commands_of_the_user_path_parse_with_the_concierge_as_the_default_name() {
-        let got = of(&["add", "session/+/age/+", "--note", "read this builder's approach"]).unwrap();
-        let command = Command::Add { filter: "session/+/age/+".into(), note: "read this builder's approach".into(), once: false, batch_s: None };
-        assert_eq!(got, Parsed::Command { name: "concierge".into(), command });
-        assert_eq!(of(&["drop", "s12", "--as", "pane"]).unwrap(), Parsed::Command { name: "pane".into(), command: Command::Drop { id: "s12".into() } });
+        let got = of(&[
+            "add",
+            "session/+/age/+",
+            "--note",
+            "read this builder's approach",
+        ])
+        .unwrap();
+        let command = Command::Add {
+            filter: "session/+/age/+".into(),
+            note: "read this builder's approach".into(),
+            once: false,
+            batch_s: None,
+        };
+        assert_eq!(
+            got,
+            Parsed::Command {
+                name: "concierge".into(),
+                command
+            }
+        );
+        assert_eq!(
+            of(&["drop", "s12", "--as", "pane"]).unwrap(),
+            Parsed::Command {
+                name: "pane".into(),
+                command: Command::Drop { id: "s12".into() }
+            }
+        );
         assert_eq!(of(&["drop", "--id", "s1"]), of(&["drop", "s1"]));
         assert_eq!(of(&["add", "--filter", "round/#"]), of(&["add", "round/#"]));
-        assert_eq!(of(&["channel", "--as", "pane"]).unwrap(), Parsed::Command { name: "pane".into(), command: Command::Channel { resumed: None } });
-        assert_eq!(of(&["hello"]).unwrap(), Parsed::Command { name: "concierge".into(), command: Command::Hello });
+        assert_eq!(
+            of(&["channel", "--as", "pane"]).unwrap(),
+            Parsed::Command {
+                name: "pane".into(),
+                command: Command::Channel { resumed: None }
+            }
+        );
+        assert_eq!(
+            of(&["hello"]).unwrap(),
+            Parsed::Command {
+                name: "concierge".into(),
+                command: Command::Hello
+            }
+        );
         assert_eq!(of(&["list", "-h"]).unwrap(), Parsed::Help);
     }
 
     #[test_id(toizntq)]
     #[test]
     fn only_a_channel_takes_the_revision_it_resumes_at() {
-        let resumed = Command::Channel { resumed: Some("2025-06-18".into()) };
-        assert_eq!(of(&["channel", "--resumed", "2025-06-18"]), Ok(Parsed::Command { name: "concierge".into(), command: resumed }));
-        assert!(of(&["follow", "--resumed", "2025-06-18"]).unwrap_err().contains("--resumed"));
-        assert!(of(&["channel", "--resumed"]).unwrap_err().contains("needs a value"));
+        let resumed = Command::Channel {
+            resumed: Some("2025-06-18".into()),
+        };
+        assert_eq!(
+            of(&["channel", "--resumed", "2025-06-18"]),
+            Ok(Parsed::Command {
+                name: "concierge".into(),
+                command: resumed
+            })
+        );
+        assert!(of(&["follow", "--resumed", "2025-06-18"])
+            .unwrap_err()
+            .contains("--resumed"));
+        assert!(of(&["channel", "--resumed"])
+            .unwrap_err()
+            .contains("needs a value"));
         assert!(HELP.contains(RESUMED));
     }
 
     #[test_id(tcxh23f)]
     #[test]
     fn set_names_one_subscription_and_the_class_it_takes() {
-        let set = |id: &str, batch_s| Ok(Parsed::Command { name: "concierge".into(), command: Command::Set { id: id.into(), batch_s } });
+        let set = |id: &str, batch_s| {
+            Ok(Parsed::Command {
+                name: "concierge".into(),
+                command: Command::Set {
+                    id: id.into(),
+                    batch_s,
+                },
+            })
+        };
         assert_eq!(of(&["set", "s1", "--now"]), set("s1", None));
-        assert_eq!(of(&["set", "--id", "s2", "--batch", "10m"]), set("s2", Some(600)));
+        assert_eq!(
+            of(&["set", "--id", "s2", "--batch", "10m"]),
+            set("s2", Some(600))
+        );
         assert_eq!(of(&["set", "s3", "--batch", "90s"]), set("s3", Some(90)));
-        let added = Command::Add { filter: "round/#".into(), note: String::new(), once: false, batch_s: Some(7200) };
-        assert_eq!(of(&["add", "round/#", "--batch", "2h"]), Ok(Parsed::Command { name: "concierge".into(), command: added }));
+        let added = Command::Add {
+            filter: "round/#".into(),
+            note: String::new(),
+            once: false,
+            batch_s: Some(7200),
+        };
+        assert_eq!(
+            of(&["add", "round/#", "--batch", "2h"]),
+            Ok(Parsed::Command {
+                name: "concierge".into(),
+                command: added
+            })
+        );
         for want in ["spira-sub set <id>", "--batch <interval>", "--now"] {
             assert!(HELP.contains(want), "{want}");
         }
@@ -254,7 +360,10 @@ mod tests {
             (&["set", "s1", "--batch"][..], "needs a value"),
             (&["set", "s1", "--once"][..], "--once"),
             (&["add", "round/#", "--now"][..], "--now"),
-            (&["add", "round/#", "--batch", "10m", "--once"][..], "--once"),
+            (
+                &["add", "round/#", "--batch", "10m", "--once"][..],
+                "--once",
+            ),
         ] {
             let why = of(words).unwrap_err();
             assert!(why.contains(want), "{words:?}: {why}");
@@ -264,9 +373,15 @@ mod tests {
     #[test_id(tsxtwls)]
     #[test]
     fn add_at_is_refused_naming_the_duty_that_replaces_it() {
-        for words in [&["add", "--at", "2026-11-26T09:45:00Z", "--note", "n"][..], &["add", "x", "--at", "2026-11-26T09:45:00Z"][..]] {
+        for words in [
+            &["add", "--at", "2026-11-26T09:45:00Z", "--note", "n"][..],
+            &["add", "x", "--at", "2026-11-26T09:45:00Z"][..],
+        ] {
             let why = of(words).unwrap_err();
-            assert!(why.contains("duty add --text \"<what>\" --by <instant>"), "{words:?}: {why}");
+            assert!(
+                why.contains("duty add --text \"<what>\" --by <instant>"),
+                "{words:?}: {why}"
+            );
         }
     }
 

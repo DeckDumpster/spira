@@ -97,7 +97,10 @@ mod tests {
     fn the_distance_is_the_shortfall_against_the_target_and_zero_above_it() {
         for (landable, want) in [(75.0, 0.5), (0.0, 1.0), (150.0, 0.0), (300.0, 0.0)] {
             let s = parse_section(&section(landable)).unwrap();
-            let d = s.distance_value(admit_publish(&s).unwrap()).unwrap().unwrap();
+            let d = s
+                .distance_value(admit_publish(&s).unwrap())
+                .unwrap()
+                .unwrap();
             assert!((d - want).abs() < 1e-9, "{landable}: {d}");
         }
     }
@@ -114,14 +117,23 @@ mod tests {
     #[test_id(tgx7ktz)]
     #[test]
     fn the_shipped_spec_seeds_the_target_and_the_distance_follows_it() {
-        let fragment = crate::producer::parse_fragment(include_str!("../../examples/supply.toml")).unwrap();
+        let fragment =
+            crate::producer::parse_fragment(include_str!("../../examples/supply.toml")).unwrap();
         let composite = crate::compose::compose(&[fragment]).unwrap();
         let specs = crate::compose::section_specs(&composite);
-        let s = specs.iter().find(|s| s["kind"] == NAME).expect("a Supply spec is seeded");
+        let s = specs
+            .iter()
+            .find(|s| s["kind"] == NAME)
+            .expect("a Supply spec is seeded");
         assert_eq!(s["metadata"]["name"], SECTION);
         let target = s["spec"][LANDABLE_SPEC]["value"].as_f64().unwrap();
         assert_eq!(target, TARGET_PER_DAY);
-        assert!(DISTANCE.contains(&target.to_string()[..3]), "the distance literal {DISTANCE:?} follows the spec's {target}");
-        assert!(check_spec(&json!({ "landable_per_day": { "value": 1.0, "statute": "x" } })).is_err());
+        assert!(
+            DISTANCE.contains(&target.to_string()[..3]),
+            "the distance literal {DISTANCE:?} follows the spec's {target}"
+        );
+        assert!(
+            check_spec(&json!({ "landable_per_day": { "value": 1.0, "statute": "x" } })).is_err()
+        );
     }
 }

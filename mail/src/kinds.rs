@@ -104,7 +104,10 @@ mod tests {
     fn requires_is_read_only_from_the_frontmatter() {
         let k = parse(QUESTION);
         assert_eq!(k.requires, vec!["X-Spira-Default".to_string()]);
-        assert_eq!(k.sections, vec!["Question".to_string(), "Default".to_string()]);
+        assert_eq!(
+            k.sections,
+            vec!["Question".to_string(), "Default".to_string()]
+        );
     }
 
     #[test_id(tfwli7a)]

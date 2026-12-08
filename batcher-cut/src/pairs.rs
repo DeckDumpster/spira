@@ -44,7 +44,12 @@ impl PairVerdict {
     pub fn json(&self) -> Value {
         let (paths, outer, inner, error) = match &self.verdict {
             Pair::Conflict { paths } => (paths.clone(), Value::Null, Value::Null, Value::Null),
-            Pair::Contains { outer, inner } => (Vec::new(), json!(self.owner(outer)), json!(self.owner(inner)), Value::Null),
+            Pair::Contains { outer, inner } => (
+                Vec::new(),
+                json!(self.owner(outer)),
+                json!(self.owner(inner)),
+                Value::Null,
+            ),
             Pair::Unknown(e) => (Vec::new(), Value::Null, Value::Null, json!(e)),
             _ => (Vec::new(), Value::Null, Value::Null, Value::Null),
         };
@@ -61,10 +66,19 @@ impl PairVerdict {
     }
 
     pub fn line(&self) -> String {
-        let head = format!("{} ({}) {} ({}): {}", self.a, self.state_a, self.b, self.state_b, self.kind());
+        let head = format!(
+            "{} ({}) {} ({}): {}",
+            self.a,
+            self.state_a,
+            self.b,
+            self.state_b,
+            self.kind()
+        );
         match &self.verdict {
             Pair::Conflict { paths } => format!("{head} {}", paths.join(" ")),
-            Pair::Contains { outer, inner } => format!("{head} {} carries {}", self.owner(outer), self.owner(inner)),
+            Pair::Contains { outer, inner } => {
+                format!("{head} {} carries {}", self.owner(outer), self.owner(inner))
+            }
             Pair::Unknown(e) => format!("{head} {}", e.lines().next().unwrap_or("")),
             _ => head,
         }
@@ -72,7 +86,12 @@ impl PairVerdict {
 }
 
 fn git_in(dir: &Path) -> impl Fn(&[&str]) -> (i32, String) + '_ {
-    move |args| match crate::gitport::output(spira_config::bounded::bounded("git").arg("-C").arg(dir).args(args)) {
+    move |args| match crate::gitport::output(
+        spira_config::bounded::bounded("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args),
+    ) {
         Ok(o) => {
             let mut out = String::from_utf8_lossy(&o.stdout).to_string();
             let code = o.status.code().unwrap_or(-1);
@@ -102,7 +121,9 @@ fn to_json(p: &Pair) -> Option<Value> {
         Pair::Disjoint => json!({"kind": "disjoint"}),
         Pair::Merge => json!({"kind": "merge"}),
         Pair::Conflict { paths } => json!({"kind": "conflict", "paths": paths}),
-        Pair::Contains { outer, inner } => json!({"kind": "contains", "outer": outer, "inner": inner}),
+        Pair::Contains { outer, inner } => {
+            json!({"kind": "contains", "outer": outer, "inner": inner})
+        }
         Pair::Unknown(_) => return None,
     })
 }
@@ -112,8 +133,18 @@ fn from_json(v: &Value) -> Option<Pair> {
     Some(match v.get("kind")?.as_str()? {
         "disjoint" => Pair::Disjoint,
         "merge" => Pair::Merge,
-        "conflict" => Pair::Conflict { paths: v.get("paths")?.as_array()?.iter().filter_map(|p| p.as_str().map(String::from)).collect() },
-        "contains" => Pair::Contains { outer: text("outer")?, inner: text("inner")? },
+        "conflict" => Pair::Conflict {
+            paths: v
+                .get("paths")?
+                .as_array()?
+                .iter()
+                .filter_map(|p| p.as_str().map(String::from))
+                .collect(),
+        },
+        "contains" => Pair::Contains {
+            outer: text("outer")?,
+            inner: text("inner")?,
+        },
         _ => return None,
     })
 }
@@ -127,23 +158,37 @@ pub fn pairs(env: &Env, repo: &Repo) -> Result<Vec<PairVerdict>, String> {
 
 /// The non-disjoint pairs, with how many items were examined and how many pairs judged.
 pub fn examine(env: &Env, repo: &Repo) -> Result<(Vec<PairVerdict>, usize, usize), String> {
-    let rows: Vec<Value> = serde_json::from_str(&io::lcq(env, &["list", "--state", STATES])?).map_err(|e| format!("spira-lc list: unparsed reply: {e}"))?;
+    let rows: Vec<Value> = serde_json::from_str(&io::lcq(env, &["list", "--state", STATES])?)
+        .map_err(|e| format!("spira-lc list: unparsed reply: {e}"))?;
     let branches = io::repo_branch_tips(repo)?;
     let mut items: Vec<(String, String, String)> = rows
         .iter()
-        .filter(|r| r.get("repo").and_then(Value::as_str).is_none_or(|n| n == repo.name))
+        .filter(|r| {
+            r.get("repo")
+                .and_then(Value::as_str)
+                .is_none_or(|n| n == repo.name)
+        })
         .filter_map(|r| {
             let id = r.get("bead_id")?.as_str()?.to_string();
             let tip = r.get("tip")?.as_str()?.to_string();
             let state = r.get("state")?.as_str()?.to_string();
-            (WAITING.contains(&state.as_str()) && branches.get(&id) == Some(&tip)).then_some((id, state, tip))
+            (WAITING.contains(&state.as_str()) && branches.get(&id) == Some(&tip))
+                .then_some((id, state, tip))
         })
         .collect();
     items.sort();
     let git = git_in(&repo.path);
-    let (code, out) = git(&["rev-parse", "--verify", &format!("{}^{{commit}}", repo.base)]);
+    let (code, out) = git(&[
+        "rev-parse",
+        "--verify",
+        &format!("{}^{{commit}}", repo.base),
+    ]);
     if code != 0 {
-        return Err(format!("{}: cannot resolve the landing ref: {}", repo.base, out.trim()));
+        return Err(format!(
+            "{}: cannot resolve the landing ref: {}",
+            repo.base,
+            out.trim()
+        ));
     }
     let base = out.trim().to_string();
     let dir = cache_dir(&env.run, &repo.name);
@@ -152,17 +197,30 @@ pub fn examine(env: &Env, repo: &Repo) -> Result<(Vec<PairVerdict>, usize, usize
     for (i, (a, state_a, tip_a)) in items.iter().enumerate() {
         for (b, state_b, tip_b) in &items[i + 1..] {
             let name = cache_name(&base, tip_a, tip_b);
-            let cached = std::fs::read_to_string(dir.join(&name)).ok().and_then(|t| serde_json::from_str(&t).ok()).and_then(|v: Value| from_json(&v));
+            let cached = std::fs::read_to_string(dir.join(&name))
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .and_then(|v: Value| from_json(&v));
             let verdict = cached.unwrap_or_else(|| {
                 let v = rebase_check::pair(&git, &base, tip_a, tip_b);
                 if let Some(j) = to_json(&v) {
-                    let _ = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join(&name), j.to_string()));
+                    let _ = std::fs::create_dir_all(&dir)
+                        .and_then(|_| std::fs::write(dir.join(&name), j.to_string()));
                 }
                 v
             });
             keep.insert(name);
             if verdict != Pair::Disjoint {
-                found.push(PairVerdict { a: a.clone(), b: b.clone(), state_a: state_a.clone(), state_b: state_b.clone(), tip_a: tip_a.clone(), tip_b: tip_b.clone(), base: base.clone(), verdict });
+                found.push(PairVerdict {
+                    a: a.clone(),
+                    b: b.clone(),
+                    state_a: state_a.clone(),
+                    state_b: state_b.clone(),
+                    tip_a: tip_a.clone(),
+                    tip_b: tip_b.clone(),
+                    base: base.clone(),
+                    verdict,
+                });
             }
         }
     }
@@ -171,32 +229,57 @@ pub fn examine(env: &Env, repo: &Repo) -> Result<(Vec<PairVerdict>, usize, usize
             let _ = std::fs::remove_file(e.path());
         }
     }
-    Ok((found, items.len(), items.len() * items.len().saturating_sub(1) / 2))
+    Ok((
+        found,
+        items.len(),
+        items.len() * items.len().saturating_sub(1) / 2,
+    ))
 }
 
 /// The causes that clear with no agent's work, so a conflicting partner is waited for.
 fn clears_alone(c: &Cause) -> bool {
-    matches!(c, Cause::NoSift | Cause::GateUnjudged { .. } | Cause::Uncertified | Cause::TipMoved { .. } | Cause::Partner { .. })
+    matches!(
+        c,
+        Cause::NoSift
+            | Cause::GateUnjudged { .. }
+            | Cause::Uncertified
+            | Cause::TipMoved { .. }
+            | Cause::Partner { .. }
+    )
 }
 
 /// What the cut does with the pairs that conflict or contain: a member whose partner waits
 /// for a cause that clears alone moves to the left-out set, naming the partner (and so, in turn,
 /// its own partners); the others carry their remaining partners in `entangled`. A partner out
 /// for any other cause holds nobody. `outside` is every waiting item the pool does not hold.
-pub fn entangle(pool: Vec<Member>, outside: &[LeftOut], verdicts: &[PairVerdict]) -> (Vec<Member>, Vec<LeftOut>) {
-    let linked = |v: &PairVerdict| matches!(v.verdict, Pair::Conflict { .. } | Pair::Contains { .. });
+pub fn entangle(
+    pool: Vec<Member>,
+    outside: &[LeftOut],
+    verdicts: &[PairVerdict],
+) -> (Vec<Member>, Vec<LeftOut>) {
+    let linked =
+        |v: &PairVerdict| matches!(v.verdict, Pair::Conflict { .. } | Pair::Contains { .. });
     let mut pool = pool;
     let mut held: Vec<LeftOut> = Vec::new();
     loop {
-        let waiting: Vec<&LeftOut> = outside.iter().chain(held.iter()).filter(|l| clears_alone(&l.cause)).collect();
+        let waiting: Vec<&LeftOut> = outside
+            .iter()
+            .chain(held.iter())
+            .filter(|l| clears_alone(&l.cause))
+            .collect();
         let found = pool.iter().find_map(|m| {
-            verdicts.iter().filter(|v| linked(v) && v.names(&m.id)).find_map(|v| {
-                let partner = if v.a == m.id { &v.b } else { &v.a };
-                let out = waiting.iter().find(|l| &l.id == partner)?;
-                Some((m.id.clone(), v, partner.clone(), out.tag()))
-            })
+            verdicts
+                .iter()
+                .filter(|v| linked(v) && v.names(&m.id))
+                .find_map(|v| {
+                    let partner = if v.a == m.id { &v.b } else { &v.a };
+                    let out = waiting.iter().find(|l| &l.id == partner)?;
+                    Some((m.id.clone(), v, partner.clone(), out.tag()))
+                })
         });
-        let Some((id, v, partner, partner_cause)) = found else { break };
+        let Some((id, v, partner, partner_cause)) = found else {
+            break;
+        };
         let at = pool.iter().position(|m| m.id == id).unwrap();
         let m = pool.remove(at);
         let via = match &v.verdict {
@@ -204,14 +287,28 @@ pub fn entangle(pool: Vec<Member>, outside: &[LeftOut], verdicts: &[PairVerdict]
             Pair::Contains { outer, .. } if *outer == m.tip => "it contains it".to_string(),
             _ => "it is contained by it".to_string(),
         };
-        held.push(LeftOut { id, tip: m.tip, cause: Cause::Partner { partner, partner_cause, via } });
+        held.push(LeftOut {
+            id,
+            tip: m.tip,
+            cause: Cause::Partner {
+                partner,
+                partner_cause,
+                via,
+            },
+        });
     }
     let ids: BTreeSet<String> = pool.iter().map(|m| m.id.clone()).collect();
     for m in &mut pool {
         m.entangled = verdicts
             .iter()
             .filter(|v| linked(v) && v.names(&m.id))
-            .map(|v| if v.a == m.id { v.b.clone() } else { v.a.clone() })
+            .map(|v| {
+                if v.a == m.id {
+                    v.b.clone()
+                } else {
+                    v.a.clone()
+                }
+            })
             .filter(|p| ids.contains(p))
             .collect();
     }
@@ -220,11 +317,20 @@ pub fn entangle(pool: Vec<Member>, outside: &[LeftOut], verdicts: &[PairVerdict]
 
 /// [`entangle`] for a cut: `certified` is every `(id, tip)` that reached the screen, and the
 /// ones `screened` lacks wait on their sift pass. Returns the pool and `left` with the held members added.
-pub fn hold_for_partners(certified: &[(String, String)], screened: Vec<Member>, mut left: Vec<LeftOut>, verdicts: &[PairVerdict]) -> (Vec<Member>, Vec<LeftOut>) {
+pub fn hold_for_partners(
+    certified: &[(String, String)],
+    screened: Vec<Member>,
+    mut left: Vec<LeftOut>,
+    verdicts: &[PairVerdict],
+) -> (Vec<Member>, Vec<LeftOut>) {
     let unsifted = certified
         .iter()
         .filter(|(id, _)| !screened.iter().any(|m| &m.id == id))
-        .map(|(id, tip)| LeftOut { id: id.clone(), tip: tip.clone(), cause: Cause::NoSift });
+        .map(|(id, tip)| LeftOut {
+            id: id.clone(),
+            tip: tip.clone(),
+            cause: Cause::NoSift,
+        });
     let outside: Vec<LeftOut> = left.iter().cloned().chain(unsifted).collect();
     let (screened, held) = entangle(screened, &outside, verdicts);
     left.extend(held);
@@ -236,7 +342,9 @@ pub fn containments(pool: &[Member], verdicts: &[PairVerdict]) -> Vec<(String, S
     verdicts
         .iter()
         .filter_map(|v| match &v.verdict {
-            Pair::Contains { outer, inner } => Some((v.owner(outer).to_string(), v.owner(inner).to_string())),
+            Pair::Contains { outer, inner } => {
+                Some((v.owner(outer).to_string(), v.owner(inner).to_string()))
+            }
             _ => None,
         })
         .filter(|(o, i)| pool.iter().any(|m| &m.id == o) && pool.iter().any(|m| &m.id == i))
@@ -250,14 +358,25 @@ mod tests {
 
     fn conflict(a: &str, b: &str) -> PairVerdict {
         PairVerdict {
-            a: a.into(), b: b.into(), state_a: "CERTIFIED".into(), state_b: "CERTIFIED".into(),
-            tip_a: format!("t-{a}"), tip_b: format!("t-{b}"), base: "base".into(),
-            verdict: Pair::Conflict { paths: vec!["list.rs".into()] },
+            a: a.into(),
+            b: b.into(),
+            state_a: "CERTIFIED".into(),
+            state_b: "CERTIFIED".into(),
+            tip_a: format!("t-{a}"),
+            tip_b: format!("t-{b}"),
+            base: "base".into(),
+            verdict: Pair::Conflict {
+                paths: vec!["list.rs".into()],
+            },
         }
     }
 
     fn out(id: &str, cause: Cause) -> LeftOut {
-        LeftOut { id: id.into(), tip: format!("t-{id}"), cause }
+        LeftOut {
+            id: id.into(),
+            tip: format!("t-{id}"),
+            cause,
+        }
     }
 
     fn pool() -> Vec<Member> {
@@ -267,7 +386,11 @@ mod tests {
     #[test_id(tm3p81k)]
     #[test]
     fn a_member_whose_conflicting_partner_has_no_sift_pass_waits_and_is_noted_naming_it() {
-        let (kept, held) = entangle(pool(), &[out("sp-b", Cause::NoSift)], &[conflict("sp-a", "sp-b")]);
+        let (kept, held) = entangle(
+            pool(),
+            &[out("sp-b", Cause::NoSift)],
+            &[conflict("sp-a", "sp-b")],
+        );
         assert!(kept.is_empty());
         assert_eq!(held.len(), 1);
         assert_eq!(held[0].tag(), "conflict-partner");
@@ -286,33 +409,59 @@ mod tests {
     #[test_id(tw2c94h)]
     #[test]
     fn a_partner_left_out_for_a_cause_that_needs_an_agent_holds_nobody() {
-        let (kept, held) = entangle(pool(), &[out("sp-b", Cause::Held(vec!["x".into()]))], &[conflict("sp-a", "sp-b")]);
-        assert_eq!(kept.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["sp-a"]);
+        let (kept, held) = entangle(
+            pool(),
+            &[out("sp-b", Cause::Held(vec!["x".into()]))],
+            &[conflict("sp-a", "sp-b")],
+        );
+        assert_eq!(
+            kept.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["sp-a"]
+        );
         assert!(held.is_empty() && kept[0].entangled.is_empty());
     }
 
     #[test_id(tq7r5ze)]
     #[test]
     fn a_forge_member_waits_for_a_conflicting_partner_that_is_not_yet_certified() {
-        let (kept, held) = entangle(pool(), &[out("sp-b", Cause::Uncertified)], &[conflict("sp-b", "sp-a")]);
+        let (kept, held) = entangle(
+            pool(),
+            &[out("sp-b", Cause::Uncertified)],
+            &[conflict("sp-b", "sp-a")],
+        );
         assert!(kept.is_empty());
-        assert!(matches!(&held[0].cause, Cause::Partner { partner, partner_cause, .. } if partner == "sp-b" && partner_cause == "uncertified"));
+        assert!(
+            matches!(&held[0].cause, Cause::Partner { partner, partner_cause, .. } if partner == "sp-b" && partner_cause == "uncertified")
+        );
     }
 
     #[test_id(ty4h2bn)]
     #[test]
     fn a_cut_leaves_out_a_member_whose_partner_was_not_screened_and_announces_only_the_member() {
-        let certified = [("sp-a".to_string(), "t-sp-a".to_string()), ("sp-b".to_string(), "t-sp-b".to_string())];
-        let (kept, left) = hold_for_partners(&certified, pool(), vec![], &[conflict("sp-a", "sp-b")]);
+        let certified = [
+            ("sp-a".to_string(), "t-sp-a".to_string()),
+            ("sp-b".to_string(), "t-sp-b".to_string()),
+        ];
+        let (kept, left) =
+            hold_for_partners(&certified, pool(), vec![], &[conflict("sp-a", "sp-b")]);
         assert!(kept.is_empty());
-        assert_eq!(left.iter().map(|l| (l.id.as_str(), l.tag())).collect::<Vec<_>>(), [("sp-a", "conflict-partner".to_string())]);
+        assert_eq!(
+            left.iter()
+                .map(|l| (l.id.as_str(), l.tag()))
+                .collect::<Vec<_>>(),
+            [("sp-a", "conflict-partner".to_string())]
+        );
     }
 
     #[test_id(tn6d0xv)]
     #[test]
     fn a_member_waiting_on_a_partner_holds_its_own_conflicting_partners() {
         let pool = vec![bare_member("sp-a", "t-sp-a"), bare_member("sp-c", "t-sp-c")];
-        let (kept, held) = entangle(pool, &[out("sp-b", Cause::NoSift)], &[conflict("sp-a", "sp-b"), conflict("sp-a", "sp-c")]);
+        let (kept, held) = entangle(
+            pool,
+            &[out("sp-b", Cause::NoSift)],
+            &[conflict("sp-a", "sp-b"), conflict("sp-a", "sp-c")],
+        );
         assert!(kept.is_empty());
         assert_eq!(held.len(), 2);
     }
@@ -323,6 +472,9 @@ mod tests {
         let pool = vec![bare_member("sp-a", "t-sp-a"), bare_member("sp-c", "t-sp-c")];
         let (kept, held) = entangle(pool, &[], &[conflict("sp-a", "sp-c")]);
         assert!(held.is_empty());
-        assert_eq!((kept[0].entangled.clone(), kept[1].entangled.clone()), (vec!["sp-c".to_string()], vec!["sp-a".to_string()]));
+        assert_eq!(
+            (kept[0].entangled.clone(), kept[1].entangled.clone()),
+            (vec!["sp-c".to_string()], vec!["sp-a".to_string()])
+        );
     }
 }

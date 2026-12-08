@@ -1,6 +1,8 @@
 use std::sync::{Arc, Mutex};
 
-use lifecycle::bead::{apply, BeadEvent, BeadEventKind, BeadState, DispositionStatus, HoldKind, LifecycleRow};
+use lifecycle::bead::{
+    apply, BeadEvent, BeadEventKind, BeadState, DispositionStatus, HoldKind, LifecycleRow,
+};
 use lifecycle::reason::{GateRedReason, HoldCause};
 use runtime::event::EventKind;
 use runtime::taskrig::TaskRig;
@@ -8,13 +10,25 @@ use spira_runtime::tasks::a::kit;
 use spira_runtime::watchers::claim_count::*;
 use spira_runtime::watchers::WATCH_PUBLISH;
 
-
 fn registration() -> runtime::Registration {
-    ClaimCount { interval_ms: 60_000, every: 4 }.registration()
+    ClaimCount {
+        interval_ms: 60_000,
+        every: 4,
+    }
+    .registration()
 }
 
 fn step(r: &LifecycleRow, actor: &str, kind: BeadEventKind) -> LifecycleRow {
-    let out = apply(r, &BeadEvent { expect: r.state, version: r.version, kind, actor: actor.into(), at: None });
+    let out = apply(
+        r,
+        &BeadEvent {
+            expect: r.state,
+            version: r.version,
+            kind,
+            actor: actor.into(),
+            at: None,
+        },
+    );
     assert!(out.applied, "{:?}", out.refusal);
     let mut row = out.row;
     row.version += 1;
@@ -22,13 +36,36 @@ fn step(r: &LifecycleRow, actor: &str, kind: BeadEventKind) -> LifecycleRow {
 }
 
 fn claim(r: &LifecycleRow) -> LifecycleRow {
-    step(r, "dwarf-a", BeadEventKind::Claim { holder: "dwarf-a".into(), lease_until: 1, stack: Default::default(), stack_depth: 0, stack_max_depth: 4, persona: Some("builder".into()), directed: None, account: None })
+    step(
+        r,
+        "dwarf-a",
+        BeadEventKind::Claim {
+            holder: "dwarf-a".into(),
+            lease_until: 1,
+            stack: Default::default(),
+            stack_depth: 0,
+            stack_max_depth: 4,
+            persona: Some("builder".into()),
+            directed: None,
+            account: None,
+        },
+    )
 }
 
 fn red(r: &LifecycleRow, by: &str, reason: GateRedReason) -> LifecycleRow {
     let tip = format!("{:040x}", r.builder_claims);
     let submitted = step(r, "dwarf-a", BeadEventKind::Submit { tip: tip.clone() });
-    step(&submitted, by, BeadEventKind::GateRed { tip, reason, step: None, message: None, deny: None })
+    step(
+        &submitted,
+        by,
+        BeadEventKind::GateRed {
+            tip,
+            reason,
+            step: None,
+            message: None,
+            deny: None,
+        },
+    )
 }
 
 /// Ends the builder session that `claim_no` opened, the way the walk's four kinds of exit do.
@@ -36,20 +73,49 @@ fn end_session(r: &LifecycleRow, claim_no: u32) -> LifecycleRow {
     match claim_no % 4 {
         1 => red(r, "sift", GateRedReason::NoRebase),
         2 => {
-            let held = step(r, "dwarf-a", BeadEventKind::Hold { kind: HoldKind::Ask, cause: HoldCause::OperatorQuestion, detail: Some("q".into()) });
+            let held = step(
+                r,
+                "dwarf-a",
+                BeadEventKind::Hold {
+                    kind: HoldKind::Ask,
+                    cause: HoldCause::OperatorQuestion,
+                    detail: Some("q".into()),
+                },
+            );
             let released = step(&held, "dwarf-a", BeadEventKind::Release);
-            step(&released, "operator", BeadEventKind::Reply { message_id: "m".into() })
+            step(
+                &released,
+                "operator",
+                BeadEventKind::Reply {
+                    message_id: "m".into(),
+                },
+            )
         }
         3 => red(r, "gate", GateRedReason::SuitesFailed),
         _ => {
-            let lapsed = step(r, "sentinel", BeadEventKind::Disposition { status: DispositionStatus::Lapsed, note: "n".into() });
+            let lapsed = step(
+                r,
+                "sentinel",
+                BeadEventKind::Disposition {
+                    status: DispositionStatus::Lapsed,
+                    note: "n".into(),
+                },
+            );
             step(&lapsed, "sentinel", BeadEventKind::HolderDead)
         }
     }
 }
 
 fn claims_of(r: &LifecycleRow) -> Claims {
-    Claims { id: r.bead_id.clone(), n: r.builder_claims, ends: r.session_ends.iter().map(|e| serde_json::to_value(e).unwrap()).collect() }
+    Claims {
+        id: r.bead_id.clone(),
+        n: r.builder_claims,
+        ends: r
+            .session_ends
+            .iter()
+            .map(|e| serde_json::to_value(e).unwrap())
+            .collect(),
+    }
 }
 
 type Live = Arc<Mutex<Vec<LifecycleRow>>>;
@@ -59,7 +125,13 @@ fn rig(live: &Live) -> TaskRig {
     TaskRig::new(1, registration())
         .unwrap()
         .double(OBSERVE, move |_| {
-            let live: Vec<Claims> = rows.lock().unwrap().iter().filter(|r| !r.state.is_terminal() && r.builder_claims >= 1).map(claims_of).collect();
+            let live: Vec<Claims> = rows
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|r| !r.state.is_terminal() && r.builder_claims >= 1)
+                .map(claims_of)
+                .collect();
             Ok(serde_json::to_string(&Snapshot { rows: live }).unwrap())
         })
         .double(WATCH_PUBLISH, |l| Ok(l.into()))
@@ -78,7 +150,10 @@ fn start(rig: &mut TaskRig) {
 #[test]
 fn an_unlanded_item_is_held_from_its_fourth_builder_claim_with_how_each_session_ended() {
     let a = LifecycleRow::filed("sp-a");
-    let live: Live = Arc::new(Mutex::new(vec![a.clone(), LifecycleRow::filed("sp-landed")]));
+    let live: Live = Arc::new(Mutex::new(vec![
+        a.clone(),
+        LifecycleRow::filed("sp-landed"),
+    ]));
     let mut rig = rig(&live);
     start(&mut rig);
 
@@ -102,14 +177,21 @@ fn an_unlanded_item_is_held_from_its_fourth_builder_claim_with_how_each_session_
             4 => {
                 let line = said.last().expect("held at the fourth claim");
                 assert!(line.contains("sp-a") && line.contains("4 times"), "{line}");
-                for end in ["#1 Submit by dwarf-a -> GateRed:no-rebase by sift", "#2 Release+ask by dwarf-a -> -", "#3 Submit by dwarf-a -> GateRed:suites-failed by gate"] {
+                for end in [
+                    "#1 Submit by dwarf-a -> GateRed:no-rebase by sift",
+                    "#2 Release+ask by dwarf-a -> -",
+                    "#3 Submit by dwarf-a -> GateRed:suites-failed by gate",
+                ] {
                     assert!(line.contains(end), "{end} not in {line}");
                 }
             }
             8 => {
                 let line = said.last().expect("held at the eighth claim");
                 assert!(line.contains("sp-a") && line.contains("8 times"), "{line}");
-                assert!(line.contains("#4 HolderDead/lapsed by sentinel -> -"), "{line}");
+                assert!(
+                    line.contains("#4 HolderDead/lapsed by sentinel -> -"),
+                    "{line}"
+                );
                 assert_eq!(line.matches(" -> ").count(), 7, "{line}");
                 assert!(!line.contains("newest 8 kept"), "{line}");
             }
@@ -120,7 +202,10 @@ fn an_unlanded_item_is_held_from_its_fourth_builder_claim_with_how_each_session_
             live.lock().unwrap()[0] = row.clone();
         }
     }
-    assert!(!crate::said(&rig).iter().any(|l| l.contains("sp-landed")), "a landed item is never held");
+    assert!(
+        !crate::said(&rig).iter().any(|l| l.contains("sp-landed")),
+        "a landed item is never held"
+    );
 }
 
 #[test_id(tcn0zbi)]
@@ -137,12 +222,18 @@ fn a_fourth_claim_taken_between_ticks_is_published_at_the_next_tick_once() {
         }
     }
     live.lock().unwrap().push(row);
-    assert!(crate::said(&rig).is_empty(), "nothing is said before a tick");
+    assert!(
+        crate::said(&rig).is_empty(),
+        "nothing is said before a tick"
+    );
     tick(&mut rig);
     tick(&mut rig);
     let said = crate::said(&rig);
     assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].contains("sp-late") && said[0].contains("4 times"), "{said:?}");
+    assert!(
+        said[0].contains("sp-late") && said[0].contains("4 times"),
+        "{said:?}"
+    );
 }
 
 fn two_items_one_held() -> TaskRig {
@@ -176,7 +267,12 @@ fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
 #[test_id(tjxuu7z)]
 #[test]
 fn a_boot_neither_republishes_a_held_item_nor_misses_a_change() {
-    kit::assert_boot_matches_an_unstopped_run(two_items_one_held, registration, STREAM, EventKind::new(TICK, ""));
+    kit::assert_boot_matches_an_unstopped_run(
+        two_items_one_held,
+        registration,
+        STREAM,
+        EventKind::new(TICK, ""),
+    );
 }
 
 #[test_id(tsp6r5x)]
@@ -199,8 +295,15 @@ fn the_kept_ends_cutoff_is_the_lifecycle_rows_and_a_longer_walk_says_so() {
     tick(&mut rig);
     let said = crate::said(&rig);
     assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].contains("12 times") && said[0].ends_with("(newest 8 kept)"), "{said:?}");
-    assert_eq!(said[0].matches(" -> ").count(), lifecycle::bead::SESSION_ENDS_KEPT, "{said:?}");
+    assert!(
+        said[0].contains("12 times") && said[0].ends_with("(newest 8 kept)"),
+        "{said:?}"
+    );
+    assert_eq!(
+        said[0].matches(" -> ").count(),
+        lifecycle::bead::SESSION_ENDS_KEPT,
+        "{said:?}"
+    );
 }
 
 #[test_id(tiaw2is)]
@@ -228,7 +331,10 @@ fn a_failed_observe_publishes_nothing_and_the_crossing_is_published_once_when_it
     live.lock().unwrap().push(row);
     *failing.lock().unwrap() = true;
     tick(&mut rig);
-    assert!(crate::said(&rig).is_empty(), "a failed observe publishes nothing");
+    assert!(
+        crate::said(&rig).is_empty(),
+        "a failed observe publishes nothing"
+    );
     *failing.lock().unwrap() = false;
     tick(&mut rig);
     tick(&mut rig);

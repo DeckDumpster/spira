@@ -7,7 +7,9 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 
 use cockpit_ops::db;
-use cockpit_ops::resolve::{answer_from_chat, parse, run, BdResult, Closer, Invocation, Outcome, HELP, USAGE};
+use cockpit_ops::resolve::{
+    answer_from_chat, parse, run, BdResult, Closer, Invocation, Outcome, HELP, USAGE,
+};
 
 struct RealBd;
 
@@ -17,14 +19,22 @@ impl Closer for RealBd {
     // store spira-lc itself resolves from config.
     fn close(&self, _db: &Path, id: &str, reason: &str) -> BdResult {
         match spira_store::lifecycle_row::close(id, reason, "claude", None) {
-            Ok(()) => BdResult { success: true, combined: String::new() },
-            Err(e) => BdResult { success: false, combined: e },
+            Ok(()) => BdResult {
+                success: true,
+                combined: String::new(),
+            },
+            Err(e) => BdResult {
+                success: false,
+                combined: e,
+            },
         }
     }
 
     /// Through the store's content door, in-process; empty when it does not answer.
     fn show_json(&self, _db: &Path, id: &str) -> Result<String, String> {
-        cockpit_ops::lcio::client()?.answer(&["content", "show", id, "--json"]).map_err(|e| format!("content show {id}: {e}"))
+        cockpit_ops::lcio::client()?
+            .answer(&["content", "show", id, "--json"])
+            .map_err(|e| format!("content show {id}: {e}"))
     }
 
     fn has_lifecycle_row(&self, id: &str) -> Result<bool, String> {
@@ -36,13 +46,24 @@ impl Closer for RealBd {
     }
 
     fn withdraw_ask_row(&self, id: &str, reason: &str) -> (i32, String) {
-        self.close_ask(&["close-ask", id, "--exit", "withdrawn", "--quote", reason, "--actor", "claude"])
+        self.close_ask(&[
+            "close-ask",
+            id,
+            "--exit",
+            "withdrawn",
+            "--quote",
+            reason,
+            "--actor",
+            "claude",
+        ])
     }
 
     fn close_ask(&self, argv: &[&str]) -> (i32, String) {
         // FORK-EDGE: unserved verb close-ask — LcClient runs its CLI for it (CLI_VERBS).
         match cockpit_ops::lcio::client() {
-            Ok(c) => cockpit_ops::lcio::code_and_text(&c.within(spira_store::lc_call::LC_TIMEOUT), argv),
+            Ok(c) => {
+                cockpit_ops::lcio::code_and_text(&c.within(spira_store::lc_call::LC_TIMEOUT), argv)
+            }
             Err(e) => (2, e),
         }
     }
@@ -106,7 +127,9 @@ fn main() -> ExitCode {
             Err(code) => return code,
         },
         Invocation::ChatAnswer { id, words, account } => match (text(words), text(account)) {
-            (Ok(words), Ok(account)) => answer_from_chat(&id, &words, &account, &cockpit_db, &RealBd),
+            (Ok(words), Ok(account)) => {
+                answer_from_chat(&id, &words, &account, &cockpit_db, &RealBd)
+            }
             (Err(code), _) | (_, Err(code)) => return code,
         },
         Invocation::Help => return ExitCode::SUCCESS,

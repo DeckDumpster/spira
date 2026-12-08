@@ -14,7 +14,21 @@ const DAY: u64 = 86_400_000;
 pub(crate) const NOW: u64 = 100 * DAY;
 
 pub(crate) fn cfg() -> Config {
-    Config { size_unit_lines: 10, exclude: ["**/fixtures/**", "**/*.generated.*", "**/vendor/**", "Cargo.lock"].map(String::from).to_vec(), churn_days: 60, rewrite_days: 45, count_limit: 7, status_limit: 10 }
+    Config {
+        size_unit_lines: 10,
+        exclude: [
+            "**/fixtures/**",
+            "**/*.generated.*",
+            "**/vendor/**",
+            "Cargo.lock",
+        ]
+        .map(String::from)
+        .to_vec(),
+        churn_days: 60,
+        rewrite_days: 45,
+        count_limit: 7,
+        status_limit: 10,
+    }
 }
 
 fn big_source() -> String {
@@ -60,7 +74,10 @@ thread_local! {
 /// A findings directory holding `rows` as its ledger, kept for the life of the test's thread.
 pub(crate) fn ledger_dir(rows: &[Row]) -> String {
     let dir = testkit::TempDir::new("cr-ledger");
-    let text: String = rows.iter().map(|r| format!("{}\n", serde_json::to_string(r).unwrap())).collect();
+    let text: String = rows
+        .iter()
+        .map(|r| format!("{}\n", serde_json::to_string(r).unwrap()))
+        .collect();
     std::fs::write(dir.path().join(crate::ledger::FILE), text).unwrap();
     let path = dir.path().to_str().unwrap().to_string();
     FINDINGS_DIRS.with(|d| d.borrow_mut().push(dir));
@@ -68,7 +85,12 @@ pub(crate) fn ledger_dir(rows: &[Row]) -> String {
 }
 
 pub(crate) fn ledger_rows(p: &Ports) -> Vec<Row> {
-    Ledger::parse(&std::fs::read_to_string(std::path::Path::new(&p.findings_dir).join(crate::ledger::FILE)).unwrap()).unwrap().rows
+    Ledger::parse(
+        &std::fs::read_to_string(std::path::Path::new(&p.findings_dir).join(crate::ledger::FILE))
+            .unwrap(),
+    )
+    .unwrap()
+    .rows
 }
 
 /// A committer that records what it was asked to commit; `fail` makes the next commits fail and
@@ -88,10 +110,16 @@ impl crate::ports::Committer for SharedRecorder {
         if self.0.fail.get() {
             return Err("git commit failed".into());
         }
-        let now: Vec<String> = paths.iter().map(|p| std::fs::read_to_string(dir.join(p)).unwrap()).collect();
+        let now: Vec<String> = paths
+            .iter()
+            .map(|p| std::fs::read_to_string(dir.join(p)).unwrap())
+            .collect();
         if *self.0.last.borrow() != now {
             *self.0.last.borrow_mut() = now;
-            self.0.log.borrow_mut().push((paths.iter().map(|s| s.to_string()).collect(), message.to_string()));
+            self.0.log.borrow_mut().push((
+                paths.iter().map(|s| s.to_string()).collect(),
+                message.to_string(),
+            ));
         }
         Ok(())
     }
@@ -101,11 +129,27 @@ impl crate::ports::Committer for SharedRecorder {
 }
 
 /// Posts the unit's files as a collection and records it on review `number`, as a seal would.
-pub(crate) fn attach_collection(margin: &margin_client::FakeMargin, tree: &FixtureTree, run: &std::path::Path, number: u32) -> crate::record::Review {
+pub(crate) fn attach_collection(
+    margin: &margin_client::FakeMargin,
+    tree: &FixtureTree,
+    run: &std::path::Path,
+    number: u32,
+) -> crate::record::Review {
     use margin_client::Margin;
     let mut r = crate::record::load(run, number).unwrap();
-    let docs: Vec<margin_client::Doc> = r.unit.files.iter().map(|f| margin_client::Doc { path: f.path.clone(), kind: "code".into(), text: String::from_utf8(tree.read(&f.path).unwrap()).unwrap() }).collect();
-    let c = margin.post_collection(&r.unit.title, "cover", &docs, None).unwrap();
+    let docs: Vec<margin_client::Doc> = r
+        .unit
+        .files
+        .iter()
+        .map(|f| margin_client::Doc {
+            path: f.path.clone(),
+            kind: "code".into(),
+            text: String::from_utf8(tree.read(&f.path).unwrap()).unwrap(),
+        })
+        .collect();
+    let c = margin
+        .post_collection(&r.unit.title, "cover", &docs, None)
+        .unwrap();
     r.collection = Some(c.id);
     r.url = Some(c.url);
     crate::record::save(run, &r).unwrap();
@@ -113,11 +157,30 @@ pub(crate) fn attach_collection(margin: &margin_client::FakeMargin, tree: &Fixtu
 }
 
 fn ports_with(tree: FixtureTree, ledger: Vec<Row>, config: Config) -> Ports {
-    Ports { tree: Box::new(tree), findings_dir: ledger_dir(&ledger), config, ..ports_with_tree(Box::new(Unreadable)) }
+    Ports {
+        tree: Box::new(tree),
+        findings_dir: ledger_dir(&ledger),
+        config,
+        ..ports_with_tree(Box::new(Unreadable))
+    }
 }
 
 fn ports_with_tree(tree: Box<dyn SourceTree>) -> Ports {
-    Ports { run_dir: std::path::PathBuf::from("run-dir-unused"), margin: Box::new(margin_client::FakeMargin::default()), findings_dir: String::new(), committer: Box::new(NoCommit), source_repo: "src".into(), source_url: Ok(SOURCE_URL.into()), stdin: String::new(), clock: Box::new(VirtualClock::new(NOW)), tree, beads: Box::new(crate::ports::FixtureBeads::default()), registry: Box::new(crate::ports::FixtureRegistry::default()), config: cfg(), env_seed: None }
+    Ports {
+        run_dir: std::path::PathBuf::from("run-dir-unused"),
+        margin: Box::new(margin_client::FakeMargin::default()),
+        findings_dir: String::new(),
+        committer: Box::new(NoCommit),
+        source_repo: "src".into(),
+        source_url: Ok(SOURCE_URL.into()),
+        stdin: String::new(),
+        clock: Box::new(VirtualClock::new(NOW)),
+        tree,
+        beads: Box::new(crate::ports::FixtureBeads::default()),
+        registry: Box::new(crate::ports::FixtureRegistry::default()),
+        config: cfg(),
+        env_seed: None,
+    }
 }
 
 fn ports() -> Ports {
@@ -133,11 +196,19 @@ fn json(p: &Ports, args: &[&str]) -> (i32, Value) {
     let mut a = args.to_vec();
     a.push("--json");
     let o = go(p, &a);
-    (o.code, serde_json::from_str(&o.stdout).expect("--json prints one JSON object"))
+    (
+        o.code,
+        serde_json::from_str(&o.stdout).expect("--json prints one JSON object"),
+    )
 }
 
 fn unit_files(v: &Value) -> Vec<String> {
-    v["unit"]["files"].as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap().to_string()).collect()
+    v["unit"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap().to_string())
+        .collect()
 }
 
 fn row(kind: &str, unit_id: &str, at: u64, files: &[(&str, &str)]) -> Row {
@@ -146,7 +217,13 @@ fn row(kind: &str, unit_id: &str, at: u64, files: &[(&str, &str)]) -> Row {
         kind: kind.into(),
         unit_id: unit_id.into(),
         commit: "old".into(),
-        files: files.iter().map(|(p, b)| LedgerFile { path: p.to_string(), blob: b.to_string() }).collect(),
+        files: files
+            .iter()
+            .map(|(p, b)| LedgerFile {
+                path: p.to_string(),
+                blob: b.to_string(),
+            })
+            .collect(),
         opened_at: at,
         closed_at: None,
         closed_as: None,
@@ -184,8 +261,20 @@ fn a_fixed_seed_draws_the_same_unit_with_the_same_terms() {
 fn text_form_names_unit_weight_stratum_seed_and_commit() {
     let o = go(&ports(), &["pick", "--seed", "7"]);
     assert_eq!(o.code, 0);
-    for want in ["unit: module:demo/src/router.rs", "kind: module", "weight: 2.000", "stratum: module has never been sent", "seed: 7", "commit: c0ffee", "aim: none"] {
-        assert!(o.stdout.contains(want), "missing {want:?} in:\n{}", o.stdout);
+    for want in [
+        "unit: module:demo/src/router.rs",
+        "kind: module",
+        "weight: 2.000",
+        "stratum: module has never been sent",
+        "seed: 7",
+        "commit: c0ffee",
+        "aim: none",
+    ] {
+        assert!(
+            o.stdout.contains(want),
+            "missing {want:?} in:\n{}",
+            o.stdout
+        );
     }
 }
 
@@ -204,7 +293,14 @@ fn the_seed_defaults_to_the_environment_then_the_clock_and_is_printed() {
 fn a_module_unit_holds_the_source_its_test_sibling_and_the_integration_test() {
     let (_, v) = json(&ports(), &["pick", "--aim", "demo/src/store.rs"]);
     assert_eq!(v["unit"]["kind"], "module");
-    assert_eq!(unit_files(&v), ["demo/src/store.rs", "demo/src/store/tests.rs", "demo/tests/it.rs"]);
+    assert_eq!(
+        unit_files(&v),
+        [
+            "demo/src/store.rs",
+            "demo/src/store/tests.rs",
+            "demo/tests/it.rs"
+        ]
+    );
     assert_eq!(v["weight"]["commits"], 2);
 }
 
@@ -213,7 +309,15 @@ fn a_module_unit_holds_the_source_its_test_sibling_and_the_integration_test() {
 fn a_trait_unit_holds_the_trait_its_impls_and_the_dyn_caller() {
     let (_, v) = json(&ports(), &["pick", "--aim", "Sink"]);
     assert_eq!(v["unit"]["kind"], "trait");
-    assert_eq!(unit_files(&v), ["demo/src/sink.rs", "demo/src/file_sink.rs", "demo/src/mem_sink.rs", "demo/src/router.rs"]);
+    assert_eq!(
+        unit_files(&v),
+        [
+            "demo/src/sink.rs",
+            "demo/src/file_sink.rs",
+            "demo/src/mem_sink.rs",
+            "demo/src/router.rs"
+        ]
+    );
 }
 
 fn two_worlds() -> FixtureTree {
@@ -235,7 +339,14 @@ fn two_worlds() -> FixtureTree {
 }
 
 fn trait_unit_files(units: &[crate::units::Unit], id: &str) -> Vec<String> {
-    units.iter().find(|u| u.id == id).unwrap_or_else(|| panic!("no unit {id}")).files.iter().map(|f| f.path.clone()).collect()
+    units
+        .iter()
+        .find(|u| u.id == id)
+        .unwrap_or_else(|| panic!("no unit {id}"))
+        .files
+        .iter()
+        .map(|f| f.path.clone())
+        .collect()
 }
 
 #[test_id(tqii6im)]
@@ -243,9 +354,24 @@ fn trait_unit_files(units: &[crate::units::Unit], id: &str) -> Vec<String> {
 fn a_trait_unit_holds_only_what_resolves_to_that_trait_by_path() {
     let ix = crate::index::Index::build(&two_worlds()).unwrap();
     let units = crate::units::trait_units(&ix);
-    assert_eq!(trait_unit_files(&units, "trait:a/src/ports.rs::World"), ["a/src/ports.rs", "a/src/real.rs", "b/src/bridge.rs", "a/src/lib.rs", "b/src/main.rs"]);
-    assert_eq!(trait_unit_files(&units, "trait:b/src/ports.rs::World"), ["b/src/ports.rs", "b/src/real.rs"]);
-    assert_eq!(trait_unit_files(&units, "trait:c/src/ports.rs::World"), ["c/src/ports.rs", "a/src/far.rs"]);
+    assert_eq!(
+        trait_unit_files(&units, "trait:a/src/ports.rs::World"),
+        [
+            "a/src/ports.rs",
+            "a/src/real.rs",
+            "b/src/bridge.rs",
+            "a/src/lib.rs",
+            "b/src/main.rs"
+        ]
+    );
+    assert_eq!(
+        trait_unit_files(&units, "trait:b/src/ports.rs::World"),
+        ["b/src/ports.rs", "b/src/real.rs"]
+    );
+    assert_eq!(
+        trait_unit_files(&units, "trait:c/src/ports.rs::World"),
+        ["c/src/ports.rs", "a/src/far.rs"]
+    );
 }
 
 #[test_id(t4fkzs9)]
@@ -258,29 +384,75 @@ fn a_trait_unit_lists_the_interface_then_implementations_then_callers_then_test_
         .with_file("a/tests/it.rs", "fn f(w: &dyn a::ports::World) {}\n");
     let ix = crate::index::Index::build(&t).unwrap();
     assert_eq!(
-        trait_unit_files(&crate::units::trait_units(&ix), "trait:a/src/ports.rs::World"),
-        ["a/src/ports.rs", "a/src/real.rs", "b/src/bridge.rs", "a/src/lib.rs", "b/src/main.rs", "a/src/real_tests.rs", "a/src/tests.rs", "a/tests/it.rs"]
+        trait_unit_files(
+            &crate::units::trait_units(&ix),
+            "trait:a/src/ports.rs::World"
+        ),
+        [
+            "a/src/ports.rs",
+            "a/src/real.rs",
+            "b/src/bridge.rs",
+            "a/src/lib.rs",
+            "b/src/main.rs",
+            "a/src/real_tests.rs",
+            "a/src/tests.rs",
+            "a/tests/it.rs"
+        ]
     );
 
-    let t = t.with_file("a/src/early_tests.rs", "fn f(w: &dyn crate::ports::World) {}\n");
+    let t = t.with_file(
+        "a/src/early_tests.rs",
+        "fn f(w: &dyn crate::ports::World) {}\n",
+    );
     let ix = crate::index::Index::build(&t).unwrap();
-    let files = trait_unit_files(&crate::units::trait_units(&ix), "trait:a/src/ports.rs::World");
-    assert_eq!(files[5..], ["a/src/real_tests.rs", "a/src/tests.rs", "a/src/early_tests.rs", "a/tests/it.rs"]);
+    let files = trait_unit_files(
+        &crate::units::trait_units(&ix),
+        "trait:a/src/ports.rs::World",
+    );
+    assert_eq!(
+        files[5..],
+        [
+            "a/src/real_tests.rs",
+            "a/src/tests.rs",
+            "a/src/early_tests.rs",
+            "a/tests/it.rs"
+        ]
+    );
 }
 
 #[test_id(tejcb8b)]
 #[test]
 fn a_trait_is_reached_by_glob_rename_and_crate_root_reexport() {
     let t = two_worlds()
-        .with_file("a/src/lib.rs", "pub mod ports;\npub mod real;\npub use ports::World;\n")
-        .with_file("a/src/glob.rs", "use crate::ports::*;\n\nimpl World for G {}\n")
-        .with_file("a/src/renamed.rs", "use crate::ports::World as W;\n\nimpl W for R {}\n")
+        .with_file(
+            "a/src/lib.rs",
+            "pub mod ports;\npub mod real;\npub use ports::World;\n",
+        )
+        .with_file(
+            "a/src/glob.rs",
+            "use crate::ports::*;\n\nimpl World for G {}\n",
+        )
+        .with_file(
+            "a/src/renamed.rs",
+            "use crate::ports::World as W;\n\nimpl W for R {}\n",
+        )
         .with_file("b/src/root.rs", "use a::World;\n\nimpl World for Q {}\n")
         .with_file("b/src/qualified.rs", "impl a::ports::World for P {}\n")
-        .with_file("b/src/sup.rs", "use super::ports::World;\n\nimpl World for S {}\n");
+        .with_file(
+            "b/src/sup.rs",
+            "use super::ports::World;\n\nimpl World for S {}\n",
+        );
     let ix = crate::index::Index::build(&t).unwrap();
-    let files = trait_unit_files(&crate::units::trait_units(&ix), "trait:a/src/ports.rs::World");
-    for f in ["a/src/glob.rs", "a/src/renamed.rs", "b/src/root.rs", "b/src/qualified.rs"] {
+    let files = trait_unit_files(
+        &crate::units::trait_units(&ix),
+        "trait:a/src/ports.rs::World",
+    );
+    for f in [
+        "a/src/glob.rs",
+        "a/src/renamed.rs",
+        "b/src/root.rs",
+        "b/src/qualified.rs",
+    ] {
         assert!(files.contains(&f.to_string()), "{f} missing from {files:?}");
     }
     assert!(!files.contains(&"b/src/sup.rs".to_string()), "{files:?}");
@@ -290,17 +462,41 @@ fn a_trait_is_reached_by_glob_rename_and_crate_root_reexport() {
 #[test]
 fn a_local_trait_of_the_same_name_shadows_a_glob_and_pub_crate_use_reexports() {
     let t = two_worlds()
-        .with_file("a/src/lib.rs", "pub mod ports;\npub mod real;\npub mod mid;\n")
+        .with_file(
+            "a/src/lib.rs",
+            "pub mod ports;\npub mod real;\npub mod mid;\n",
+        )
         .with_file("a/src/mid.rs", "pub(crate) use crate::ports::World;\n")
-        .with_file("a/src/shadow.rs", "use crate::ports::*;\n\ntrait World {}\n\nimpl World for X {}\n")
-        .with_file("a/src/viamid.rs", "use crate::mid::World;\n\nimpl World for M {}\n")
-        .with_file("a/src/arg.rs", "use crate::ports as p;\n\nfn f(w: impl p::World) {}\nfn g(w: &dyn p::World) {}\n")
-        .with_file("a/src/private.rs", "fn f(x: (u8)) {}\nuse crate::ports::World;\n")
-        .with_file("a/src/viaprivate.rs", "use crate::private::World;\n\nimpl World for N {}\n");
+        .with_file(
+            "a/src/shadow.rs",
+            "use crate::ports::*;\n\ntrait World {}\n\nimpl World for X {}\n",
+        )
+        .with_file(
+            "a/src/viamid.rs",
+            "use crate::mid::World;\n\nimpl World for M {}\n",
+        )
+        .with_file(
+            "a/src/arg.rs",
+            "use crate::ports as p;\n\nfn f(w: impl p::World) {}\nfn g(w: &dyn p::World) {}\n",
+        )
+        .with_file(
+            "a/src/private.rs",
+            "fn f(x: (u8)) {}\nuse crate::ports::World;\n",
+        )
+        .with_file(
+            "a/src/viaprivate.rs",
+            "use crate::private::World;\n\nimpl World for N {}\n",
+        );
     let ix = crate::index::Index::build(&t).unwrap();
-    let files = trait_unit_files(&crate::units::trait_units(&ix), "trait:a/src/ports.rs::World");
+    let files = trait_unit_files(
+        &crate::units::trait_units(&ix),
+        "trait:a/src/ports.rs::World",
+    );
     assert!(!files.contains(&"a/src/shadow.rs".to_string()), "{files:?}");
-    assert!(!files.contains(&"a/src/viaprivate.rs".to_string()), "{files:?}");
+    assert!(
+        !files.contains(&"a/src/viaprivate.rs".to_string()),
+        "{files:?}"
+    );
     for f in ["a/src/viamid.rs", "a/src/arg.rs"] {
         assert!(files.contains(&f.to_string()), "{f} missing from {files:?}");
     }
@@ -309,9 +505,21 @@ fn a_local_trait_of_the_same_name_shadows_a_glob_and_pub_crate_use_reexports() {
 #[test_id(t8vaty8)]
 #[test]
 fn a_boundary_unit_holds_the_caller_and_the_module_it_uses() {
-    let p = ports_with(fixture(), vec![row("module", "module:elsewhere", NOW, &[("elsewhere.rs", "x")])], cfg());
+    let p = ports_with(
+        fixture(),
+        vec![row(
+            "module",
+            "module:elsewhere",
+            NOW,
+            &[("elsewhere.rs", "x")],
+        )],
+        cfg(),
+    );
     let (_, v) = json(&p, &["pick", "--aim", "other"]);
-    assert_eq!(v["unit"]["id"], "boundary:demo/src/net.rs->other/src/util.rs");
+    assert_eq!(
+        v["unit"]["id"],
+        "boundary:demo/src/net.rs->other/src/util.rs"
+    );
     assert_eq!(unit_files(&v), ["demo/src/net.rs", "other/src/util.rs"]);
 }
 
@@ -327,7 +535,14 @@ fn aim_followed_by_json_takes_json_as_the_aim_and_help_as_a_value_is_no_help() {
 #[test_id(tne1ly2)]
 #[test]
 fn every_default_exclude_form_weighs_zero() {
-    for path in ["a/fixtures/x.rs", "fixtures/x.rs", "a/b.generated.rs", "x/vendor/y/z.rs", "Cargo.lock", "sub/Cargo.lock"] {
+    for path in [
+        "a/fixtures/x.rs",
+        "fixtures/x.rs",
+        "a/b.generated.rs",
+        "x/vendor/y/z.rs",
+        "Cargo.lock",
+        "sub/Cargo.lock",
+    ] {
         assert!(crate::glob::any(&cfg().exclude, path), "{path}");
     }
     for path in ["a/fixture/x.rs", "a/b.rs", "Cargo.toml"] {
@@ -348,7 +563,14 @@ fn a_script_unit_holds_the_script_and_the_binary_it_runs() {
 fn a_persona_unit_groups_hooks_by_prefix_with_the_prompt() {
     let (_, v) = json(&ports(), &["pick", "--aim", "spira/hooks/alpha-stop.sh"]);
     assert_eq!(v["unit"]["kind"], "persona");
-    assert_eq!(unit_files(&v), ["spira/hooks/alpha-fence.sh", "spira/hooks/alpha-stop.sh", "spira/runes/alpha.md"]);
+    assert_eq!(
+        unit_files(&v),
+        [
+            "spira/hooks/alpha-fence.sh",
+            "spira/hooks/alpha-stop.sh",
+            "spira/runes/alpha.md"
+        ]
+    );
 }
 
 #[test_id(tx1ecut)]
@@ -356,8 +578,16 @@ fn a_persona_unit_groups_hooks_by_prefix_with_the_prompt() {
 fn a_large_file_is_drawn_whole() {
     let p = ports();
     let o = go(&p, &["pick", "--aim", "demo/src/big.rs", "--seed", "3"]);
-    let line = o.stdout.lines().find(|l| l.starts_with("  demo/src/big.rs")).unwrap();
-    assert!(line.starts_with("  demo/src/big.rs (") && line.ends_with(" lines)"), "{}", o.stdout);
+    let line = o
+        .stdout
+        .lines()
+        .find(|l| l.starts_with("  demo/src/big.rs"))
+        .unwrap();
+    assert!(
+        line.starts_with("  demo/src/big.rs (") && line.ends_with(" lines)"),
+        "{}",
+        o.stdout
+    );
     assert!(!o.stdout.contains("oversized"), "{}", o.stdout);
     let (_, v) = json(&p, &["pick", "--aim", "demo/src/big.rs", "--seed", "3"]);
     for f in v["unit"]["files"].as_array().unwrap() {
@@ -370,16 +600,25 @@ fn a_large_file_is_drawn_whole() {
 #[test_id(t88d7ee)]
 #[test]
 fn excluded_paths_are_never_drawn_across_a_hundred_seeds() {
-    let loose = Config { exclude: vec![], ..cfg() };
+    let loose = Config {
+        exclude: vec![],
+        ..cfg()
+    };
     let p = ports_with(fixture(), vec![], loose);
     let (code, v) = json(&p, &["pick", "--aim", "demo/src/fixtures/blob.rs"]);
-    assert_eq!(code, 0, "the matcher must be able to find the planted file: {v}");
+    assert_eq!(
+        code, 0,
+        "the matcher must be able to find the planted file: {v}"
+    );
 
     let p = ports();
     for seed in 0..100 {
         let (_, v) = json(&p, &["pick", "--seed", &seed.to_string()]);
         for f in unit_files(&v) {
-            assert!(!f.contains("fixtures") && !f.contains(".generated."), "seed {seed} drew {f}");
+            assert!(
+                !f.contains("fixtures") && !f.contains(".generated."),
+                "seed {seed} drew {f}"
+            );
         }
     }
     let (code, v) = json(&p, &["pick", "--aim", "demo/src/gen.generated.rs"]);
@@ -390,7 +629,12 @@ const STORE: &str = "//! The store.\n\npub struct Store;\n\nimpl Store {\n    pu
 const STORE_ID: &str = "module:demo/src/store.rs";
 
 fn store_row() -> Row {
-    row("module", STORE_ID, NOW - 40 * DAY, &[("demo/src/store.rs", &blob_of(STORE.as_bytes()))])
+    row(
+        "module",
+        STORE_ID,
+        NOW - 40 * DAY,
+        &[("demo/src/store.rs", &blob_of(STORE.as_bytes()))],
+    )
 }
 
 #[test_id(td8lepk)]
@@ -401,52 +645,113 @@ fn a_review_closed_unpublished_leaves_its_unit_never_reviewed() {
     let (code, v) = json(&p, &["pick", "--aim", "demo/src/store.rs"]);
     assert_eq!(code, 1, "an open row alone holds the unit: {v}");
 
-    let p = ports_with(fixture(), vec![open.clone(), closed(open.clone(), NOW - DAY, ClosedAs::Unpublished)], cfg());
+    let p = ports_with(
+        fixture(),
+        vec![
+            open.clone(),
+            closed(open.clone(), NOW - DAY, ClosedAs::Unpublished),
+        ],
+        cfg(),
+    );
     let (code, v) = json(&p, &["pick", "--aim", "demo/src/store.rs"]);
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["weight"]["review_factor"].as_f64().unwrap(), 4.0);
 
-    let p = ports_with(fixture(), vec![open.clone(), closed(open.clone(), NOW - DAY, ClosedAs::Published)], cfg());
+    let p = ports_with(
+        fixture(),
+        vec![
+            open.clone(),
+            closed(open.clone(), NOW - DAY, ClosedAs::Published),
+        ],
+        cfg(),
+    );
     let (code, v) = json(&p, &["pick", "--aim", "demo/src/store.rs"]);
-    assert_eq!(code, 1, "a published review at the same blob is not drawn: {v}");
+    assert_eq!(
+        code, 1,
+        "a published review at the same blob is not drawn: {v}"
+    );
 }
 
 #[test_id(tqze4u9)]
 #[test]
 fn a_changed_file_is_drawable_again_and_weighs_by_lines_changed() {
     let open = store_row();
-    let rows = vec![open.clone(), closed(open, NOW - 30 * DAY, ClosedAs::Published)];
+    let rows = vec![
+        open.clone(),
+        closed(open, NOW - 30 * DAY, ClosedAs::Published),
+    ];
     let old = blob_of(STORE.as_bytes());
-    let edited = fixture().with_file("demo/src/store.rs", &format!("{STORE}// edited\n")).with_changed("demo/src/store.rs", &old, 4);
-    let (code, v) = json(&ports_with(edited, rows.clone(), cfg()), &["pick", "--aim", "demo/src/store.rs"]);
+    let edited = fixture()
+        .with_file("demo/src/store.rs", &format!("{STORE}// edited\n"))
+        .with_changed("demo/src/store.rs", &old, 4);
+    let (code, v) = json(
+        &ports_with(edited, rows.clone(), cfg()),
+        &["pick", "--aim", "demo/src/store.rs"],
+    );
     assert_eq!(code, 0, "{v}");
     let w = &v["weight"];
     assert_eq!(w["changed_lines"], 4);
     let lines = w["lines"].as_f64().unwrap();
     let term = 1.0 + (4.0 / lines).min(1.0);
-    assert!((w["changed_term"].as_f64().unwrap() - term).abs() < 1e-9, "{w}");
-    assert!((w["review_factor"].as_f64().unwrap() - 2.0).abs() < 1e-9, "{w}");
-    let product = w["review_factor"].as_f64().unwrap() * term * w["churn_term"].as_f64().unwrap() * w["dependents_term"].as_f64().unwrap() * w["size_term"].as_f64().unwrap();
+    assert!(
+        (w["changed_term"].as_f64().unwrap() - term).abs() < 1e-9,
+        "{w}"
+    );
+    assert!(
+        (w["review_factor"].as_f64().unwrap() - 2.0).abs() < 1e-9,
+        "{w}"
+    );
+    let product = w["review_factor"].as_f64().unwrap()
+        * term
+        * w["churn_term"].as_f64().unwrap()
+        * w["dependents_term"].as_f64().unwrap()
+        * w["size_term"].as_f64().unwrap();
     assert!((w["total"].as_f64().unwrap() - product).abs() < 1e-9, "{w}");
 
     let unmeasured = fixture().with_file("demo/src/store.rs", &format!("{STORE}// edited\n"));
-    let (_, v) = json(&ports_with(unmeasured, rows, cfg()), &["pick", "--aim", "demo/src/store.rs"]);
-    let (changed, lines) = (v["weight"]["changed_lines"].as_f64().unwrap(), v["weight"]["lines"].as_f64().unwrap());
-    assert_eq!(changed, 10.0, "an undiffable blob counts as wholly changed: {v}");
-    assert!((v["weight"]["changed_term"].as_f64().unwrap() - (1.0 + changed / lines)).abs() < 1e-9, "{v}");
+    let (_, v) = json(
+        &ports_with(unmeasured, rows, cfg()),
+        &["pick", "--aim", "demo/src/store.rs"],
+    );
+    let (changed, lines) = (
+        v["weight"]["changed_lines"].as_f64().unwrap(),
+        v["weight"]["lines"].as_f64().unwrap(),
+    );
+    assert_eq!(
+        changed, 10.0,
+        "an undiffable blob counts as wholly changed: {v}"
+    );
+    assert!(
+        (v["weight"]["changed_term"].as_f64().unwrap() - (1.0 + changed / lines)).abs() < 1e-9,
+        "{v}"
+    );
 }
 
 #[test_id(tc6s3vw)]
 #[test]
 fn a_renamed_file_keeps_its_review() {
-    let mut old = row("module", "module:demo/src/old.rs", NOW - 40 * DAY, &[("demo/src/old.rs", &blob_of(STORE.as_bytes()))]);
+    let mut old = row(
+        "module",
+        "module:demo/src/old.rs",
+        NOW - 40 * DAY,
+        &[("demo/src/old.rs", &blob_of(STORE.as_bytes()))],
+    );
     old.commit = "before".into();
     let rows = vec![old.clone(), closed(old, NOW - DAY, ClosedAs::Published)];
     let renamed = fixture().with_rename("before", "demo/src/old.rs", "demo/src/store.rs");
-    let (code, v) = json(&ports_with(renamed, rows.clone(), cfg()), &["pick", "--aim", "demo/src/store.rs"]);
+    let (code, v) = json(
+        &ports_with(renamed, rows.clone(), cfg()),
+        &["pick", "--aim", "demo/src/store.rs"],
+    );
     assert_eq!(code, 1, "the renamed file is still reviewed: {v}");
-    let (code, v) = json(&ports_with(fixture(), rows, cfg()), &["pick", "--aim", "demo/src/store.rs"]);
-    assert_eq!(code, 0, "without the rename the new path is unreviewed: {v}");
+    let (code, v) = json(
+        &ports_with(fixture(), rows, cfg()),
+        &["pick", "--aim", "demo/src/store.rs"],
+    );
+    assert_eq!(
+        code, 0,
+        "without the rename the new path is unreviewed: {v}"
+    );
 }
 
 #[test_id(t39gry8)]
@@ -461,18 +766,36 @@ fn pick_refuses_when_the_ledger_was_deleted_after_being_committed_or_the_finding
     p.committer = Box::new(SharedRecorder(rec));
     let (code, v) = json(&p, &["pick"]);
     assert_eq!(code, 1);
-    assert!(v["error"].as_str().unwrap().contains("restore it from git"), "{v}");
+    assert!(
+        v["error"].as_str().unwrap().contains("restore it from git"),
+        "{v}"
+    );
     let mut p = ports();
     p.findings_dir = String::new();
     let (code, v) = json(&p, &["pick"]);
     assert_eq!(code, 1);
-    assert!(v["error"].as_str().unwrap().contains("SPIRA_CR_FINDINGS_DIR"), "{v}");
+    assert!(
+        v["error"]
+            .as_str()
+            .unwrap()
+            .contains("SPIRA_CR_FINDINGS_DIR"),
+        "{v}"
+    );
 }
 
 #[test_id(t3orwqe)]
 #[test]
 fn with_only_modules_in_the_ledger_the_next_pick_is_not_a_module() {
-    let p = ports_with(fixture(), vec![row("module", "module:elsewhere", NOW - DAY, &[("elsewhere.rs", "x")])], cfg());
+    let p = ports_with(
+        fixture(),
+        vec![row(
+            "module",
+            "module:elsewhere",
+            NOW - DAY,
+            &[("elsewhere.rs", "x")],
+        )],
+        cfg(),
+    );
     for seed in 0..20 {
         let (_, v) = json(&p, &["pick", "--seed", &seed.to_string()]);
         assert_ne!(v["unit"]["kind"], "module", "seed {seed}");
@@ -483,11 +806,22 @@ fn with_only_modules_in_the_ledger_the_next_pick_is_not_a_module() {
 #[test_id(toabce1)]
 #[test]
 fn an_empty_kind_falls_through_to_the_next() {
-    let tree = FixtureTree::new("c").with_file("Cargo.toml", "[workspace]\nmembers = [\"k\"]\n").with_file("k/Cargo.toml", "[package]\nname = \"k\"\n").with_file("k/src/lib.rs", "pub fn a() {}\n");
+    let tree = FixtureTree::new("c")
+        .with_file("Cargo.toml", "[workspace]\nmembers = [\"k\"]\n")
+        .with_file("k/Cargo.toml", "[package]\nname = \"k\"\n")
+        .with_file("k/src/lib.rs", "pub fn a() {}\n");
     let (_, v) = json(&ports_with(tree, vec![], cfg()), &["pick"]);
     assert_eq!(v["stratum"]["kind"], "module");
     assert_eq!(v["stratum"]["skipped"], serde_json::json!([]));
-    let p = ports_with(FixtureTree::new("c").with_file("Cargo.toml", "[workspace]\nmembers = [\"k\"]\n").with_file("k/Cargo.toml", "[package]\nname = \"k\"\n").with_file("k/src/lib.rs", "pub fn a() {}\n").with_file("x/hooks/b-c.sh", "#\n"), vec![row("persona", "p", NOW, &[])], cfg());
+    let p = ports_with(
+        FixtureTree::new("c")
+            .with_file("Cargo.toml", "[workspace]\nmembers = [\"k\"]\n")
+            .with_file("k/Cargo.toml", "[package]\nname = \"k\"\n")
+            .with_file("k/src/lib.rs", "pub fn a() {}\n")
+            .with_file("x/hooks/b-c.sh", "#\n"),
+        vec![row("persona", "p", NOW, &[])],
+        cfg(),
+    );
     let (_, v) = json(&p, &["pick"]);
     assert_eq!(v["stratum"]["kind"], "module");
 }
@@ -521,7 +855,10 @@ fn an_aim_that_matches_nothing_exits_two_and_names_each_resolution() {
         assert!(o.stderr.contains(&format!("tried {r}")), "{}", o.stderr);
     }
     let (code, v) = json(&ports(), &["pick", "--aim", "nothing-matches-this"]);
-    assert_eq!((code, v["ok"].clone(), v["tried"].as_array().unwrap().len()), (2, Value::Bool(false), 4));
+    assert_eq!(
+        (code, v["ok"].clone(), v["tried"].as_array().unwrap().len()),
+        (2, Value::Bool(false), 4)
+    );
 }
 
 #[test_id(tln9vf1)]
@@ -540,10 +877,28 @@ fn a_bare_positional_exits_two_naming_aim() {
 fn help_documents_every_flag_and_the_exit_codes() {
     let o = go(&ports(), &["-h"]);
     assert_eq!(o.code, 0);
-    for want in ["--aim", "--seed", "--json", "--review", "--thread", "cr close", "Exit codes", "  0 ", "  1 ", "  2 "] {
+    for want in [
+        "--aim",
+        "--seed",
+        "--json",
+        "--review",
+        "--thread",
+        "cr close",
+        "Exit codes",
+        "  0 ",
+        "  1 ",
+        "  2 ",
+    ] {
         assert!(o.stdout.contains(want), "{want}");
     }
-    for gone in ["adopt", "--said", "ledger-close", "--comment", "--sha256", "pull request"] {
+    for gone in [
+        "adopt",
+        "--said",
+        "ledger-close",
+        "--comment",
+        "--sha256",
+        "pull request",
+    ] {
         assert!(!o.stdout.contains(gone), "{gone}");
     }
 }
@@ -569,11 +924,26 @@ fn count_ports() -> Ports {
 #[test_id(tfqslgb)]
 #[test]
 fn count_totals_every_code_line_skips_comments_and_cuts_the_list_at_the_limit() {
-    let o = go(&count_ports(), &["count", "--regex", "hit_", "--limit", "5"]);
+    let o = go(
+        &count_ports(),
+        &["count", "--regex", "hit_", "--limit", "5"],
+    );
     assert_eq!(o.code, 0, "{}", o.stderr);
     let out: Vec<&str> = o.stdout.lines().collect();
-    assert_eq!(out[0], "total 119 lines in 3 files (4 files searched, 1 comment lines skipped) at beef01");
-    assert_eq!(&out[1..6], ["a/one.rs:2: let hit_0 = 1;", "a/one.rs:3: let hit_1 = 1;", "a/one.rs:4: let hit_2 = 1;", "a/one.rs:5: let hit_3 = 1;", "a/one.rs:6: let hit_4 = 1;"]);
+    assert_eq!(
+        out[0],
+        "total 119 lines in 3 files (4 files searched, 1 comment lines skipped) at beef01"
+    );
+    assert_eq!(
+        &out[1..6],
+        [
+            "a/one.rs:2: let hit_0 = 1;",
+            "a/one.rs:3: let hit_1 = 1;",
+            "a/one.rs:4: let hit_2 = 1;",
+            "a/one.rs:5: let hit_3 = 1;",
+            "a/one.rs:6: let hit_4 = 1;"
+        ]
+    );
     assert_eq!(out[6], "… 114 more");
     assert_eq!(out.len(), 7);
 }
@@ -581,28 +951,74 @@ fn count_totals_every_code_line_skips_comments_and_cuts_the_list_at_the_limit() 
 #[test_id(tj0csw1)]
 #[test]
 fn count_lists_everything_without_a_closing_line_when_nothing_is_cut() {
-    let o = go(&count_ports(), &["count", "--regex", "hit_c", "--limit", "5"]);
+    let o = go(
+        &count_ports(),
+        &["count", "--regex", "hit_c", "--limit", "5"],
+    );
     assert_eq!(o.stdout.lines().count(), 1, "{}", o.stdout);
     assert!(o.stdout.starts_with("total 0 lines in 0 files"));
-    let o = go(&count_ports(), &["count", "--regex", "hit_39", "--limit", "5"]);
-    assert_eq!(o.stdout.lines().collect::<Vec<_>>(), ["total 2 lines in 2 files (4 files searched, 0 comment lines skipped) at beef01", "a/one.rs:41: let hit_39 = 1;", "a/two.rs:40: let hit_39 = 1;"]);
+    let o = go(
+        &count_ports(),
+        &["count", "--regex", "hit_39", "--limit", "5"],
+    );
+    assert_eq!(
+        o.stdout.lines().collect::<Vec<_>>(),
+        [
+            "total 2 lines in 2 files (4 files searched, 0 comment lines skipped) at beef01",
+            "a/one.rs:41: let hit_39 = 1;",
+            "a/two.rs:40: let hit_39 = 1;"
+        ]
+    );
 }
 
 #[test_id(tkq4wim)]
 #[test]
 fn count_path_globs_narrow_the_search_and_may_repeat() {
-    let (_, v) = json(&count_ports(), &["count", "--regex", "hit_", "--path", "a/**"]);
-    assert_eq!((v["total"].clone(), v["searched"].clone()), (89.into(), 2.into()));
-    let (_, v) = json(&count_ports(), &["count", "--regex", "hit_", "--path", "a/two.rs", "--path", "b/three.rs"]);
-    assert_eq!((v["total"].clone(), v["files"].clone()), (70.into(), 2.into()));
+    let (_, v) = json(
+        &count_ports(),
+        &["count", "--regex", "hit_", "--path", "a/**"],
+    );
+    assert_eq!(
+        (v["total"].clone(), v["searched"].clone()),
+        (89.into(), 2.into())
+    );
+    let (_, v) = json(
+        &count_ports(),
+        &[
+            "count",
+            "--regex",
+            "hit_",
+            "--path",
+            "a/two.rs",
+            "--path",
+            "b/three.rs",
+        ],
+    );
+    assert_eq!(
+        (v["total"].clone(), v["files"].clone()),
+        (70.into(), 2.into())
+    );
 }
 
 #[test_id(tp3gfr8)]
 #[test]
 fn count_ignores_excluded_paths_and_prose_files() {
-    let (_, v) = json(&count_ports(), &["count", "--regex", "hit_8$|hit_md", "--limit", "50"]);
-    let paths: Vec<&str> = v["sites"].as_array().unwrap().iter().map(|s| s["path"].as_str().unwrap()).collect();
-    assert!(!paths.iter().any(|p| p.contains("fixtures") || p.ends_with(".md")), "{paths:?}");
+    let (_, v) = json(
+        &count_ports(),
+        &["count", "--regex", "hit_8$|hit_md", "--limit", "50"],
+    );
+    let paths: Vec<&str> = v["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["path"].as_str().unwrap())
+        .collect();
+    assert!(
+        !paths
+            .iter()
+            .any(|p| p.contains("fixtures") || p.ends_with(".md")),
+        "{paths:?}"
+    );
 }
 
 #[test_id(t1u2knx)]
@@ -610,7 +1026,12 @@ fn count_ignores_excluded_paths_and_prose_files() {
 fn count_of_nothing_is_zero_and_shows_it_looked() {
     let o = go(&count_ports(), &["count", "--regex", "zzz_absent"]);
     assert_eq!(o.code, 0);
-    assert!(o.stdout.starts_with("total 0 lines in 0 files (4 files searched,"), "{}", o.stdout);
+    assert!(
+        o.stdout
+            .starts_with("total 0 lines in 0 files (4 files searched,"),
+        "{}",
+        o.stdout
+    );
 }
 
 pub(crate) struct NoCommit;
@@ -666,7 +1087,10 @@ fn count_on_an_unreadable_tree_exits_one_and_prints_no_total() {
     let p = ports_with_tree(Box::new(Unreadable));
     let o = go(&p, &["count", "--regex", "x"]);
     assert_eq!(o.code, 1);
-    assert!(!o.stdout.contains("total") && o.stderr.contains("object store"), "{o:?}");
+    assert!(
+        !o.stdout.contains("total") && o.stderr.contains("object store"),
+        "{o:?}"
+    );
     let (code, v) = json(&p, &["count", "--regex", "x"]);
     assert_eq!((code, v["total"].clone()), (1, Value::Null));
     assert!(v["error"].as_str().unwrap().contains("object store"));
@@ -689,25 +1113,50 @@ fn count_with_a_bad_regex_or_a_bare_positional_exits_two() {
 #[test]
 fn count_limit_defaults_to_the_configured_key() {
     let (_, v) = json(&count_ports(), &["count", "--regex", "hit_"]);
-    assert_eq!((v["sites"].as_array().unwrap().len(), v["more"].clone()), (7, 112.into()));
+    assert_eq!(
+        (v["sites"].as_array().unwrap().len(), v["more"].clone()),
+        (7, 112.into())
+    );
 }
 
 #[test_id(tyqk7z8)]
 #[test]
 fn count_json_matches_the_text_totals_and_names_the_commit() {
-    let (code, v) = json(&count_ports(), &["count", "--regex", "hit_", "--limit", "2"]);
+    let (code, v) = json(
+        &count_ports(),
+        &["count", "--regex", "hit_", "--limit", "2"],
+    );
     assert_eq!(code, 0);
-    assert_eq!((v["total"].clone(), v["files"].clone(), v["searched"].clone(), v["skipped_comments"].clone(), v["more"].clone()), (119.into(), 3.into(), 4.into(), 1.into(), 117.into()));
+    assert_eq!(
+        (
+            v["total"].clone(),
+            v["files"].clone(),
+            v["searched"].clone(),
+            v["skipped_comments"].clone(),
+            v["more"].clone()
+        ),
+        (119.into(), 3.into(), 4.into(), 1.into(), 117.into())
+    );
     assert_eq!(v["commit"], "beef01");
-    assert_eq!(v["sites"][1], serde_json::json!({"path": "a/one.rs", "line": 3, "text": "let hit_1 = 1;"}));
+    assert_eq!(
+        v["sites"][1],
+        serde_json::json!({"path": "a/one.rs", "line": 3, "text": "let hit_1 = 1;"})
+    );
 }
 
 #[test_id(t4ygjby)]
 #[test]
 fn count_comment_markers_follow_the_file_type() {
-    let t = FixtureTree::new("c1").with_file("x.sh", "# hit\n  hit\n").with_file("y.py", "# hit\nhit\n").with_file("z.toml", "# hit\n").with_file("w.rs", "# hit\n// hit\n");
+    let t = FixtureTree::new("c1")
+        .with_file("x.sh", "# hit\n  hit\n")
+        .with_file("y.py", "# hit\nhit\n")
+        .with_file("z.toml", "# hit\n")
+        .with_file("w.rs", "# hit\n// hit\n");
     let (_, v) = json(&ports_with(t, vec![], cfg()), &["count", "--regex", "hit"]);
-    assert_eq!((v["total"].clone(), v["skipped_comments"].clone()), (3.into(), 4.into()));
+    assert_eq!(
+        (v["total"].clone(), v["skipped_comments"].clone()),
+        (3.into(), 4.into())
+    );
 }
 
 #[test_id(tjdc8mk)]
@@ -827,5 +1276,10 @@ fn attention_does_not_move_the_rotation_of_kinds() {
 fn the_weight_line_names_his_comments_in_the_candidates_area() {
     let p = ports_with(fixture(), attended(&[("demo/src/old.rs", 3)]), cfg());
     let o = go(&p, &["pick", "--aim", "demo/src/store.rs"]);
-    assert!(o.stdout.contains("x attention 2.000 (3 of his 3 comments in demo)"), "{}", o.stdout);
+    assert!(
+        o.stdout
+            .contains("x attention 2.000 (3 of his 3 comments in demo)"),
+        "{}",
+        o.stdout
+    );
 }

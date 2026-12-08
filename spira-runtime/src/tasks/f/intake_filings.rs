@@ -96,7 +96,12 @@ pub const PERSONA: &str = "builder";
 
 const DEADLINE_MS: u64 = 60_000;
 const APPLY_DEADLINE_MS: u64 = 120_000;
-const CYCLE: Cycle = Cycle { stream: STREAM, tick: TICK, observe: OBSERVE, deadline_ms: DEADLINE_MS };
+const CYCLE: Cycle = Cycle {
+    stream: STREAM,
+    tick: TICK,
+    observe: OBSERVE,
+    deadline_ms: DEADLINE_MS,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Host {
@@ -151,9 +156,24 @@ pub enum FilingState {
 }
 
 pub const TRANSITIONS: &[Transition<FilingState>] = &[
-    Transition { from: FilingState::Seen, on: "file", to: FilingState::Applied, effects: &[FILE] },
-    Transition { from: FilingState::Seen, on: "append", to: FilingState::Applied, effects: &[APPEND] },
-    Transition { from: FilingState::Applied, on: "ack", to: FilingState::Acked, effects: &[ACK] },
+    Transition {
+        from: FilingState::Seen,
+        on: "file",
+        to: FilingState::Applied,
+        effects: &[FILE],
+    },
+    Transition {
+        from: FilingState::Seen,
+        on: "append",
+        to: FilingState::Applied,
+        effects: &[APPEND],
+    },
+    Transition {
+        from: FilingState::Applied,
+        on: "ack",
+        to: FilingState::Acked,
+        effects: &[ACK],
+    },
 ];
 
 /// The filing's next state on `on`, or a refusal naming the state it is in.
@@ -189,12 +209,26 @@ pub struct Ack {
 }
 
 fn lib_host(h: &Host) -> filings_collect::Host {
-    filings_collect::Host { name: h.name.clone(), ssh: h.ssh.clone(), home: h.home.clone() }
+    filings_collect::Host {
+        name: h.name.clone(),
+        ssh: h.ssh.clone(),
+        home: h.home.clone(),
+    }
 }
 
 fn lib_filing(f: &Filing) -> filings_collect::Filing {
-    let action = if f.action == "append" { filings_collect::Action::Append } else { filings_collect::Action::Open };
-    filings_collect::Filing { class: f.class.clone(), action, repo: f.repo.clone(), title: f.title.clone(), body: f.body.clone() }
+    let action = if f.action == "append" {
+        filings_collect::Action::Append
+    } else {
+        filings_collect::Action::Open
+    };
+    filings_collect::Filing {
+        class: f.class.clone(),
+        action,
+        repo: f.repo.clone(),
+        title: f.title.clone(),
+        body: f.body.clone(),
+    }
 }
 
 fn effect(name: &str, key: String, input: String, deadline_ms: u64) -> EffectSpec {
@@ -206,7 +240,10 @@ type Raised = Vec<(String, String)>;
 
 fn alarm(carry: &mut Carry, raised: &mut Raised, at: &str, reason: &str) {
     if carry.alarmed.insert(at.to_string()) {
-        raised.push((at.to_string(), format!("filings-collect: ALARM {at}: {reason}")));
+        raised.push((
+            at.to_string(),
+            format!("filings-collect: ALARM {at}: {reason}"),
+        ));
     }
 }
 
@@ -231,16 +268,35 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Raised
             Some(Err(_)) | None => continue,
         };
         let prefix = format!("{}/", h.name);
-        let present: BTreeSet<String> = listed.iter().map(|o| format!("{prefix}{}", o.name)).collect();
-        next.applied.retain(|k| !k.starts_with(&prefix) || present.contains(k));
-        next.alarmed.retain(|k| !k.starts_with(&prefix) || present.contains(k));
-        let mut filing_now: BTreeSet<String> = next.inflight.iter().filter(|(at, _)| at.starts_with(&prefix)).map(|(_, key)| key.clone()).collect();
+        let present: BTreeSet<String> = listed
+            .iter()
+            .map(|o| format!("{prefix}{}", o.name))
+            .collect();
+        next.applied
+            .retain(|k| !k.starts_with(&prefix) || present.contains(k));
+        next.alarmed
+            .retain(|k| !k.starts_with(&prefix) || present.contains(k));
+        let mut filing_now: BTreeSet<String> = next
+            .inflight
+            .iter()
+            .filter(|(at, _)| at.starts_with(&prefix))
+            .map(|(_, key)| key.clone())
+            .collect();
         let mut sorted: Vec<&Outboxed> = listed.iter().collect();
         sorted.sort_by(|a, b| a.name.cmp(&b.name));
         for o in sorted {
             let at = format!("{prefix}{}", o.name);
             if next.applied.contains(&at) {
-                acts.push(effect(ACK, at.clone(), serde_json::to_string(&Ack { host: h.clone(), name: o.name.clone() }).unwrap_or_default(), DEADLINE_MS));
+                acts.push(effect(
+                    ACK,
+                    at.clone(),
+                    serde_json::to_string(&Ack {
+                        host: h.clone(),
+                        name: o.name.clone(),
+                    })
+                    .unwrap_or_default(),
+                    DEADLINE_MS,
+                ));
                 continue;
             }
             if next.inflight.contains_key(&at) {
@@ -249,7 +305,12 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Raised
             let f = match &o.filing {
                 Ok(f) => f,
                 Err(e) => {
-                    alarm(&mut next, &mut raised, &at, &format!("cannot parse the filing: {e}"));
+                    alarm(
+                        &mut next,
+                        &mut raised,
+                        &at,
+                        &format!("cannot parse the filing: {e}"),
+                    );
                     continue;
                 }
             };
@@ -260,19 +321,51 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Raised
             let lib = lib_filing(f);
             let bead = next.beads.get(&key).cloned();
             let (name, body, bead) = match bead.as_ref().map(|id| snap.open.get(id)) {
-                Some(Some(Ok(true))) => (APPEND, filings_collect::append_body(&lib_host(h), &o.name, &lib), bead),
+                Some(Some(Ok(true))) => (
+                    APPEND,
+                    filings_collect::append_body(&lib_host(h), &o.name, &lib),
+                    bead,
+                ),
                 Some(Some(Err(e))) => {
-                    alarm(&mut next, &mut raised, &at, &format!("cannot tell whether its bead is open: {e}"));
+                    alarm(
+                        &mut next,
+                        &mut raised,
+                        &at,
+                        &format!("cannot tell whether its bead is open: {e}"),
+                    );
                     continue;
                 }
                 _ => {
                     filing_now.insert(key.clone());
-                    (FILE, filings_collect::new_bead_body(&lib_host(h), &o.name, &lib), None)
+                    (
+                        FILE,
+                        filings_collect::new_bead_body(&lib_host(h), &o.name, &lib),
+                        None,
+                    )
                 }
             };
-            next.inflight.insert(at.clone(), if name == FILE { key.clone() } else { String::new() });
-            let input = Apply { host: h.clone(), name: o.name.clone(), key, filing: f.clone(), bead, body };
-            acts.push(effect(name, at, serde_json::to_string(&input).unwrap_or_default(), APPLY_DEADLINE_MS));
+            next.inflight.insert(
+                at.clone(),
+                if name == FILE {
+                    key.clone()
+                } else {
+                    String::new()
+                },
+            );
+            let input = Apply {
+                host: h.clone(),
+                name: o.name.clone(),
+                key,
+                filing: f.clone(),
+                bead,
+                body,
+            };
+            acts.push(effect(
+                name,
+                at,
+                serde_json::to_string(&input).unwrap_or_default(),
+                APPLY_DEADLINE_MS,
+            ));
         }
     }
     (next, acts, raised)
@@ -284,7 +377,12 @@ fn standing(watch: &Watched, next: &Carry, raised: &Raised) -> Vec<Standing> {
     let held = next.alarmed.difference(&next.applied).map(|at| {
         let host = at.split('/').next().unwrap_or(at);
         // An alarm raised before the topics were carried has no line to take.
-        watch.kept(at, host, || raised.iter().find(|(r, _)| r == at).map_or_else(|| format!("filings-collect: ALARM {at}"), |(_, line)| line.clone()))
+        watch.kept(at, host, || {
+            raised.iter().find(|(r, _)| r == at).map_or_else(
+                || format!("filings-collect: ALARM {at}"),
+                |(_, line)| line.clone(),
+            )
+        })
     });
     held.collect()
 }
@@ -297,7 +395,18 @@ pub fn already_acked(view: &Projection, stream: &StreamKey, spec: &EffectSpec) -
         spec: EffectSpec,
     }
     let events = view.events(stream);
-    events.iter().filter(|e| e.kind.tag == EFFECT_REQUESTED && serde_json::from_str::<Body>(&e.kind.body).is_ok_and(|b| b.spec.name == spec.name && b.spec.input == spec.input)).any(|req| !events.iter().any(|o| o.kind.tag == EFFECT_FAILED && o.cause.as_ref() == Some(&req.id)))
+    events
+        .iter()
+        .filter(|e| {
+            e.kind.tag == EFFECT_REQUESTED
+                && serde_json::from_str::<Body>(&e.kind.body)
+                    .is_ok_and(|b| b.spec.name == spec.name && b.spec.input == spec.input)
+        })
+        .any(|req| {
+            !events
+                .iter()
+                .any(|o| o.kind.tag == EFFECT_FAILED && o.cause.as_ref() == Some(&req.id))
+        })
 }
 
 /// The carry once the apply `spec` answered `ev`: applied on success, and otherwise alarmed with
@@ -321,11 +430,18 @@ fn apply_answered(carry: &Carry, spec: &EffectSpec, ev: &Event, retry_ms: u64) -
         _ => ev.kind.body.as_str(),
     };
     let mut raised = vec![];
-    alarm(&mut next, &mut raised, at, &format!("the {what} failed: {why}"));
+    alarm(
+        &mut next,
+        &mut raised,
+        at,
+        &format!("the {what} failed: {why}"),
+    );
     let held = standing(&carry.watch, &next, &raised);
     let publish = next.watch.pass(NAME, held, ev.at);
     let mut out = commands(carry, &next, STATE, publish.into_iter().collect());
-    out.push(Command::Due { at: ev.at + retry_ms });
+    out.push(Command::Due {
+        at: ev.at + retry_ms,
+    });
     out
 }
 
@@ -345,8 +461,15 @@ fn real(e: &crate::Effects) -> filings_collect::real::Real {
 /// whether each carried bead is still open.
 pub fn run_observe(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
     e.watch_track(&s.input);
-    let input: ObserveInput = serde_json::from_str(&s.input).map_err(|e| format!("observe input: {e}"))?;
-    let hosts = filings_collect::parse_hosts(input.config.get("SPIRA_FILINGS_HOSTS").map(String::as_str).unwrap_or(""))?;
+    let input: ObserveInput =
+        serde_json::from_str(&s.input).map_err(|e| format!("observe input: {e}"))?;
+    let hosts = filings_collect::parse_hosts(
+        input
+            .config
+            .get("SPIRA_FILINGS_HOSTS")
+            .map(String::as_str)
+            .unwrap_or(""),
+    )?;
     let w = real(e);
     let mut outbox = BTreeMap::new();
     for h in &hosts {
@@ -360,13 +483,20 @@ pub fn run_observe(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<Str
                     } else if input.skip.contains(&at) {
                         Err("applied; not read again".to_string())
                     } else {
-                        w.read(h, &name).and_then(|t| filings_collect::parse_filing(&t)).map(|f| Filing {
-                            class: f.class,
-                            action: if f.action == filings_collect::Action::Append { "append" } else { "open" }.into(),
-                            repo: f.repo,
-                            title: f.title,
-                            body: f.body,
-                        })
+                        w.read(h, &name)
+                            .and_then(|t| filings_collect::parse_filing(&t))
+                            .map(|f| Filing {
+                                class: f.class,
+                                action: if f.action == filings_collect::Action::Append {
+                                    "append"
+                                } else {
+                                    "open"
+                                }
+                                .into(),
+                                repo: f.repo,
+                                title: f.title,
+                                body: f.body,
+                            })
                     };
                     Outboxed { name, filing }
                 })
@@ -374,9 +504,25 @@ pub fn run_observe(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<Str
         });
         outbox.insert(h.name.clone(), listed);
     }
-    let open = input.beads.iter().map(|id| (id.clone(), w.is_open(id))).collect();
-    let hosts = hosts.into_iter().map(|h| Host { name: h.name, ssh: h.ssh, home: h.home }).collect();
-    serde_json::to_string(&Snapshot { hosts, outbox, open }).map_err(|e| e.to_string())
+    let open = input
+        .beads
+        .iter()
+        .map(|id| (id.clone(), w.is_open(id)))
+        .collect();
+    let hosts = hosts
+        .into_iter()
+        .map(|h| Host {
+            name: h.name,
+            ssh: h.ssh,
+            home: h.home,
+        })
+        .collect();
+    serde_json::to_string(&Snapshot {
+        hosts,
+        outbox,
+        open,
+    })
+    .map_err(|e| e.to_string())
 }
 
 /// `intake.filings.file`: a new builder bead; answers its id under its key.
@@ -390,13 +536,21 @@ pub fn run_file(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<String
 pub fn run_append(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
     let a: Apply = serde_json::from_str(&s.input).map_err(|e| format!("append input: {e}"))?;
     let id = a.bead.ok_or("an append names no bead")?;
-    real(e).append(&id, &a.body, &format!("filings-collect: {} from {}", a.name, a.host.name)).map(|()| id)
+    real(e)
+        .append(
+            &id,
+            &a.body,
+            &format!("filings-collect: {} from {}", a.name, a.host.name),
+        )
+        .map(|()| id)
 }
 
 /// `intake.filings.ack`: the filing moved from the host's outbox to its acked directory.
 pub fn run_ack(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
     let a: Ack = serde_json::from_str(&s.input).map_err(|e| format!("ack input: {e}"))?;
-    real(e).ack(&lib_host(&a.host), &a.name).map(|()| format!("{}/{}", a.host.name, a.name))
+    real(e)
+        .ack(&lib_host(&a.host), &a.name)
+        .map(|()| format!("{}/{}", a.host.name, a.name))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -411,7 +565,11 @@ pub struct IntakeFilings {
 impl IntakeFilings {
     pub fn from_settings(settings: &crate::Settings) -> Result<Self, String> {
         let observing = settings.task_modes.get(NAME) == Some(&runtime::Mode::Observe);
-        Ok(IntakeFilings { interval_ms: super::cadence_ms(settings, CADENCE_KEY)?, config: super::pinned(settings, KEYS)?, observing })
+        Ok(IntakeFilings {
+            interval_ms: super::cadence_ms(settings, CADENCE_KEY)?,
+            config: super::pinned(settings, KEYS)?,
+            observing,
+        })
     }
 
     pub fn boot() -> (&'static str, &'static str, EventKind) {
@@ -423,7 +581,16 @@ impl IntakeFilings {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "beads", drop: &[] }, runtime::rows::Part::Field("applied"), runtime::rows::Part::Field("inflight"), runtime::rows::Part::Field("alarmed"), runtime::rows::Part::Field("watch")];
+const ROW_PARTS: &[runtime::rows::Part] = &[
+    runtime::rows::Part::Map {
+        name: "beads",
+        drop: &[],
+    },
+    runtime::rows::Part::Field("applied"),
+    runtime::rows::Part::Field("inflight"),
+    runtime::rows::Part::Field("alarmed"),
+    runtime::rows::Part::Field("watch"),
+];
 
 impl Handler for IntakeFilings {
     fn interests(&self) -> &[EventKindTag] {
@@ -431,31 +598,63 @@ impl Handler for IntakeFilings {
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
-        let outcome = [EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT].contains(&ev.kind.tag.as_str());
+        let outcome =
+            [EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT].contains(&ev.kind.tag.as_str());
         if ev.stream.0 == STREAM && outcome {
-            if let Some(spec) = answered_spec(view, ev).filter(|s| s.name == FILE || s.name == APPEND) {
-                return apply_answered(&carried::<Carry>(view, &ev.stream, STATE), &spec, ev, self.interval_ms);
+            if let Some(spec) =
+                answered_spec(view, ev).filter(|s| s.name == FILE || s.name == APPEND)
+            {
+                return apply_answered(
+                    &carried::<Carry>(view, &ev.stream, STATE),
+                    &spec,
+                    ev,
+                    self.interval_ms,
+                );
             }
         }
-        if ev.stream.0 == STREAM && matches!(ev.kind.tag.as_str(), EFFECT_FAILED | EFFECT_TIMED_OUT) && answered_spec(view, ev).is_some_and(|s| s.name == ACK) {
-            return vec![Command::Due { at: ev.at + self.interval_ms }];
+        if ev.stream.0 == STREAM
+            && matches!(ev.kind.tag.as_str(), EFFECT_FAILED | EFFECT_TIMED_OUT)
+            && answered_spec(view, ev).is_some_and(|s| s.name == ACK)
+        {
+            return vec![Command::Due {
+                at: ev.at + self.interval_ms,
+            }];
         }
         if ev.stream.0 == STREAM {
-            if let Some(again) = watch_topics::again(view, ev, &carried::<Carry>(view, &ev.stream, STATE).watch.published) {
+            if let Some(again) = watch_topics::again(
+                view,
+                ev,
+                &carried::<Carry>(view, &ev.stream, STATE).watch.published,
+            ) {
                 return vec![Command::Effect(again)];
             }
         }
         let input = || {
             let c = carried::<Carry>(view, &ev.stream, STATE);
-            let asked = ObserveInput { config: self.config.clone(), skip: c.applied.clone(), beads: c.beads.values().cloned().collect() };
-            watch_topics::asked_with(serde_json::to_value(&asked).unwrap_or_default(), NAME, &c.watch.published)
+            let asked = ObserveInput {
+                config: self.config.clone(),
+                skip: c.applied.clone(),
+                beads: c.beads.values().cloned().collect(),
+            };
+            watch_topics::asked_with(
+                serde_json::to_value(&asked).unwrap_or_default(),
+                NAME,
+                &c.watch.published,
+            )
         };
         CYCLE.handle(self.interval_ms, view, ev, input, |body| {
-            let Ok(snap) = serde_json::from_str::<Snapshot>(body) else { return vec![] };
+            let Ok(snap) = serde_json::from_str::<Snapshot>(body) else {
+                return vec![];
+            };
             let carry = carried::<Carry>(view, &ev.stream, STATE);
-            let unreadable: Vec<String> = snap.outbox.iter().filter_map(|(h, o)| o.as_ref().err().map(|e| format!("{h}: {e}"))).collect();
+            let unreadable: Vec<String> = snap
+                .outbox
+                .iter()
+                .filter_map(|(h, o)| o.as_ref().err().map(|e| format!("{h}: {e}")))
+                .collect();
             if !unreadable.is_empty() {
-                ctx.event().set("filings.unreadable", unreadable.join("; ").as_str());
+                ctx.event()
+                    .set("filings.unreadable", unreadable.join("; ").as_str());
             }
             let (mut next, mut acts, raised) = decide(&carry, &snap);
             if self.observing {
@@ -475,9 +674,20 @@ mod tests {
     use crate::watch_topics;
 
     fn unparsable() -> Snapshot {
-        let outboxed = Outboxed { name: "a.json".into(), filing: Err("bad".into()) };
-        let host = Host { name: "h".into(), ssh: "h".into(), home: "h".into() };
-        Snapshot { hosts: vec![host], outbox: BTreeMap::from([("h".to_string(), Ok(vec![outboxed]))]), open: BTreeMap::new() }
+        let outboxed = Outboxed {
+            name: "a.json".into(),
+            filing: Err("bad".into()),
+        };
+        let host = Host {
+            name: "h".into(),
+            ssh: "h".into(),
+            home: "h".into(),
+        };
+        Snapshot {
+            hosts: vec![host],
+            outbox: BTreeMap::from([("h".to_string(), Ok(vec![outboxed]))]),
+            open: BTreeMap::new(),
+        }
     }
 
     #[test_id(t24x9w4)]
@@ -486,40 +696,105 @@ mod tests {
         let mut settings = crate::settings::fixture();
         for (mode, observing) in [(runtime::Mode::Observe, true), (runtime::Mode::Act, false)] {
             settings.task_modes.insert(NAME.into(), mode);
-            assert_eq!(IntakeFilings::from_settings(&settings).map(|t| t.observing), Ok(observing));
+            assert_eq!(
+                IntakeFilings::from_settings(&settings).map(|t| t.observing),
+                Ok(observing)
+            );
         }
     }
 
     #[test_id(tu27wvi)]
     #[test]
     fn an_alarmed_filing_publishes_the_condition_on_its_hosts_topic() {
-        let task = IntakeFilings { interval_ms: 1000, config: BTreeMap::new(), observing: false };
-        let mut rig = watch_topics::fired(task.registration(), IntakeFilings::boot(), OBSERVE, serde_json::to_string(&unparsable()).unwrap());
-        let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
-        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["h"]));
-        assert_eq!(change.set["h"].text, "filings-collect: ALARM h/a.json: cannot parse the filing: bad");
+        let task = IntakeFilings {
+            interval_ms: 1000,
+            config: BTreeMap::new(),
+            observing: false,
+        };
+        let mut rig = watch_topics::fired(
+            task.registration(),
+            IntakeFilings::boot(),
+            OBSERVE,
+            serde_json::to_string(&unparsable()).unwrap(),
+        );
+        let [change] = &watch_topics::asked(&rig)[..] else {
+            panic!("one publish")
+        };
+        assert_eq!(
+            (
+                change.prefix.as_str(),
+                change.set.keys().map(String::as_str).collect::<Vec<_>>()
+            ),
+            (&*format!("watch/{NAME}"), vec!["h"])
+        );
+        assert_eq!(
+            change.set["h"].text,
+            "filings-collect: ALARM h/a.json: cannot parse the filing: bad"
+        );
         watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, change);
     }
 
     #[test_id(t174clh)]
     #[test]
     fn an_alarm_raised_before_the_topics_is_still_published() {
-        let old = Carry { alarmed: BTreeSet::from(["h/a.json".to_string()]), ..Carry::default() };
+        let old = Carry {
+            alarmed: BTreeSet::from(["h/a.json".to_string()]),
+            ..Carry::default()
+        };
         let (next, _, raised) = decide(&old, &unparsable());
-        assert_eq!(standing(&old.watch, &next, &raised).iter().map(|h| h.line.as_str()).collect::<Vec<_>>(), ["filings-collect: ALARM h/a.json"]);
+        assert_eq!(
+            standing(&old.watch, &next, &raised)
+                .iter()
+                .map(|h| h.line.as_str())
+                .collect::<Vec<_>>(),
+            ["filings-collect: ALARM h/a.json"]
+        );
     }
     fn one_filing() -> Snapshot {
-        let host = Host { name: "h".into(), ssh: "h".into(), home: "h".into() };
-        let filing = Filing { class: "c".into(), action: "file".into(), repo: "r".into(), title: "t".into(), body: "b\n\n## Build\nx".into() };
-        Snapshot { hosts: vec![host], outbox: BTreeMap::from([("h".to_string(), Ok(vec![Outboxed { name: "a.json".into(), filing: Ok(filing) }]))]), open: BTreeMap::new() }
+        let host = Host {
+            name: "h".into(),
+            ssh: "h".into(),
+            home: "h".into(),
+        };
+        let filing = Filing {
+            class: "c".into(),
+            action: "file".into(),
+            repo: "r".into(),
+            title: "t".into(),
+            body: "b\n\n## Build\nx".into(),
+        };
+        Snapshot {
+            hosts: vec![host],
+            outbox: BTreeMap::from([(
+                "h".to_string(),
+                Ok(vec![Outboxed {
+                    name: "a.json".into(),
+                    filing: Ok(filing),
+                }]),
+            )]),
+            open: BTreeMap::new(),
+        }
     }
 
     /// The row with its period taken away, so that only a cause or a `Due` runs its observe again.
-    fn periodless(file: Result<String, String>, ack: Result<String, String>) -> runtime::taskrig::TaskRig {
+    fn periodless(
+        file: Result<String, String>,
+        ack: Result<String, String>,
+    ) -> runtime::taskrig::TaskRig {
         let world = serde_json::to_string(&one_filing()).unwrap();
-        let wake = runtime::Wake { min_gap_ms: 1000, reads: vec!["lifecycle/"], ..Default::default() };
-        let task = IntakeFilings { interval_ms: 1000, config: BTreeMap::new(), observing: false };
-        let mut rig = runtime::taskrig::TaskRig::new(1, task.registration().with_wake(wake)).unwrap().with_sweep()
+        let wake = runtime::Wake {
+            min_gap_ms: 1000,
+            reads: vec!["lifecycle/"],
+            ..Default::default()
+        };
+        let task = IntakeFilings {
+            interval_ms: 1000,
+            config: BTreeMap::new(),
+            observing: false,
+        };
+        let mut rig = runtime::taskrig::TaskRig::new(1, task.registration().with_wake(wake))
+            .unwrap()
+            .with_sweep()
             .double(OBSERVE, move |_| Ok(world.clone()))
             .double(FILE, move |_| file.clone())
             .double(ACK, move |_| ack.clone())
@@ -537,20 +812,45 @@ mod tests {
         rig.advance(999).unwrap();
         assert_eq!(crate::tasks::f::asked(&rig, FILE), 1);
         rig.advance(1).unwrap();
-        assert_eq!(crate::tasks::f::asked(&rig, FILE), 2, "the apply that failed is asked for at its failure plus the cadence");
+        assert_eq!(
+            crate::tasks::f::asked(&rig, FILE),
+            2,
+            "the apply that failed is asked for at its failure plus the cadence"
+        );
     }
 
     #[test_id(t6nl2do)]
     #[test]
     fn a_failed_ack_is_asked_for_again_a_cadence_after_it_failed_and_no_sooner() {
-        let mut rig = periodless(Ok(r#"{"key":"h/c","id":"sp-new"}"#.into()), Err("ssh down".into()));
-        assert_eq!(crate::tasks::f::asked(&rig, ACK), 0, "the apply answered, the ack waits for the next look");
-        rig.deliver(runtime::event::STORE_STREAM, runtime::event::StoreChanged { rev: 1, keys: vec!["lifecycle/sp-x".into()], reload: false, ..Default::default() }.kind()).unwrap();
+        let mut rig = periodless(
+            Ok(r#"{"key":"h/c","id":"sp-new"}"#.into()),
+            Err("ssh down".into()),
+        );
+        assert_eq!(
+            crate::tasks::f::asked(&rig, ACK),
+            0,
+            "the apply answered, the ack waits for the next look"
+        );
+        rig.deliver(
+            runtime::event::STORE_STREAM,
+            runtime::event::StoreChanged {
+                rev: 1,
+                keys: vec!["lifecycle/sp-x".into()],
+                reload: false,
+                ..Default::default()
+            }
+            .kind(),
+        )
+        .unwrap();
         rig.advance(1000).unwrap();
         assert_eq!(crate::tasks::f::asked(&rig, ACK), 1);
         rig.advance(999).unwrap();
         assert_eq!(crate::tasks::f::asked(&rig, ACK), 1);
         rig.advance(1).unwrap();
-        assert_eq!(crate::tasks::f::asked(&rig, ACK), 2, "the ack that failed is asked for at its failure plus the cadence");
+        assert_eq!(
+            crate::tasks::f::asked(&rig, ACK),
+            2,
+            "the ack that failed is asked for at its failure plus the cadence"
+        );
     }
 }

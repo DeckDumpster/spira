@@ -2,9 +2,6 @@
 //! cache, build, stand up the container, install, run, record, judge, tear down. Every exit
 //! goes through [`Finish`], which is printed as the final `VERDICT` line.
 
-use spira_config::bounded::Counted as _;
-use std::process::Command;
-use spira_config::admission;
 use crate::batch::{self, now_epoch, BatchCfg, Hooks};
 use crate::build::{artifacts_dir, profile_dir, BuildError, Builder};
 use crate::cap;
@@ -26,11 +23,14 @@ use crate::util::{self, git, iso_utc};
 use crate::verdict::{self, CacheDecision, KeyInputs, Verdict, VerdictFile};
 use crate::warm;
 use crate::worktree;
+use spira_config::admission;
+use spira_config::bounded::Counted as _;
 use spira_config::SpiraToml;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -94,7 +94,10 @@ impl Finish {
         }
     }
     fn in_session(self, session: &'static str) -> Self {
-        Finish { session: Some(session), ..self }
+        Finish {
+            session: Some(session),
+            ..self
+        }
     }
     pub(crate) fn green(ran: usize) -> Self {
         Finish {
@@ -112,7 +115,11 @@ impl Finish {
         }
     }
     fn empty(skipped: usize) -> Self {
-        Finish { rc: RC_EMPTY, skipped, ..Finish::green(0) }
+        Finish {
+            rc: RC_EMPTY,
+            skipped,
+            ..Finish::green(0)
+        }
     }
     fn nothing() -> Self {
         Finish {
@@ -136,7 +143,11 @@ impl Finish {
             0 => ("GREEN".into(), "-".into(), None),
             1 => ("RED".into(), "-".into(), None),
             RC_EMPTY => ("EMPTY".into(), "-".into(), None),
-            _ => ("FAULT".into(), self.reason.unwrap_or("harness").into(), self.session.map(String::from)),
+            _ => (
+                "FAULT".into(),
+                self.reason.unwrap_or("harness").into(),
+                self.session.map(String::from),
+            ),
         }
     }
 
@@ -151,9 +162,17 @@ impl Finish {
             .deferred
             .map(|(d, secs)| format!(" deferred={d} (deadline {secs}s)"))
             .unwrap_or_default();
-        let skipped = if self.skipped > 0 { format!(" skipped={}", self.skipped) } else { Default::default() };
+        let skipped = if self.skipped > 0 {
+            format!(" skipped={}", self.skipped)
+        } else {
+            Default::default()
+        };
         let tests = tests.map(|t| format!(" tests={t}")).unwrap_or_default();
-        let timing = self.timing.as_deref().map(|(w, r)| format!(" slot_wait={w}s suite={r}s")).unwrap_or_default();
+        let timing = self
+            .timing
+            .as_deref()
+            .map(|(w, r)| format!(" slot_wait={w}s suite={r}s"))
+            .unwrap_or_default();
         let tests = format!("{tests}{timing}");
         match self.rc {
             0 => {
@@ -241,7 +260,11 @@ pub const FIXTURE_FAULT_FILE: &str = "fixture-fault.out";
 
 /// First line `FIXTURE-FAULT: <step> rc=<n>: <message>`, then the step's output tail, as the fixture logged it.
 fn append_fixture_fault(results: &Path, text: &str) {
-    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(results.join(FIXTURE_FAULT_FILE)) {
+    if let Ok(mut f) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(results.join(FIXTURE_FAULT_FILE))
+    {
         let _ = f.write_all(text.as_bytes());
     }
 }
@@ -318,7 +341,8 @@ fn cached_suite_lines(results: &Path, active: &[String]) -> Result<Vec<String>, 
 }
 
 fn prune_results(s: &Settings, own: &str) {
-    s.results_retention.prune("testenv", &s.results_root, now_epoch(), &|n| n == own);
+    s.results_retention
+        .prune("testenv", &s.results_root, now_epoch(), &|n| n == own);
 }
 
 pub(crate) const TESTS_WITHOUT_UNIT_TIER: &str =
@@ -335,13 +359,25 @@ pub fn execute(inv: Invocation, deps: &Deps) -> i32 {
         Invocation::Run(args) if args.share_publish.is_some() => publish_share(&args, deps),
         Invocation::Run(args) => {
             let subject = subject(&args, deps);
-            let record = |fin: &Finish| crate::telemetry::push_run_verdict(&deps.settings.otlp_endpoint, fin, &subject);
+            let record = |fin: &Finish| {
+                crate::telemetry::push_run_verdict(&deps.settings.otlp_endpoint, fin, &subject)
+            };
             // A panic has already printed its VERDICT line from `main`'s hook.
-            let fin = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&args, deps, &subject))).unwrap_or_else(|panic| {
+            let fin = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run(&args, deps, &subject)
+            }))
+            .unwrap_or_else(|panic| {
                 record(&Finish::fault(101, "exit-101", 0));
                 std::panic::resume_unwind(panic)
             });
-            crate::telemetry::push_finish(&crate::telemetry::sink(), fin.rc, fin.ran, fin.red, fin.skipped, fin.reason);
+            crate::telemetry::push_finish(
+                &crate::telemetry::sink(),
+                fin.rc,
+                fin.ran,
+                fin.red,
+                fin.skipped,
+                fin.reason,
+            );
             (deps.out)(&fin.verdict_line_filtered(subject.tests.as_deref()));
             record(&fin);
             fin.rc
@@ -363,7 +399,9 @@ fn subject(args: &RunArgs, deps: &Deps) -> Subject {
 
 /// Finish a kept share: no tier, no checkout, no verdict; a skipped or failed merge is not a failure.
 fn publish_share(args: &RunArgs, deps: &Deps) -> i32 {
-    let Some(key) = args.share_publish.clone() else { return 0 };
+    let Some(key) = args.share_publish.clone() else {
+        return 0;
+    };
     let repo = match resolve_repo(args.repo.as_deref(), deps) {
         Ok(r) => r,
         Err(e) => {
@@ -380,7 +418,8 @@ fn publish_share(args: &RunArgs, deps: &Deps) -> i32 {
 fn foreign_cache(s: &Settings, repo: &str) -> foreign::Cache {
     foreign::Cache::new(&spira_config::foreign_cache::root(&s.run), repo).bounded(foreign::Bound {
         max_bytes: s.foreign_target_max_gib << 30,
-        idle: (s.foreign_target_idle_hours > 0).then(|| Duration::from_secs(s.foreign_target_idle_hours * 3600)),
+        idle: (s.foreign_target_idle_hours > 0)
+            .then(|| Duration::from_secs(s.foreign_target_idle_hours * 3600)),
     })
 }
 
@@ -453,12 +492,20 @@ fn resolve_repo(arg: Option<&str>, deps: &Deps) -> Result<RepoRef, String> {
         }
     }
     let by_common = || {
-        let out = git(&canon, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok()?;
+        let out = git(
+            &canon,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )
+        .ok()?;
         let common = fs::canonicalize(out.trim()).ok()?;
         let owner = common.parent()?.to_path_buf();
         cfg_repos?
             .iter()
-            .find(|(_, s)| fs::canonicalize(&s.path).map(|p| p == owner).unwrap_or(false))
+            .find(|(_, s)| {
+                fs::canonicalize(&s.path)
+                    .map(|p| p == owner)
+                    .unwrap_or(false)
+            })
             .map(|(n, _)| n.clone())
     };
     let name = by_map.or_else(by_common).or_else(home).unwrap_or_else(|| {
@@ -471,9 +518,13 @@ fn resolve_repo(arg: Option<&str>, deps: &Deps) -> Result<RepoRef, String> {
 }
 
 /// The deny list this run was handed: its file, absolute so it can be mounted, and its rows.
-fn handed_deny_list(deps: &Deps) -> Result<Option<(PathBuf, spira_config::unit_tier::DenyList)>, Finish> {
+fn handed_deny_list(
+    deps: &Deps,
+) -> Result<Option<(PathBuf, spira_config::unit_tier::DenyList)>, Finish> {
     use spira_config::unit_tier::{DenyList, DENY_LIST_ENV};
-    let Some(path) = (deps.env)(DENY_LIST_ENV).filter(|v| !v.is_empty()) else { return Ok(None) };
+    let Some(path) = (deps.env)(DENY_LIST_ENV).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
     fs::read_to_string(&path)
         .map_err(|e| e.to_string())
         .and_then(|t| DenyList::parse(&t))
@@ -578,9 +629,17 @@ fn run_foreign(
     let record = RunLog::begin(&results);
     let handed = s.tier_events.as_deref().map(RunLog::at_file);
     for (t, (o, _)) in tiers.iter().zip(&outcomes) {
-        let event = || RunEvent::Suite { name: t.clone(), status: foreign::tier_status(o).word().into() };
-        let handed_on = handed.as_ref().map_or(Ok(()), |h| h.append(event(), now_epoch()));
-        for e in [record.record(event(), now_epoch()), handed_on].into_iter().filter_map(Result::err) {
+        let event = || RunEvent::Suite {
+            name: t.clone(),
+            status: foreign::tier_status(o).word().into(),
+        };
+        let handed_on = handed
+            .as_ref()
+            .map_or(Ok(()), |h| h.append(event(), now_epoch()));
+        for e in [record.record(event(), now_epoch()), handed_on]
+            .into_iter()
+            .filter_map(Result::err)
+        {
             stderr(&format!("batch: tier event not recorded: {e}"));
         }
     }
@@ -597,7 +656,10 @@ fn run_foreign(
             if !tail.is_empty() {
                 let dir = s.run.join("testenv-evidence");
                 let file = dir.join(format!("{repo}-{t}.tail"));
-                if fs::create_dir_all(&dir).and_then(|_| fs::write(&file, &tail)).is_ok() {
+                if fs::create_dir_all(&dir)
+                    .and_then(|_| fs::write(&file, &tail))
+                    .is_ok()
+                {
                     (deps.out)(&format!("  evidence ({t}): {}", file.display()));
                 }
                 (deps.out)(&format!("  last 60 lines ({t}):"));
@@ -619,18 +681,27 @@ fn run_foreign(
     }
     if let Some(reason) = fault {
         if reason == "deadline-suites" {
-            (deps.out)(&format!("  over the {cap}s cap after {}s", t0.elapsed().as_secs()));
+            (deps.out)(&format!(
+                "  over the {cap}s cap after {}s",
+                t0.elapsed().as_secs()
+            ));
         }
         if reason == "cache-wait" {
             let who = waited_for.lock().unwrap().take().unwrap_or_default();
-            (deps.out)(&format!("  the warm cache stayed held for the {cap}s cap by {who}"));
+            (deps.out)(&format!(
+                "  the warm cache stayed held for the {cap}s cap by {who}"
+            ));
         }
         return Finish::fault(2, reason, ran);
     }
     if red == 0 {
         Finish::green(ran)
     } else {
-        Finish { rc: 1, red, ..Finish::green(ran) }
+        Finish {
+            rc: 1,
+            red,
+            ..Finish::green(ran)
+        }
     }
 }
 
@@ -744,13 +815,21 @@ fn helper_bin(bin: &Path, args: &[&str], extra_env: &[(&str, String)]) -> Option
     cmd.stdin(Stdio::null()).stdout(Stdio::piped());
     let child = cmd.counted().spawn().ok()?;
     let o = child.wait_with_output().ok()?;
-    Some((o.status.code().unwrap_or(1), String::from_utf8_lossy(&o.stdout).into_owned()))
+    Some((
+        o.status.code().unwrap_or(1),
+        String::from_utf8_lossy(&o.stdout).into_owned(),
+    ))
 }
 
 /// `gate-diag`'s two callers (below) prefer the compiled binary staged into `artifacts`
 /// beside every other crate this workspace builds — a straight Rust-to-Rust call, no `bash`
 /// hop — falling back to the `gate-diag.sh` shim (sp-ubw2o) when the binary is not there.
-fn gate_diag(deps: &Deps, artifacts: &Path, results_s: &str, run_env: &[(&str, String)]) -> Option<(i32, String)> {
+fn gate_diag(
+    deps: &Deps,
+    artifacts: &Path,
+    results_s: &str,
+    run_env: &[(&str, String)],
+) -> Option<(i32, String)> {
     let bin = artifacts.join("gate-diag");
     let home = deps.harness.root.join("spira");
     let home_s = home.display().to_string();
@@ -775,9 +854,24 @@ struct ContainerGuard<'a> {
 }
 
 impl<'a> ContainerGuard<'a> {
-    fn new(session: &'a Session<'a>, owner_file: PathBuf, key_owner: Option<PathBuf>, home: PathBuf, deps: &'a Deps<'a>) -> Self {
+    fn new(
+        session: &'a Session<'a>,
+        owner_file: PathBuf,
+        key_owner: Option<PathBuf>,
+        home: PathBuf,
+        deps: &'a Deps<'a>,
+    ) -> Self {
         let _held = cap::holding(&session.name);
-        ContainerGuard { session, owner_file, key_owner, home, deps, settled: std::cell::Cell::new(false), recorded_in: None, _held }
+        ContainerGuard {
+            session,
+            owner_file,
+            key_owner,
+            home,
+            deps,
+            settled: std::cell::Cell::new(false),
+            recorded_in: None,
+            _held,
+        }
     }
 
     fn recorded_in(mut self, run: Option<PathBuf>) -> Self {
@@ -807,7 +901,8 @@ impl Drop for ContainerGuard<'_> {
                     gone = true;
                 }
                 Teardown::Removed => {
-                    self.deps.log(&format!("container {name} removed before the verdict"));
+                    self.deps
+                        .log(&format!("container {name} removed before the verdict"));
                     gone = true;
                 }
                 Teardown::Survived => self.deps.log(&format!(
@@ -912,7 +1007,8 @@ fn parse_started_at(s: &str) -> Option<u64> {
     let o = Command::new("date")
         .args(["-d", s, "+%s"])
         .stderr(Stdio::null())
-        .counted().output()
+        .counted()
+        .output()
         .ok()?;
     String::from_utf8_lossy(&o.stdout).trim().parse().ok()
 }
@@ -1033,18 +1129,24 @@ fn note(r: Result<(), String>) {
 
 /// The dwarf's bead this run works for, if any.
 fn bound_bead(deps: &Deps) -> Option<String> {
-    ["SPIRA_WORK_BEAD_ID", "BEAD_ID"].iter().find_map(|k| (deps.env)(k).filter(|v| !v.trim().is_empty()))
+    ["SPIRA_WORK_BEAD_ID", "BEAD_ID"]
+        .iter()
+        .find_map(|k| (deps.env)(k).filter(|v| !v.trim().is_empty()))
 }
 
 /// The builder session this run works for: its bead and the dwarf unit it runs in.
 fn session_owner(deps: &Deps) -> Option<spira_config::session_containers::Owner> {
-    let cgroup = fs::read_to_string(format!("{}/cgroup", system_paths::PROC_SELF)).unwrap_or_default();
+    let cgroup =
+        fs::read_to_string(format!("{}/cgroup", system_paths::PROC_SELF)).unwrap_or_default();
     session_owner_in(bound_bead(deps)?, &cgroup)
 }
 
 /// `cgroup` is this process's `/proc/self/cgroup`; the unit is spelled as systemd's `%n` is.
 fn session_owner_in(bead: String, cgroup: &str) -> Option<spira_config::session_containers::Owner> {
-    let unit = runtime::units::dwarf_units_in_cgroup(cgroup).last().map(|u| u.to_string()).unwrap_or_default();
+    let unit = runtime::units::dwarf_units_in_cgroup(cgroup)
+        .last()
+        .map(|u| u.to_string())
+        .unwrap_or_default();
     Some(spira_config::session_containers::Owner { bead, unit })
 }
 
@@ -1054,7 +1156,11 @@ fn lease_label(args: &RunArgs, deps: &Deps) -> String {
 }
 
 /// Runs, then records the verdict in the run's event file once one was started.
-fn builder_deadline_refusal(deadline: Option<u64>, cap: u64, bead: Option<String>) -> Option<String> {
+fn builder_deadline_refusal(
+    deadline: Option<u64>,
+    cap: u64,
+    bead: Option<String>,
+) -> Option<String> {
     let bead = bead.filter(|b| !b.is_empty())?;
     let given = deadline.filter(|d| *d > cap)?;
     Some(format!(
@@ -1063,14 +1169,22 @@ fn builder_deadline_refusal(deadline: Option<u64>, cap: u64, bead: Option<String
 }
 
 pub fn run(args: &RunArgs, deps: &Deps, subject: &Subject) -> Finish {
-    if let Some(msg) = builder_deadline_refusal(args.deadline, deps.settings.suite_cap, (deps.env)("SPIRA_WORK_BEAD_ID")) {
+    if let Some(msg) = builder_deadline_refusal(
+        args.deadline,
+        deps.settings.suite_cap,
+        (deps.env)("SPIRA_WORK_BEAD_ID"),
+    ) {
         stderr(&msg);
         return Finish::fault(2, "deadline-over-cap", 0);
     }
     let results = std::cell::RefCell::new(None);
     let rec = std::cell::RefCell::new(gate::unitrecord::UnitRecord::default());
     let load1_start = (deps.load1)();
-    let cap = cap::limit(deps.settings.suite_cap, deps.settings.gate_cap, args.deadline);
+    let cap = cap::limit(
+        deps.settings.suite_cap,
+        deps.settings.gate_cap,
+        args.deadline,
+    );
     let mut load_wait_s = 0;
     if args.deadline.is_none() {
         let say = |l: &str| deps.log(l);
@@ -1089,7 +1203,9 @@ pub fn run(args: &RunArgs, deps: &Deps, subject: &Subject) -> Finish {
             }
             load::Admit::GaveUp(s, l) => {
                 load_wait_s = s;
-                deps.log(&format!("load-wait: starting after {s}s with load1={l:.2} still over the ceiling"))
+                deps.log(&format!(
+                    "load-wait: starting after {s}s with load1={l:.2} still over the ceiling"
+                ))
             }
             load::Admit::Immediate => {}
         }
@@ -1097,7 +1213,10 @@ pub fn run(args: &RunArgs, deps: &Deps, subject: &Subject) -> Finish {
     let armed = cap::arm(cap);
     let (endpoint, cut_subject) = (deps.settings.otlp_endpoint.clone(), subject.clone());
     armed.on_cut_off(move |reason, timing| {
-        let fin = Finish { timing: Some(Box::new(timing)), ..Finish::fault(2, reason, 0) };
+        let fin = Finish {
+            timing: Some(Box::new(timing)),
+            ..Finish::fault(2, reason, 0)
+        };
         crate::telemetry::push_run_verdict(&endpoint, &fin, &cut_subject);
     });
     let began = Instant::now();
@@ -1109,7 +1228,10 @@ pub fn run(args: &RunArgs, deps: &Deps, subject: &Subject) -> Finish {
         }
         fin = Finish::fault(2, trip.reason, fin.ran);
     }
-    fin.timing = Some(Box::new((queued, began.elapsed().as_secs().saturating_sub(queued))));
+    fin.timing = Some(Box::new((
+        queued,
+        began.elapsed().as_secs().saturating_sub(queued),
+    )));
     if let Some(path) = &args.record {
         let mut r = rec.into_inner();
         if r.selection.is_some() {
@@ -1126,14 +1248,23 @@ pub fn run(args: &RunArgs, deps: &Deps, subject: &Subject) -> Finish {
     }
     if let Some(dir) = results.into_inner() {
         let (word, reason, session) = fin.verdict_parts();
-        note(RunLog::in_dir(&dir).record(RunEvent::Verdict { word, reason, session }, now_epoch()));
+        note(RunLog::in_dir(&dir).record(
+            RunEvent::Verdict {
+                word,
+                reason,
+                session,
+            },
+            now_epoch(),
+        ));
     }
     fin
 }
 
 /// What the unit script's `.out` and `.result` say, added to what the run saw as it went.
 fn write_unit_record(dir: &Path, r: &mut gate::unitrecord::UnitRecord) {
-    let Ok(text) = fs::read_to_string(dir.join(format!("{}.out", crate::unit::SCRIPT))) else { return };
+    let Ok(text) = fs::read_to_string(dir.join(format!("{}.out", crate::unit::SCRIPT))) else {
+        return;
+    };
     crate::unit::read_back(&text, r);
     let secs = fs::read_to_string(dir.join(format!("{}.result", crate::unit::SCRIPT)))
         .ok()
@@ -1142,7 +1273,13 @@ fn write_unit_record(dir: &Path, r: &mut gate::unitrecord::UnitRecord) {
     r.test_s = secs.map(|t| ((t - r.build_s.unwrap_or(0.0)).max(0.0) * 10.0).round() / 10.0);
 }
 
-fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::cell::RefCell<Option<PathBuf>>, rec: &std::cell::RefCell<gate::unitrecord::UnitRecord>) -> Finish {
+fn run_recorded(
+    args: &RunArgs,
+    deps: &Deps,
+    subject: &Subject,
+    started: &std::cell::RefCell<Option<PathBuf>>,
+    rec: &std::cell::RefCell<gate::unitrecord::UnitRecord>,
+) -> Finish {
     let s = deps.settings.clone();
     // sp-tj8k3: a given-but-bad SPIRA_BATCH_MAXPAR (zero, negative, not a number) refuses by
     // name before any work starts — it is never silently folded into "unset" (the
@@ -1179,7 +1316,12 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
         // The document's size first, on every pass: a session started before the operator
         // raised a pool keeps the old size in its environment (sp-c9mabt).
         let size_of = || {
-            admission::size_in(pool, admission::doc_size_now(pool), (deps.env)(pool.size_env()).as_deref(), admission::Host::read())
+            admission::size_in(
+                pool,
+                admission::doc_size_now(pool),
+                (deps.env)(pool.size_env()).as_deref(),
+                admission::Host::read(),
+            )
         };
         let q = admission::Request {
             run: &s.run,
@@ -1277,7 +1419,11 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
     } else {
         match crate::base::onto(&repo.path, &base, &commit) {
             Ok(crate::base::Basis::Tip) => (commit, tree),
-            Ok(crate::base::Basis::Merged { commit: m, tree: t, base: b }) => {
+            Ok(crate::base::Basis::Merged {
+                commit: m,
+                tree: t,
+                base: b,
+            }) => {
                 deps.log(&format!(
                     "testing {br} merged onto {base} ({}): tip {} -> run commit {}",
                     &b[..b.len().min(12)],
@@ -1306,16 +1452,30 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
     let br = &commit;
 
     // ---- the run ceiling: a CPU slot before any disk or build work ------------------------
-    let _run_slot = if (deps.env)(admission::INHERIT_ENV).as_deref().is_some_and(admission::is_gate_token) {
+    let _run_slot = if (deps.env)(admission::INHERIT_ENV)
+        .as_deref()
+        .is_some_and(admission::is_gate_token)
+    {
         None
     } else {
         let _held = cap::hold();
         let who = lease_label(args, deps);
-        let size = s.max_runs.unwrap_or_else(|| admission::derive(admission::Pool::Run, admission::Host::read()));
+        let size = s
+            .max_runs
+            .unwrap_or_else(|| admission::derive(admission::Pool::Run, admission::Host::read()));
         let out_of_time = || cancelled() || deadline_at.get().is_some_and(|d| Instant::now() >= d);
         let size_of = || size;
-        let seams = admission::Seams { size_of: &size_of, procs: &admission::RealProcs, sleep: deps.sleep };
-        match crate::runslot::take(&crate::runslot::request(&s.run, std::process::id(), &who), &seams, &out_of_time, &mut |l: &str| deps.log(l)) {
+        let seams = admission::Seams {
+            size_of: &size_of,
+            procs: &admission::RealProcs,
+            sleep: deps.sleep,
+        };
+        match crate::runslot::take(
+            &crate::runslot::request(&s.run, std::process::id(), &who),
+            &seams,
+            &out_of_time,
+            &mut |l: &str| deps.log(l),
+        ) {
             Ok(slot) => {
                 if slot.0.waited > 0 {
                     deps.log(&format!("queue-wait={}s pool=run", slot.0.waited));
@@ -1340,16 +1500,25 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
         slots: s.scratch_slots,
     };
     let decl_text = git(&repo.path, &["show", &format!("{br}:{}", foreign::DECL)]).ok();
-    let share_tree = decl_text
-        .as_ref()
-        .and_then(|_| foreign::share_tree(&spira_config::foreign_cache::root(&s.run), &repo.name, args.share.as_ref()));
-    let warm_wanted = share_tree.is_none() && args.deadline.is_some() && args.artifacts.is_none() && s.warm_slots > 0;
+    let share_tree = decl_text.as_ref().and_then(|_| {
+        foreign::share_tree(
+            &spira_config::foreign_cache::root(&s.run),
+            &repo.name,
+            args.share.as_ref(),
+        )
+    });
+    let warm_wanted = share_tree.is_none()
+        && args.deadline.is_some()
+        && args.artifacts.is_none()
+        && s.warm_slots > 0;
     let warm_wt = if warm_wanted {
         worktree::acquire_warm(&wreq, s.warm_slots, &|m| deps.log(m))
     } else {
         None
     };
-    let shared_wt = share_tree.as_ref().map(|t| worktree::acquire_share(&repo.path, t, &commit));
+    let shared_wt = share_tree
+        .as_ref()
+        .map(|t| worktree::acquire_share(&repo.path, t, &commit));
     let wt = match (shared_wt, warm_wt) {
         (Some(Ok(w)), _) => w,
         (Some(Err(e)), _) => {
@@ -1382,7 +1551,9 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
     let has_suite_dir = git(&repo.path, &["cat-file", "-e", &format!("{br}:spira")]).is_ok();
     match decl_text {
         Some(text) => {
-            let Some(lease) = admit(admission::Pool::Test) else { return Finish::fault(2, "interrupted", 0) };
+            let Some(lease) = admit(admission::Pool::Test) else {
+                return Finish::fault(2, "interrupted", 0);
+            };
             crate::telemetry::note_queue_wait("test", lease.waited);
             if lease.waited > 0 {
                 deps.log(&format!("queue-wait={}s pool=test", lease.waited));
@@ -1435,20 +1606,22 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
 
     // ---- selection -----------------------------------------------------------------
     let selected = match &args.suites {
-        Some(SuitesArg::List(list)) => match selection::from_list(&crate::unit::resolve(list), &exists) {
-            Ok(v) => {
-                deps.log(&format!("--suites: selected {} explicit suite(s)", v.len()));
-                v
+        Some(SuitesArg::List(list)) => {
+            match selection::from_list(&crate::unit::resolve(list), &exists) {
+                Ok(v) => {
+                    deps.log(&format!("--suites: selected {} explicit suite(s)", v.len()));
+                    v
+                }
+                Err(selection::UnknownSuite(n)) => {
+                    stderr(&format!("batch: unknown suite: {n}"));
+                    stderr(&format!(
+                        "batch: suite must exist in {}",
+                        suite_dir.display()
+                    ));
+                    return Finish::fault(2, "unknown-suite", 0);
+                }
             }
-            Err(selection::UnknownSuite(n)) => {
-                stderr(&format!("batch: unknown suite: {n}"));
-                stderr(&format!(
-                    "batch: suite must exist in {}",
-                    suite_dir.display()
-                ));
-                return Finish::fault(2, "unknown-suite", 0);
-            }
-        },
+        }
         Some(SuitesArg::Stdin) => match selection::from_lines(&(deps.stdin)(), &exists) {
             Ok(v) if v.is_empty() => {
                 deps.log("--suites -: empty stdin — nothing to run");
@@ -1470,18 +1643,23 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
                 return Finish::fault(2, "unknown-suite", 0);
             }
         },
-        None if args.tests.is_some() => match selection::from_list(&crate::unit::resolve(crate::unit::NAME), &exists) {
-            Ok(v) => {
-                deps.log("--tests: no --suites, so the unit-tests tier alone is selected");
-                v
+        None if args.tests.is_some() => {
+            match selection::from_list(&crate::unit::resolve(crate::unit::NAME), &exists) {
+                Ok(v) => {
+                    deps.log("--tests: no --suites, so the unit-tests tier alone is selected");
+                    v
+                }
+                Err(selection::UnknownSuite(n)) => {
+                    stderr(&format!("batch: unknown suite: {n}"));
+                    return Finish::fault(2, "unknown-suite", 0);
+                }
             }
-            Err(selection::UnknownSuite(n)) => {
-                stderr(&format!("batch: unknown suite: {n}"));
-                return Finish::fault(2, "unknown-suite", 0);
-            }
-        },
+        }
         None => {
-            deps.log(&format!("no --suites and the tree declares no {} — nothing to run", foreign::DECL));
+            deps.log(&format!(
+                "no --suites and the tree declares no {} — nothing to run",
+                foreign::DECL
+            ));
             return Finish::nothing();
         }
     };
@@ -1498,7 +1676,14 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
     if crate::unit::selected(&selected) {
         let picked = match &args.crates {
             Some(named) => crate::unit::write_named(&wt.path, named, args.tests.as_deref()),
-            None => crate::unit::write_crates(&repo.path, &base, br, &wt.path, args.tests.as_deref(), !args.direct),
+            None => crate::unit::write_crates(
+                &repo.path,
+                &base,
+                br,
+                &wt.path,
+                args.tests.as_deref(),
+                !args.direct,
+            ),
         };
         let picked = match (&picked, &args.crates, args.tests.as_deref()) {
             (Ok(p), None, Some(tests)) if p.affected.is_empty() => {
@@ -1516,18 +1701,32 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
             _ => picked,
         };
         let crates = match picked {
-            Ok(crate::unit::Picked { affected: c, crates }) => {
+            Ok(crate::unit::Picked {
+                affected: c,
+                crates,
+            }) => {
                 deps.log(&format!(
                     "unit-tests: {} affected crate(s) (selection={}): {}",
                     c.len(),
-                    if args.crates.is_some() { "crates" } else if args.direct { "direct" } else { "transitive" },
+                    if args.crates.is_some() {
+                        "crates"
+                    } else if args.direct {
+                        "direct"
+                    } else {
+                        "transitive"
+                    },
                     c.join(" ")
                 ));
                 // law-absence-needs-a-positive-control: an empty list over a wrong base would
                 // pass having tested nothing.
-                match c.is_empty().then(|| crate::unit::no_crate_doubt(&repo.path, &base, br)) {
+                match c
+                    .is_empty()
+                    .then(|| crate::unit::no_crate_doubt(&repo.path, &base, br))
+                {
                     Some(Ok(Some(why))) => {
-                        deps.log(&format!("unit-tests: the diff against {base} {why} — no verdict"));
+                        deps.log(&format!(
+                            "unit-tests: the diff against {base} {why} — no verdict"
+                        ));
                         return Finish::fault(2, "unit-no-crates", 0);
                     }
                     Some(Err(e)) => {
@@ -1538,10 +1737,18 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
                 }
                 if let Some(t) = &args.tests {
                     if crates.is_empty() {
-                        deps.log(&format!("unit-tests: no affected crate's sources name {} — no verdict", t.join(",")));
+                        deps.log(&format!(
+                            "unit-tests: no affected crate's sources name {} — no verdict",
+                            t.join(",")
+                        ));
                         return Finish::fault(2, "tests-matched-none", 0);
                     }
-                    deps.log(&format!("unit-tests: --tests {}: {} crate(s) hold them: {}", t.join(","), crates.len(), crates.join(" ")));
+                    deps.log(&format!(
+                        "unit-tests: --tests {}: {} crate(s) hold them: {}",
+                        t.join(","),
+                        crates.len(),
+                        crates.join(" ")
+                    ));
                 }
                 crates
             }
@@ -1551,19 +1758,37 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
             }
         };
         let Ok(diff_base) = git(&repo.path, &["merge-base", &base, br]) else {
-            stderr(&format!("batch: unit-tests: no merge base of {base} and {br}"));
+            stderr(&format!(
+                "batch: unit-tests: no merge base of {base} and {br}"
+            ));
             return Finish::fault(2, "unit-crates", 0);
         };
         {
             let mut r = rec.borrow_mut();
-            r.selection = Some(if args.crates.is_some() { "crates" } else if args.tests.is_some() { "tests" } else if args.direct { "direct" } else { "transitive" }.into());
+            r.selection = Some(
+                if args.crates.is_some() {
+                    "crates"
+                } else if args.tests.is_some() {
+                    "tests"
+                } else if args.direct {
+                    "direct"
+                } else {
+                    "transitive"
+                }
+                .into(),
+            );
             r.crates = crates.clone();
             r.runner = Some("container".into());
             r.target = Some("branch".into());
         }
-        unit_selection = Some(verdict::UnitSelection { base: diff_base, crates });
+        unit_selection = Some(verdict::UnitSelection {
+            base: diff_base,
+            crates,
+        });
         if let Err(e) = crate::unit::prepare_clean_report(&wt.path) {
-            deps.log(&format!("unit-tests: this run's clean will not be recorded: {e}"));
+            deps.log(&format!(
+                "unit-tests: this run's clean will not be recorded: {e}"
+            ));
         }
         if let Err(e) = crate::unit::write_filter(&wt.path, args.tests.as_deref()) {
             stderr(&format!("batch: unit-tests: {e}"));
@@ -1582,7 +1807,10 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
 
     // ---- key, results dir ----------------------------------------------------------
     let image_tag = {
-        let o = deps.rt.testenv(&["tag".into(), "--tree".into(), wt.path.display().to_string()], setup_cutoff.get());
+        let o = deps.rt.testenv(
+            &["tag".into(), "--tree".into(), wt.path.display().to_string()],
+            setup_cutoff.get(),
+        );
         if o.rc == RC_DEADLINE {
             share_note("tag", &ph);
             return Finish::fault(2, deadline_reason("tag"), 0);
@@ -1596,7 +1824,12 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
     };
     // sp-7p5la8: decided before the key, which names the runner.
     let unit_only = selected.len() == 1 && crate::unit::selected(&selected);
-    let route = crate::sandbox::route(args.tests.as_deref(), unit_only, args.runner.unwrap_or(s.unit_runner), &crate::sandbox::container_tests(&wt.path));
+    let route = crate::sandbox::route(
+        args.tests.as_deref(),
+        unit_only,
+        args.runner.unwrap_or(s.unit_runner),
+        &crate::sandbox::container_tests(&wt.path),
+    );
     let (runs_sandboxed, to_container, skip) = match route {
         crate::sandbox::Route::Sandbox { skip } => (true, String::new(), skip),
         crate::sandbox::Route::Container { because } => (false, because, Vec::new()),
@@ -1657,9 +1890,17 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
 
     let denied = |n: &str| {
         let rows = deny.suites();
-        let mut hit = rows.iter().filter(|(f, _)| *f == n).map(|(_, st)| *st).peekable();
+        let mut hit = rows
+            .iter()
+            .filter(|(f, _)| *f == n)
+            .map(|(_, st)| *st)
+            .peekable();
         hit.peek()?;
-        Some(if hit.any(|st| st == "disabled") { SuiteState::Disabled } else { SuiteState::Quarantined })
+        Some(if hit.any(|st| st == "disabled") {
+            SuiteState::Disabled
+        } else {
+            SuiteState::Quarantined
+        })
     };
     let mut active: Vec<String> = Vec::new();
     let mut quarantined: BTreeSet<String> = BTreeSet::new();
@@ -1694,8 +1935,10 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
 
     // ---- preflight: every host dependency of the suites about to run, before any container ----
     {
-        let wanted: Vec<(String, SuiteHeaders)> =
-            active.iter().map(|n| (n.clone(), headers[n].clone())).collect();
+        let wanted: Vec<(String, SuiteHeaders)> = active
+            .iter()
+            .map(|n| (n.clone(), headers[n].clone()))
+            .collect();
         let gaps = crate::preflight::missing(&wanted, &crate::preflight::host_has);
         if !gaps.is_empty() {
             for l in crate::preflight::report(&gaps).lines() {
@@ -1734,7 +1977,9 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
                     ..Finish::green(0)
                 };
             }
-            Err(suite) => deps.log(&format!("cached green at {when} has no record for {suite} — running")),
+            Err(suite) => deps.log(&format!(
+                "cached green at {when} has no record for {suite} — running"
+            )),
         },
         CacheDecision::RepeatAllowed { reason } => {
             deps.log(&format!("repeat allowed — reason: {reason}"));
@@ -1766,16 +2011,20 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
 
     // ---- resume: suites a previous attempt of this job already passed for this tree ----
     // A filtered run is seconds long, and its pass covers only the tests it named.
-    let resume = s.resume.as_deref().filter(|_| args.tests.is_none()).and_then(|spec| {
-        let aws = deps.which("aws").unwrap_or_else(|| PathBuf::from("aws"));
-        match crate::resume::backend_from_spec(spec, &aws) {
-            Ok(backend) => backend,
-            Err(e) => {
-                deps.log(&format!("resume: {e} — every suite runs"));
-                None
+    let resume = s
+        .resume
+        .as_deref()
+        .filter(|_| args.tests.is_none())
+        .and_then(|spec| {
+            let aws = deps.which("aws").unwrap_or_else(|| PathBuf::from("aws"));
+            match crate::resume::backend_from_spec(spec, &aws) {
+                Ok(backend) => backend,
+                Err(e) => {
+                    deps.log(&format!("resume: {e} — every suite runs"));
+                    None
+                }
             }
-        }
-    });
+        });
     let resume = resume.map(|backend| {
         let label = crate::resume::attempt_label(
             (deps.env)("GITHUB_RUN_ID").as_deref(),
@@ -1785,17 +2034,25 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
         let store = crate::resume::Store::new(backend, &key_inputs, &label, !first_attempt);
         let removed = store.prune(s.results_retention.rounds_keep);
         if removed > 0 {
-            deps.log(&format!("resume: removed {removed} tree and environment directories beyond the newest {}", s.results_retention.rounds_keep));
+            deps.log(&format!(
+                "resume: removed {removed} tree and environment directories beyond the newest {}",
+                s.results_retention.rounds_keep
+            ));
         }
         store
     });
     if let Some(store) = &resume {
-        deps.log(&format!("resume: lookup took {} ms", store.lookup_time().as_millis()));
+        deps.log(&format!(
+            "resume: lookup took {} ms",
+            store.lookup_time().as_millis()
+        ));
         let mut left = Vec::new();
         for n in std::mem::take(&mut active) {
             match store.passed(&n).filter(|_| !quarantined.contains(&n)) {
                 Some(from) => {
-                    deps.log(&format!("resumed: {n} passed in run/attempt {from} for this tree — not run again"));
+                    deps.log(&format!(
+                        "resumed: {n} passed in run/attempt {from} for this tree — not run again"
+                    ));
                     let rec = ResultRecord {
                         status: Status::Ok,
                         epoch: now_epoch(),
@@ -1821,9 +2078,13 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
 
     ph.mark("resolve");
     let _unit_lease = if crate::unit::selected(&active)
-        && !(deps.env)(admission::INHERIT_ENV).as_deref().is_some_and(admission::is_gate_token)
+        && !(deps.env)(admission::INHERIT_ENV)
+            .as_deref()
+            .is_some_and(admission::is_gate_token)
     {
-        let Some(l) = admit(admission::Pool::Unit) else { return Finish::fault(2, "interrupted", 0) };
+        let Some(l) = admit(admission::Pool::Unit) else {
+            return Finish::fault(2, "interrupted", 0);
+        };
         shift(Duration::from_secs(l.waited));
         crate::telemetry::note_queue_wait("unit", l.waited);
         if l.waited > 0 {
@@ -1844,7 +2105,19 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
             .and_then(|r| r.strip_prefix("refs/heads/").map(str::to_string));
         let volume = crate::container::unit_target_volume(branch.as_deref(), &tree);
         let item = branch.unwrap_or_else(|| tree.clone());
-        return run_sandboxed(args, deps, &s, &wt.path, &CleanLabels { volume, item, repo: &repo.name }, &results, rec);
+        return run_sandboxed(
+            args,
+            deps,
+            &s,
+            &wt.path,
+            &CleanLabels {
+                volume,
+                item,
+                repo: &repo.name,
+            },
+            &results,
+            rec,
+        );
     }
     // ---- build in place (or stage the prebuilt set: D8) -----------------------------
     let (pdir, artifacts) = match &prebuilt {
@@ -1861,7 +2134,8 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
     // A filtered unit run needs no workspace: the script builds the crates that hold the named
     // tests and the test-bins they declare in the container, so the host builds nothing, the
     // release stages no binary and the instance is not installed (sp-gt2tar).
-    let unit_tests_only = args.tests.is_some() && active.len() == 1 && crate::unit::selected(&active);
+    let unit_tests_only =
+        args.tests.is_some() && active.len() == 1 && crate::unit::selected(&active);
     if let Some(p) = &prebuilt {
         if let Err(e) = prebuilt::stage(p, &artifacts) {
             stderr(&format!(
@@ -1882,7 +2156,14 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
         // No budget meters a compile: the run's cap stands still and only the hang guard ends it.
         let compiling = cap::hold();
         let build_started = Instant::now();
-        let built = build(args, deps, &wt.path, br, &artifacts, Duration::from_secs(s.build_hang_secs));
+        let built = build(
+            args,
+            deps,
+            &wt.path,
+            br,
+            &artifacts,
+            Duration::from_secs(s.build_hang_secs),
+        );
         let build_took = build_started.elapsed();
         cap::handle().compiled_for(build_took);
         drop(compiling);
@@ -1899,7 +2180,9 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
         return fin;
     }
     ph.mark("build");
-    let Some(_test_lease) = admit(admission::Pool::Test) else { return Finish::fault(2, "interrupted", 0) };
+    let Some(_test_lease) = admit(admission::Pool::Test) else {
+        return Finish::fault(2, "interrupted", 0);
+    };
     shift(Duration::from_secs(_test_lease.waited));
     crate::telemetry::note_queue_wait("test", _test_lease.waited);
     if _test_lease.waited > 0 {
@@ -2004,7 +2287,8 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
                 None
             }
         });
-    let guard = ContainerGuard::new(&session, owner_file, Some(key_owner), home, deps).recorded_in(recorded_in);
+    let guard = ContainerGuard::new(&session, owner_file, Some(key_owner), home, deps)
+        .recorded_in(recorded_in);
 
     // sp-vkmgmx: only a `# requires: testenv` suite uses the instance's systemd user units, so
     // a session whose suites declare none is configured (every suite's SPIRA_TOML) and never
@@ -2046,7 +2330,10 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
             provision,
             active.iter().flat_map(|n| headers[n].checkable_requires()),
             &|m| {
-                setup_log.lock().unwrap_or_else(|e| e.into_inner()).push(m.to_string());
+                setup_log
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(m.to_string());
                 deps.log(m)
             },
         )
@@ -2084,8 +2371,14 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
         }
         Some(Err(SetupFault { fault, reason })) => {
             deps.log(fault.message());
-            let steps = setup_log.lock().unwrap_or_else(|e| e.into_inner()).join("\n");
-            append_fixture_fault(&results, &fixture_fault_text("main", fault.message(), reason, &steps));
+            let steps = setup_log
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .join("\n");
+            append_fixture_fault(
+                &results,
+                &fixture_fault_text("main", fault.message(), reason, &steps),
+            );
             return Finish::fault(fault.rc(), reason, 0).in_session("main");
         }
         None => return Finish::fault(2, "container-up", 0),
@@ -2101,7 +2394,10 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
             .unwrap_or(0.0)
     };
     ph.mark_split(
-        &[("install", part("install")), ("requirements", part("requirements"))],
+        &[
+            ("install", part("install")),
+            ("requirements", part("requirements")),
+        ],
         part("testdb"),
     );
     let unmet = setup.unmet.clone();
@@ -2248,7 +2544,12 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
         .iter()
         .map(|n| Job {
             weight: headers[n].pids.unwrap_or(schedule::DEFAULT_PIDS_WEIGHT),
-            ..Job::new(n, headers[n].exclusive.clone().or_else(|| (n == crate::unit::SCRIPT && runnable.len() > 1).then(|| UNIT_ALONE.to_string())))
+            ..Job::new(
+                n,
+                headers[n].exclusive.clone().or_else(|| {
+                    (n == crate::unit::SCRIPT && runnable.len() > 1).then(|| UNIT_ALONE.to_string())
+                }),
+            )
         })
         .collect();
     // Order is never implicit: an explicit --suites list is the caller's order and runs exactly
@@ -2314,8 +2615,11 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
     let psi_threshold = s.psi_threshold;
     let psi = move || {
         psi_threshold > 0.0
-            && util::psi_some_avg10(&util::read(&format!("{}/memory", system_paths::PROC_PRESSURE)))
-                .is_some_and(|v| v > psi_threshold)
+            && util::psi_some_avg10(&util::read(&format!(
+                "{}/memory",
+                system_paths::PROC_PRESSURE
+            )))
+            .is_some_and(|v| v > psi_threshold)
     };
     let out_fn = deps.out;
     let log_hook = move |m: &str| out_fn(&format!("{} spira: batch: {m}", iso_utc(now_epoch())));
@@ -2337,7 +2641,9 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
         psi_pause: Duration::from_secs(5),
         liveness_every: Duration::from_secs(5),
         // D9: what is left of the trial's budget, not S from here.
-        deadline: deadline_at.get().map(|d| d.saturating_duration_since(Instant::now())),
+        deadline: deadline_at
+            .get()
+            .map(|d| d.saturating_duration_since(Instant::now())),
         embedded_only: active
             .iter()
             .filter(|n| headers[*n].testdb_embedded)
@@ -2521,9 +2827,15 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
     let bd_ms: HashMap<String, u64> = selected
         .iter()
         .zip(session.read_files(&bd_paths))
-        .filter_map(|(n, t)| (!t.trim().is_empty()).then(|| (n.clone(), timing::bd_totals(t.trim_end()).1)))
+        .filter_map(|(n, t)| {
+            (!t.trim().is_empty()).then(|| (n.clone(), timing::bd_totals(t.trim_end()).1))
+        })
         .collect();
-    deps.log(&format!("tail: bd timing read for {} suites in {}s", bd_paths.len(), t_tail.elapsed().as_secs()));
+    deps.log(&format!(
+        "tail: bd timing read for {} suites in {}s",
+        bd_paths.len(),
+        t_tail.elapsed().as_secs()
+    ));
     let tsv: String = selected
         .iter()
         .filter_map(|n| {
@@ -2608,7 +2920,9 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
         return Finish::fault(2, "user-account", ran);
     }
     if let Some(d) = &outcome.disk_fault {
-        deps.log(&format!("harness fault — disk full, not a suite defect: {d}"));
+        deps.log(&format!(
+            "harness fault — disk full, not a suite defect: {d}"
+        ));
         return Finish::fault(2, "disk-full", ran);
     }
     // sp-3azqi: podman's own exec lost one or more suites' exit status (conmon's
@@ -2625,13 +2939,30 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
         return Finish::fault(2, "exec-lost", ran);
     }
     if let Some(t) = &args.tests {
-        let out = fs::read_to_string(results.join(format!("{}.out", crate::unit::SCRIPT))).unwrap_or_default();
+        let out = fs::read_to_string(results.join(format!("{}.out", crate::unit::SCRIPT)))
+            .unwrap_or_default();
         let names = crate::unit::tests_ran(&out);
-        deps.log(&format!("unit-tests: --tests {} ran {} test(s): {}", t.join(","), names.len(), names.join(" ")));
+        deps.log(&format!(
+            "unit-tests: --tests {} ran {} test(s): {}",
+            t.join(","),
+            names.len(),
+            names.join(" ")
+        ));
         // law-absence-needs-a-positive-control: each name the verdict claims must have run a test.
-        let unmatched: Vec<&str> = t.iter().map(String::as_str).filter(|f| !names.iter().any(|n| n.contains(f))).collect();
-        if !unmatched.is_empty() && records.get(crate::unit::SCRIPT).is_some_and(|r| r.status == Status::Ok) {
-            deps.log(&format!("unit-tests: no test matched {} — no verdict", unmatched.join(",")));
+        let unmatched: Vec<&str> = t
+            .iter()
+            .map(String::as_str)
+            .filter(|f| !names.iter().any(|n| n.contains(f)))
+            .collect();
+        if !unmatched.is_empty()
+            && records
+                .get(crate::unit::SCRIPT)
+                .is_some_and(|r| r.status == Status::Ok)
+        {
+            deps.log(&format!(
+                "unit-tests: no test matched {} — no verdict",
+                unmatched.join(",")
+            ));
             return Finish::fault(2, "tests-matched-none", ran);
         }
     }
@@ -2757,15 +3088,27 @@ fn write_results_jsonl(results: &Path, suite_dir: &Path) -> std::io::Result<()> 
         .collect();
     files.sort();
     // gate-diag reads each of these with its trailing newlines trimmed.
-    let read = |p: &Path| fs::read_to_string(p).ok().map(|t| t.trim_end_matches('\n').to_string());
+    let read = |p: &Path| {
+        fs::read_to_string(p)
+            .ok()
+            .map(|t| t.trim_end_matches('\n').to_string())
+    };
     let mut rows = String::new();
     for path in files {
-        let Some(suite) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+        let Some(suite) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
         let record = read(&path).and_then(|t| ResultRecord::parse(&t));
         let (status, secs) = record.map_or(("red", 0), |r| (r.status.as_str(), r.secs));
         let source = read(&suite_dir.join(suite)).unwrap_or_default();
         let out = read(&path.with_extension("out"));
-        rows.push_str(&crate::tap::jsonl_rows(suite, &source, out.as_deref(), status, &secs.to_string()));
+        rows.push_str(&crate::tap::jsonl_rows(
+            suite,
+            &source,
+            out.as_deref(),
+            status,
+            &secs.to_string(),
+        ));
     }
     fs::write(results.join("results.jsonl"), rows)
 }
@@ -2823,7 +3166,15 @@ pub fn warm_refill(i: usize, deps: &Deps) -> i32 {
         return 1;
     }
     let left = end.saturating_duration_since(Instant::now());
-    let rc = match warm::boot(deps.rt, &s.run, &s.scratch_root, &deps.owner_dir, i, &tag, left) {
+    let rc = match warm::boot(
+        deps.rt,
+        &s.run,
+        &s.scratch_root,
+        &deps.owner_dir,
+        i,
+        &tag,
+        left,
+    ) {
         Ok(Some(n)) => {
             deps.log(&format!(
                 "warm refill {i}: spare {n} booted and recorded (image {tag})"
@@ -2889,7 +3240,9 @@ fn sweep_scratch(deps: &Deps) {
     const DEFAULT: &str = "testenv-testdb-priv spira-toml loom-shim loom-fake spira-claim-unpoison spira-claim-test batcher-cut- sop-test queue-test- install-units-test strand-lc work-switch tl-run.";
     let var = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
     let prefixes = var("SPIRA_SCRATCH_SWEEP_PREFIXES").unwrap_or_else(|| DEFAULT.into());
-    let hours = var("SPIRA_SCRATCH_SWEEP_MIN_AGE_HOURS").and_then(|v| v.parse::<u64>().ok()).unwrap_or(24);
+    let hours = var("SPIRA_SCRATCH_SWEEP_MIN_AGE_HOURS")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(24);
     let prefixes: Vec<&str> = prefixes.split_whitespace().collect();
     let gone = spira_config::scratch::sweep(
         Path::new(system_paths::TMP),
@@ -2897,7 +3250,10 @@ fn sweep_scratch(deps: &Deps) {
         std::time::Duration::from_secs(hours * 3600),
     );
     if !gone.is_empty() {
-        deps.log(&format!("swept {} stale scratch entries from /tmp", gone.len()));
+        deps.log(&format!(
+            "swept {} stale scratch entries from /tmp",
+            gone.len()
+        ));
     }
 }
 
@@ -2915,12 +3271,23 @@ struct CleanLabels<'a> {
 /// A filtered unit run in the sandbox (sp-yx0yu9): `spira/unit-tests.sh` under bwrap in this
 /// run's worktree, its cargo target kept per branch under `testenv.sandbox_target_root`. The
 /// same `.out`/`.result` files and verdict as the container path; no image, volume or test DB.
-fn run_sandboxed(args: &RunArgs, deps: &Deps, s: &Settings, tree: &Path, labels: &CleanLabels, results: &Path, rec: &std::cell::RefCell<gate::unitrecord::UnitRecord>) -> Finish {
+fn run_sandboxed(
+    args: &RunArgs,
+    deps: &Deps,
+    s: &Settings,
+    tree: &Path,
+    labels: &CleanLabels,
+    results: &Path,
+    rec: &std::cell::RefCell<gate::unitrecord::UnitRecord>,
+) -> Finish {
     let script = crate::unit::SCRIPT;
     let CleanLabels { volume, item, repo } = labels;
     // THE SESSION'S ONE TARGET (sp-ke0uk8): a dwarf session's owned build directory, else the
     // branch's own under the sandbox root.
-    let owned = spira_config::build_dir::owned((deps.env)("CARGO_TARGET_DIR").map(Into::into), &spira_config::build_dir::configured_bases());
+    let owned = spira_config::build_dir::owned(
+        (deps.env)("CARGO_TARGET_DIR").map(Into::into),
+        &spira_config::build_dir::configured_bases(),
+    );
     let is_owned = owned.is_some();
     {
         let mut r = rec.borrow_mut();
@@ -2941,19 +3308,34 @@ fn run_sandboxed(args: &RunArgs, deps: &Deps, s: &Settings, tree: &Path, labels:
     };
     let _ = fs::create_dir_all(&target);
     crate::sandbox::touch(&target);
-    let threads = (deps.env)("RUST_TEST_THREADS").and_then(|v| v.trim().parse().ok()).unwrap_or(spira_config::admission::RUN_TEST_THREADS);
+    let threads = (deps.env)("RUST_TEST_THREADS")
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(spira_config::admission::RUN_TEST_THREADS);
     let root = s.sandbox_target_root.trim();
-    let profile = crate::sandbox::Profile::for_run(tree, &target, Path::new(root), Path::new(&home), threads);
+    let profile =
+        crate::sandbox::Profile::for_run(tree, &target, Path::new(root), Path::new(&home), threads);
     let out = results.join(format!("{script}.out"));
-    deps.log(&format!("unit-tests: runner=sandbox tree={} target={}", tree.display(), target.display()));
-    let building = match crate::unit::hold_until_built(tree, Duration::from_secs(s.build_hang_secs)) {
+    deps.log(&format!(
+        "unit-tests: runner=sandbox tree={} target={}",
+        tree.display(),
+        target.display()
+    ));
+    let building = match crate::unit::hold_until_built(tree, Duration::from_secs(s.build_hang_secs))
+    {
         Ok(w) => w,
         Err(e) => {
             deps.log(&format!("unit-tests: {e}"));
             return Finish::fault(2, "unit-built-marker", 0);
         }
     };
-    let ran = match crate::sandbox::run(&bwrap(), &profile, &crate::sandbox::mounted_script(script), &out, args.deadline.map(Duration::from_secs), Some(&building.compile())) {
+    let ran = match crate::sandbox::run(
+        &bwrap(),
+        &profile,
+        &crate::sandbox::mounted_script(script),
+        &out,
+        args.deadline.map(Duration::from_secs),
+        Some(&building.compile()),
+    ) {
         Ok(r) => r,
         Err(e) => {
             deps.log(&format!("unit-tests: runner=sandbox could not start: {e}"));
@@ -2961,13 +3343,29 @@ fn run_sandboxed(args: &RunArgs, deps: &Deps, s: &Settings, tree: &Path, labels:
         }
     };
     let hung = building.finish();
-    crate::unit::push_clean_report(tree, &target.display().to_string(), item, repo, &clean_sink());
-    let pruned = if !is_owned && !root.is_empty() { crate::sandbox::prune_targets(Path::new(root), &target, s.sandbox_target_keep) } else { Vec::new() };
+    crate::unit::push_clean_report(
+        tree,
+        &target.display().to_string(),
+        item,
+        repo,
+        &clean_sink(),
+    );
+    let pruned = if !is_owned && !root.is_empty() {
+        crate::sandbox::prune_targets(Path::new(root), &target, s.sandbox_target_keep)
+    } else {
+        Vec::new()
+    };
     for gone in pruned {
-        deps.log(&format!("unit-tests: pruned the least recently used sandbox target {}", gone.display()));
+        deps.log(&format!(
+            "unit-tests: pruned the least recently used sandbox target {}",
+            gone.display()
+        ));
     }
     let text = fs::read_to_string(&out).unwrap_or_default();
-    let compiled = text.lines().filter(|l| l.trim_start().starts_with("Compiling ")).count();
+    let compiled = text
+        .lines()
+        .filter(|l| l.trim_start().starts_with("Compiling "))
+        .count();
     deps.log(&sandbox_metrics(&ran, compiled));
     if hung {
         return Finish::fault(2, crate::unit::BUILD_HANG, 0);
@@ -2996,10 +3394,22 @@ fn run_sandboxed(args: &RunArgs, deps: &Deps, s: &Settings, tree: &Path, labels:
     (deps.out)(&suite_line(script, &rec));
     if let Some(t) = &args.tests {
         let names = crate::unit::tests_ran(&text);
-        deps.log(&format!("unit-tests: --tests {} ran {} test(s): {}", t.join(","), names.len(), names.join(" ")));
-        let unmatched: Vec<&str> = t.iter().map(String::as_str).filter(|f| !names.iter().any(|n| n.contains(f))).collect();
+        deps.log(&format!(
+            "unit-tests: --tests {} ran {} test(s): {}",
+            t.join(","),
+            names.len(),
+            names.join(" ")
+        ));
+        let unmatched: Vec<&str> = t
+            .iter()
+            .map(String::as_str)
+            .filter(|f| !names.iter().any(|n| n.contains(f)))
+            .collect();
         if !unmatched.is_empty() && status == Status::Ok {
-            deps.log(&format!("unit-tests: no test matched {} — no verdict", unmatched.join(",")));
+            deps.log(&format!(
+                "unit-tests: no test matched {} — no verdict",
+                unmatched.join(",")
+            ));
             return Finish::fault(2, "tests-matched-none", 1);
         }
     }
@@ -3025,14 +3435,30 @@ fn sandbox_metrics(ran: &crate::sandbox::Ran, compiled: usize) -> String {
         ran.secs,
         ran.rc.map(|c| c.to_string()).unwrap_or_else(|| "-".into()),
         ran.timed_out,
-        ran.stopped.as_ref().map(|s| format!(" {}", s.metrics_field())).unwrap_or_default()
+        ran.stopped
+            .as_ref()
+            .map(|s| format!(" {}", s.metrics_field()))
+            .unwrap_or_default()
     )
 }
 
 fn sandbox_red(script: &str, ran: &crate::sandbox::Ran) -> Finish {
-    let exit = ran.rc.map(|c| c.to_string()).unwrap_or_else(|| "signal".into());
-    let stopped = ran.stopped.as_ref().map(|s| format!(" {}", s.verdict_field())).unwrap_or_default();
-    Finish { rc: 1, ran: 1, red: 1, first_red: Some(format!("{script}: exit {exit}{stopped}").into()), ..Finish::green(1) }
+    let exit = ran
+        .rc
+        .map(|c| c.to_string())
+        .unwrap_or_else(|| "signal".into());
+    let stopped = ran
+        .stopped
+        .as_ref()
+        .map(|s| format!(" {}", s.verdict_field()))
+        .unwrap_or_default();
+    Finish {
+        rc: 1,
+        ran: 1,
+        red: 1,
+        first_red: Some(format!("{script}: exit {exit}{stopped}").into()),
+        ..Finish::green(1)
+    }
 }
 
 fn warm_conf_gen(wt: &Path) -> Option<Finish> {
@@ -3041,15 +3467,19 @@ fn warm_conf_gen(wt: &Path) -> Option<Finish> {
         let envs = match spira_config::release_env::child_path_env_for_process() {
             Ok(e) => e,
             Err(e) => {
-                stderr(&format!("batch: spira/conf-gen.sh cannot run: {e} — harness fault"));
+                stderr(&format!(
+                    "batch: spira/conf-gen.sh cannot run: {e} — harness fault"
+                ));
                 return Some(Finish::fault(3, "conf-gen", 0));
             }
         };
         // batch-job: the tree's own conf-gen, part of a testenv trial bounded by its deadline
-        match std::process::Command::new("bash").envs(envs)
+        match std::process::Command::new("bash")
+            .envs(envs)
             .arg(&conf_gen)
             .current_dir(wt)
-            .counted().output()
+            .counted()
+            .output()
         {
             Ok(o) if o.status.success() => {}
             Ok(o) => {
@@ -3121,7 +3551,11 @@ fn build(
             return Some(Finish::fault(2, "interrupted", 0));
         }
         Err(BuildError::NoSpace(at)) => {
-            let probe = if at.exists() { at.clone() } else { wt.to_path_buf() };
+            let probe = if at.exists() {
+                at.clone()
+            } else {
+                wt.to_path_buf()
+            };
             let free = worktree::free_mib(&probe).map_or("unknown".into(), |m| format!("{m} MiB"));
             stderr(&format!(
                 "batch: the build ran out of space — filesystem {} (path {}), {free} free — harness fault, not the candidate's build failure",
@@ -3147,15 +3581,20 @@ fn build(
 /// A run of `br` that is not refused ends the alarm its refusal raised, if the intake holds it.
 fn end_repeat_refused(deps: &Deps, s: &Settings, br: &str) {
     let reference = format!("repeat-refused:{br}");
-    let held = fs::read_to_string(s.run.join("incident-alarms.tsv"))
-        .is_ok_and(|state| state.lines().any(|l| l.split('\t').next() == Some(reference.as_str())));
+    let held = fs::read_to_string(s.run.join("incident-alarms.tsv")).is_ok_and(|state| {
+        state
+            .lines()
+            .any(|l| l.split('\t').next() == Some(reference.as_str()))
+    });
     if !held {
         return;
     }
     if let Some(incident) = s.incident_cmd.clone().or_else(|| deps.which("incident.sh")) {
         let cleared = helper(&incident, &["alarm", "--clear", &reference], &[], None);
         if !matches!(cleared, Some((0, _))) {
-            deps.log(&format!("{reference} ended but was not cleared; the next run of {br} asks again"));
+            deps.log(&format!(
+                "{reference} ended but was not cleared; the next run of {br} asks again"
+            ));
         }
     }
 }

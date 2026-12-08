@@ -42,7 +42,9 @@ fn parse(args: &[String]) -> Result<Option<Vec<String>>, String> {
                 Some(v) => return Err(format!("{v:?} is not a plain database name")),
                 None => return Err("--db needs a database name".into()),
             },
-            bare if bare.starts_with('-') => return Err(format!("unknown flag {bare}; the flag is --db")),
+            bare if bare.starts_with('-') => {
+                return Err(format!("unknown flag {bare}; the flag is --db"))
+            }
             bare => return Err(format!("{bare:?} is a bare word; name it: --db {bare}")),
         }
     }
@@ -57,8 +59,16 @@ pub fn run(args: &[String], port: &dyn StoreGc) -> (i32, String) {
     };
     let dbs = if named.is_empty() {
         match port.databases() {
-            Ok(all) => all.into_iter().filter(|d| !SYSTEM_DATABASES.contains(&d.as_str())).collect(),
-            Err(e) => return (CANNOT_TELL, format!("admin-store-gc: listing databases: {e}")),
+            Ok(all) => all
+                .into_iter()
+                .filter(|d| !SYSTEM_DATABASES.contains(&d.as_str()))
+                .collect(),
+            Err(e) => {
+                return (
+                    CANNOT_TELL,
+                    format!("admin-store-gc: listing databases: {e}"),
+                )
+            }
         }
     } else {
         named
@@ -70,8 +80,14 @@ pub fn run(args: &[String], port: &dyn StoreGc) -> (i32, String) {
         match port.gc(db) {
             Ok(()) => {
                 let (noms1, free1) = (port.noms_bytes(db), port.free_bytes());
-                let free = |f: Result<u64, String>| f.map_or_else(|e| format!("unreadable ({e})"), |b| format!("{b} B"));
-                lines.push(format!("{db}: collected, noms {noms0} B -> {noms1} B; mount free {} -> {}", free(free0), free(free1)));
+                let free = |f: Result<u64, String>| {
+                    f.map_or_else(|e| format!("unreadable ({e})"), |b| format!("{b} B"))
+                };
+                lines.push(format!(
+                    "{db}: collected, noms {noms0} B -> {noms1} B; mount free {} -> {}",
+                    free(free0),
+                    free(free1)
+                ));
             }
             Err(e) => {
                 failed = true;
@@ -83,7 +99,9 @@ pub fn run(args: &[String], port: &dyn StoreGc) -> (i32, String) {
 }
 
 fn tree_bytes(p: &Path) -> u64 {
-    let Ok(rd) = std::fs::read_dir(p) else { return 0 };
+    let Ok(rd) = std::fs::read_dir(p) else {
+        return 0;
+    };
     rd.flatten()
         .map(|e| match e.metadata() {
             Ok(m) if m.is_dir() => tree_bytes(&e.path()),
@@ -100,8 +118,16 @@ struct Live {
 
 impl StoreGc for Live {
     fn databases(&self) -> Result<Vec<String>, String> {
-        let rows = self.admin.query("SELECT SCHEMA_NAME AS name FROM information_schema.SCHEMATA ORDER BY SCHEMA_NAME").map_err(|e| format!("{e:?}"))?;
-        Ok(rows.iter().filter_map(|r| r.get("name").and_then(|n| n.as_str()).map(str::to_string)).collect())
+        let rows = self
+            .admin
+            .query(
+                "SELECT SCHEMA_NAME AS name FROM information_schema.SCHEMATA ORDER BY SCHEMA_NAME",
+            )
+            .map_err(|e| format!("{e:?}"))?;
+        Ok(rows
+            .iter()
+            .filter_map(|r| r.get("name").and_then(|n| n.as_str()).map(str::to_string))
+            .collect())
     }
 
     fn noms_bytes(&self, db: &str) -> u64 {
@@ -109,10 +135,15 @@ impl StoreGc for Live {
     }
 
     fn free_bytes(&self) -> Result<u64, String> {
-        let c = std::ffi::CString::new(self.data.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
+        let c = std::ffi::CString::new(self.data.as_os_str().as_encoded_bytes())
+            .map_err(|e| e.to_string())?;
         let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
         if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
-            return Err(format!("cannot stat {}: {}", self.data.display(), std::io::Error::last_os_error()));
+            return Err(format!(
+                "cannot stat {}: {}",
+                self.data.display(),
+                std::io::Error::last_os_error()
+            ));
         }
         Ok(st.f_bavail as u64 * st.f_frsize as u64)
     }
@@ -121,7 +152,9 @@ impl StoreGc for Live {
         if !plain_name(db) {
             return Err(format!("{db:?} is not a plain database name"));
         }
-        self.admin.execute(&format!("USE `{db}`; CALL DOLT_GC()")).map_err(|e| format!("{e:?}"))
+        self.admin
+            .execute(&format!("USE `{db}`; CALL DOLT_GC()"))
+            .map_err(|e| format!("{e:?}"))
     }
 }
 
@@ -132,22 +165,37 @@ pub fn admin_store_gc(args: &[String]) -> (i32, String) {
     }
     let cannot = |why: String| (CANNOT_TELL, format!("admin-store-gc: {why}"));
     let get = |k: &str| std::env::var(k).ok();
-    let (user, password) = match crate::admin_login::administrator(get, crate::admin_login::provisioned) {
-        Ok(c) => c,
-        Err(e) => return cannot(e),
-    };
+    let (user, password) =
+        match crate::admin_login::administrator(get, crate::admin_login::provisioned) {
+            Ok(c) => c,
+            Err(e) => return cannot(e),
+        };
     let setting = |k: &str| spira_config::process::cfg(k);
-    let (host, port, data) = match (setting("SPIRA_BEADS_SQL_HOST"), setting("SPIRA_BEADS_SQL_PORT"), setting("SPIRA_DOLT_DATA")) {
+    let (host, port, data) = match (
+        setting("SPIRA_BEADS_SQL_HOST"),
+        setting("SPIRA_BEADS_SQL_PORT"),
+        setting("SPIRA_DOLT_DATA"),
+    ) {
         (Ok(h), Ok(p), Ok(d)) if !d.is_empty() => match p.trim().parse::<u16>() {
             Ok(p) => (h, p, d),
             Err(e) => return cannot(format!("SPIRA_BEADS_SQL_PORT {p:?}: {e}")),
         },
-        (Ok(_), Ok(_), Ok(_)) => return cannot("SPIRA_DOLT_DATA is empty: no store is served from a data directory".into()),
+        (Ok(_), Ok(_), Ok(_)) => {
+            return cannot(
+                "SPIRA_DOLT_DATA is empty: no store is served from a data directory".into(),
+            )
+        }
         (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => return cannot(e),
     };
     let mut admin = Conn::administrator(&host, port, &user, password);
     admin.io_timeout = GC_IO_TIMEOUT;
-    run(args, &Live { admin, data: PathBuf::from(data) })
+    run(
+        args,
+        &Live {
+            admin,
+            data: PathBuf::from(data),
+        },
+    )
 }
 
 #[cfg(test)]
@@ -164,7 +212,11 @@ mod tests {
 
     impl FakeStoreGc {
         fn new(dbs: &[&'static str]) -> Self {
-            FakeStoreGc { dbs: dbs.to_vec(), failing: BTreeMap::new(), collected: RefCell::new(Vec::new()) }
+            FakeStoreGc {
+                dbs: dbs.to_vec(),
+                failing: BTreeMap::new(),
+                collected: RefCell::new(Vec::new()),
+            }
         }
     }
 
@@ -173,7 +225,11 @@ mod tests {
             Ok(self.dbs.iter().map(|d| d.to_string()).collect())
         }
         fn noms_bytes(&self, db: &str) -> u64 {
-            if self.collected.borrow().iter().any(|c| c == db) { 100 } else { 900 }
+            if self.collected.borrow().iter().any(|c| c == db) {
+                100
+            } else {
+                900
+            }
         }
         fn free_bytes(&self) -> Result<u64, String> {
             Ok(5_000 + 800 * self.collected.borrow().len() as u64)
@@ -195,19 +251,31 @@ mod tests {
         std::fs::create_dir_all(noms.join("oldgen")).unwrap();
         std::fs::write(noms.join("a"), [0u8; 10]).unwrap();
         std::fs::write(noms.join("oldgen/b"), [0u8; 5]).unwrap();
-        let live = Live { admin: Conn::unreachable(), data: d.path().to_path_buf() };
+        let live = Live {
+            admin: Conn::unreachable(),
+            data: d.path().to_path_buf(),
+        };
         assert_eq!(live.noms_bytes("store_a"), 15);
         assert_eq!(live.noms_bytes("absent"), 0);
         assert!(live.free_bytes().unwrap() > 0);
-        let gone = Live { admin: Conn::unreachable(), data: d.path().join("nowhere") };
+        let gone = Live {
+            admin: Conn::unreachable(),
+            data: d.path().join("nowhere"),
+        };
         assert!(gone.free_bytes().unwrap_err().contains("cannot stat"));
     }
 
     #[test_id(tjx2qf4)]
     #[test]
     fn the_live_port_refuses_a_name_that_is_not_plain_before_it_connects() {
-        let live = Live { admin: Conn::unreachable(), data: PathBuf::new() };
-        assert!(live.gc("a`; DROP DATABASE b; --").unwrap_err().contains("not a plain database name"));
+        let live = Live {
+            admin: Conn::unreachable(),
+            data: PathBuf::new(),
+        };
+        assert!(live
+            .gc("a`; DROP DATABASE b; --")
+            .unwrap_err()
+            .contains("not a plain database name"));
     }
 
     fn args(a: &[&str]) -> Vec<String> {
@@ -220,7 +288,10 @@ mod tests {
         let fake = FakeStoreGc::new(&["beads", "information_schema", "mysql"]);
         let (code, out) = run(&[], &fake);
         assert_eq!(code, 0);
-        assert_eq!(out, "beads: collected, noms 900 B -> 100 B; mount free 5000 B -> 5800 B");
+        assert_eq!(
+            out,
+            "beads: collected, noms 900 B -> 100 B; mount free 5000 B -> 5800 B"
+        );
     }
 
     #[test_id(tt1ojmb)]
@@ -230,7 +301,10 @@ mod tests {
         fake.failing.insert("a", "dolt_gc: no space left");
         let (code, out) = run(&[], &fake);
         assert_eq!(code, 1);
-        assert!(out.contains("a: collection failed: dolt_gc: no space left"), "{out}");
+        assert!(
+            out.contains("a: collection failed: dolt_gc: no space left"),
+            "{out}"
+        );
         assert!(out.contains("b: collected"), "{out}");
     }
 

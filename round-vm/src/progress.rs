@@ -54,7 +54,10 @@ pub fn tests_in(results_dir: &Path, file: &str) -> Option<u64> {
 }
 
 pub fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -93,7 +96,11 @@ impl Marks {
         let end = m.ended.unwrap_or(now);
         let build_at = m.build_at.unwrap_or(end);
         let suites_at = m.suites_at.unwrap_or(end);
-        (build_at.saturating_sub(m.started).saturating_sub(wait), suites_at.saturating_sub(build_at), end.saturating_sub(suites_at))
+        (
+            build_at.saturating_sub(m.started).saturating_sub(wait),
+            suites_at.saturating_sub(build_at),
+            end.saturating_sub(suites_at),
+        )
     }
 }
 
@@ -128,13 +135,22 @@ pub struct Progress {
 }
 
 fn result_names(dir: &Path) -> Vec<(String, String)> {
-    let Ok(rd) = fs::read_dir(dir) else { return vec![] };
+    let Ok(rd) = fs::read_dir(dir) else {
+        return vec![];
+    };
     let mut v: Vec<(String, String)> = rd
         .flatten()
         .filter(|e| e.path().extension().map(|x| x == "result").unwrap_or(false))
         .map(|e| {
-            let first = fs::read_to_string(e.path()).ok().and_then(|t| t.split_whitespace().next().map(str::to_string)).unwrap_or_default();
-            let name = e.path().file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            let first = fs::read_to_string(e.path())
+                .ok()
+                .and_then(|t| t.split_whitespace().next().map(str::to_string))
+                .unwrap_or_default();
+            let name = e
+                .path()
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
             (name, first)
         })
         .collect();
@@ -147,7 +163,10 @@ fn hook_failure(suite: &str, code: Option<i32>, stderr: &[u8]) -> Option<String>
         return None;
     }
     let rc = code.map_or("signal".to_string(), |c| c.to_string());
-    Some(format!("round-vm run: --on-red hook for {suite} exited rc={rc}: {}", String::from_utf8_lossy(stderr).trim()))
+    Some(format!(
+        "round-vm run: --on-red hook for {suite} exited rc={rc}: {}",
+        String::from_utf8_lossy(stderr).trim()
+    ))
 }
 
 fn total_done(fresh: &[(String, String)], total: usize) -> bool {
@@ -156,8 +175,25 @@ fn total_done(fresh: &[(String, String)], total: usize) -> bool {
 
 impl Progress {
     /// Results already in `results_dir` belong to an earlier pass and are not counted.
-    pub fn start(run_dir: &Path, results_dir: &Path, round: &str, pass: &str, total: usize, cap: u64, budgets: Budgets) -> Progress {
-        Self::start_with_clock(run_dir, results_dir, round, pass, total, cap, budgets, Box::new(now_secs))
+    pub fn start(
+        run_dir: &Path,
+        results_dir: &Path,
+        round: &str,
+        pass: &str,
+        total: usize,
+        cap: u64,
+        budgets: Budgets,
+    ) -> Progress {
+        Self::start_with_clock(
+            run_dir,
+            results_dir,
+            round,
+            pass,
+            total,
+            cap,
+            budgets,
+            Box::new(now_secs),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -184,7 +220,10 @@ impl Progress {
             pass: pass.to_string(),
             total,
             cap,
-            baseline: result_names(results_dir).into_iter().map(|(n, _)| n).collect(),
+            baseline: result_names(results_dir)
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect(),
             build_started: t0,
             suites_started: None,
             suites_reported: false,
@@ -238,7 +277,8 @@ impl Progress {
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
-                .counted().spawn()
+                .counted()
+                .spawn()
             {
                 Ok(child) => {
                     let suite = suite.to_string();
@@ -246,7 +286,10 @@ impl Progress {
                     std::thread::spawn(move || match child.wait_with_output() {
                         Ok(o) => match hook_failure(&suite, o.status.code(), &o.stderr) {
                             Some(line) => eprintln!("{line}"),
-                            None => eprintln!("round-vm run: --on-red hook for {suite} done: {}", String::from_utf8_lossy(&o.stdout).trim()),
+                            None => eprintln!(
+                                "round-vm run: --on-red hook for {suite} done: {}",
+                                String::from_utf8_lossy(&o.stdout).trim()
+                            ),
                         },
                         Err(e) => eprintln!("round-vm run: --on-red hook for {suite} lost: {e}"),
                     });
@@ -287,7 +330,10 @@ impl Progress {
 
     fn write(&mut self, results_dir: &Path, verdict: Option<&str>) {
         let now = (self.clock)();
-        let fresh: Vec<(String, String)> = result_names(results_dir).into_iter().filter(|(n, _)| !self.baseline.contains(n)).collect();
+        let fresh: Vec<(String, String)> = result_names(results_dir)
+            .into_iter()
+            .filter(|(n, _)| !self.baseline.contains(n))
+            .collect();
         let started = !fresh.is_empty() || crate::run::build_wall(results_dir).is_some();
         self.unit_seen = counts_of(results_dir, UNIT_FILE).or(self.unit_seen.take());
         self.integ_seen = counts_of(results_dir, INTEGRATION_FILE).or(self.integ_seen.take());
@@ -295,14 +341,25 @@ impl Progress {
         let phase = match self.base {
             "build" if started => "suites",
             "build" if unit.is_some() => "unit-tests",
-            "build" if fs::read_to_string(results_dir.join(UNIT_BUILD_FILE)).map(|t| t.trim() == "building").unwrap_or(false) => "unit-build",
+            "build"
+                if fs::read_to_string(results_dir.join(UNIT_BUILD_FILE))
+                    .map(|t| t.trim() == "building")
+                    .unwrap_or(false) =>
+            {
+                "unit-build"
+            }
             b => b,
         };
         let phase = match &self.integ_seen {
-            Some((k, m, _)) if phase == "suites" && k < m && total_done(&fresh, self.total) => "unit-tests",
+            Some((k, m, _)) if phase == "suites" && k < m && total_done(&fresh, self.total) => {
+                "unit-tests"
+            }
             _ => phase,
         };
-        if started && matches!(phase, "suites" | "unit-tests" | "salvage" | "done") && self.suites_started.is_none() {
+        if started
+            && matches!(phase, "suites" | "unit-tests" | "salvage" | "done")
+            && self.suites_started.is_none()
+        {
             self.suites_started = Some(now);
         }
         self.marks.with(|m| {
@@ -325,19 +382,38 @@ impl Progress {
             self.last_change = now;
         }
         let detail = match self.budgets.of(phase) {
-            Some(budget) if now.saturating_sub(self.last_change) >= budget => {
-                Some(format!("stalled: no progress in {budget}s{}", self.detail.as_deref().map(|d| format!(" (last: {d})")).unwrap_or_default()))
-            }
+            Some(budget) if now.saturating_sub(self.last_change) >= budget => Some(format!(
+                "stalled: no progress in {budget}s{}",
+                self.detail
+                    .as_deref()
+                    .map(|d| format!(" (last: {d})"))
+                    .unwrap_or_default()
+            )),
             _ => self.detail.clone(),
         };
-        let red: Vec<&str> = fresh.iter().filter(|(_, v)| v == "red").map(|(n, _)| n.as_str()).collect();
-        let failed: Vec<&str> = fresh.iter().filter(|(_, v)| matches!(v.as_str(), "red" | "timeout" | "fault")).map(|(n, _)| n.as_str()).collect();
+        let red: Vec<&str> = fresh
+            .iter()
+            .filter(|(_, v)| v == "red")
+            .map(|(n, _)| n.as_str())
+            .collect();
+        let failed: Vec<&str> = fresh
+            .iter()
+            .filter(|(_, v)| matches!(v.as_str(), "red" | "timeout" | "fault"))
+            .map(|(n, _)| n.as_str())
+            .collect();
         self.notify(&failed);
         let counting = self.suites_started.is_some();
         let tests = match (&self.unit_seen, &self.integ_seen) {
             (Some((uk, um, ur)), Some((ik, im, ir))) => {
-                let reds: Vec<&str> = ur.iter().chain(ir).map(String::as_str).chain(red.iter().copied()).collect();
-                Some(json!({"done": uk + ik + fresh.len(), "total": um + im + self.total, "red": reds}))
+                let reds: Vec<&str> = ur
+                    .iter()
+                    .chain(ir)
+                    .map(String::as_str)
+                    .chain(red.iter().copied())
+                    .collect();
+                Some(
+                    json!({"done": uk + ik + fresh.len(), "total": um + im + self.total, "red": reds}),
+                )
             }
             _ => None,
         };
@@ -407,7 +483,12 @@ pub fn verdict_for(rc: i32) -> &'static str {
 /// A run cut by a signal: whatever the file last said becomes `done` with verdict `killed`.
 pub fn mark_killed(run_dir: &Path) {
     let path = run_dir.join(FILE);
-    let Some(mut v) = fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return };
+    let Some(mut v) = fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    else {
+        return;
+    };
     if v["phase"] == "done" {
         return;
     }
@@ -422,7 +503,10 @@ mod tests {
     use super::*;
     use crate::testutil::TempDir;
 
-    const BUDGETS: Budgets = Budgets { vm: 300, build: 600 };
+    const BUDGETS: Budgets = Budgets {
+        vm: 300,
+        build: 600,
+    };
 
     fn read(p: &Path) -> Value {
         serde_json::from_str(&fs::read_to_string(p.join(FILE)).unwrap()).unwrap()
@@ -461,7 +545,15 @@ mod tests {
         assert_eq!(read(&run)["phase"], "vm");
         p.enter(&res, "build", None);
         let v = read(&run);
-        assert_eq!((v["phase"].as_str(), v["done"].as_u64(), v["total"].as_u64(), v["cap"].as_u64()), (Some("build"), None, None, Some(777)));
+        assert_eq!(
+            (
+                v["phase"].as_str(),
+                v["done"].as_u64(),
+                v["total"].as_u64(),
+                v["cap"].as_u64()
+            ),
+            (Some("build"), None, None, Some(777))
+        );
         assert!(v["suites_started"].is_null() && v["verdict"].is_null());
 
         fs::write(res.join("runner.meta"), "build_wall_s=90\n").unwrap();
@@ -469,13 +561,20 @@ mod tests {
         let v = read(&run);
         assert_eq!(v["phase"], "suites");
         assert!(v["suites_started"].as_u64().unwrap() > 0);
-        assert_eq!((v["done"].as_u64(), v["total"].as_u64()), (Some(0), Some(3)));
+        assert_eq!(
+            (v["done"].as_u64(), v["total"].as_u64()),
+            (Some(0), Some(3))
+        );
 
         fs::write(res.join("test-a.sh.result"), "ok 1 30 - p e 0\n").unwrap();
         fs::write(res.join("test-b.sh.result"), "red 1 12 fp p e 1\n").unwrap();
         p.update(&res);
         let v = read(&run);
-        assert_eq!((v["done"].as_u64(), v["red"].clone()), (Some(2), json!(["test-b.sh"])), "the earlier pass's red is not this pass's");
+        assert_eq!(
+            (v["done"].as_u64(), v["red"].clone()),
+            (Some(2), json!(["test-b.sh"])),
+            "the earlier pass's red is not this pass's"
+        );
 
         fs::write(res.join("test-c.sh.result"), "ok 1 3 - p e 0\n").unwrap();
         let mut p3 = Progress::start(&run, &res, "r1", "p1", 3, 777, BUDGETS);
@@ -485,13 +584,38 @@ mod tests {
         p3.baseline.clear();
         p3.update(&res);
         let v = read(&run);
-        assert_eq!(v["phase"], "unit-tests", "suites all in, unit binaries still running");
-        assert_eq!((v["unit"]["done"].as_u64(), v["unit"]["total"].as_u64(), v["unit"]["red"].clone()), (Some(1), Some(4), json!(["alpha"])));
-        assert_eq!((v["tests"]["done"].as_u64(), v["tests"]["total"].as_u64(), v["tests"]["red"].clone()), (Some(6), Some(11), json!(["alpha", "beta", "test-b.sh", "test-old.sh"])), "unit tests, integration binaries and suites in one count");
+        assert_eq!(
+            v["phase"], "unit-tests",
+            "suites all in, unit binaries still running"
+        );
+        assert_eq!(
+            (
+                v["unit"]["done"].as_u64(),
+                v["unit"]["total"].as_u64(),
+                v["unit"]["red"].clone()
+            ),
+            (Some(1), Some(4), json!(["alpha"]))
+        );
+        assert_eq!(
+            (
+                v["tests"]["done"].as_u64(),
+                v["tests"]["total"].as_u64(),
+                v["tests"]["red"].clone()
+            ),
+            (
+                Some(6),
+                Some(11),
+                json!(["alpha", "beta", "test-b.sh", "test-old.sh"])
+            ),
+            "unit tests, integration binaries and suites in one count"
+        );
 
         p.finish(&res, 1);
         let v = read(&run);
-        assert_eq!((v["phase"].as_str(), v["verdict"].as_str()), (Some("done"), Some("red")));
+        assert_eq!(
+            (v["phase"].as_str(), v["verdict"].as_str()),
+            (Some("done"), Some("red"))
+        );
         assert_eq!(read(&run)["round"], "r1");
     }
 
@@ -516,8 +640,13 @@ mod tests {
     fn a_failing_hook_is_reported_with_its_suite_and_rc() {
         assert_eq!(hook_failure("test-a.sh", Some(0), b""), None);
         let line = hook_failure("test-a.sh", Some(3), b"boom\n").unwrap();
-        assert!(line.contains("test-a.sh") && line.contains("rc=3") && line.contains("boom"), "{line}");
-        assert!(hook_failure("test-a.sh", None, b"").unwrap().contains("rc=signal"));
+        assert!(
+            line.contains("test-a.sh") && line.contains("rc=3") && line.contains("boom"),
+            "{line}"
+        );
+        assert!(hook_failure("test-a.sh", None, b"")
+            .unwrap()
+            .contains("rc=signal"));
     }
 
     #[test_id(trbz99i)]
@@ -530,7 +659,10 @@ mod tests {
         assert_eq!(read(&run)["phase"], "vm", "seen not-done first");
         mark_killed(&run);
         let v = read(&run);
-        assert_eq!((v["phase"].as_str(), v["verdict"].as_str()), (Some("done"), Some("killed")));
+        assert_eq!(
+            (v["phase"].as_str(), v["verdict"].as_str()),
+            (Some("done"), Some("killed"))
+        );
         mark_killed(&run);
         assert_eq!(read(&run)["verdict"], "killed");
     }
@@ -538,13 +670,30 @@ mod tests {
     #[test_id(tlu3r0u)]
     #[test]
     fn verdicts_follow_the_exit_code() {
-        assert_eq!((verdict_for(0), verdict_for(1), verdict_for(2), verdict_for(4)), ("green", "red", "fault", "fault"));
+        assert_eq!(
+            (
+                verdict_for(0),
+                verdict_for(1),
+                verdict_for(2),
+                verdict_for(4)
+            ),
+            ("green", "red", "fault", "fault")
+        );
     }
 
     fn clocked(run: &Path, res: &Path) -> (Progress, std::sync::Arc<std::sync::atomic::AtomicU64>) {
         let t = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1000));
         let c = t.clone();
-        let p = Progress::start_with_clock(run, res, "r", "p", 2, 9, BUDGETS, Box::new(move || c.load(std::sync::atomic::Ordering::SeqCst)));
+        let p = Progress::start_with_clock(
+            run,
+            res,
+            "r",
+            "p",
+            2,
+            9,
+            BUDGETS,
+            Box::new(move || c.load(std::sync::atomic::Ordering::SeqCst)),
+        );
         (p, t)
     }
 
@@ -559,40 +708,96 @@ mod tests {
         let (run, res) = (d.path().join("run"), d.path().join("res"));
         fs::create_dir_all(&res).unwrap();
         let (mut p, t) = clocked(&run, &res);
-        assert_eq!((read(&run)["phase"].as_str(), read(&run)["phase_started"].as_u64()), (Some("vm"), Some(1000)));
+        assert_eq!(
+            (
+                read(&run)["phase"].as_str(),
+                read(&run)["phase_started"].as_u64()
+            ),
+            (Some("vm"), Some(1000))
+        );
         at(&t, 1040);
         p.detail(&res, "provisioning VM 109".into());
         assert_eq!(read(&run)["detail"], "provisioning VM 109");
-        assert_eq!(read(&run)["phase_started"], 1000, "a detail is not a new phase");
+        assert_eq!(
+            read(&run)["phase_started"],
+            1000,
+            "a detail is not a new phase"
+        );
         at(&t, 1100);
         p.enter(&res, "build", None);
-        assert_eq!((read(&run)["phase"].as_str(), read(&run)["phase_started"].as_u64()), (Some("build"), Some(1100)));
+        assert_eq!(
+            (
+                read(&run)["phase"].as_str(),
+                read(&run)["phase_started"].as_u64()
+            ),
+            (Some("build"), Some(1100))
+        );
         fs::write(res.join(UNIT_BUILD_FILE), "building\n").unwrap();
         at(&t, 1200);
         p.update(&res);
-        assert_eq!((read(&run)["phase"].as_str(), read(&run)["phase_started"].as_u64()), (Some("unit-build"), Some(1200)));
+        assert_eq!(
+            (
+                read(&run)["phase"].as_str(),
+                read(&run)["phase_started"].as_u64()
+            ),
+            (Some("unit-build"), Some(1200))
+        );
         fs::write(res.join(UNIT_BUILD_FILE), "built\n").unwrap();
         fs::write(res.join("runner.meta"), "build_wall_s=9\n").unwrap();
         at(&t, 1300);
         p.update(&res);
-        assert_eq!((read(&run)["phase"].as_str(), read(&run)["phase_started"].as_u64()), (Some("suites"), Some(1300)));
+        assert_eq!(
+            (
+                read(&run)["phase"].as_str(),
+                read(&run)["phase_started"].as_u64()
+            ),
+            (Some("suites"), Some(1300))
+        );
         fs::write(res.join(INTEGRATION_FILE), "1 4\n").unwrap();
         fs::write(res.join("test-a.sh.result"), "ok 1 3 - p e 0\n").unwrap();
         fs::write(res.join("test-b.sh.result"), "ok 1 3 - p e 0\n").unwrap();
         at(&t, 1400);
         p.update(&res);
-        assert_eq!((read(&run)["phase"].as_str(), read(&run)["phase_started"].as_u64()), (Some("unit-tests"), Some(1400)));
+        assert_eq!(
+            (
+                read(&run)["phase"].as_str(),
+                read(&run)["phase_started"].as_u64()
+            ),
+            (Some("unit-tests"), Some(1400))
+        );
         at(&t, 1500);
         p.enter(&res, "salvage", None);
-        assert_eq!((read(&run)["phase"].as_str(), read(&run)["phase_started"].as_u64()), (Some("salvage"), Some(1500)));
+        assert_eq!(
+            (
+                read(&run)["phase"].as_str(),
+                read(&run)["phase_started"].as_u64()
+            ),
+            (Some("salvage"), Some(1500))
+        );
         at(&t, 1600);
         p.finish(&res, 0);
         let v = read(&run);
-        assert_eq!((v["phase"].as_str(), v["phase_started"].as_u64()), (Some("done"), Some(1600)));
-        let seq: Vec<(&str, u64)> = v["phases"].as_array().unwrap().iter().map(|e| (e["phase"].as_str().unwrap(), e["started"].as_u64().unwrap())).collect();
+        assert_eq!(
+            (v["phase"].as_str(), v["phase_started"].as_u64()),
+            (Some("done"), Some(1600))
+        );
+        let seq: Vec<(&str, u64)> = v["phases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| (e["phase"].as_str().unwrap(), e["started"].as_u64().unwrap()))
+            .collect();
         assert_eq!(
             seq,
-            [("vm", 1000), ("build", 1100), ("unit-build", 1200), ("suites", 1300), ("unit-tests", 1400), ("salvage", 1500), ("done", 1600)]
+            [
+                ("vm", 1000),
+                ("build", 1100),
+                ("unit-build", 1200),
+                ("suites", 1300),
+                ("unit-tests", 1400),
+                ("salvage", 1500),
+                ("done", 1600)
+            ]
         );
     }
 
@@ -606,13 +811,24 @@ mod tests {
         p.detail(&res, "provisioning VM 109".into());
         at(&t, 1299);
         p.tick(&res);
-        assert_eq!(read(&run)["detail"], "provisioning VM 109", "inside its budget");
+        assert_eq!(
+            read(&run)["detail"],
+            "provisioning VM 109",
+            "inside its budget"
+        );
         at(&t, 1300);
         p.tick(&res);
         let d = read(&run)["detail"].as_str().unwrap().to_string();
-        assert_eq!(d, "stalled: no progress in 300s (last: provisioning VM 109)");
+        assert_eq!(
+            d,
+            "stalled: no progress in 300s (last: provisioning VM 109)"
+        );
         p.detail(&res, "VM 109 ready".into());
-        assert_eq!(read(&run)["detail"], "VM 109 ready", "a new detail is progress");
+        assert_eq!(
+            read(&run)["detail"],
+            "VM 109 ready",
+            "a new detail is progress"
+        );
     }
 
     #[test_id(tk9y9su)]
@@ -642,21 +858,35 @@ mod tests {
         assert_eq!(counts(&read(&run)), (Value::Null, Value::Null), "leasing");
         at(&t, 1100);
         p.enter(&res, "build", None);
-        assert_eq!((read(&run)["phase"].as_str(), counts(&read(&run))), (Some("build"), (Value::Null, Value::Null)));
+        assert_eq!(
+            (read(&run)["phase"].as_str(), counts(&read(&run))),
+            (Some("build"), (Value::Null, Value::Null))
+        );
         fs::write(res.join(UNIT_BUILD_FILE), "building\n").unwrap();
         at(&t, 1200);
         p.update(&res);
-        assert_eq!((read(&run)["phase"].as_str(), counts(&read(&run))), (Some("unit-build"), (Value::Null, Value::Null)));
+        assert_eq!(
+            (read(&run)["phase"].as_str(), counts(&read(&run))),
+            (Some("unit-build"), (Value::Null, Value::Null))
+        );
         fs::write(res.join("runner.meta"), "build_wall_s=9\n").unwrap();
         at(&t, 1300);
         p.update(&res);
         let v = read(&run);
-        assert_eq!((v["phase"].as_str(), v["done"].as_u64(), v["total"].as_u64()), (Some("suites"), Some(0), Some(2)));
+        assert_eq!(
+            (v["phase"].as_str(), v["done"].as_u64(), v["total"].as_u64()),
+            (Some("suites"), Some(0), Some(2))
+        );
         fs::write(res.join("test-a.sh.result"), "ok 1 3 - p e 0\n").unwrap();
         at(&t, 1310);
         p.update(&res);
         assert_eq!(read(&run)["done"], 1);
-        let starts: Vec<u64> = read(&run)["phases"].as_array().unwrap().iter().map(|e| e["started"].as_u64().unwrap()).collect();
+        let starts: Vec<u64> = read(&run)["phases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["started"].as_u64().unwrap())
+            .collect();
         assert_eq!(starts, [1000, 1100, 1200, 1300]);
     }
 
@@ -673,12 +903,22 @@ mod tests {
         p.update(&res);
         let v = read(&run);
         assert_eq!(v["phase"], "unit-tests");
-        assert!(v["suites_started"].is_null() && v["done"].is_null() && v["tests"].is_null(), "{v}");
-        assert!(v["detail"].is_null(), "a running unit tier is not a stalled build: {v}");
+        assert!(
+            v["suites_started"].is_null() && v["done"].is_null() && v["tests"].is_null(),
+            "{v}"
+        );
+        assert!(
+            v["detail"].is_null(),
+            "a running unit tier is not a stalled build: {v}"
+        );
         fs::write(res.join(INTEGRATION_FILE), "0 6\n").unwrap();
         p.update(&res);
         let v = read(&run);
-        assert_eq!((v["tests"]["done"].as_u64(), v["tests"]["total"].as_u64()), (Some(30), Some(108)), "{v}");
+        assert_eq!(
+            (v["tests"]["done"].as_u64(), v["tests"]["total"].as_u64()),
+            (Some(30), Some(108)),
+            "{v}"
+        );
         assert!(v["suites_started"].is_null());
     }
 
@@ -691,7 +931,10 @@ mod tests {
         fs::write(res.join(UNIT_FILE), "99 99\n").unwrap();
         fs::write(res.join(INTEGRATION_FILE), "9 9\n").unwrap();
         let (mut p, _t) = clocked(&run, &res);
-        assert!(read(&run)["tests"].is_null(), "leftovers are deleted at start");
+        assert!(
+            read(&run)["tests"].is_null(),
+            "leftovers are deleted at start"
+        );
         fs::write(res.join(UNIT_FILE), "30 100\n").unwrap();
         fs::write(res.join(INTEGRATION_FILE), "1 6\n").unwrap();
         p.update(&res);

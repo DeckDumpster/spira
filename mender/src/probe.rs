@@ -13,7 +13,11 @@ pub fn removal(spec: &Spec, ids: &[&str]) -> Result<Vec<String>, String> {
     }
     let round: Vec<&str> = spec.members.iter().map(|m| m.bead.as_str()).collect();
     if let Some(stranger) = ids.iter().find(|i| !round.contains(i)) {
-        return Err(format!("rerun: {stranger} is not a member of {}; its members: {}", spec.batch, round.join(", ")));
+        return Err(format!(
+            "rerun: {stranger} is not a member of {}; its members: {}",
+            spec.batch,
+            round.join(", ")
+        ));
     }
     let mut out: BTreeSet<String> = ids.iter().map(|i| i.to_string()).collect();
     loop {
@@ -54,7 +58,9 @@ fn panic_locations(output: &str) -> Vec<String> {
     output
         .lines()
         .filter_map(|l| l.split_once("panicked at ").map(|(_, rest)| rest))
-        .flat_map(|rest| batcher::pathattr::named_paths(rest.split_whitespace().next().unwrap_or("")))
+        .flat_map(|rest| {
+            batcher::pathattr::named_paths(rest.split_whitespace().next().unwrap_or(""))
+        })
         .collect()
 }
 
@@ -63,12 +69,21 @@ fn is_test_file(path: &str) -> bool {
 }
 
 pub fn marks(output: &str, path: &str) -> Vec<Mark> {
-    let stem = path.rsplit('/').next().and_then(|f| f.strip_suffix(".rs")).unwrap_or("");
+    let stem = path
+        .rsplit('/')
+        .next()
+        .and_then(|f| f.strip_suffix(".rs"))
+        .unwrap_or("");
     let binaries: Vec<String> = failing_tests(output)
         .iter()
-        .filter_map(|l| batcher::unitattr::failing_words(l).map(|[_, bin, _]| bin.rsplit("::").next().unwrap_or(bin).to_string()))
+        .filter_map(|l| {
+            batcher::unitattr::failing_words(l)
+                .map(|[_, bin, _]| bin.rsplit("::").next().unwrap_or(bin).to_string())
+        })
         .collect();
-    let at_panic = panic_locations(output).iter().any(|p| batcher::pathattr::names(p, path));
+    let at_panic = panic_locations(output)
+        .iter()
+        .any(|p| batcher::pathattr::names(p, path));
     let own = is_test_file(path) && (at_panic || binaries.iter().any(|b| b == stem));
     let mut out = Vec::new();
     if own {
@@ -87,7 +102,10 @@ pub fn match_members(output: &str, members: &[Member]) -> Vec<(String, Matched)>
     members
         .iter()
         .map(|m| {
-            let hits = batcher::pathattr::named_among(output, &m.files).into_iter().map(|p| (p.clone(), marks(output, p))).collect();
+            let hits = batcher::pathattr::named_among(output, &m.files)
+                .into_iter()
+                .map(|p| (p.clone(), marks(output, p)))
+                .collect();
             (m.bead.clone(), hits)
         })
         .collect()
@@ -102,6 +120,9 @@ mod tests {
     fn a_panic_in_a_crate_relative_file_marks_no_members_file() {
         let path = "spira-runtime/src/lib.rs";
         assert_eq!(marks("thread 'x' panicked at src/lib.rs:7:5:", path), []);
-        assert_eq!(marks("thread 'x' panicked at spira-runtime/src/lib.rs:7:5:", path), [Mark::PanicLocation]);
+        assert_eq!(
+            marks("thread 'x' panicked at spira-runtime/src/lib.rs:7:5:", path),
+            [Mark::PanicLocation]
+        );
     }
 }

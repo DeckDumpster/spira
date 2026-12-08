@@ -172,14 +172,18 @@ impl Host for Fake {
             return Err("absent".into());
         };
         self.files.borrow_mut().insert(to.to_path_buf(), data);
-        self.copies.borrow_mut().push((from.to_path_buf(), to.to_path_buf()));
+        self.copies
+            .borrow_mut()
+            .push((from.to_path_buf(), to.to_path_buf()));
         Ok(())
     }
     fn current_exe(&self) -> Option<PathBuf> {
         self.current_exe.borrow().clone()
     }
     fn build_spira_config(&self, repo_root: &Path) -> Option<PathBuf> {
-        self.build_spira_config_calls.borrow_mut().push(repo_root.to_path_buf());
+        self.build_spira_config_calls
+            .borrow_mut()
+            .push(repo_root.to_path_buf());
         self.build_spira_config_result.borrow().clone()
     }
     fn landing_closure(&self) -> Option<Result<PathBuf, String>> {
@@ -273,12 +277,18 @@ fn a_cold_build_stages_context_log_and_tmpdir_under_the_scratch_root() {
     let tmps = f.build_tmps.borrow();
     assert_eq!(tmps.len(), 1);
     let stage = tmps[0].parent().unwrap();
-    assert!(stage.starts_with("s") && stage != Path::new("s"), "{stage:?}");
+    assert!(
+        stage.starts_with("s") && stage != Path::new("s"),
+        "{stage:?}"
+    );
     let b = f.calls_with("build");
     let a = &b[0];
     let ctx = a.last().unwrap();
     let cf = &a[a.iter().position(|x| x == "-f").unwrap() + 1];
-    assert!(Path::new(ctx).starts_with(stage) && Path::new(cf).starts_with(stage), "{a:?}");
+    assert!(
+        Path::new(ctx).starts_with(stage) && Path::new(cf).starts_with(stage),
+        "{a:?}"
+    );
     assert_eq!(*f.removed_trees.borrow(), vec![stage.to_path_buf()]);
 }
 
@@ -308,7 +318,10 @@ fn harness(f: &Fake, root: &str) {
     // doctor-check; tests of that staging itself (a_cold_build_*) set it up by hand instead.
     f.with_spira_config_buildable(root);
     f.file(&format!("{root}/spira/testlib/complete.toml"), "[spira]\n");
-    f.file(&format!("{root}/rust-toolchain.toml"), "[toolchain]\nchannel = \"7.6.5\"\n");
+    f.file(
+        &format!("{root}/rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"7.6.5\"\n",
+    );
 }
 
 fn args(v: &[&str]) -> Vec<String> {
@@ -392,8 +405,15 @@ fn every_closure_input_moves_the_tag_and_nothing_else_does() {
     f.file("h/spira/testenv/Containerfile", "FROM ubuntu:26.04\n");
     let cf = tag_of(&f, &c).unwrap();
     assert_ne!(cf, deps, "the Containerfile");
-    f.file("h/rust-toolchain.toml", "[toolchain]\nchannel = \"7.6.6\"\n");
-    assert_ne!(tag_of(&f, &c).unwrap(), cf, "the rust-toolchain.toml channel");
+    f.file(
+        "h/rust-toolchain.toml",
+        "[toolchain]\nchannel = \"7.6.6\"\n",
+    );
+    assert_ne!(
+        tag_of(&f, &c).unwrap(),
+        cf,
+        "the rust-toolchain.toml channel"
+    );
 }
 
 // ---- tag: deps.toml only counts what doctor-check.sh's build-time check reads
@@ -673,7 +693,17 @@ fn store_with_superseded(f: &Fake, current: &str, stale: &str) {
     let listing = format!(
         r#"[{{"Id":"c0","Names":["{cur}"],"Size":1,"Created":3000}},{{"Id":"p0","Names":["localhost/spira-testenv:prev"],"Size":1,"Created":20}},{{"Id":"{stale}","Names":["localhost/spira-testenv:old","ghcr.io/org/spira-testenv:old"],"Size":1,"Created":10}}]"#
     );
-    f.when(&["images", "--format", "json", "--filter", "reference=localhost/spira-testenv"], 0, &listing);
+    f.when(
+        &[
+            "images",
+            "--format",
+            "json",
+            "--filter",
+            "reference=localhost/spira-testenv",
+        ],
+        0,
+        &listing,
+    );
     f.when(&["ps", "-a", "--format", "json"], 0, "[]");
     f.when(
         &["images", "--format", "json", "--filter", "dangling=true"],
@@ -696,10 +726,22 @@ fn a_green_build_or_a_pull_removes_the_images_it_supersedes_and_a_red_build_remo
     assert_eq!(Driver { host: &f, conf: &c }.cmd_image(), 0);
     let calls = f.calls.borrow().clone();
     let at = |argv: &[&str]| calls.iter().position(|c| c == argv);
-    assert!(at(&["untag", "old0"]) < at(&["rmi", "old0"]) && at(&["untag", "old0"]).is_some(), "the build's superseded image goes, its names first: {calls:?}");
-    assert!(!f.called(&["rmi", "p0"]) && !f.called(&["rmi", "c0"]), "the new image and its predecessor stay");
-    assert!(f.called(&["rmi", "during"]), "the build's own dangling image goes");
-    assert!(!f.called(&["rmi", "before"]), "a dangling image from before the build is not the build's");
+    assert!(
+        at(&["untag", "old0"]) < at(&["rmi", "old0"]) && at(&["untag", "old0"]).is_some(),
+        "the build's superseded image goes, its names first: {calls:?}"
+    );
+    assert!(
+        !f.called(&["rmi", "p0"]) && !f.called(&["rmi", "c0"]),
+        "the new image and its predecessor stay"
+    );
+    assert!(
+        f.called(&["rmi", "during"]),
+        "the build's own dangling image goes"
+    );
+    assert!(
+        !f.called(&["rmi", "before"]),
+        "a dangling image from before the build is not the build's"
+    );
 
     let f = Fake::new();
     harness(&f, "h");
@@ -708,17 +750,29 @@ fn a_green_build_or_a_pull_removes_the_images_it_supersedes_and_a_red_build_remo
     f.build_rc.set(1);
     store_with_superseded(&f, &img, "old0");
     assert_eq!(Driver { host: &f, conf: &c }.cmd_image(), 1);
-    assert!(f.calls_with("rmi").is_empty(), "a red build removes nothing");
+    assert!(
+        f.calls_with("rmi").is_empty(),
+        "a red build removes nothing"
+    );
 
     let f = Fake::new();
     harness(&f, "h");
     f.when(&["image", "exists"], 1, "");
-    let c = Conf { registry: "ghcr.io/org".into(), ..conf("h") };
+    let c = Conf {
+        registry: "ghcr.io/org".into(),
+        ..conf("h")
+    };
     store_with_superseded(&f, &img, "old1");
     assert_eq!(Driver { host: &f, conf: &c }.cmd_image(), 0);
     assert!(f.calls_with("build").is_empty());
-    assert!(f.called(&["rmi", "old1"]), "a pulled image supersedes as a built one does");
-    assert!(!f.called(&["rmi", "during"]), "a pull leaves no dangling images of its own");
+    assert!(
+        f.called(&["rmi", "old1"]),
+        "a pulled image supersedes as a built one does"
+    );
+    assert!(
+        !f.called(&["rmi", "during"]),
+        "a pull leaves no dangling images of its own"
+    );
 }
 
 // ---- cold build heartbeat (was test-testenv-image-heartbeat.sh) --------------------------
@@ -770,8 +824,14 @@ fn the_release_registry_index_is_gone_from_the_context_when_the_build_starts() {
     f.file("h/conf.d.index", "the harness's own");
     let c = conf("h");
     assert_eq!(Driver { host: &f, conf: &c }.cmd_image(), 0);
-    assert!(!f.files_at_build.borrow().contains(&PathBuf::from("s/image-build-500-0/context/conf.d.index")));
-    assert!(f.files.borrow().contains_key(&PathBuf::from("h/conf.d.index")));
+    assert!(!f
+        .files_at_build
+        .borrow()
+        .contains(&PathBuf::from("s/image-build-500-0/context/conf.d.index")));
+    assert!(f
+        .files
+        .borrow()
+        .contains_key(&PathBuf::from("h/conf.d.index")));
 }
 
 #[test_id(t5h2yut)]
@@ -822,9 +882,14 @@ fn a_failed_build_keeps_its_log_and_reports_the_whole_failing_step() {
     f.when(&["image", "exists"], 1, "");
     f.build_rc.set(1);
     let step: Vec<String> = (0..60).map(|i| format!("out {i}")).collect();
-    *f.build_log.borrow_mut() =
-        format!("STEP 1/2: FROM x\nearly\nSTEP 2/2: RUN y\n{}\n", step.join("\n"));
-    let c = Conf { keep_log: Some(PathBuf::from("kept/p.log")), ..conf("h") };
+    *f.build_log.borrow_mut() = format!(
+        "STEP 1/2: FROM x\nearly\nSTEP 2/2: RUN y\n{}\n",
+        step.join("\n")
+    );
+    let c = Conf {
+        keep_log: Some(PathBuf::from("kept/p.log")),
+        ..conf("h")
+    };
     assert_eq!(Driver { host: &f, conf: &c }.cmd_image(), 1);
     let kept = String::from_utf8(f.read(Path::new("kept/p.log")).unwrap()).unwrap();
     assert!(kept.contains("early") && kept.contains("out 59"));
@@ -840,20 +905,35 @@ fn a_green_build_removes_its_kept_log_and_dispatch_reads_the_flag() {
     harness(&f, "h");
     f.when(&["image", "exists"], 1, "");
     *f.build_log.borrow_mut() = "STEP 1/1: x\n".into();
-    let c = Conf { keep_log: Some(PathBuf::from("kept/p.log")), ..conf("h") };
+    let c = Conf {
+        keep_log: Some(PathBuf::from("kept/p.log")),
+        ..conf("h")
+    };
     assert_eq!(Driver { host: &f, conf: &c }.cmd_image(), 0);
     assert!(!f.is_file(Path::new("kept/p.log")));
 
     let f = Fake::new();
-    let args: Vec<String> = ["image", "--tree", "h", "--keep-log", ""].map(String::from).to_vec();
-    assert_eq!(Driver { host: &f, conf: &conf("h") }.dispatch(&args), 1);
+    let args: Vec<String> = ["image", "--tree", "h", "--keep-log", ""]
+        .map(String::from)
+        .to_vec();
+    assert_eq!(
+        Driver {
+            host: &f,
+            conf: &conf("h")
+        }
+        .dispatch(&args),
+        1
+    );
     assert!(f.errs().contains("usage"));
 }
 
 #[test_id(tpyrbsh)]
 #[test]
 fn failing_step_is_the_text_from_the_last_step_header() {
-    assert_eq!(failing_step("a\nSTEP 1/2: x\nb\n[2/2] STEP 1/3: y\nc\n"), "[2/2] STEP 1/3: y\nc\n");
+    assert_eq!(
+        failing_step("a\nSTEP 1/2: x\nb\n[2/2] STEP 1/3: y\nc\n"),
+        "[2/2] STEP 1/3: y\nc\n"
+    );
     assert_eq!(failing_step("no steps\n"), "no steps\n");
 }
 
@@ -874,11 +954,23 @@ fn a_cold_build_stages_its_sibling_spira_config_and_removes_it_either_way() {
     assert_eq!(
         *f.copies.borrow(),
         vec![
-            (PathBuf::from("build/target/release/testenv").parent().unwrap().join("spira-config"), dest.clone()),
-            (PathBuf::from("h/spira/testlib/complete.toml"), PathBuf::from("s/image-build-500-0/context/testenv/.doctor-check.toml")),
+            (
+                PathBuf::from("build/target/release/testenv")
+                    .parent()
+                    .unwrap()
+                    .join("spira-config"),
+                dest.clone()
+            ),
+            (
+                PathBuf::from("h/spira/testlib/complete.toml"),
+                PathBuf::from("s/image-build-500-0/context/testenv/.doctor-check.toml")
+            ),
         ]
     );
-    assert!(!f.is_file(&dest), "left behind in the checkout after a green build");
+    assert!(
+        !f.is_file(&dest),
+        "left behind in the checkout after a green build"
+    );
     assert!(!f.errs().contains("no spira-config next to this binary"));
 
     // Present: also cleaned up on a RED build — staging must not leak on the failure path.
@@ -889,7 +981,10 @@ fn a_cold_build_stages_its_sibling_spira_config_and_removes_it_either_way() {
     f.build_rc.set(1);
     assert_eq!(Driver { host: &f, conf: &c }.cmd_image(), 1);
     assert_eq!(f.copies.borrow().len(), 2);
-    assert!(!f.is_file(&dest), "left behind in the checkout after a red build");
+    assert!(
+        !f.is_file(&dest),
+        "left behind in the checkout after a red build"
+    );
 }
 
 #[test_id(tbbq7sw)]
@@ -906,9 +1001,21 @@ fn a_cold_build_with_no_sibling_builds_spira_config_on_demand() {
     f.with_spira_config_buildable("h");
     let c = conf("h");
     assert_eq!(Driver { host: &f, conf: &c }.cmd_image(), 0);
-    assert_eq!(*f.build_spira_config_calls.borrow(), vec![PathBuf::from("h")]);
-    assert_eq!(f.copies.borrow().len(), 2, "the on-demand build still gets staged into the build context");
-    assert!(!f.is_file(&PathBuf::from("s/image-build-500-0/context/testenv/.doctor-check-spira-config")), "cleaned up after the build");
+    assert_eq!(
+        *f.build_spira_config_calls.borrow(),
+        vec![PathBuf::from("h")]
+    );
+    assert_eq!(
+        f.copies.borrow().len(),
+        2,
+        "the on-demand build still gets staged into the build context"
+    );
+    assert!(
+        !f.is_file(&PathBuf::from(
+            "s/image-build-500-0/context/testenv/.doctor-check-spira-config"
+        )),
+        "cleaned up after the build"
+    );
 }
 
 #[test_id(taqp47k)]
@@ -921,9 +1028,16 @@ fn a_cold_build_refuses_rather_than_run_podman_when_spira_config_cannot_be_had_a
     // which assumes the ordinary case: every avenue is exhausted here on purpose.
     *f.build_spira_config_result.borrow_mut() = None;
     let c = conf("h");
-    assert_eq!(Driver { host: &f, conf: &c }.cmd_image(), 1, "a doomed podman build is never attempted");
+    assert_eq!(
+        Driver { host: &f, conf: &c }.cmd_image(),
+        1,
+        "a doomed podman build is never attempted"
+    );
     assert!(f.copies.borrow().is_empty());
-    assert!(f.calls_with("build").is_empty(), "podman build must not even be invoked");
+    assert!(
+        f.calls_with("build").is_empty(),
+        "podman build must not even be invoked"
+    );
     assert!(f.errs().contains("could not build spira-config"));
     assert!(f.errs().contains("refusing the image build"));
 }
@@ -941,10 +1055,19 @@ fn booting(f: &Fake) {
 fn up_passes_the_configured_cpu_cap_to_podman_run() {
     let f = Fake::new();
     booting(&f);
-    let c = Conf { cpus: Some("12.5".into()), ..conf("h") };
-    assert_eq!(Driver { host: &f, conf: &c }.cmd_up(&args(&["--name", "n1"])), 0);
+    let c = Conf {
+        cpus: Some("12.5".into()),
+        ..conf("h")
+    };
+    assert_eq!(
+        Driver { host: &f, conf: &c }.cmd_up(&args(&["--name", "n1"])),
+        0
+    );
     let run = &f.calls_with("run")[0];
-    let i = run.iter().position(|a| a == "--cpus").expect("--cpus passed");
+    let i = run
+        .iter()
+        .position(|a| a == "--cpus")
+        .expect("--cpus passed");
     assert_eq!(run[i + 1], "12.5");
 }
 
@@ -953,10 +1076,19 @@ fn up_passes_the_configured_cpu_cap_to_podman_run() {
 fn up_passes_the_configured_pids_limit_to_podman_run() {
     let f = Fake::new();
     booting(&f);
-    let c = Conf { pids_limit: 12345, ..conf("h") };
-    assert_eq!(Driver { host: &f, conf: &c }.cmd_up(&args(&["--name", "n1"])), 0);
+    let c = Conf {
+        pids_limit: 12345,
+        ..conf("h")
+    };
+    assert_eq!(
+        Driver { host: &f, conf: &c }.cmd_up(&args(&["--name", "n1"])),
+        0
+    );
     let run = &f.calls_with("run")[0];
-    let i = run.iter().position(|a| a == "--pids-limit").expect("--pids-limit passed");
+    let i = run
+        .iter()
+        .position(|a| a == "--pids-limit")
+        .expect("--pids-limit passed");
     assert_eq!(run[i + 1], "12345");
 }
 
@@ -969,18 +1101,38 @@ fn up_refuses_when_a_kernel_task_ceiling_is_below_the_pids_limit() {
     ] {
         let f = Fake::new();
         booting(&f);
-        f.sysctls.borrow_mut().insert(format!("{}/{path}", system_paths::PROC_SYS), "30000\n".into());
+        f.sysctls.borrow_mut().insert(
+            format!("{}/{path}", system_paths::PROC_SYS),
+            "30000\n".into(),
+        );
         let c = conf("h");
-        assert_eq!(Driver { host: &f, conf: &c }.cmd_up(&args(&["--name", "n1"])), 1, "{key}");
+        assert_eq!(
+            Driver { host: &f, conf: &c }.cmd_up(&args(&["--name", "n1"])),
+            1,
+            "{key}"
+        );
         assert!(f.calls_with("run").is_empty(), "{key}: nothing started");
-        assert!(f.errs().contains(key) && f.errs().contains("30000"), "{key}: {}", f.errs());
+        assert!(
+            f.errs().contains(key) && f.errs().contains("30000"),
+            "{key}: {}",
+            f.errs()
+        );
     }
     let f = Fake::new();
     booting(&f);
-    f.sysctls.borrow_mut().insert(format!("{}/kernel/pid_max", system_paths::PROC_SYS), "4194304\n".into());
-    f.sysctls.borrow_mut().insert(format!("{}/kernel/threads-max", system_paths::PROC_SYS), "32768".into());
+    f.sysctls.borrow_mut().insert(
+        format!("{}/kernel/pid_max", system_paths::PROC_SYS),
+        "4194304\n".into(),
+    );
+    f.sysctls.borrow_mut().insert(
+        format!("{}/kernel/threads-max", system_paths::PROC_SYS),
+        "32768".into(),
+    );
     let c = conf("h");
-    assert_eq!(Driver { host: &f, conf: &c }.cmd_up(&args(&["--name", "n1"])), 0);
+    assert_eq!(
+        Driver { host: &f, conf: &c }.cmd_up(&args(&["--name", "n1"])),
+        0
+    );
 }
 
 #[test_id(t2y82qd)]
@@ -1006,15 +1158,25 @@ fn up_binds_the_testdb_template_cache_read_only_and_only_when_given() {
     let a = args(&["--name", "n1", "--testdb-cache", "run/tpl-cache"]);
     assert_eq!(Driver { host: &f, conf: &c }.cmd_up(&a), 0);
     let run = &f.calls_with("run")[0];
-    let want = format!("run/tpl-cache:{}:ro", crate::fixture::CONTAINER_TESTDB_CACHE);
-    assert!(run.windows(2).any(|w| w[0] == "--volume" && w[1] == want), "{run:?}");
+    let want = format!(
+        "run/tpl-cache:{}:ro",
+        crate::fixture::CONTAINER_TESTDB_CACHE
+    );
+    assert!(
+        run.windows(2).any(|w| w[0] == "--volume" && w[1] == want),
+        "{run:?}"
+    );
 
     let f = Fake::new();
     booting(&f);
-    assert_eq!(Driver { host: &f, conf: &c }.cmd_up(&args(&["--name", "n1"])), 0);
+    assert_eq!(
+        Driver { host: &f, conf: &c }.cmd_up(&args(&["--name", "n1"])),
+        0
+    );
     let run = &f.calls_with("run")[0];
     assert!(
-        !run.iter().any(|a| a.contains(crate::fixture::CONTAINER_TESTDB_CACHE)),
+        !run.iter()
+            .any(|a| a.contains(crate::fixture::CONTAINER_TESTDB_CACHE)),
         "{run:?}"
     );
 }
@@ -1025,7 +1187,10 @@ fn up_refuses_a_non_numeric_pids_limit() {
     let f = Fake::new();
     booting(&f);
     let c = conf("h");
-    assert_ne!(Driver { host: &f, conf: &c }.cmd_up(&args(&["--pids-limit", "lots"])), 0);
+    assert_ne!(
+        Driver { host: &f, conf: &c }.cmd_up(&args(&["--pids-limit", "lots"])),
+        0
+    );
 }
 
 #[test_id(twwpd4h)]
@@ -1106,7 +1271,12 @@ fn up_with_a_state_volume_mounts_it_over_the_users_data_directory_and_only_then(
         a.extend(extra);
         assert_eq!(Driver { host: &f, conf: &c }.cmd_up(&args(&a)), 0);
         let run = f.calls_with("run");
-        let mounted = run[0].windows(2).any(|w| w == args(&["--volume", &format!("n1-state:{}", system_paths::guest::USER_DATA)]));
+        let mounted = run[0].windows(2).any(|w| {
+            w == args(&[
+                "--volume",
+                &format!("n1-state:{}", system_paths::guest::USER_DATA),
+            ])
+        });
         assert_eq!(mounted, want, "{:?}", run[0]);
     }
 }
@@ -1140,10 +1310,16 @@ fn proc_is_unmasked_and_apparmor_lifted_for_the_test_sandbox_under_either_podman
         f.when(&["info", "--format"], 0, rootless);
         network_of_run(&f);
         let run = &f.calls_with("run")[0];
-        let opt = |v: &str| run.windows(2).any(|w| w[0] == "--security-opt" && w[1] == v);
+        let opt = |v: &str| {
+            run.windows(2)
+                .any(|w| w[0] == "--security-opt" && w[1] == v)
+        };
         opt("unmask=/proc/*") && opt("apparmor=unconfined")
     };
-    assert!(unmasked("true\n"), "rootless: bwrap needs its own /proc, unconfined");
+    assert!(
+        unmasked("true\n"),
+        "rootless: bwrap needs its own /proc, unconfined"
+    );
     assert!(unmasked("false\n"), "rootful (the round VMs): a masked /proc refused bwrap's in round spira-20261103T165709Z, and containers-default denies its mounts");
 }
 
@@ -1197,7 +1373,9 @@ fn up_also_mounts_a_checkouts_symlinked_target_directories() {
         run[0]
     );
     // Still named, same as always — the extra mount is additive, not a replacement.
-    assert!(run[0].windows(2).any(|w| w == ["--volume".to_string(), "wt:/workspace:z".to_string()]));
+    assert!(run[0]
+        .windows(2)
+        .any(|w| w == ["--volume".to_string(), "wt:/workspace:z".to_string()]));
 }
 
 #[test_id(top1x47)]
@@ -1205,7 +1383,9 @@ fn up_also_mounts_a_checkouts_symlinked_target_directories() {
 fn up_mounts_a_linked_worktrees_git_common_dir_at_its_host_path() {
     let f = Fake::new();
     booting(&f);
-    f.common_dirs.borrow_mut().insert("wt".into(), "repo/.git".into());
+    f.common_dirs
+        .borrow_mut()
+        .insert("wt".into(), "repo/.git".into());
     let c = conf("h");
     assert_eq!(
         Driver { host: &f, conf: &c }.cmd_up(&args(&["--name", "n1", "--checkout", "wt"])),
@@ -1241,9 +1421,21 @@ fn linked_git_common_dir_follows_the_dot_git_file_to_the_common_dir() {
     let wt = d.join("wt");
     std::fs::create_dir_all(&wt).unwrap();
     std::fs::write(wt.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
-    assert_eq!(RealHost { scratch_root: PathBuf::new() }.linked_git_common_dir(&wt), Some(std::fs::canonicalize(&common).unwrap()));
+    assert_eq!(
+        RealHost {
+            scratch_root: PathBuf::new()
+        }
+        .linked_git_common_dir(&wt),
+        Some(std::fs::canonicalize(&common).unwrap())
+    );
     std::fs::create_dir_all(d.join("clone").join(".git")).unwrap();
-    assert_eq!(RealHost { scratch_root: PathBuf::new() }.linked_git_common_dir(&d.join("clone")), None);
+    assert_eq!(
+        RealHost {
+            scratch_root: PathBuf::new()
+        }
+        .linked_git_common_dir(&d.join("clone")),
+        None
+    );
 }
 
 #[test_id(tw8r3rd)]
@@ -1328,7 +1520,10 @@ fn a_pids_cap_at_95_percent_is_named_the_exhausted_resource() {
             Some((0, "95\n100\n".into()))
         } else if has("systemctl") {
             Some((0, "TasksCurrent=10\nTasksMax=100\n".into()))
-        } else if a.iter().any(|x| x.contains("/keys") && !x.contains("maxkeys")) {
+        } else if a
+            .iter()
+            .any(|x| x.contains("/keys") && !x.contains("maxkeys"))
+        {
             Some((0, "20\n".into()))
         } else if has("maxkeys") {
             Some((0, "200\n".into()))
@@ -1465,8 +1660,14 @@ fn up_clears_a_stale_cid_file_and_down_removes_the_cid_file_with_the_owner() {
     booting(&f);
     f.file("tmp/n1.cid", "stale\n");
     let c = conf("h");
-    assert_eq!(Driver { host: &f, conf: &c }.cmd_up(&args(&["--name", "n1", "--checkout", "wt"])), 0);
-    assert!(!f.is_file(Path::new("tmp/n1.cid")), "podman refuses a cidfile that exists");
+    assert_eq!(
+        Driver { host: &f, conf: &c }.cmd_up(&args(&["--name", "n1", "--checkout", "wt"])),
+        0
+    );
+    assert!(
+        !f.is_file(Path::new("tmp/n1.cid")),
+        "podman refuses a cidfile that exists"
+    );
     f.file("tmp/n1.cid", "id\n");
     f.when(&["container", "exists"], 1, "");
     assert_eq!(down(&f, &["--name", "n1"]), 0);
@@ -1516,17 +1717,27 @@ fn a_no_grace_down_force_removes_with_no_stop_and_drops_the_original_names_volum
     let f = Fake::new();
     f.when(&["container", "exists"], 1, "");
     assert_eq!(
-        down(&f, &["--name", "c-reap-7", "--volumes-of", "c", "--no-grace"]),
+        down(
+            &f,
+            &["--name", "c-reap-7", "--volumes-of", "c", "--no-grace"]
+        ),
         0
     );
-    assert!(f.called(&["rm", "-f", "-t", "0", "c-reap-7"]), "removed with -t 0");
+    assert!(
+        f.called(&["rm", "-f", "-t", "0", "c-reap-7"]),
+        "removed with -t 0"
+    );
     assert!(f.calls_with("stop").is_empty(), "no stop, so no stop grace");
     let v: BTreeSet<Vec<String>> = f.calls_with("volume").into_iter().collect();
     assert_eq!(
         v,
-        [args(&["volume", "rm", "c-cargo-reg"]), args(&["volume", "rm", "c-cargo-git"]), args(&["volume", "rm", "c-state"])]
-            .into_iter()
-            .collect(),
+        [
+            args(&["volume", "rm", "c-cargo-reg"]),
+            args(&["volume", "rm", "c-cargo-git"]),
+            args(&["volume", "rm", "c-state"])
+        ]
+        .into_iter()
+        .collect(),
         "the volumes are the original name's, never the reap name's"
     );
 }
@@ -1538,10 +1749,19 @@ fn a_detached_teardown_leaves_the_testdb_template_cache_alone() {
     booting(&f);
     let c = conf("h");
     let d = Driver { host: &f, conf: &c };
-    assert_eq!(d.cmd_up(&args(&["--name", "c", "--testdb-cache", "run/tpl-cache"])), 0);
+    assert_eq!(
+        d.cmd_up(&args(&["--name", "c", "--testdb-cache", "run/tpl-cache"])),
+        0
+    );
     let before = f.calls.borrow().len();
     f.when(&["container", "exists"], 1, "");
-    assert_eq!(down(&f, &["--name", "c-reap-7", "--volumes-of", "c", "--no-grace"]), 0);
+    assert_eq!(
+        down(
+            &f,
+            &["--name", "c-reap-7", "--volumes-of", "c", "--no-grace"]
+        ),
+        0
+    );
     let teardown = f.calls.borrow()[before..].to_vec();
     assert!(!teardown.is_empty());
     // The cache is a bind mount, which `rm -f` never deletes; only named volumes go.
@@ -1672,7 +1892,10 @@ fn symlinked_targets_finds_a_real_symlinked_build_dir_and_collapses_a_shared_roo
     // file testenv's own build leaves) must never be reported as something to mount.
     std::fs::write(target.join("CACHEDIR.TAG"), "Signature: 8a477f597d").unwrap();
 
-    let got = RealHost { scratch_root: PathBuf::new() }.symlinked_targets(&target);
+    let got = RealHost {
+        scratch_root: PathBuf::new(),
+    }
+    .symlinked_targets(&target);
     assert_eq!(
         got,
         vec![std::fs::canonicalize(&root).unwrap()],
@@ -1686,14 +1909,23 @@ fn symlinked_targets_is_empty_for_an_ordinary_non_symlinked_target_dir() {
     let d = testkit::TempDir::new("testenv-symlinked-targets-plain");
     let target = d.join("checkout").join("target");
     std::fs::create_dir_all(target.join("debug")).unwrap();
-    assert_eq!(RealHost { scratch_root: PathBuf::new() }.symlinked_targets(&target), Vec::<PathBuf>::new());
+    assert_eq!(
+        RealHost {
+            scratch_root: PathBuf::new()
+        }
+        .symlinked_targets(&target),
+        Vec::<PathBuf>::new()
+    );
 }
 
 #[test_id(t9dmwyw)]
 #[test]
 fn symlinked_targets_is_empty_for_a_target_dir_that_does_not_exist() {
     assert_eq!(
-        RealHost { scratch_root: PathBuf::new() }.symlinked_targets(Path::new("nonexistent/target")),
+        RealHost {
+            scratch_root: PathBuf::new()
+        }
+        .symlinked_targets(Path::new("nonexistent/target")),
         Vec::<PathBuf>::new()
     );
 }
@@ -1708,14 +1940,30 @@ fn real_copy_file_follows_a_symlinked_source_and_refuses_a_dangling_one() {
     std::fs::write(root.join("store/spira-config"), b"binary").unwrap();
     std::os::unix::fs::symlink("../store/spira-config", root.join("bin/spira-config")).unwrap();
     let dest = root.join("ctx/testenv/.stage");
-    assert_eq!(RealHost { scratch_root: PathBuf::new() }.copy_file(&root.join("bin/spira-config"), &dest), Ok(()));
+    assert_eq!(
+        RealHost {
+            scratch_root: PathBuf::new()
+        }
+        .copy_file(&root.join("bin/spira-config"), &dest),
+        Ok(())
+    );
     assert_eq!(std::fs::read(&dest).unwrap(), b"binary");
     assert!(!dest.symlink_metadata().unwrap().file_type().is_symlink());
     // a stale read-only file at the destination is replaced, not a reason to refuse
     std::fs::set_permissions(&dest, std::os::unix::fs::PermissionsExt::from_mode(0o444)).unwrap();
-    assert_eq!(RealHost { scratch_root: PathBuf::new() }.copy_file(&root.join("bin/spira-config"), &dest), Ok(()));
+    assert_eq!(
+        RealHost {
+            scratch_root: PathBuf::new()
+        }
+        .copy_file(&root.join("bin/spira-config"), &dest),
+        Ok(())
+    );
     std::os::unix::fs::symlink("../store/absent", root.join("bin/dangling")).unwrap();
-    assert!(RealHost { scratch_root: PathBuf::new() }.copy_file(&root.join("bin/dangling"), &dest).is_err());
+    assert!(RealHost {
+        scratch_root: PathBuf::new()
+    }
+    .copy_file(&root.join("bin/dangling"), &dest)
+    .is_err());
 }
 
 #[test_id(tgb0brv)]
@@ -1726,10 +1974,19 @@ fn up_no_build_with_an_absent_image_is_image_not_ready_and_never_builds() {
     f.when(&["image", "exists"], 1, "");
     let c = conf("h");
     assert_eq!(
-        Driver { host: &f, conf: &c }.cmd_up(&args(&["--name", "n", "--checkout", "wt", "--no-build"])),
+        Driver { host: &f, conf: &c }.cmd_up(&args(&[
+            "--name",
+            "n",
+            "--checkout",
+            "wt",
+            "--no-build"
+        ])),
         RC_IMAGE_NOT_READY
     );
-    assert!(f.calls_with("build").is_empty(), "a bounded trial never builds");
+    assert!(
+        f.calls_with("build").is_empty(),
+        "a bounded trial never builds"
+    );
     assert!(f.calls_with("run").is_empty());
 }
 
@@ -1740,7 +1997,13 @@ fn up_no_build_with_the_image_present_boots() {
     booting(&f);
     let c = conf("h");
     assert_eq!(
-        Driver { host: &f, conf: &c }.cmd_up(&args(&["--name", "n", "--checkout", "wt", "--no-build"])),
+        Driver { host: &f, conf: &c }.cmd_up(&args(&[
+            "--name",
+            "n",
+            "--checkout",
+            "wt",
+            "--no-build"
+        ])),
         0
     );
 }
@@ -1759,8 +2022,18 @@ fn a_cold_build_runs_in_a_temp_copy_of_the_harness_and_removes_it_either_way() {
         let c = conf("h");
         Driver { host: &f, conf: &c }.cmd_image();
         assert_eq!(*f.contexts.borrow(), vec![PathBuf::from("h/spira")]);
-        assert_eq!(*f.removed_trees.borrow(), vec![PathBuf::from("s/image-build-500-0")], "rc {rc}");
-        assert!(f.copies.borrow().iter().all(|(_, to)| to.starts_with("s/image-build-500-0/context")), "nothing is written into the harness");
+        assert_eq!(
+            *f.removed_trees.borrow(),
+            vec![PathBuf::from("s/image-build-500-0")],
+            "rc {rc}"
+        );
+        assert!(
+            f.copies
+                .borrow()
+                .iter()
+                .all(|(_, to)| to.starts_with("s/image-build-500-0/context")),
+            "nothing is written into the harness"
+        );
     }
 }
 
@@ -1792,11 +2065,18 @@ fn two_trees_with_different_containerfiles_yield_different_image_tags() {
     harness(&f, "h");
     harness(&f, "a");
     harness(&f, "b");
-    f.file("b/spira/testenv/Containerfile", "FROM ubuntu:24.04\nRUN apt-get install bubblewrap\n");
+    f.file(
+        "b/spira/testenv/Containerfile",
+        "FROM ubuntu:24.04\nRUN apt-get install bubblewrap\n",
+    );
     let c = conf("h");
     let (a, b) = (tree_tag(&f, &c, "a"), tree_tag(&f, &c, "b"));
     assert_ne!(a, b);
-    assert_eq!(a, tag_of(&f, &c).unwrap(), "an identical Containerfile is the installed tag");
+    assert_eq!(
+        a,
+        tag_of(&f, &c).unwrap(),
+        "an identical Containerfile is the installed tag"
+    );
 }
 
 #[test_id(t7eddy3)]
@@ -1814,7 +2094,10 @@ fn up_runs_the_image_of_the_checkouts_own_containerfile() {
     let f = Fake::new();
     booting(&f);
     harness(&f, "wt");
-    f.file("wt/spira/testenv/Containerfile", "FROM ubuntu:24.04\nRUN apt-get install bubblewrap\n");
+    f.file(
+        "wt/spira/testenv/Containerfile",
+        "FROM ubuntu:24.04\nRUN apt-get install bubblewrap\n",
+    );
     let c = conf("h");
     let want = tree_tag(&f, &c, "wt");
     assert_ne!(want, tag_of(&f, &c).unwrap());
@@ -1824,7 +2107,8 @@ fn up_runs_the_image_of_the_checkouts_own_containerfile() {
     );
     let run = &f.calls_with("run")[0];
     assert!(
-        run.iter().any(|a| a == &format!("localhost/spira-testenv:{want}")),
+        run.iter()
+            .any(|a| a == &format!("localhost/spira-testenv:{want}")),
         "run used {run:?}"
     );
 }
@@ -1835,13 +2119,19 @@ fn image_builds_the_trees_own_tag_and_a_malformed_tree_flag_is_usage() {
     let f = Fake::new();
     harness(&f, "h");
     harness(&f, "t");
-    f.file("t/spira/testenv/Containerfile", "FROM ubuntu:24.04\nRUN apt-get install bubblewrap\n");
+    f.file(
+        "t/spira/testenv/Containerfile",
+        "FROM ubuntu:24.04\nRUN apt-get install bubblewrap\n",
+    );
     f.when(&["image", "exists"], 1, "");
     let c = conf("h");
     let d = Driver { host: &f, conf: &c };
     let want = tree_tag(&f, &c, "t");
     assert_eq!(d.dispatch(&args(&["image", "--tree", "t"])), 0);
-    assert_eq!(f.out.borrow().last().cloned(), Some(format!("localhost/spira-testenv:{want}")));
+    assert_eq!(
+        f.out.borrow().last().cloned(),
+        Some(format!("localhost/spira-testenv:{want}"))
+    );
     assert_eq!(d.dispatch(&args(&["tag", "--tree"])), 1);
     assert_eq!(d.dispatch(&args(&["tag", "--tree", ""])), 1);
 }
@@ -1858,8 +2148,22 @@ fn images_json(rows: &[(&str, &str, i64)]) -> String {
 
 fn store_with(f: &Fake, rows: &[(&str, &str, i64)]) {
     f.when(&["ps"], 0, "[]");
-    f.when(&["images", "--format", "json", "--filter", "reference=localhost/spira-testenv"], 0, &images_json(rows));
-    f.when(&["images", "--format", "json", "--filter", "dangling=true"], 0, "[]");
+    f.when(
+        &[
+            "images",
+            "--format",
+            "json",
+            "--filter",
+            "reference=localhost/spira-testenv",
+        ],
+        0,
+        &images_json(rows),
+    );
+    f.when(
+        &["images", "--format", "json", "--filter", "dangling=true"],
+        0,
+        "[]",
+    );
 }
 
 fn removed(f: &Fake) -> Vec<String> {
@@ -1870,21 +2174,42 @@ fn removed(f: &Fake) -> Vec<String> {
 #[test]
 fn a_prune_keeps_the_landing_refs_image_though_it_is_older_than_the_predecessor() {
     let f = Fake::new();
-    store_with(&f, &[("new", "n", 400), ("pred", "p", 300), ("mainimg", "m", 100), ("fourth", "f", 200)]);
+    store_with(
+        &f,
+        &[
+            ("new", "n", 400),
+            ("pred", "p", 300),
+            ("mainimg", "m", 100),
+            ("fourth", "f", 200),
+        ],
+    );
     let c = conf("h");
     let landing = Landing::Image("localhost/spira-testenv:m".into());
-    Driver { host: &f, conf: &c }.with_store(|st| st.prune_images("localhost/spira-testenv:n", &landing, None));
+    Driver { host: &f, conf: &c }
+        .with_store(|st| st.prune_images("localhost/spira-testenv:n", &landing, None));
     assert_eq!(removed(&f), ["fourth"]);
 }
 
 #[test_id(tpujyi1)]
 #[test]
 fn a_prune_removes_no_tagged_image_when_the_landing_image_is_absent_or_unknown() {
-    for landing in [Landing::Image("localhost/spira-testenv:gone".into()), Landing::Unknown] {
+    for landing in [
+        Landing::Image("localhost/spira-testenv:gone".into()),
+        Landing::Unknown,
+    ] {
         let f = Fake::new();
-        store_with(&f, &[("new", "n", 400), ("pred", "p", 300), ("old", "o", 100), ("older", "q", 50)]);
+        store_with(
+            &f,
+            &[
+                ("new", "n", 400),
+                ("pred", "p", 300),
+                ("old", "o", 100),
+                ("older", "q", 50),
+            ],
+        );
         let c = conf("h");
-        Driver { host: &f, conf: &c }.with_store(|st| st.prune_images("localhost/spira-testenv:n", &landing, None));
+        Driver { host: &f, conf: &c }
+            .with_store(|st| st.prune_images("localhost/spira-testenv:n", &landing, None));
         assert!(removed(&f).is_empty(), "{landing:?}: {:?}", removed(&f));
     }
 }
@@ -1893,9 +2218,14 @@ fn a_prune_removes_no_tagged_image_when_the_landing_image_is_absent_or_unknown()
 #[test]
 fn a_prune_with_no_registered_repository_keeps_only_current_and_predecessor() {
     let f = Fake::new();
-    store_with(&f, &[("new", "n", 400), ("pred", "p", 300), ("old", "o", 100)]);
+    store_with(
+        &f,
+        &[("new", "n", 400), ("pred", "p", 300), ("old", "o", 100)],
+    );
     let c = conf("h");
-    Driver { host: &f, conf: &c }.with_store(|st| st.prune_images("localhost/spira-testenv:n", &Landing::Unregistered, None));
+    Driver { host: &f, conf: &c }.with_store(|st| {
+        st.prune_images("localhost/spira-testenv:n", &Landing::Unregistered, None)
+    });
     assert_eq!(removed(&f), ["old"]);
 }
 
@@ -1906,15 +2236,33 @@ fn the_landing_image_is_the_tag_of_the_landing_refs_own_closure_and_an_unreadabl
     harness(&f, "land");
     let c = conf("h");
     *f.landing.borrow_mut() = Some(Ok(PathBuf::from("land")));
-    let tag = Driver { host: &f, conf: &Conf { harness: Some("land".into()), ..c.clone() } }.image_tag().unwrap();
-    assert_eq!(Driver { host: &f, conf: &c }.landing(), Landing::Image(format!("localhost/spira-testenv:{tag}")));
-    assert_eq!(*f.removed_trees.borrow(), vec![PathBuf::from("land")], "the scratch closure is removed");
+    let tag = Driver {
+        host: &f,
+        conf: &Conf {
+            harness: Some("land".into()),
+            ..c.clone()
+        },
+    }
+    .image_tag()
+    .unwrap();
+    assert_eq!(
+        Driver { host: &f, conf: &c }.landing(),
+        Landing::Image(format!("localhost/spira-testenv:{tag}"))
+    );
+    assert_eq!(
+        *f.removed_trees.borrow(),
+        vec![PathBuf::from("land")],
+        "the scratch closure is removed"
+    );
     *f.landing.borrow_mut() = Some(Ok(PathBuf::from("empty")));
     assert_eq!(Driver { host: &f, conf: &c }.landing(), Landing::Unknown);
     *f.landing.borrow_mut() = Some(Err("no ref".into()));
     assert_eq!(Driver { host: &f, conf: &c }.landing(), Landing::Unknown);
     *f.landing.borrow_mut() = None;
-    assert_eq!(Driver { host: &f, conf: &c }.landing(), Landing::Unregistered);
+    assert_eq!(
+        Driver { host: &f, conf: &c }.landing(),
+        Landing::Unregistered
+    );
 }
 
 #[test_id(tgedrbw)]
@@ -1925,7 +2273,10 @@ fn cargos_json_names_the_executable_wherever_the_target_directory_is() {
         "{\"reason\":\"compiler-artifact\",\"target\":{\"name\":\"spira-config\"},\"executable\":\"t/dir/release/spira-config\"}\n",
         "{\"reason\":\"build-finished\",\"success\":true}\n"
     );
-    assert_eq!(executable_from_cargo_json(out, "spira-config"), Some(PathBuf::from("t/dir/release/spira-config")));
+    assert_eq!(
+        executable_from_cargo_json(out, "spira-config"),
+        Some(PathBuf::from("t/dir/release/spira-config"))
+    );
     assert_eq!(executable_from_cargo_json(out, "other"), None);
 }
 
@@ -1963,7 +2314,10 @@ fn the_image_takes_git_python3_tmux_flock_tar_and_gunzip_from_nix_not_apt() {
     let text = shipped_containerfile();
     let nix = run_block(&text, "AS nix-tools", "nix --extra-experimental-features");
     for pkg in ["git", "python3", "tmux", "util-linux", "gnutar", "gzip"] {
-        assert!(nix.contains(&format!("#{pkg}\"")), "nix build list lacks {pkg}");
+        assert!(
+            nix.contains(&format!("#{pkg}\"")),
+            "nix build list lacks {pkg}"
+        );
     }
     let apt = run_block(&text, "ubuntu:24.04", "bubblewrap");
     for pkg in ["git", "tmux", "python3"] {
@@ -1973,7 +2327,8 @@ fn the_image_takes_git_python3_tmux_flock_tar_and_gunzip_from_nix_not_apt() {
         );
     }
     assert!(
-        nix.contains("*-util-linux-*) [ \"$n\" = flock ] || continue;;") && nix.contains("\"$p\"/bin/*"),
+        nix.contains("*-util-linux-*) [ \"$n\" = flock ] || continue;;")
+            && nix.contains("\"$p\"/bin/*"),
         "util-linux must link only flock, every other package its whole bin/"
     );
     let at = |needle: &str| text.find(needle).unwrap_or_else(|| panic!("no {needle:?}"));
@@ -1986,7 +2341,11 @@ fn the_image_takes_git_python3_tmux_flock_tar_and_gunzip_from_nix_not_apt() {
         .split("apt-get purge")
         .nth(1)
         .and_then(|t| t.split("&&").next())
-        .map(|t| t.split_whitespace().filter(|w| !w.starts_with('-')).collect())
+        .map(|t| {
+            t.split_whitespace()
+                .filter(|w| !w.starts_with('-'))
+                .collect()
+        })
         .unwrap_or_default();
     assert_eq!(
         purged,

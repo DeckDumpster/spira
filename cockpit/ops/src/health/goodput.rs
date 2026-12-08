@@ -27,7 +27,10 @@ fn wrap(text: &str, width: i64, indent: &str) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut line = indent.to_string();
     for word in text.split(' ').filter(|w| !w.is_empty()) {
-        let word: String = word.chars().take(width.saturating_sub(indent.len() + 2)).collect();
+        let word: String = word
+            .chars()
+            .take(width.saturating_sub(indent.len() + 2))
+            .collect();
         let fresh = line.trim().is_empty();
         if !fresh && line.chars().count() + 1 + word.chars().count() > width {
             lines.push(std::mem::replace(&mut line, format!("{indent}  ")));
@@ -51,37 +54,65 @@ fn top_text(snap: &Snapshot) -> Vec<String> {
 }
 
 fn row_text(snap: &Snapshot, i: usize, now: i64) -> String {
-    let k = |f: &str| snap.get(&format!("SP_GP_SEC{i}_{f}")).filter(|s| !s.is_empty());
-    let observed = k("AT").and_then(|a| a.parse::<i64>().ok()).filter(|at| *at >= super::ages::EPOCH_FLOOR);
-    let age = observed.map_or("age ?".to_string(), |at| format!("age {}s", (now - at).max(0)));
+    let k = |f: &str| {
+        snap.get(&format!("SP_GP_SEC{i}_{f}"))
+            .filter(|s| !s.is_empty())
+    };
+    let observed = k("AT")
+        .and_then(|a| a.parse::<i64>().ok())
+        .filter(|at| *at >= super::ages::EPOCH_FLOOR);
+    let age = observed.map_or("age ?".to_string(), |at| {
+        format!("age {}s", (now - at).max(0))
+    });
     format!("{} {age} {}", or_q(k("REF")), or_q(k("FRESH")))
 }
 
 /// The plain lines, shared by the pane (which styles them) and loom (which prints them).
 pub fn view(snap: &Snapshot, cols: i64, now: i64) -> View {
-    let top = top_text(snap).iter().flat_map(|l| wrap(l, cols, "")).collect();
+    let top = top_text(snap)
+        .iter()
+        .flat_map(|l| wrap(l, cols, ""))
+        .collect();
     let mut rows = vec!["SECTIONS".to_string()];
     let mut row_stale = vec![false];
-    match snap.get("SP_GP_SEC_N").and_then(|n| n.parse::<usize>().ok()) {
+    match snap
+        .get("SP_GP_SEC_N")
+        .and_then(|n| n.parse::<usize>().ok())
+    {
         Some(n) => {
             for i in 0..n {
                 let lines = wrap(&row_text(snap, i, now), cols, "  ");
-                row_stale.extend(std::iter::repeat_n(snap.get(&format!("SP_GP_SEC{i}_FRESH")) == Some("stale"), lines.len()));
+                row_stale.extend(std::iter::repeat_n(
+                    snap.get(&format!("SP_GP_SEC{i}_FRESH")) == Some("stale"),
+                    lines.len(),
+                ));
                 rows.extend(lines);
             }
         }
         None => rows[0].push_str(" ?"),
     }
-    View { top, rows, row_stale }
+    View {
+        top,
+        rows,
+        row_stale,
+    }
 }
 
 pub fn top_lines(snap: &Snapshot, cols: i64, now: i64) -> Vec<String> {
-    view(snap, cols, now).top.into_iter().map(|l| format!("{B}{l}{RST}")).collect()
+    view(snap, cols, now)
+        .top
+        .into_iter()
+        .map(|l| format!("{B}{l}{RST}"))
+        .collect()
 }
 
 pub fn sections_section(snap: &Snapshot, cols: i64, now: i64) -> Vec<String> {
     let v = view(snap, cols, now);
-    v.rows.into_iter().zip(v.row_stale).map(|(l, stale)| format!("{}{l}{RST}", if stale { WARN } else { DIM })).collect()
+    v.rows
+        .into_iter()
+        .zip(v.row_stale)
+        .map(|(l, stale)| format!("{}{l}{RST}", if stale { WARN } else { DIM }))
+        .collect()
 }
 
 #[cfg(test)]
@@ -128,19 +159,37 @@ mod tests {
     #[test_id(tn4qt0l)]
     #[test]
     fn each_section_has_one_row_with_its_age_and_freshness() {
-        let rows = sections_section(&snap(), 120, NOW).iter().map(|r| strip(r)).collect::<Vec<_>>();
+        let rows = sections_section(&snap(), 120, NOW)
+            .iter()
+            .map(|r| strip(r))
+            .collect::<Vec<_>>();
         for (r, want) in [("dwarf-fleet/pokebot", "12s"), ("lifecycle/all", "40s")] {
             assert_eq!(rows.iter().filter(|l| l.contains(r)).count(), 1, "{rows:?}");
-            assert!(rows.iter().any(|l| l.contains(r) && l.contains(want)), "{rows:?}");
+            assert!(
+                rows.iter().any(|l| l.contains(r) && l.contains(want)),
+                "{rows:?}"
+            );
         }
-        let stale = rows.iter().find(|l| l.contains("alarms/all")).expect("a row for alarms/all");
-        assert!(stale.contains("stale") && stale.contains("age ?"), "{stale}");
+        let stale = rows
+            .iter()
+            .find(|l| l.contains("alarms/all"))
+            .expect("a row for alarms/all");
+        assert!(
+            stale.contains("stale") && stale.contains("age ?"),
+            "{stale}"
+        );
     }
 
     #[test_id(t7eybtu)]
     #[test]
     fn a_declared_none_floor_reads_no_floor_not_a_question_mark() {
-        let head = view(&Snapshot::parse("SP_GP_RATE='74'\nSP_GP_TARGET='-'\n"), 200, NOW).top[0].clone();
+        let head = view(
+            &Snapshot::parse("SP_GP_RATE='74'\nSP_GP_TARGET='-'\n"),
+            200,
+            NOW,
+        )
+        .top[0]
+            .clone();
         assert_eq!(head, "GOODPUT 74/day, no floor");
     }
 
@@ -149,8 +198,15 @@ mod tests {
     fn with_nothing_read_everything_reads_a_question_mark_and_nothing_reads_zero() {
         let none = Snapshot::parse("SP_GP_SEC_N='0'\n");
         let top = strip(&top_lines(&none, 120, NOW).join("\n"));
-        assert!(top.contains("GOODPUT ?/day of ?") && !top.contains('0'), "{top}");
-        let rows = sections_section(&Snapshot::parse(""), 120, NOW).iter().map(|r| strip(r)).collect::<Vec<_>>().join("\n");
+        assert!(
+            top.contains("GOODPUT ?/day of ?") && !top.contains('0'),
+            "{top}"
+        );
+        let rows = sections_section(&Snapshot::parse(""), 120, NOW)
+            .iter()
+            .map(|r| strip(r))
+            .collect::<Vec<_>>()
+            .join("\n");
         assert!(rows.contains('?') && !rows.contains('0'), "{rows}");
     }
 
@@ -172,7 +228,18 @@ mod tests {
     fn only_the_rows_of_a_stale_section_take_the_warning_colour() {
         let rows = sections_section(&snap(), 30, NOW);
         let warned: Vec<&String> = rows.iter().filter(|r| r.starts_with(WARN)).collect();
-        assert!(!warned.is_empty() && warned.iter().all(|r| strip(r).contains("alarms") || strip(r).starts_with("    ")), "{rows:?}");
-        assert!(rows.iter().filter(|r| strip(r).contains("dwarf-fleet")).all(|r| r.starts_with(DIM)), "{rows:?}");
+        assert!(
+            !warned.is_empty()
+                && warned
+                    .iter()
+                    .all(|r| strip(r).contains("alarms") || strip(r).starts_with("    ")),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .filter(|r| strip(r).contains("dwarf-fleet"))
+                .all(|r| r.starts_with(DIM)),
+            "{rows:?}"
+        );
     }
 }

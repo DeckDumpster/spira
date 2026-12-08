@@ -1,10 +1,13 @@
 //! `HttpMargin`: the reader over HTTP with a bearer token read from a file at each use.
 
-use crate::{Anchor, Changes, Collection, CollectionInfo, Comment, CommentRef, Doc, DocRef, Margin, Source, Thread, TOKEN_FILE_KEY, URL_KEY};
+use crate::{
+    Anchor, Changes, Collection, CollectionInfo, Comment, CommentRef, Doc, DocRef, Margin, Source,
+    Thread, TOKEN_FILE_KEY, URL_KEY,
+};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
-use std::collections::HashMap;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::time::Duration;
 
 pub const CALL_SECS: u64 = 5;
@@ -24,15 +27,22 @@ impl HttpMargin {
         let get = |k: &str| -> Result<String, String> {
             let v = cfg(k)?;
             if v.trim().is_empty() {
-                return Err(format!("{k} is empty; name it in the config, it has no default"));
+                return Err(format!(
+                    "{k} is empty; name it in the config, it has no default"
+                ));
             }
             Ok(v.trim().to_string())
         };
-        Ok(HttpMargin { base: get(URL_KEY)?.trim_end_matches('/').to_string(), token_file: get(TOKEN_FILE_KEY)?, timeout: Duration::from_secs(CALL_SECS) })
+        Ok(HttpMargin {
+            base: get(URL_KEY)?.trim_end_matches('/').to_string(),
+            token_file: get(TOKEN_FILE_KEY)?,
+            timeout: Duration::from_secs(CALL_SECS),
+        })
     }
 
     fn token(&self) -> Result<String, String> {
-        let text = std::fs::read_to_string(&self.token_file).map_err(|e| format!("{TOKEN_FILE_KEY}: cannot read {}: {e}", self.token_file))?;
+        let text = std::fs::read_to_string(&self.token_file)
+            .map_err(|e| format!("{TOKEN_FILE_KEY}: cannot read {}: {e}", self.token_file))?;
         let t = text.trim();
         if t.is_empty() {
             return Err(format!("{TOKEN_FILE_KEY}: {} is empty", self.token_file));
@@ -40,13 +50,32 @@ impl HttpMargin {
         Ok(t.to_string())
     }
 
-    fn call<T: DeserializeOwned>(&self, method: &str, route: &str, body: Option<&Value>, timeout: Duration) -> Result<T, String> {
+    fn call<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        route: &str,
+        body: Option<&Value>,
+        timeout: Duration,
+    ) -> Result<T, String> {
         let token = self.token()?;
         let url = format!("{}{route}", self.base);
-        let silent = |why: String| format!("the reader at {} did not answer {method} {}: {why}", self.base, route.split('?').next().unwrap_or(route));
-        let req = ureq::AgentBuilder::new().timeout(timeout).build().request(method, &url).set("Authorization", &format!("Bearer {token}")).set("Accept", "application/json");
+        let silent = |why: String| {
+            format!(
+                "the reader at {} did not answer {method} {}: {why}",
+                self.base,
+                route.split('?').next().unwrap_or(route)
+            )
+        };
+        let req = ureq::AgentBuilder::new()
+            .timeout(timeout)
+            .build()
+            .request(method, &url)
+            .set("Authorization", &format!("Bearer {token}"))
+            .set("Accept", "application/json");
         let sent = match body {
-            Some(b) => req.set("Content-Type", "application/json").send_string(&b.to_string()),
+            Some(b) => req
+                .set("Content-Type", "application/json")
+                .send_string(&b.to_string()),
             None => req.call(),
         };
         match sent {
@@ -59,7 +88,12 @@ impl HttpMargin {
         }
     }
 
-    fn quick<T: DeserializeOwned>(&self, method: &str, route: &str, body: Option<&Value>) -> Result<T, String> {
+    fn quick<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        route: &str,
+        body: Option<&Value>,
+    ) -> Result<T, String> {
         self.call(method, route, body, self.timeout)
     }
 }
@@ -134,25 +168,55 @@ struct Resolver<'a> {
 impl Resolver<'_> {
     fn doc_ref(&mut self, version_id: i64) -> Result<DocRef, String> {
         if let Some(d) = self.docs.iter().find(|d| d.version_id == version_id) {
-            return Ok(DocRef { id: d.id.clone(), version: d.version, path: d.path.clone() });
+            return Ok(DocRef {
+                id: d.id.clone(),
+                version: d.version,
+                path: d.path.clone(),
+            });
         }
         for d in &self.docs {
             if !self.versions.contains_key(&d.id) {
-                let all = self.reader.paged::<WireVersion>(&format!("{API}/documents/{}/versions", d.id))?;
+                let all = self
+                    .reader
+                    .paged::<WireVersion>(&format!("{API}/documents/{}/versions", d.id))?;
                 self.versions.insert(d.id.clone(), all);
             }
             if let Some(v) = self.versions[&d.id].iter().find(|v| v.id == version_id) {
-                return Ok(DocRef { id: d.id.clone(), version: v.number, path: d.path.clone() });
+                return Ok(DocRef {
+                    id: d.id.clone(),
+                    version: v.number,
+                    path: d.path.clone(),
+                });
             }
         }
-        Err(format!("the reader holds no document version {version_id} in this collection"))
+        Err(format!(
+            "the reader holds no document version {version_id} in this collection"
+        ))
     }
 
     fn thread(&mut self, t: WireThread) -> Result<Thread, String> {
         let document = self.doc_ref(t.version_id)?;
-        let anchor = Anchor { path: document.path.clone(), first: t.first_line, last: t.last_line };
-        let comments = t.comments.into_iter().map(|c| Comment { id: c.id, author: c.author, body: c.body, created_at_ms: c.created_at * 1000 }).collect();
-        Ok(Thread { id: t.id, document, anchor, comments })
+        let anchor = Anchor {
+            path: document.path.clone(),
+            first: t.first_line,
+            last: t.last_line,
+        };
+        let comments = t
+            .comments
+            .into_iter()
+            .map(|c| Comment {
+                id: c.id,
+                author: c.author,
+                body: c.body,
+                created_at_ms: c.created_at * 1000,
+            })
+            .collect();
+        Ok(Thread {
+            id: t.id,
+            document,
+            anchor,
+            comments,
+        })
     }
 }
 
@@ -162,7 +226,10 @@ impl HttpMargin {
         let mut out = Vec::new();
         let mut after: Option<String> = None;
         loop {
-            let at = after.as_ref().map(|a| format!("&after={a}")).unwrap_or_default();
+            let at = after
+                .as_ref()
+                .map(|a| format!("&after={a}"))
+                .unwrap_or_default();
             let page: Page<T> = self.quick("GET", &format!("{route}?limit={PAGE}{at}"), None)?;
             out.extend(page.items);
             match page.next {
@@ -173,39 +240,80 @@ impl HttpMargin {
     }
 
     fn resolver(&self, collection: &str) -> Result<Resolver<'_>, String> {
-        let c: WireCollection = self.quick("GET", &format!("{API}/collections/{collection}"), None)?;
-        Ok(Resolver { reader: self, docs: c.documents, versions: HashMap::new() })
+        let c: WireCollection =
+            self.quick("GET", &format!("{API}/collections/{collection}"), None)?;
+        Ok(Resolver {
+            reader: self,
+            docs: c.documents,
+            versions: HashMap::new(),
+        })
     }
 }
 
 impl Margin for HttpMargin {
-    fn post_collection(&self, title: &str, cover: &str, docs: &[Doc], source: Option<&Source>) -> Result<Collection, String> {
+    fn post_collection(
+        &self,
+        title: &str,
+        cover: &str,
+        docs: &[Doc],
+        source: Option<&Source>,
+    ) -> Result<Collection, String> {
         let mut body = json!({"title": title, "cover_note": cover, "documents": docs});
         if let Some(s) = source {
             body["source"] = json!(s);
         }
         let made: Created = self.quick("POST", &format!("{API}/collections"), Some(&body))?;
-        Ok(Collection { id: made.id, url: made.url })
+        Ok(Collection {
+            id: made.id,
+            url: made.url,
+        })
     }
 
-    fn post_comment(&self, collection: &str, anchor: &Anchor, body: &str, held: bool, in_reply_to: Option<&str>) -> Result<CommentRef, String> {
+    fn post_comment(
+        &self,
+        collection: &str,
+        anchor: &Anchor,
+        body: &str,
+        held: bool,
+        in_reply_to: Option<&str>,
+    ) -> Result<CommentRef, String> {
         let thread: WireThread = match in_reply_to {
             Some(tid) => self.quick("POST", &format!("{API}/threads/{tid}/comments"), Some(&json!({"body": body, "held": held})))?,
             None => self.quick("POST", &format!("{API}/collections/{collection}/threads"), Some(&json!({"path": anchor.path, "first_line": anchor.first, "last_line": anchor.last, "body": body, "held": held})))?,
         };
-        Ok(CommentRef { url: format!("{}/c/{collection}#thread-{}", self.base, thread.id), thread: thread.id })
+        Ok(CommentRef {
+            url: format!("{}/c/{collection}#thread-{}", self.base, thread.id),
+            thread: thread.id,
+        })
     }
 
     fn post_version(&self, document: &str, text: &str) -> Result<u64, String> {
-        let v: WireVersion = self.quick("POST", &format!("{API}/documents/{document}/versions"), Some(&json!({"text": text})))?;
+        let v: WireVersion = self.quick(
+            "POST",
+            &format!("{API}/documents/{document}/versions"),
+            Some(&json!({"text": text})),
+        )?;
         Ok(v.number)
     }
 
     fn collection(&self, id: &str) -> Result<CollectionInfo, String> {
         let c: WireCollection = self.quick("GET", &format!("{API}/collections/{id}"), None)?;
         let published_at_ms = (c.state == "published").then_some(c.updated_at * 1000);
-        let documents = c.documents.into_iter().map(|d| DocRef { id: d.id, version: d.version, path: d.path }).collect();
-        Ok(CollectionInfo { state: c.state, published_at_ms, title: c.title, documents })
+        let documents = c
+            .documents
+            .into_iter()
+            .map(|d| DocRef {
+                id: d.id,
+                version: d.version,
+                path: d.path,
+            })
+            .collect();
+        Ok(CollectionInfo {
+            state: c.state,
+            published_at_ms,
+            title: c.title,
+            documents,
+        })
     }
 
     fn thread(&self, collection: &str, id: &str) -> Result<Thread, String> {
@@ -214,18 +322,31 @@ impl Margin for HttpMargin {
     }
 
     fn threads(&self, collection: &str) -> Result<Vec<Thread>, String> {
-        let wire: Vec<WireThread> = self.paged(&format!("{API}/collections/{collection}/threads"))?;
+        let wire: Vec<WireThread> =
+            self.paged(&format!("{API}/collections/{collection}/threads"))?;
         let mut resolver = self.resolver(collection)?;
         wire.into_iter().map(|t| resolver.thread(t)).collect()
     }
 
     fn document_text(&self, document: &str, version: u64) -> Result<String, String> {
-        let v: Value = self.quick("GET", &format!("{API}/documents/{document}/versions/{version}"), None)?;
-        v.get("text").and_then(Value::as_str).map(str::to_string).ok_or_else(|| "the reader's reply to a document read has no `text`".to_string())
+        let v: Value = self.quick(
+            "GET",
+            &format!("{API}/documents/{document}/versions/{version}"),
+            None,
+        )?;
+        v.get("text")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| "the reader's reply to a document read has no `text`".to_string())
     }
 
     fn close(&self, collection: &str) -> Result<(), String> {
-        self.quick::<Value>("PATCH", &format!("{API}/collections/{collection}"), Some(&json!({"state": "closed"}))).map(|_| ())
+        self.quick::<Value>(
+            "PATCH",
+            &format!("{API}/collections/{collection}"),
+            Some(&json!({"state": "closed"})),
+        )
+        .map(|_| ())
     }
 }
 
@@ -247,20 +368,35 @@ impl ChangesRequest {
     pub fn reply(&self, status: u16, body: &str) -> Result<Changes, String> {
         let route = self.route();
         if status >= 400 {
-            return Err(format!("the reader at {} refused GET {}: HTTP {status}: {}", self.base, route.split('?').next().unwrap_or(route), body.trim().chars().take(300).collect::<String>()));
+            return Err(format!(
+                "the reader at {} refused GET {}: HTTP {status}: {}",
+                self.base,
+                route.split('?').next().unwrap_or(route),
+                body.trim().chars().take(300).collect::<String>()
+            ));
         }
         let got: WireChanges = serde_json::from_str(body).map_err(|e| format!("the reader at {} answered GET {route} with a reply that is not the expected JSON: {e}", self.base))?;
-        Ok(Changes { through: got.last_seq, changes: got.changes })
+        Ok(Changes {
+            through: got.last_seq,
+            changes: got.changes,
+        })
     }
 
     /// A transport failure, with the token redacted.
     pub fn silent(&self, why: &str) -> String {
         let route = self.route();
-        format!("the reader at {} did not answer GET {}: {}", self.base, route.split('?').next().unwrap_or(route), why.replace(&self.token, "<token>"))
+        format!(
+            "the reader at {} did not answer GET {}: {}",
+            self.base,
+            route.split('?').next().unwrap_or(route),
+            why.replace(&self.token, "<token>")
+        )
     }
 
     fn route(&self) -> &str {
-        self.url.strip_prefix(self.base.as_str()).unwrap_or(&self.url)
+        self.url
+            .strip_prefix(self.base.as_str())
+            .unwrap_or(&self.url)
     }
 }
 
@@ -268,7 +404,12 @@ impl HttpMargin {
     /// The request for the changes after `after`, held up to `hold_secs`; reads the token file.
     pub fn changes_request(&self, after: u64, hold_secs: u64) -> Result<ChangesRequest, String> {
         let wait = hold_secs.min(MAX_WAIT_SECS);
-        Ok(ChangesRequest { base: self.base.clone(), url: format!("{}{API}/changes?after={after}&wait={wait}", self.base), token: self.token()?, timeout: self.timeout + Duration::from_secs(wait) })
+        Ok(ChangesRequest {
+            base: self.base.clone(),
+            url: format!("{}{API}/changes?after={after}&wait={wait}", self.base),
+            token: self.token()?,
+            timeout: self.timeout + Duration::from_secs(wait),
+        })
     }
 }
 

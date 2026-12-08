@@ -20,14 +20,23 @@ pub const USAGE: &str = "usage: round-vm release <handle>|run <tree-dir> [--suit
 pub(crate) const SALVAGE_WITHIN: Duration = Duration::from_secs(3);
 
 fn secs_env(key: &str, default: u64) -> Duration {
-    Duration::from_secs(std::env::var(key).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(default))
+    Duration::from_secs(
+        std::env::var(key)
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(default),
+    )
 }
 
 /// One attempt's worth of provider, built from config and pve.env read NOW (G7).
 pub fn real_attempt() -> Result<Attempt, String> {
     let cfg = Config::load()?;
-    let pubkey = std::fs::read_to_string(&cfg.host_pubkey)
-        .map_err(|_| format!("round-vm: SPIRA_ROUND_VM_HOST_PUBKEY not readable: {}", cfg.host_pubkey.display()))?;
+    let pubkey = std::fs::read_to_string(&cfg.host_pubkey).map_err(|_| {
+        format!(
+            "round-vm: SPIRA_ROUND_VM_HOST_PUBKEY not readable: {}",
+            cfg.host_pubkey.display()
+        )
+    })?;
     let env = PveEnv::load(&cfg.pve_env_path, &|k| std::env::var(k).ok())?;
     let transport = HttpTransport::new(&env)?;
     let local = Pve {
@@ -44,15 +53,27 @@ pub fn real_attempt() -> Result<Attempt, String> {
         iface: cfg.net_iface.clone(),
         ssh_user: cfg.ssh_user.clone(),
         pubkey,
-        timing: Timing { boot_tries: cfg.boot_tries, poll: cfg.boot_poll, gone_tries: 30 },
+        timing: Timing {
+            boot_tries: cfg.boot_tries,
+            poll: cfg.boot_poll,
+            gone_tries: 30,
+        },
     })
 }
 
-fn status_after_reap(factory: &dyn Fn() -> Result<Attempt, String>, pool: &Pool, rest: &[String]) -> Result<String, String> {
+fn status_after_reap(
+    factory: &dyn Fn() -> Result<Attempt, String>,
+    pool: &Pool,
+    rest: &[String],
+) -> Result<String, String> {
     if let Ok(attempt) = factory() {
         pool.reap_dead_holders(&attempt);
     }
-    if rest.is_empty() { pool.status() } else { pool.status_json().map(|j| format!("{j}\n")) }
+    if rest.is_empty() {
+        pool.status()
+    } else {
+        pool.status_json().map(|j| format!("{j}\n"))
+    }
 }
 
 pub fn pool_for(cfg: &Config) -> Pool {
@@ -75,7 +96,11 @@ pub fn no_panic(f: impl FnOnce() -> i32) -> i32 {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
         Ok(code) => code,
         Err(p) => {
-            let what = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_default();
+            let what = p
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| p.downcast_ref::<String>().cloned())
+                .unwrap_or_default();
             eprintln!("round-vm: internal fault (panic): {what} — exit {PANIC_EXIT}, no verdict");
             PANIC_EXIT
         }
@@ -111,24 +136,61 @@ fn preflight_plan_verb(args: &[String]) -> i32 {
     };
     let git = |extra: &[&str], paths: &[&str]| -> Option<String> {
         // batch-job: a local diff of the gate's own tree, run once per preflight
-        let out = std::process::Command::new("git").args(["-C", tree, "diff"]).args(extra).arg(format!("{base}...{head}")).args(paths).counted().output().ok()?;
-        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+        let out = std::process::Command::new("git")
+            .args(["-C", tree, "diff"])
+            .args(extra)
+            .arg(format!("{base}...{head}"))
+            .args(paths)
+            .counted()
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     };
-    let (Some(names), Some(diff)) = (git(&["--name-only"], &[]), git(&["-U0"], &["--", "round-vm/ami-setup.sh"])) else {
+    let (Some(names), Some(diff)) = (
+        git(&["--name-only"], &[]),
+        git(&["-U0"], &["--", "round-vm/ami-setup.sh"]),
+    ) else {
         eprintln!("round-image-preflight: cannot diff {base}...{head}");
         return 2;
     };
-    let diff: String = diff.lines().filter(|l| !l.starts_with("--- ") && !l.starts_with("+++ ")).map(|l| format!("{l}\n")).collect();
+    let diff: String = diff
+        .lines()
+        .filter(|l| !l.starts_with("--- ") && !l.starts_with("+++ "))
+        .map(|l| format!("{l}\n"))
+        .collect();
     // batch-job: one merge-base lookup in the gate's own tree
-    let from = std::process::Command::new("git").args(["-C", tree, "merge-base", base, head]).counted().output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    let from = std::process::Command::new("git")
+        .args(["-C", tree, "merge-base", base, head])
+        .counted()
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
     let show = |rev: &str, path: &str| -> Option<String> {
         // batch-job: reads one recipe input at a rev of the gate's own tree
-        let out = std::process::Command::new("git").args(["-C", tree, "show", &format!("{rev}:{path}")]).counted().output().ok()?;
-        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+        let out = std::process::Command::new("git")
+            .args(["-C", tree, "show", &format!("{rev}:{path}")])
+            .counted()
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     };
-    let touched = spira_config::recipe::drop_same_image(names.lines().collect::<Vec<&str>>(), |p| (from.as_deref().and_then(|f| show(f, p)), show(head, p)));
-    let head_setup = std::fs::read_to_string(std::path::Path::new(tree).join("round-vm/ami-setup.sh")).unwrap_or_default();
-    let hit: Vec<&str> = touched.iter().copied().filter(|p| tree_paths().contains(p)).collect();
+    let touched =
+        spira_config::recipe::drop_same_image(names.lines().collect::<Vec<&str>>(), |p| {
+            (from.as_deref().and_then(|f| show(f, p)), show(head, p))
+        });
+    let head_setup =
+        std::fs::read_to_string(std::path::Path::new(tree).join("round-vm/ami-setup.sh"))
+            .unwrap_or_default();
+    let hit: Vec<&str> = touched
+        .iter()
+        .copied()
+        .filter(|p| tree_paths().contains(p))
+        .collect();
     let single = |setup: &str| match apt_lines(setup).as_slice() {
         [line] => line.to_string(),
         _ => String::new(),
@@ -137,11 +199,21 @@ fn preflight_plan_verb(args: &[String]) -> i32 {
         PreflightPlan::Skip => ("skip", String::new(), false),
         PreflightPlan::PackageList { apt_line } => ("package-list", apt_line, false),
         PreflightPlan::FullSetup => {
-            let base_setup = from.as_deref().and_then(|f| show(f, "round-vm/ami-setup.sh"));
-            ("full", single(&head_setup), base_setup.is_some_and(|b| apt_lines(&b) == apt_lines(&head_setup)))
+            let base_setup = from
+                .as_deref()
+                .and_then(|f| show(f, "round-vm/ami-setup.sh"));
+            (
+                "full",
+                single(&head_setup),
+                base_setup.is_some_and(|b| apt_lines(&b) == apt_lines(&head_setup)),
+            )
         }
     };
-    println!("plan={plan}\nnpaths={npaths}\ntouched={}\napt_line={apt_line}\napt_same={}", hit.join(" "), u8::from(apt_same));
+    println!(
+        "plan={plan}\nnpaths={npaths}\ntouched={}\napt_line={apt_line}\napt_same={}",
+        hit.join(" "),
+        u8::from(apt_same)
+    );
     0
 }
 
@@ -183,7 +255,9 @@ pub fn main_with(args: Vec<String>) -> i32 {
             return 2;
         }
     }
-    if verb == "status" && !matches!(rest.as_slice(), [] | [_]) || verb == "status" && rest.first().is_some_and(|a| a != "--json") {
+    if verb == "status" && !matches!(rest.as_slice(), [] | [_])
+        || verb == "status" && rest.first().is_some_and(|a| a != "--json")
+    {
         eprintln!("round-vm status: usage: round-vm status [--json]");
         return 2;
     }
@@ -225,9 +299,16 @@ pub fn main_with(args: Vec<String>) -> i32 {
         return if verb == "run" { 2 } else { 1 };
     }
     let pool = pool_for(&cfg);
-    let alarm = MailAlarm { mail: "mail".into(), mailbox: cfg.mailbox.clone(), retry_secs: cfg.retry_interval.as_secs() };
+    let alarm = MailAlarm {
+        mail: "mail".into(),
+        mailbox: cfg.mailbox.clone(),
+        retry_secs: cfg.retry_interval.as_secs(),
+    };
     let factory = real_attempt;
-    let deps = Deps { factory: &factory, alarm: &alarm };
+    let deps = Deps {
+        factory: &factory,
+        alarm: &alarm,
+    };
 
     match verb.as_str() {
         "release" => match pool.release(&rest[0], ProcId::current(), &factory) {
@@ -248,21 +329,36 @@ pub fn main_with(args: Vec<String>) -> i32 {
             }
         },
         "template" | "refresh" => {
-            let Some(a) = template_args.as_ref() else { return 2 };
+            let Some(a) = template_args.as_ref() else {
+                return 2;
+            };
             let refresh = verb == "refresh";
             no_panic(|| template(&cfg, a, refresh, &pool))
         }
         "run" => {
             let me = ProcId::current();
             let sig_pool = pool_for(&cfg);
-            let sig_remote = std::sync::Arc::new(SshRemote { user: cfg.ssh_user.clone(), port: cfg.ssh_port, key: cfg.host_key.clone() });
-            let sig_results = run_args.as_ref().and_then(|a| a.results_dir.clone()).unwrap_or_else(|| cfg.run_dir.join("batch-results"));
+            let sig_remote = std::sync::Arc::new(SshRemote {
+                user: cfg.ssh_user.clone(),
+                port: cfg.ssh_port,
+                key: cfg.host_key.clone(),
+            });
+            let sig_results = run_args
+                .as_ref()
+                .and_then(|a| a.results_dir.clone())
+                .unwrap_or_else(|| cfg.run_dir.join("batch-results"));
             let sig_run_dir = cfg.run_dir.clone();
             let sig_scratch = cfg.state_dir.join(format!(".salvage.{}", me.pid));
-            let sig_hosts = [crate::host::round_home(&cfg.run_dir), crate::host::foreign_home(&cfg.run_dir)].map(|home| crate::host::LocalRemote { home });
+            let sig_hosts = [
+                crate::host::round_home(&cfg.run_dir),
+                crate::host::foreign_home(&cfg.run_dir),
+            ]
+            .map(|home| crate::host::LocalRemote { home });
             block_termination_signals(move |sig| {
                 let deadline = Instant::now() + SALVAGE_WITHIN;
-                sig_hosts.iter().for_each(|h| h.end_signalled_pass(me.pid, &sig_results, &sig_scratch, deadline));
+                sig_hosts.iter().for_each(|h| {
+                    h.end_signalled_pass(me.pid, &sig_results, &sig_scratch, deadline)
+                });
                 for vm in sig_pool.leased_to(me) {
                     let left = deadline.saturating_duration_since(Instant::now());
                     match salvage_results(sig_remote.clone(), &vm.addr, &sig_results, &sig_scratch, left) {
@@ -281,17 +377,34 @@ pub fn main_with(args: Vec<String>) -> i32 {
                 sig_pool.release_owned_by(me, &real_attempt);
                 std::process::exit(128 + sig);
             });
-            let host = GitHost { state_dir: cfg.state_dir.clone(), mirror_port: cfg.mirror_port, listen: cfg.host_addr.clone().unwrap_or_default() };
-            let remote = SshRemote { user: cfg.ssh_user.clone(), port: cfg.ssh_port, key: cfg.host_key.clone() };
-            let Some(a) = run_args.as_ref() else { return 2 };
-            let host_plan = match crate::host::HostPlan::from_config(&cfg.run_dir, &crate::config::declared) {
-                Ok(p) => p,
-                Err(e) => {
-                    eprintln!("{e}");
-                    return 2;
-                }
+            let host = GitHost {
+                state_dir: cfg.state_dir.clone(),
+                mirror_port: cfg.mirror_port,
+                listen: cfg.host_addr.clone().unwrap_or_default(),
             };
-            let env = RunEnv { cfg: &cfg, pool: &pool, deps: &deps, host: &host, remote: &remote, record: &crate::run::QueueRecorder, host_plan: host_plan.as_ref() };
+            let remote = SshRemote {
+                user: cfg.ssh_user.clone(),
+                port: cfg.ssh_port,
+                key: cfg.host_key.clone(),
+            };
+            let Some(a) = run_args.as_ref() else { return 2 };
+            let host_plan =
+                match crate::host::HostPlan::from_config(&cfg.run_dir, &crate::config::declared) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return 2;
+                    }
+                };
+            let env = RunEnv {
+                cfg: &cfg,
+                pool: &pool,
+                deps: &deps,
+                host: &host,
+                remote: &remote,
+                record: &crate::run::QueueRecorder,
+                host_plan: host_plan.as_ref(),
+            };
             let code = no_panic(|| run(&env, a));
             if code == PANIC_EXIT {
                 // G2: a panic mid-run must not leave this run's VM leased to a dying process.
@@ -309,11 +422,18 @@ pub fn main_with(args: Vec<String>) -> i32 {
 /// image, and after a build records the template, repoints `pve.env` at it and destroys any
 /// provision in flight, so no person types a VMID.
 fn template(cfg: &Config, a: &crate::template::TemplateArgs, refresh: bool, pool: &Pool) -> i32 {
-    use crate::template::Record;
     use crate::run::Host;
-    let host = GitHost { state_dir: cfg.state_dir.clone(), mirror_port: cfg.mirror_port, listen: cfg.host_addr.clone().unwrap_or_default() };
+    use crate::template::Record;
+    let host = GitHost {
+        state_dir: cfg.state_dir.clone(),
+        mirror_port: cfg.mirror_port,
+        listen: cfg.host_addr.clone().unwrap_or_default(),
+    };
     if !host.is_checkout(&a.tree_dir) {
-        eprintln!("round-vm template: not a git checkout: {}", a.tree_dir.display());
+        eprintln!(
+            "round-vm template: not a git checkout: {}",
+            a.tree_dir.display()
+        );
         return 2;
     }
     if std::fs::File::open(&cfg.host_key).is_err() {
@@ -321,7 +441,10 @@ fn template(cfg: &Config, a: &crate::template::TemplateArgs, refresh: bool, pool
             eprintln!("round-vm refresh: SPIRA_ROUND_VM_HOST_KEY not readable ({}) — this box runs no round VMs; nothing to refresh", cfg.host_key.display());
             return 0;
         }
-        eprintln!("round-vm template: SPIRA_ROUND_VM_HOST_KEY not readable: {}", cfg.host_key.display());
+        eprintln!(
+            "round-vm template: SPIRA_ROUND_VM_HOST_KEY not readable: {}",
+            cfg.host_key.display()
+        );
         return 2;
     }
     if cfg.cache_home.is_none() {
@@ -337,7 +460,12 @@ fn template(cfg: &Config, a: &crate::template::TemplateArgs, refresh: bool, pool
         return adopt_template(cfg, a, vmid, &host, pool);
     }
     let commit = match &a.rev {
-        Some(r) => crate::run::git(&["-C", &a.tree_dir.to_string_lossy(), "rev-parse", &format!("{r}^{{commit}}")]),
+        Some(r) => crate::run::git(&[
+            "-C",
+            &a.tree_dir.to_string_lossy(),
+            "rev-parse",
+            &format!("{r}^{{commit}}"),
+        ]),
         None => host.head(&a.tree_dir).map(|h| h.0),
     };
     let commit = match commit {
@@ -355,11 +483,16 @@ fn template(cfg: &Config, a: &crate::template::TemplateArgs, refresh: bool, pool
                 return 2;
             }
         };
-        let named = PveEnv::load(&cfg.pve_env_path, &|k| std::env::var(k).ok()).map(|p| p.template_vmid).ok();
+        let named = PveEnv::load(&cfg.pve_env_path, &|k| std::env::var(k).ok())
+            .map(|p| p.template_vmid)
+            .ok();
         if let (Some(r), Some(n)) = (Record::read(&cfg.state_dir), named) {
             let sha = crate::recipe::sha_of_tree(&a.tree_dir);
             if r.vmid == n && r.holds(&tag) && sha.as_ref().is_ok_and(|s| r.built_from(s)) {
-                eprintln!("round-vm refresh: template {n} already holds {} — nothing to do", r.image);
+                eprintln!(
+                    "round-vm refresh: template {n} already holds {} — nothing to do",
+                    r.image
+                );
                 return 0;
             }
         }
@@ -388,10 +521,21 @@ fn template(cfg: &Config, a: &crate::template::TemplateArgs, refresh: bool, pool
 
 /// `round-vm template --adopt <vmid> <tree-dir>`: the image tag is the tree's; `recipe_sha`
 /// stays absent because nothing on a stopped template proves what it was built from.
-fn adopt_template(cfg: &Config, a: &crate::template::TemplateArgs, vmid: &str, host: &GitHost, pool: &Pool) -> i32 {
+fn adopt_template(
+    cfg: &Config,
+    a: &crate::template::TemplateArgs,
+    vmid: &str,
+    host: &GitHost,
+    pool: &Pool,
+) -> i32 {
     use crate::run::Host;
     let commit = match &a.rev {
-        Some(r) => crate::run::git(&["-C", &a.tree_dir.to_string_lossy(), "rev-parse", &format!("{r}^{{commit}}")]),
+        Some(r) => crate::run::git(&[
+            "-C",
+            &a.tree_dir.to_string_lossy(),
+            "rev-parse",
+            &format!("{r}^{{commit}}"),
+        ]),
         None => host.head(&a.tree_dir).map(|h| h.0),
     };
     let tag = match commit.and_then(|c| host.image_tag(&a.tree_dir, &c)) {
@@ -409,7 +553,16 @@ fn adopt_template(cfg: &Config, a: &crate::template::TemplateArgs, vmid: &str, h
         }
     };
     let image = format!("localhost/spira-testenv:{tag}");
-    match crate::template::adopt(attempt.provider.as_ref(), &cfg.state_dir, &cfg.pve_env_path, vmid, &image, None).and_then(|_| pool.recycle(&real_attempt)) {
+    match crate::template::adopt(
+        attempt.provider.as_ref(),
+        &cfg.state_dir,
+        &cfg.pve_env_path,
+        vmid,
+        &image,
+        None,
+    )
+    .and_then(|_| pool.recycle(&real_attempt))
+    {
         Ok(n) => {
             println!("{vmid} {image}");
             eprintln!("round-vm template: adopted template {vmid} holding {image}; {} repointed, {n} provision(s) in flight recycled", cfg.pve_env_path.display());
@@ -422,7 +575,13 @@ fn adopt_template(cfg: &Config, a: &crate::template::TemplateArgs, vmid: &str, h
     }
 }
 
-fn build_template(cfg: &Config, a: &crate::template::TemplateArgs, refresh: bool, pool: &Pool, commit: &str) -> i32 {
+fn build_template(
+    cfg: &Config,
+    a: &crate::template::TemplateArgs,
+    refresh: bool,
+    pool: &Pool,
+    commit: &str,
+) -> i32 {
     use crate::template::{repoint, Record};
     let attempt = match real_attempt() {
         Ok(at) => at,
@@ -437,7 +596,11 @@ fn build_template(cfg: &Config, a: &crate::template::TemplateArgs, refresh: bool
         pubkey: &attempt.pubkey,
         timing: attempt.timing,
     };
-    let guest = SshRemote { user: cfg.ssh_user.clone(), port: cfg.ssh_port, key: cfg.host_key.clone() };
+    let guest = SshRemote {
+        user: cfg.ssh_user.clone(),
+        port: cfg.ssh_port,
+        key: cfg.host_key.clone(),
+    };
     let recipe_sha = match crate::recipe::sha_of_tree(&a.tree_dir) {
         Ok(s) => s,
         Err(e) => {
@@ -454,29 +617,44 @@ fn build_template(cfg: &Config, a: &crate::template::TemplateArgs, refresh: bool
         commit,
         None, // the hypervisor assigns the id (/cluster/nextid)
         cfg.host_addr.as_deref().unwrap_or(""),
-        a.toolchain.clone().or_else(|| crate::recipe::tree_channel(&a.tree_dir)).as_deref().unwrap_or(""),
+        a.toolchain
+            .clone()
+            .or_else(|| crate::recipe::tree_channel(&a.tree_dir))
+            .as_deref()
+            .unwrap_or(""),
         cfg.cache_home.as_deref().unwrap_or(""),
         &recipe_sha,
     ) {
         Ok(b) => {
             println!("{} {}", b.vmid, b.image);
-            let done = Record { vmid: b.vmid.clone(), image: b.image.clone(), recipe_sha: Some(recipe_sha.clone()) }
-                .write(&cfg.state_dir)
-                .and_then(|()| repoint(&cfg.pve_env_path, &b.vmid))
-                .and_then(|()| pool.recycle(&real_attempt));
+            let done = Record {
+                vmid: b.vmid.clone(),
+                image: b.image.clone(),
+                recipe_sha: Some(recipe_sha.clone()),
+            }
+            .write(&cfg.state_dir)
+            .and_then(|()| repoint(&cfg.pve_env_path, &b.vmid))
+            .and_then(|()| pool.recycle(&real_attempt));
             match done {
                 Ok(n) => {
                     eprintln!("round-vm {}: template {} holds {}; {} repointed, {n} provision(s) in flight recycled", if refresh { "refresh" } else { "template" }, b.vmid, b.image, cfg.pve_env_path.display());
                     0
                 }
                 Err(e) => {
-                    eprintln!("round-vm {}: template {} built but not put in force: {e}", if refresh { "refresh" } else { "template" }, b.vmid);
+                    eprintln!(
+                        "round-vm {}: template {} built but not put in force: {e}",
+                        if refresh { "refresh" } else { "template" },
+                        b.vmid
+                    );
                     1
                 }
             }
         }
         Err(e) => {
-            eprintln!("round-vm {}: template build failed (exit 1): {e}", if refresh { "refresh" } else { "template" });
+            eprintln!(
+                "round-vm {}: template build failed (exit 1): {e}",
+                if refresh { "refresh" } else { "template" }
+            );
             1
         }
     }
@@ -493,7 +671,11 @@ fn image_check_verb(args: &[String]) -> i32 {
         eprintln!("round-vm image-check: usage: round-vm image-check --tree DIR --rev SHA");
         return 2;
     }
-    let host = GitHost { state_dir: std::env::temp_dir(), mirror_port: 0, listen: String::new() };
+    let host = GitHost {
+        state_dir: std::env::temp_dir(),
+        mirror_port: 0,
+        listen: String::new(),
+    };
     match crate::run::image_check(&host, std::path::Path::new(tree), rev) {
         Ok(line) => {
             println!("{line}");
@@ -515,7 +697,10 @@ mod tests {
     fn the_removed_image_and_cloud_probe_verbs_are_unknown_and_exit_2_with_the_usage() {
         for verb in ["ami-check", "ec2-probe", "ami-for", "ami-prune"] {
             assert!(!USAGE.contains(verb), "{verb} is still in the usage");
-            assert!(!crate::telemetry::OPERATIONS.contains(&verb), "{verb} is still an operation");
+            assert!(
+                !crate::telemetry::OPERATIONS.contains(&verb),
+                "{verb} is still an operation"
+            );
             assert_eq!(main_with(vec![verb.into()]), 2, "{verb}");
         }
     }

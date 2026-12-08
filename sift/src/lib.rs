@@ -116,11 +116,23 @@ pub struct Outcome {
     pub errors: Vec<String>,
 }
 
-fn verdict(probe: &dyn Probe, store: &dyn Store, c: &Candidate, base: &str) -> Result<Verdict, String> {
+fn verdict(
+    probe: &dyn Probe,
+    store: &dyn Store,
+    c: &Candidate,
+    base: &str,
+) -> Result<Verdict, String> {
     if let Some(v) = store.get(&c.id, &c.tip).filter(|v| v.base == base) {
         return Ok(v);
     }
-    let mut v = Verdict { id: c.id.clone(), tip: c.tip.clone(), base: base.to_string(), conflict: None, patch_id: String::new(), stacked: Vec::new() };
+    let mut v = Verdict {
+        id: c.id.clone(),
+        tip: c.tip.clone(),
+        base: base.to_string(),
+        conflict: None,
+        patch_id: String::new(),
+        stacked: Vec::new(),
+    };
     if let Merge::Conflict(files) = probe.merge(&c.tip)? {
         v.conflict = Some(files);
     }
@@ -132,12 +144,19 @@ fn verdict(probe: &dyn Probe, store: &dyn Store, c: &Candidate, base: &str) -> R
 
 /// A candidate the screen cannot judge passes, with the error in `errors`. A branch that does not
 /// merge onto the landing ref passes: the cut resolves the conflict into the round.
-pub fn screen(probe: &dyn Probe, store: &dyn Store, acts: &mut dyn Acts, pool: &[Candidate], open_round: &[Candidate]) -> Outcome {
+pub fn screen(
+    probe: &dyn Probe,
+    store: &dyn Store,
+    acts: &mut dyn Acts,
+    pool: &[Candidate],
+    open_round: &[Candidate],
+) -> Outcome {
     let mut out = Outcome::default();
     let base = match probe.base() {
         Ok(b) => b,
         Err(e) => {
-            out.errors.push(format!("sift: no base ({e}); cutting unfiltered"));
+            out.errors
+                .push(format!("sift: no base ({e}); cutting unfiltered"));
             out.pass = pool.iter().map(|c| c.id.clone()).collect();
             return out;
         }
@@ -148,7 +167,10 @@ pub fn screen(probe: &dyn Probe, store: &dyn Store, acts: &mut dyn Acts, pool: &
             Ok(v) => {
                 verdicts.insert(c.id.clone(), v);
             }
-            Err(e) => out.errors.push(format!("sift: {} screening failed ({e}); passed unscreened", c.id)),
+            Err(e) => out.errors.push(format!(
+                "sift: {} screening failed ({e}); passed unscreened",
+                c.id
+            )),
         }
     }
 
@@ -161,27 +183,44 @@ pub fn screen(probe: &dyn Probe, store: &dyn Store, acts: &mut dyn Acts, pool: &
                 in_round.push(m.id.clone());
             }
             Ok(_) => {}
-            Err(e) => out.errors.push(format!("sift: open-round member {} patch-id failed ({e})", m.id)),
+            Err(e) => out.errors.push(format!(
+                "sift: open-round member {} patch-id failed ({e})",
+                m.id
+            )),
         }
     }
     for (id, v) in &verdicts {
         if !v.patch_id.is_empty() {
-            by_patch.entry(v.patch_id.clone()).or_default().push(id.clone());
+            by_patch
+                .entry(v.patch_id.clone())
+                .or_default()
+                .push(id.clone());
         }
     }
     let mut duplicate_of: BTreeMap<String, String> = BTreeMap::new();
     for ids in by_patch.values().filter(|ids| ids.len() > 1) {
         let mut sorted = ids.clone();
         sorted.sort();
-        let keeper = sorted.iter().find(|i| in_round.contains(i)).unwrap_or(&sorted[0]).clone();
-        for id in sorted.into_iter().filter(|i| *i != keeper && verdicts.contains_key(i)) {
+        let keeper = sorted
+            .iter()
+            .find(|i| in_round.contains(i))
+            .unwrap_or(&sorted[0])
+            .clone();
+        for id in sorted
+            .into_iter()
+            .filter(|i| *i != keeper && verdicts.contains_key(i))
+        {
             duplicate_of.insert(id, keeper.clone());
         }
     }
 
     let states: std::cell::RefCell<BTreeMap<String, Option<String>>> = Default::default();
     let state_of = |id: &str| -> Option<String> {
-        states.borrow_mut().entry(id.to_string()).or_insert_with(|| probe.state(id).ok()).clone()
+        states
+            .borrow_mut()
+            .entry(id.to_string())
+            .or_insert_with(|| probe.state(id).ok())
+            .clone()
     };
 
     for c in pool {
@@ -192,11 +231,15 @@ pub fn screen(probe: &dyn Probe, store: &dyn Store, acts: &mut dyn Acts, pool: &
         if let Some(keeper) = duplicate_of.get(&c.id) {
             match acts.supersede(&c.id, keeper) {
                 Ok(()) => {
-                    acts.tell(&format!("SIFT superseded {} (identical patch to {keeper})", c.id));
+                    acts.tell(&format!(
+                        "SIFT superseded {} (identical patch to {keeper})",
+                        c.id
+                    ));
                     out.superseded.push(c.id.clone());
                 }
                 Err(e) => {
-                    out.errors.push(format!("sift: {} supersede failed ({e})", c.id));
+                    out.errors
+                        .push(format!("sift: {} supersede failed ({e})", c.id));
                     out.pass.push(c.id.clone());
                 }
             }
@@ -204,28 +247,44 @@ pub fn screen(probe: &dyn Probe, store: &dyn Store, acts: &mut dyn Acts, pool: &
         }
         let mut findings = v.findings(&state_of);
         match probe.target_gap(&c.id) {
-            Ok(Some(text)) => findings.push(Finding { reason: "policy-violation", text }),
+            Ok(Some(text)) => findings.push(Finding {
+                reason: "policy-violation",
+                text,
+            }),
             Ok(None) => {}
-            Err(e) => out.errors.push(format!("sift: {} target not read ({e}); passed on the target", c.id)),
+            Err(e) => out.errors.push(format!(
+                "sift: {} target not read ({e}); passed on the target",
+                c.id
+            )),
         }
         match probe.identity_gap(&c.tip) {
-            Ok(Some(text)) => findings.push(Finding { reason: "policy-violation", text }),
+            Ok(Some(text)) => findings.push(Finding {
+                reason: "policy-violation",
+                text,
+            }),
             Ok(None) => {}
             Err(e) if e.starts_with(INFRA_FAULT) => {
                 out.errors.push(format!("sift: {} identity check could not run ({e}); held out of this cut, retried next pass", c.id));
                 out.held.push(c.id.clone());
                 continue;
             }
-            Err(e) => findings.push(Finding { reason: "policy-violation", text: format!("identity check refused: {e}") }),
+            Err(e) => findings.push(Finding {
+                reason: "policy-violation",
+                text: format!("identity check refused: {e}"),
+            }),
         }
         if findings.is_empty() {
             if let Err(e) = store.record_screened(&c.id, &c.tip) {
-                out.errors.push(format!("sift: {} screened not recorded ({e})", c.id));
+                out.errors
+                    .push(format!("sift: {} screened not recorded ({e})", c.id));
             }
             out.pass.push(c.id.clone());
             match acts.pass(&c.id, &c.tip) {
                 Ok(()) => out.sifted.push(c.id.clone()),
-                Err(e) => out.errors.push(format!("sift: {} pass not recorded ({e}); stays unscreened", c.id)),
+                Err(e) => out.errors.push(format!(
+                    "sift: {} pass not recorded ({e}); stays unscreened",
+                    c.id
+                )),
             }
             continue;
         }
@@ -242,7 +301,10 @@ pub fn screen(probe: &dyn Probe, store: &dyn Store, acts: &mut dyn Acts, pool: &
             findings.iter().map(|f| format!("- [{}] {}", f.reason, f.text)).collect::<Vec<_>>().join("\n")
         );
         if let Err(e) = acts.note(&c.id, &note) {
-            out.errors.push(format!("sift: {} evidence note failed ({e}); not sent back, held out of this cut", c.id));
+            out.errors.push(format!(
+                "sift: {} evidence note failed ({e}); not sent back, held out of this cut",
+                c.id
+            ));
             out.held.push(c.id.clone());
             continue;
         }
@@ -250,15 +312,23 @@ pub fn screen(probe: &dyn Probe, store: &dyn Store, acts: &mut dyn Acts, pool: &
             Ok(()) => {
                 out.sent_back.push(c.id.clone());
                 if let Err(e) = acts.send_back(&c.id, &c.tip, &note) {
-                    out.errors.push(format!("sift: {} send-back fact not recorded ({e})", c.id));
+                    out.errors
+                        .push(format!("sift: {} send-back fact not recorded ({e})", c.id));
                 }
                 if let Err(e) = store.record_send_back(&c.id, &c.tip, findings[0].reason) {
-                    out.errors.push(format!("sift: {} send-back count not recorded ({e})", c.id));
+                    out.errors
+                        .push(format!("sift: {} send-back count not recorded ({e})", c.id));
                 }
-                acts.tell(&format!("SIFT sent {} to REWORK: {}", c.id, findings[0].text));
+                acts.tell(&format!(
+                    "SIFT sent {} to REWORK: {}",
+                    c.id, findings[0].text
+                ));
             }
             Err(e) => {
-                out.errors.push(format!("sift: {} GateRed refused ({e}); held out of this cut", c.id));
+                out.errors.push(format!(
+                    "sift: {} GateRed refused ({e}); held out of this cut",
+                    c.id
+                ));
                 out.held.push(c.id.clone());
             }
         }
@@ -268,7 +338,9 @@ pub fn screen(probe: &dyn Probe, store: &dyn Store, acts: &mut dyn Acts, pool: &
 
 /// The pool the cut should use: the screen's passes (the whole pool when the screen could not run).
 pub fn filter<T>(pool: Vec<T>, id_of: impl Fn(&T) -> &str, out: &Outcome) -> Vec<T> {
-    pool.into_iter().filter(|m| out.pass.iter().any(|p| p == id_of(m))).collect()
+    pool.into_iter()
+        .filter(|m| out.pass.iter().any(|p| p == id_of(m)))
+        .collect()
 }
 
 pub fn parse_stacked_id(subject: &str, own: &str) -> Option<String> {
