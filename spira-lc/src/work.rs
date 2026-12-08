@@ -8287,7 +8287,9 @@ mod tests {
     #[test_id(twctfjr)]
     #[test]
     fn the_stewards_dispatcher_may_file_its_pass() {
-        let sent = ::bead::steward::filing("Steward pass: sp-x t1", "deck", 1);
+        let request = ::bead::steward::filing("Steward pass: sp-x t1", "deck", 1);
+        assert_eq!(request[..3], ["work", "-", "file"]);
+        let sent = request[3..].to_vec();
         assert_eq!(gate("file", &sent), Ok(()));
         let mut with_body = sent.clone();
         let actor = with_body.split_off(with_body.len() - 2);

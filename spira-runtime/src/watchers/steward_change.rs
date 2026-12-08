@@ -346,7 +346,7 @@ fn dispatch(item: &Item, at: &Looking) -> Result<(), String> {
     let short: String = item.tip.chars().take(10).collect();
     let title = format!("Steward pass: {} {short}", item.id);
     let request = bead::steward::filing(&title, &item.repo, item.priority);
-    let filed = at.lc.call_stdin(&argv, &body).map_err(|e| e.to_string())?;
+    let filed = at.lc.call_stdin(&request, &body).map_err(|e| e.to_string())?;
     if filed.code != 0 {
         return Err(format!("work file {title:?}: {}", filed.why()));
     }
