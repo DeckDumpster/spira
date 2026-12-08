@@ -57,7 +57,7 @@ fn install(views: Projection) -> Result<(Arc<Projection>, Arc<ChangeTable>), Str
     if let Err(e) = views.load() {
         eprintln!("spira-runtime: store views not loaded at boot: {e}");
     }
-    // The engine restores a row's armed deadline only against a revision it can read.
+    // The engine trusts a row's saved stream and revision only against a revision it can read.
     let table = ChangeTable::default();
     if let Some(rev) = views.loaded_rev() {
         table.set(rev);

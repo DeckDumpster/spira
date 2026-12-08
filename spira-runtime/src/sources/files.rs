@@ -88,13 +88,23 @@ impl Source for FileChanges {
             if tx.is_closed() {
                 return;
             }
-            match super::watch::platform() {
-                Ok(watch) => {
-                    run_on(&self.declared, &self.content_only, watch, tx, &Real, true).await
-                }
-                Err(e) => say(e).await,
-            }
+            self.serve(super::watch::platform(), tx).await
         })
+    }
+}
+
+impl FileChanges {
+    async fn serve(&self, watch: Result<Box<dyn Watch>, String>, tx: mpsc::Sender<Submit>) {
+        match watch {
+            Ok(watch) => run_on(&self.declared, &self.content_only, watch, tx, &Real, true).await,
+            // The start's read is no watch's to give: a row with no other cause still makes it.
+            Err(e) => {
+                say(e).await;
+                if !self.declared.is_empty() {
+                    let _ = tx.send(at_start(&self.declared).submit()).await;
+                }
+            }
+        }
     }
 }
 
@@ -652,6 +662,19 @@ mod tests {
             "the start's delivery is not said again"
         );
         running.abort();
+    }
+
+    #[test_id(t489j0e)]
+    #[tokio::test]
+    async fn a_source_with_no_watch_still_delivers_its_files_at_start() {
+        let source = FileChanges {
+            declared: vec![p("w/one.json")],
+            content_only: vec![],
+        };
+        let (tx, mut rx) = mpsc::channel(8);
+        source.serve(Err("no watch".into()), tx).await;
+        let sent = rx.try_recv().map(|s| s.id);
+        assert_eq!(sent.ok(), Some(at_start(&source.declared).submit().id));
     }
 
     struct Counting(std::sync::atomic::AtomicUsize);
