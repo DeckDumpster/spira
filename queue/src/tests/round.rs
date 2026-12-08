@@ -236,7 +236,7 @@ fn round_land_counts_a_member_already_landed_at_a_tip_on_the_head_as_delivered()
 /// A [`RoundBus`](crate::round_bus::RoundBus) on the throwaway broker at `socket`.
 #[cfg(feature = "integration")]
 fn bus_on(socket: &std::path::Path) -> crate::round_bus::RoundBus {
-    bus_waiting(socket, spira_pub::CONNECT_DEADLINE, false)
+    bus_waiting(socket, std::time::Duration::from_secs(30), false)
 }
 
 /// A bus whose publisher is up before the first round event: the connect is waited for, not timed.
@@ -330,6 +330,36 @@ fn a_round_subscriber_sees_open_then_green_then_land() {
         (Some("batcher"), Some(1000), Some("merged-tb")),
         "{land}"
     );
+}
+
+#[cfg(feature = "integration")]
+#[test_id(txc0oae)]
+#[test]
+fn the_shared_bus_waits_for_a_broker_that_answers_the_connect_late() {
+    let broker = testkit::broker::Broker::up();
+    let dir = testkit::TempDir::new("round-late");
+    let socket = dir.join("s");
+    testkit::broker::slow_path(
+        broker.socket(),
+        &socket,
+        std::time::Duration::from_millis(1_300),
+    );
+    let mut t = round_world();
+    t.rounds = bus_on(&socket);
+
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a:ta"]),
+        0,
+        "{}",
+        t.err()
+    );
+    t.rounds.flush(std::time::Duration::from_secs(30)).unwrap();
+
+    let topic = format!("round/spira/{}", batch_of(&t));
+    let held = broker.retained(&topic);
+    assert_eq!(held.len(), 1, "no round event reached the broker: {held:?}");
+    let event: serde_json::Value = serde_json::from_str(&held[0].1).unwrap();
+    assert_eq!(event["kind"].as_str(), Some("open"), "{event}");
 }
 
 #[cfg(feature = "integration")]
