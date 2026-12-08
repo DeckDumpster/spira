@@ -2315,7 +2315,7 @@ pub struct MergeConflict {
     pub base_files: Vec<String>,
     /// The paths that conflict with the round tree as it stood when this member was merged.
     pub round_files: Vec<String>,
-    /// The members already in that tree.
+    /// The members in that tree that touched those paths.
     pub ahead: Vec<String>,
 }
 
@@ -2342,18 +2342,29 @@ impl MergeConflict {
             .collect();
         if !with_round.is_empty() {
             out.push_str(&format!(
-                "\nIt conflicts with members merged ahead of it in the round ({}), in:\n{}A clean rebase here means those members have not landed yet.\n",
+                "\nIt conflicts with members merged ahead of it in the round ({}), in:\n{}",
                 self.ahead.join(", "),
                 list(&with_round)
             ));
         }
-        if with_base.is_empty() && with_round.is_empty() {
-            out.push_str("\n`git merge` failed and `git merge-tree` names no conflicting file.\n");
+        let unlisted = with_base.is_empty() && with_round.is_empty();
+        if unlisted {
+            out.push_str(
+                "\n`git merge` failed, and `git merge-tree` gave no list of conflicting files.\n",
+            );
         }
         out.push_str(&format!(
-            "\nRebase onto {}, resolve the files named above, run `work checks`, then `work submit`.",
-            self.landing_ref
+            "\nRebase onto {}, resolve {}, run `work checks`, then `work submit`.",
+            self.landing_ref,
+            if unlisted {
+                "whatever git reports there"
+            } else {
+                "the files named above"
+            }
         ));
+        if with_base.is_empty() && !with_round.is_empty() {
+            out.push_str(" If the rebase is clean, the members named above have not landed yet: submit anyway, and a later round merges it again.");
+        }
         out
     }
 }
@@ -7976,6 +7987,27 @@ pub fn lifecycle_tests_env(dir: &Path) -> Env {
         },
         commit: Err("no release".into()),
         repo: Err("no release".into()),
+    }
+}
+
+#[cfg(test)]
+mod merge_conflict_tests {
+    use super::MergeConflict;
+
+    #[test_id(t78duab)]
+    #[test]
+    fn a_conflict_git_listed_no_file_for_says_so_and_names_no_files_to_resolve() {
+        let text = MergeConflict {
+            landing_ref: "main".into(),
+            ..Default::default()
+        }
+        .reason("conflicted");
+        assert!(text.contains("gave no list of conflicting files"), "{text}");
+        assert!(!text.contains("files named above"), "{text}");
+        assert!(
+            text.contains("Rebase onto main") && text.contains("`work submit`"),
+            "{text}"
+        );
     }
 }
 

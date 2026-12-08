@@ -1276,9 +1276,9 @@ pub struct Leg {
     /// The kept build log an image rework quotes, and removes.
     #[serde(default)]
     pub log: String,
-    /// The members of the open rounds a stacked assemble builds on.
+    /// The members, at their tips, of the open rounds a stacked assemble builds on.
     #[serde(default)]
-    pub below: Vec<String>,
+    pub below: Vec<(String, String)>,
     /// What a withdraw records on the member it returns.
     #[serde(default)]
     pub conflict: batcher_cut::io::MergeConflict,
@@ -2797,11 +2797,16 @@ impl Machine<'_> {
                     .flat_map(|r| r.members.iter().map(|(id, _)| id.as_str())),
             )
             .collect();
-        let below: Vec<String> = if onto.is_empty() {
+        let below: Vec<(String, String)> = if onto.is_empty() {
             Vec::new()
         } else {
             let ids: BTreeSet<&str> = held.iter().copied().collect();
-            ids.into_iter().map(str::to_string).collect()
+            ids.into_iter()
+                .map(|id| {
+                    let tip = repo.branch_tips.get(id).cloned().unwrap_or_default();
+                    (id.to_string(), tip)
+                })
+                .collect()
         };
         let (repo, refused, refused_out) = self.without_refused(repo);
         let repo = Repo {
@@ -5888,6 +5893,26 @@ pub mod edge {
         json(&assemble_on(&env, &repo_of(&env, &leg)?, &leg)?)
     }
 
+    /// The ids of `ahead` that touched one of `files`; every one of them when git ties none to it.
+    fn touching(
+        repo: &batcher_cut::io::Repo,
+        base: &str,
+        files: &[String],
+        ahead: &[(String, String)],
+    ) -> Vec<String> {
+        let ids = |m: &[(String, String)]| m.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
+        let touched: Vec<(String, String)> = ahead
+            .iter()
+            .filter(|m| io::sibling_conflict(repo, base, files, std::slice::from_ref(*m)).is_some())
+            .cloned()
+            .collect();
+        if touched.is_empty() {
+            ids(ahead)
+        } else {
+            ids(&touched)
+        }
+    }
+
     /// [`assemble`] on a resolved repo.
     pub fn assemble_on(
         env: &Env,
@@ -5929,13 +5954,15 @@ pub mod edge {
         for m in &sorted {
             let merged = io::merge_member(env, &wt, &m.id, &m.tip);
             match merged {
-                batcher::core::MergeResult::Ok => ahead.push(m.id.clone()),
+                batcher::core::MergeResult::Ok => ahead.push((m.id.clone(), m.tip.clone())),
                 batcher::core::MergeResult::Conflict => {
                     let with_base = io::base_conflict(repo, &base, &m.tip);
                     if with_base.is_some() {
                         base_conflicts.push(m.id.clone());
                     }
                     conflicts.push((m.id.clone(), m.tip.clone()));
+                    let round_files = io::conflict_files(&wt, "HEAD", &m.tip).unwrap_or_default();
+                    let ahead = touching(repo, &base, &round_files, &ahead);
                     details.insert(
                         m.id.clone(),
                         io::MergeConflict {
@@ -5944,9 +5971,8 @@ pub mod edge {
                             landing_ref: repo.base.clone(),
                             round: round.clone(),
                             base_files: with_base.unwrap_or_default(),
-                            round_files: io::conflict_files(&wt, "HEAD", &m.tip)
-                                .unwrap_or_default(),
-                            ahead: ahead.clone(),
+                            round_files,
+                            ahead,
                         },
                     );
                 }

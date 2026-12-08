@@ -78,11 +78,15 @@ impl Fixture {
 
     /// Answers `show` with a CERTIFIED row at `tip` and records every call.
     fn lifecycle(&self, tip: &str) {
+        self.lifecycle_in("CERTIFIED", tip)
+    }
+
+    fn lifecycle_in(&self, state: &str, tip: &str) {
         let d = self.dir.path();
         testkit::write_exe(
             d.join("spira-lc"),
             &format!(
-                "#!/bin/sh\nprintf '%s\\n' --- \"$@\" >> '{}'\n[ \"$1\" != show ] || echo '{{\"bead\":{{\"state\":\"CERTIFIED\",\"version\":3,\"tip\":\"{tip}\"}}}}'\n",
+                "#!/bin/sh\nprintf '%s\\n' --- \"$@\" >> '{}'\n[ \"$1\" != show ] || echo '{{\"bead\":{{\"state\":\"{state}\",\"version\":3,\"tip\":\"{tip}\"}}}}'\n",
                 d.join("calls").display()
             ),
         );
@@ -228,12 +232,13 @@ fn a_member_that_conflicts_with_the_base_two_cuts_running_is_returned_with_the_c
 fn a_member_that_conflicts_only_with_a_member_merged_ahead_of_it_is_told_which() {
     let f = Fixture::new();
     let b = f.branch("sp-b", FILE, "from b\n");
+    let u = f.branch("sp-u", "unrelated.md", "from u\n");
     let a = f.branch("sp-a", FILE, "from a\n");
     let c = f.branch("sp-c", "other.md", "from c\n");
     f.lifecycle(&a.1);
 
-    let (carry, _, _) = f.cut(&Carry::default(), &[&b, &a]);
-    let (_, _, acts) = f.cut(&without_a_round(carry), &[&b, &a, &c]);
+    let (carry, _, _) = f.cut(&Carry::default(), &[&b, &u, &a]);
+    let (_, _, acts) = f.cut(&without_a_round(carry), &[&b, &u, &a, &c]);
     let leg = withdrawal(&acts).unwrap_or_else(|| panic!("no withdrawal: {acts:?}"));
     edge::withdraw_on(&f.env, &leg);
 
@@ -244,6 +249,7 @@ fn a_member_that_conflicts_only_with_a_member_merged_ahead_of_it_is_told_which()
     );
     assert!(!text.contains("with the base"), "{text}");
     assert!(text.contains(FILE), "{text}");
+    assert!(text.contains("submit anyway"), "{text}");
 }
 
 /// The first cut's round is gone by the next one; the conflict streak is what is carried over.
@@ -272,4 +278,27 @@ fn a_member_resubmitted_since_the_conflicting_cut_is_neither_returned_nor_told()
     let calls = f.written("calls");
     assert_eq!(calls.len(), 1, "read, then left alone: {calls:?}");
     assert!(f.written("notes").is_empty());
+}
+
+#[test_id(ta7ue2x)]
+#[test]
+fn a_submitted_member_that_conflicts_is_sent_back_as_not_rebasing_with_the_same_record() {
+    let f = Fixture::new();
+    let a = f.branch("sp-a", FILE, "from a\n");
+    let c = f.branch("sp-c", "other.md", "from c\n");
+    commit(&f.repo.path, FILE, "moved\n");
+    f.lifecycle_in("SUBMITTED", &a.1);
+
+    let (carry, _, _) = f.cut(&Carry::default(), &[&a]);
+    let (_, _, acts) = f.cut(&carry, &[&a, &c]);
+    edge::withdraw_on(&f.env, &withdrawal(&acts).expect("a withdrawal"));
+
+    let calls = f.written("calls");
+    let sent = kinds(&calls);
+    assert_eq!(sent.len(), 1, "{calls:?}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(sent[0]).unwrap(),
+        serde_json::json!({"GateRed": {"tip": a.1, "reason": "no-rebase"}})
+    );
+    assert!(send_back(&calls, "sp-a", &a.1).contains(FILE));
 }
