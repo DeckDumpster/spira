@@ -1044,10 +1044,10 @@ mod tests {
         let d = t.path().join("debug");
         fs::create_dir_all(d.join("deps")).unwrap();
         for (unit, env) in [
-            ("sib-aaaa", "CARGO_MANIFEST_DIR=/run/worktree/sp-a/x"),
-            ("own-bbbb", "CARGO_MANIFEST_DIR=/run/worktree/.gate.r/x"),
-            ("out-cccc", "OUT_DIR=/pool/1/debug/build/out"),
-            ("pre-dddd", "CARGO_MANIFEST_DIR=/run/worktree/.gate.r2/x"),
+            ("sib-aaaa", "CARGO_MANIFEST_DIR=run/worktree/sp-a/x"),
+            ("own-bbbb", "CARGO_MANIFEST_DIR=run/worktree/.gate.r/x"),
+            ("out-cccc", "OUT_DIR=pool/1/debug/build/out"),
+            ("pre-dddd", "CARGO_MANIFEST_DIR=run/worktree/.gate.r2/x"),
         ] {
             fs::write(
                 d.join(format!("deps/{unit}.d")),
@@ -1055,7 +1055,7 @@ mod tests {
             )
             .unwrap();
         }
-        let tree = Path::new("/run/worktree/.gate.r");
+        let tree = Path::new("run/worktree/.gate.r");
         assert_eq!(purge_foreign_tree_units(&d, tree), 2);
         assert!(d.join("deps/own-bbbb.d").exists() && d.join("deps/out-cccc.d").exists());
         assert!(!d.join("deps/sib-aaaa.d").exists() && !d.join("deps/pre-dddd.d").exists());

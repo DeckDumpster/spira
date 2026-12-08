@@ -1920,10 +1920,11 @@ mod tests {
         }
     }
 
-    const FIXTURE: crate::ports::BuildsFor<'static> = crate::ports::BuildsFor {
-        repo: "r",
-        path: "/usr/bin:/bin",
-    };
+    fn builds_for(repo: &'static str) -> crate::ports::BuildsFor<'static> {
+        static PATH: std::sync::LazyLock<String> =
+            std::sync::LazyLock::new(|| std::env::var("PATH").unwrap_or_default());
+        crate::ports::BuildsFor { repo, path: &PATH }
+    }
 
     struct Pool {
         t: testkit::TempDir,
@@ -2387,10 +2388,7 @@ mod tests {
                 p.t.path().to_str().unwrap(),
                 &lim,
                 b,
-                crate::ports::BuildsFor {
-                    repo: "r",
-                    path: &std::env::var("PATH").unwrap_or_default(),
-                },
+                builds_for("r"),
             )
             .unwrap()
             .build_dir
@@ -2566,7 +2564,7 @@ mod tests {
                 t.path().to_str().unwrap(),
                 &lim,
                 None,
-                FIXTURE,
+                builds_for("r"),
             )
             .unwrap()
             .line;
@@ -2719,7 +2717,7 @@ mod tests {
         fs::write(t.path().join("target-clean.sh"), "exit 0\n").unwrap();
         let r = super::super::Real::new(t.path().to_path_buf());
         let run = t.path().to_str().unwrap();
-        r.target_on_tmpfs(&a, root.to_str().unwrap(), run, &lim, None, FIXTURE)
+        r.target_on_tmpfs(&a, root.to_str().unwrap(), run, &lim, None, builds_for("r"))
             .unwrap();
         fs::create_dir_all(a.join("target/debug/deps")).unwrap();
         fs::write(a.join("target/debug/deps/libx.rlib"), "x").unwrap();
@@ -2731,10 +2729,7 @@ mod tests {
                 run,
                 &lim,
                 None,
-                crate::ports::BuildsFor {
-                    repo: "other",
-                    ..FIXTURE
-                },
+                builds_for("other"),
             )
             .unwrap();
         assert!(!other.line.contains("warm from"), "{}", other.line);
@@ -2746,7 +2741,7 @@ mod tests {
             }
         );
         let out = r
-            .target_on_tmpfs(&b, root.to_str().unwrap(), run, &lim, None, FIXTURE)
+            .target_on_tmpfs(&b, root.to_str().unwrap(), run, &lim, None, builds_for("r"))
             .unwrap();
         assert!(out.line.contains("warm from"), "{}", out.line);
         assert!(
@@ -2779,7 +2774,7 @@ mod tests {
                 t.path().to_str().unwrap(),
                 &lim,
                 None,
-                FIXTURE,
+                builds_for("r"),
             )
             .unwrap();
         assert_eq!(
@@ -2826,7 +2821,7 @@ mod tests {
             t.path().to_str().unwrap(),
             &lim,
             None,
-            FIXTURE,
+            builds_for("r"),
         )
         .unwrap();
         fs::create_dir_all(a.join("target/debug/deps")).unwrap();
