@@ -6,7 +6,7 @@ use spira_config::bounded::Counted as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::foreign;
+use crate::foreign::{self, read_declaration, Declaration};
 
 pub const USAGE: &str = "usage: testenv lint [--verify] <40-hex tip> [<repo-name-or-path>]";
 const RC_RED: i32 = 1;
@@ -35,20 +35,6 @@ fn record(run: &Path, tip: &str, what: &str) -> Result<(), String> {
 
 fn is_full_sha(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-/// What reading the tip's `.spira/testenv.toml` found. `Absent` is only ever said of a commit that
-/// exists: the receipt is keyed by tip alone, so a read that failed must not pass as "no tiers".
-pub enum Declaration {
-    Text(String),
-    Absent,
-    Unreadable { repo: PathBuf, why: String },
-}
-
-impl From<Option<&str>> for Declaration {
-    fn from(text: Option<&str>) -> Self {
-        text.map_or(Self::Absent, |t| Self::Text(t.to_string()))
-    }
 }
 
 /// The lint tiers the tip's own declaration names; empty when it declares none.
@@ -84,14 +70,8 @@ pub fn ensure(
         Declaration::Text(t) => Some(t),
         Declaration::Absent => None,
         Declaration::Unreadable { repo, why } => {
-            return (
-                RC_FAULT,
-                format!(
-                    "lint: {tip}: Git could not read {} in {}: {why} — nothing recorded",
-                    foreign::DECL,
-                    repo.display()
-                ),
-            )
+            let said = foreign::unreadable(tip, &repo, &why);
+            return (RC_FAULT, format!("lint: {said} — nothing recorded"));
         }
     };
     let tiers = match declared(decl_text.as_deref()) {
@@ -132,46 +112,6 @@ pub fn ensure(
             format!("lint: the check could not run (testenv rc={n}) — nothing recorded\n{out}"),
         ),
     }
-}
-
-fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
-    let o = Command::new("timeout")
-        .arg("5")
-        .arg("git")
-        .arg("-C")
-        .arg(repo)
-        .args(args)
-        .counted()
-        .output()
-        .map_err(|e| format!("cannot run git: {e}"))?;
-    if o.status.success() {
-        return Ok(String::from_utf8_lossy(&o.stdout).into_owned());
-    }
-    let err = String::from_utf8_lossy(&o.stderr);
-    Err(match err.lines().find(|l| !l.trim().is_empty()) {
-        Some(l) => l.to_string(),
-        None if o.status.code() == Some(124) => "git timed out after 5s".to_string(),
-        None => format!("git ended with {}", o.status),
-    })
-}
-
-fn read_declaration(repo: &Path, tip: &str) -> Declaration {
-    // `ls-tree` answers an absent file with success and no entry, and a missing commit with failure.
-    let commit = format!("{tip}^{{commit}}");
-    let read = git(
-        repo,
-        &["ls-tree", "--full-tree", &commit, "--", foreign::DECL],
-    )
-    .and_then(|entry| {
-        if entry.is_empty() {
-            return Ok(Declaration::Absent);
-        }
-        git(repo, &["show", &format!("{tip}:{}", foreign::DECL)]).map(Declaration::Text)
-    });
-    read.unwrap_or_else(|why| Declaration::Unreadable {
-        repo: repo.to_path_buf(),
-        why,
-    })
 }
 
 pub fn main(args: &[String], run: &Path, resolve: &dyn Fn(&str) -> Option<PathBuf>) -> i32 {
@@ -307,12 +247,12 @@ mod tests {
         let run = tmp.path().to_path_buf();
         let never = |_: &[String]| panic!("no tier runs for an unreadable declaration");
         let unreadable = || Declaration::Unreadable {
-            repo: PathBuf::from("/some/repo"),
+            repo: PathBuf::from("some/repo"),
             why: "fatal: Not a valid object name".to_string(),
         };
         let (rc, msg) = ensure(&run, TIP, false, unreadable(), &never);
         assert_eq!(rc, 2, "{msg}");
-        for named in [TIP, "/some/repo", "fatal: Not a valid object name"] {
+        for named in [TIP, "some/repo", "fatal: Not a valid object name"] {
             assert!(msg.contains(named), "{named}: {msg}");
         }
         assert_eq!(recorded(&run, TIP), None);

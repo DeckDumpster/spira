@@ -121,6 +121,48 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// `git -C <dir> <args>` bounded to 5s: untrimmed stdout, or Git's own error line. Never inherits a
+/// caller's GIT_DIR, which would override `-C` and read another repository.
+pub fn git_bounded(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let o = Command::new("timeout")
+        .arg("5")
+        .arg("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .stdin(Stdio::null())
+        .counted()
+        .output()
+        .map_err(|e| format!("cannot run git: {e}"))?;
+    if o.status.success() {
+        return Ok(String::from_utf8_lossy(&o.stdout).into_owned());
+    }
+    Err(git_failure(
+        o.status.code(),
+        &String::from_utf8_lossy(&o.stderr),
+    ))
+}
+
+/// Why a bounded git call failed; 124 is `timeout`'s own status.
+fn git_failure(code: Option<i32>, stderr: &str) -> String {
+    if code == Some(124) {
+        return "git timed out after 5s".to_string();
+    }
+    let mut lines = stderr.lines().filter(|l| !l.trim().is_empty());
+    let first = lines.clone().next();
+    lines
+        .find(|l| l.starts_with("fatal:") || l.starts_with("error:"))
+        .or(first)
+        .map(str::to_string)
+        .unwrap_or_else(|| match code {
+            Some(c) => format!("git exited {c}"),
+            None => "git was killed by a signal".to_string(),
+        })
+}
+
 pub fn hostname() -> String {
     std::fs::read_to_string(format!("{}/kernel/hostname", system_paths::PROC_SYS))
         .ok()
@@ -210,5 +252,20 @@ mod activation_env_tests {
         let _env = testkit::env(&[("LISTEN_FDS", Some("1"))]);
         super::super::drop_activation_env();
         assert!(std::env::var_os("LISTEN_FDS").is_none());
+    }
+}
+
+#[cfg(test)]
+mod git_failure_tests {
+    use super::git_failure;
+
+    #[test_id(t0qj9bi)]
+    #[test]
+    fn a_git_failure_is_named_by_its_error_line_and_a_timeout_by_the_timeout() {
+        let noisy = "warning: w\nfatal: not a git repository\n";
+        assert_eq!(git_failure(Some(128), noisy), "fatal: not a git repository");
+        assert_eq!(git_failure(Some(124), noisy), "git timed out after 5s");
+        assert_eq!(git_failure(Some(1), "\nodd\n"), "odd");
+        assert_eq!(git_failure(Some(1), ""), "git exited 1");
     }
 }

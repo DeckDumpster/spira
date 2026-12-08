@@ -5,6 +5,7 @@
 extern crate spira_test_id;
 use std::fs;
 use std::process::Command;
+use testenv::foreign;
 
 #[test_id(teunofg)]
 #[test]
@@ -19,20 +20,7 @@ fn lint_records_a_pass_only_for_a_commit_it_can_read() {
     fs::create_dir_all(&repo).unwrap();
     fs::create_dir_all(&plain).unwrap();
     testkit::git(&repo, &["init", "-q", "-b", "main"]);
-    testkit::git(
-        &repo,
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "empty",
-        ],
-    );
+    testkit::git(&repo, &["commit", "-q", "--allow-empty", "-m", "empty"]);
     let head = testkit::git(&repo, &["rev-parse", "HEAD"])
         .trim()
         .to_string();
@@ -43,6 +31,7 @@ fn lint_records_a_pass_only_for_a_commit_it_can_read() {
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap())
             .env("GIT_CEILING_DIRECTORIES", &dir)
+            .env("GIT_DIR", repo.join(".git"))
             .env("SPIRA_HOME", &home)
             .env("SPIRA_TOML", &toml)
             .output()
@@ -74,4 +63,26 @@ fn lint_records_a_pass_only_for_a_commit_it_can_read() {
     assert_eq!(rc, Some(0), "{text}");
     assert!(text.contains("declares no lint tier"), "{text}");
     assert_eq!(receipt(&head).as_deref(), Some("none\n"));
+
+    assert!(matches!(testenv::shots::decl_at(&repo, &head), Ok(None)));
+    fs::create_dir_all(repo.join(".spira")).unwrap();
+    fs::write(repo.join(foreign::DECL), "image = \"i\"\n").unwrap();
+    testkit::git(&repo, &["add", foreign::DECL]);
+    testkit::git(&repo, &["commit", "-q", "-m", "declare"]);
+    let declaring = testkit::git(&repo, &["rev-parse", "HEAD"]);
+    let blob = testkit::git(&repo, &["rev-parse", &format!("HEAD:{}", foreign::DECL)]);
+    fs::remove_file(repo.join(".git/objects").join(&blob[..2]).join(&blob[2..])).unwrap();
+    let (rc, text) = lint(&[&declaring, repo.to_str().unwrap()]);
+    assert_eq!(rc, Some(2), "{text}");
+    assert_eq!(receipt(&declaring), None);
+
+    let resolve = |_: &str| Some((repo.clone(), "main".to_string()));
+    for tip in [&missing, &declaring] {
+        let args = [tip.clone(), "r".to_string()];
+        assert_eq!(testenv::owed::main(&args, &resolve), 2, "owed {tip}");
+        let args = ["--batch", "r", "main", tip].map(String::from);
+        let rc = testenv::shots::main(&args, &run, &resolve, None, None);
+        assert_eq!(rc, 2, "shots {tip}");
+        assert!(testenv::shots::decl_at(&repo, tip).is_err(), "{tip}");
+    }
 }
