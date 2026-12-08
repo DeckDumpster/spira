@@ -547,7 +547,7 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: landing::NAME,
-        reads: Reads::Only(&["lifecycle/", "planning/"]),
+        reads: Reads::Looks { wakes: &["lifecycle/", "planning/"], looks: &["deliveries/", "readiness/", "locks/lifecycle/"] },
         plane: runtime::Plane::Work,
         signal: &[],
         boot: landing::Landing::boot,
