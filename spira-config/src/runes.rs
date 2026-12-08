@@ -1408,7 +1408,10 @@ mod tests {
         reactive.sort();
         assert_eq!(
             reactive,
-            ["czar", "groomer", "mender", "mimir", "ops", "pilgrim", "skuld", "warden"]
+            [
+                "czar", "groomer", "mender", "mimir", "ops", "pilgrim", "skuld", "steward",
+                "warden"
+            ]
         );
     }
 

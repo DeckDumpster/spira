@@ -8086,6 +8086,22 @@ mod tests {
         assert!(proof_refusal(&run, "sp-a", TIP, &[], 60, &never).is_none());
     }
 
+    #[test_id(t4bcr1p)]
+    #[test]
+    fn a_steward_is_in_no_filing_row_and_every_filing_verb_refuses_it() {
+        assert!(ALLOW
+            .iter()
+            .any(|(op, who)| *op == "verdict" && who.contains(&::bead::steward::RUNE)));
+        assert!(ALLOW
+            .iter()
+            .any(|(op, who)| *op == "file" && !who.contains(&::bead::steward::RUNE)));
+        for verb in ["file", "file-followup", "split"] {
+            let (code, why) = gate(verb, &["--actor".into(), "steward".into()]).unwrap_err();
+            assert_eq!(code, REFUSED, "{verb}");
+            assert!(why.contains("a steward session cannot file"), "{why}");
+        }
+    }
+
     #[test_id(tr1ciu7)]
     #[test]
     fn every_allow_row_names_a_known_verb() {

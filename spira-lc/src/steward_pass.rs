@@ -371,13 +371,16 @@ impl Sources for Tree {
     }
 
     fn path_exists(&self, path: &str) -> bool {
-        crate::proc::bounded("git").is_ok_and(|mut git| {
-            git.arg("-C")
+        let object = format!("{}:{path}", self.land_ref);
+        state_store::phases::child("git", || {
+            crate::proc::bounded("git")
+                .map_err(std::io::Error::other)?
+                .arg("-C")
                 .arg(&self.root)
-                .args(["cat-file", "-e", &format!("{}:{path}", self.land_ref)])
+                .args(["cat-file", "-e", &object])
                 .output()
-                .is_ok_and(|o| o.status.success())
         })
+        .is_ok_and(|o| o.status.success())
     }
 
     fn mechanisms(&self) -> Result<Vec<String>, String> {
