@@ -94,6 +94,8 @@ fn rust_covers_at(tree: &Tree, rev: &str) -> Result<Vec<SuiteCoverage>, String> 
         .collect())
 }
 
+const CAT_FILE: &[&str] = &["cat-file", "--batch"];
+
 /// Every `spira/test-*.sh` as it stood at `rev`, read in one `git cat-file --batch`.
 fn suites_at(tree: &Tree, rev: &str) -> Result<Vec<SuiteCoverage>, String> {
     let names = tree.git(&["ls-tree", "-r", "--name-only", rev, "--", "spira"])?;
@@ -105,32 +107,36 @@ fn suites_at(tree: &Tree, rev: &str) -> Result<Vec<SuiteCoverage>, String> {
     if paths.is_empty() {
         return Ok(Vec::new());
     }
-    // batch-job: reads every suite blob in one process; stalls for tens of seconds on a loaded host; hang guard only
-    let mut child = std::process::Command::new("timeout")
-        .arg(crate::GIT_HANG_GUARD_SECS)
-        .arg("git")
-        .arg("-C")
-        .arg(&tree.root)
-        .args(["cat-file", "--batch"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .counted()
-        .spawn()
-        .map_err(|e| format!("git cat-file: {e}"))?;
     let req = paths
         .iter()
         .fold(String::new(), |acc, p| acc + rev + ":" + p + "\n");
-    let mut stdin = child.stdin.take().ok_or("git cat-file: no stdin")?;
-    let writer = std::thread::spawn(move || stdin.write_all(req.as_bytes()));
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("git cat-file: {e}"))?;
-    let _ = writer.join();
-    if !out.status.success() {
-        return Err("git cat-file --batch failed".into());
-    }
-    let buf = out.stdout;
+    let ran = (|| {
+        // batch-job: reads every suite blob in one process; stalls for tens of seconds on a loaded host; hang guard only
+        let mut child = std::process::Command::new("timeout")
+            .arg(crate::GIT_HANG_GUARD_SECS)
+            .arg("git")
+            .arg("-C")
+            .arg(&tree.root)
+            .args(CAT_FILE)
+            .env("LC_ALL", "C")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .counted()
+            .spawn()?;
+        let stdin = child.stdin.take();
+        let writer = std::thread::spawn(move || stdin.map(|mut s| s.write_all(req.as_bytes())));
+        let out = child.wait_with_output();
+        let _ = writer.join();
+        out
+    })();
+    // A missing object is reported on stdout, so every failure here is git not answering.
+    let buf = crate::git::Failed::check(CAT_FILE, Some(crate::GIT_HANG_GUARD_SECS), ran).map_err(
+        |f| {
+            tree.keep_git_fault(&f);
+            f.brief()
+        },
+    )?;
     let mut at = 0;
     let mut suites = Vec::new();
     for p in &paths {

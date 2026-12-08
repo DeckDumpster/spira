@@ -50,7 +50,8 @@ bin SPIRA_TESTENV_BIN testenv
 
 # The lint fences (inventory, literal-lint, scratch-fence, wiki-add-fence, bd-stdin-lint,
 # incident-cause-lint, ...) are spira-lint rules and run as part of the "$SPIRA_LINT_BIN" step.
-step bash spira/lint-staged.sh "$SPIRA_LINT_BIN" --deny-list "$SPIRA_TEST_DENY_LIST" --gate-bead "${SPIRA_GATE_BEAD:-}"
+# The step names its tree: asking git where it is, under a call deadline, fails on a starved host.
+step bash spira/lint-staged.sh "$SPIRA_LINT_BIN" --deny-list "$SPIRA_TEST_DENY_LIST" --gate-bead "${SPIRA_GATE_BEAD:-}" --root "$PWD"
 # The lifecycle barrier (sp-ts2qr; brain design bead-lifecycle-state-machine §3.6(3), §3.8(2)):
 # the tree's own lifecycle-guard, over the whole gate tree, refuses any path that reaches a
 # bead's state around the lifecycle machine — spira-lc is the only route.

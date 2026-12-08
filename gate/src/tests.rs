@@ -9529,6 +9529,84 @@ fn the_lint_step_hands_spira_lint_the_gated_item_and_an_empty_one_when_unset() {
     }
 }
 
+#[test_id(tuoyq81)]
+#[test]
+fn the_lint_step_names_the_gate_tree_to_spira_lint() {
+    let (t, bin) = lint_fixture("enforce", &[("rule/tests/vocab.rs", "// nothing here\n")]);
+    testkit::write_exe(bin.join("lint"), "#!/bin/bash\nprintf '[%s]' \"$@\"\n");
+    let (ok, out) = run_lint_step(&t, &bin, "report");
+    let tree = t.path().canonicalize().unwrap();
+    assert!(
+        ok && out.contains(&format!("[--root][{}]", tree.display())),
+        "{out}"
+    );
+}
+
+#[test_id(thw75ht)]
+#[test]
+fn a_lint_step_that_could_not_ask_git_ends_the_gate_with_no_verdict_and_caches_nothing() {
+    let (t, bin) = lint_fixture("enforce", &[]);
+    let steps = checked_in_steps();
+    let def = crate::def::parse(&steps).unwrap();
+    let step = def
+        .steps
+        .iter()
+        .find(|s| s.contains("SPIRA_LINT_BIN"))
+        .expect("a spira-lint step");
+    let gate_of = |lint_exit: u8| {
+        testkit::write_exe(
+            bin.join("lint"),
+            &format!("#!/bin/bash\nexit {lint_exit}\n"),
+        );
+        let out = std::process::Command::new(system_paths::BIN_BASH)
+            .args(["-c", &crate::compose::run_all(&format!("{step} && true"))])
+            .current_dir(t.path())
+            .env_clear()
+            .env(
+                "PATH",
+                format!("{}:{}", bin.display(), system_paths::SYSTEM_PATH_MIN),
+            )
+            .env("SPIRA_LINT_BIN", bin.join("lint"))
+            .env("SPIRA_TEST_DENY_LIST", "deny")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        let f = fences_fake(&["gate/src/x.rs"]);
+        for rev in [MERGE_SHA, "HEAD"] {
+            f.objects
+                .borrow_mut()
+                .insert(format!("{rev}^{{tree}}"), BASE_TREE_HEX.into());
+        }
+        if lint_exit != 0 {
+            f.runs
+                .borrow_mut()
+                .insert(MERGE_SHA.into(), (out.status.code().unwrap(), said));
+        }
+        (f.run(), f)
+    };
+    let cached = |f: &Fake| {
+        f.written
+            .borrow()
+            .iter()
+            .any(|(p, _)| p.starts_with("run/verdicts/fences"))
+    };
+
+    let (rc, f) = gate_of(0);
+    assert!(rc == PASS && cached(&f), "a pass is cached: {}", f.stderr());
+
+    let (rc, f) = gate_of(75);
+    assert_eq!(rc, NOVERDICT, "{}", f.stderr());
+    let vl = f.verdict_line();
+    assert!(vl.contains("reason=harness-fault"), "{vl}");
+    assert!(!cached(&f), "{vl}");
+    assert!(!vl.contains("branch-red"), "{vl}");
+    assert!(
+        !meter(&f).contains("base-fences"),
+        "no base trial: {}",
+        meter(&f)
+    );
+}
+
 // ------------------------------------------------------------ a declared CI gates a queue.local repository (sp-euuj38)
 
 const DECLARED_CI: &str =

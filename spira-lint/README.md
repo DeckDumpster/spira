@@ -34,8 +34,9 @@ spira-lint --only inventory --scan <file>
 | 0 | Clean. |
 | 1 | At least one finding. |
 | 2 | Usage error. |
-| 3 | A rule refused to report clean, an input could not be read, or no `--root` was given and the current directory is not in a git work tree. |
-| 4 | The root could not be walked: it is not a git repository, or git failed to list it. Nothing was linted. |
+| 3 | A rule refused to report clean, an input could not be read, or no `--root` was given and git says the current directory is not in a work tree. |
+| 4 | git says the root is not a git repository. Nothing was linted. |
+| 75 | git could not answer: it could not be started, was killed at its deadline, or failed some other way. The command, exit status and stderr are printed. Nothing was judged; the gate reads this as a harness fault. |
 
 A finding is one line on stdout, `<rule>: <path>[:line]: <message>`. Findings are printed rule by rule in
 the registry's order, which is the sorted order of the module file names, and within a rule by path and then
@@ -218,7 +219,8 @@ last column, "none" means the rule has no allow list and no marker: the code is 
   `spira/inventory-deny` that does not compile, and a deny list `test-id-row-orphan` cannot read or parse.
 - Exit 3 with `spira-lint: ...`: no `--root` was given and the current directory is not inside a git work
   tree; `--diff` could not compute its diff; or the `--findings` file could not be written.
-- Exit 4: the root given is not a git repository, or git failed to list it.
+- Exit 4: the root given is not a git repository.
+- Exit 75 with `git could not answer ...`: read the status and stderr printed; run it again once git answers.
 - Exit 2: an unknown flag, an unknown rule name, `--scan` or `--emit-allow` with a rule that does not support
   it, a `--scan` file that cannot be read, or `--deny-list` with no value.
 - `--only inventory --scan` exits 3 when `spira/inventory-deny` holds a pattern that does not compile; it
