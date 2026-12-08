@@ -3,7 +3,7 @@
 //! only reads the rows, asks the machine to sweep what is overdue, and never outlives the
 //! last deadline whatever the rows say or fail to say.
 
-use batcher::mender::{Failure, Outcome};
+use batcher::mender::{Failure, Lapse, Outcome};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -169,19 +169,36 @@ fn settled_rows<M: Menders>(m: &mut M, deadline_s: i64) -> Result<Vec<Row>, Stri
     Ok(rows)
 }
 
+/// `queue round return` refuses to name nobody, so a RETURNED row that names nobody is the
+/// machine's expiry or a mend it would not take.
+fn lapse(r: &Row) -> Option<Lapse> {
+    (r.state == "RETURNED" && r.returned.is_empty()).then(|| match r.expired {
+        true => Lapse::Expired {
+            deadline: r
+                .deadline
+                .and_then(|d| u64::try_from(d).ok())
+                .map_or_else(|| "an unrecorded deadline".into(), crate::io::utc_stamp),
+        },
+        false => Lapse::Refused,
+    })
+}
+
 fn failure(r: Row) -> Failure {
+    let lapse = lapse(&r);
     match outcome(&r.state) {
         Some(o) => Failure {
             suite: r.suite,
             outcome: o,
             diagnosis: r.diagnosis,
             members: r.returned,
+            lapse,
         },
         None => Failure {
             suite: r.suite,
             outcome: Outcome::Unsure,
             diagnosis: format!("no mender outcome by the last deadline ({})", r.state),
             members: vec![],
+            lapse,
         },
     }
 }
@@ -261,6 +278,7 @@ pub fn unopened_merge_failures(pending: &std::collections::BTreeSet<String>) -> 
             outcome: Outcome::Unsure,
             diagnosis: "no merge row was opened for this conflict, so no mender was called".into(),
             members: vec![],
+            lapse: None,
         })
         .collect()
 }
@@ -320,6 +338,7 @@ pub fn returns_by_pass(rows: Vec<Row>) -> Vec<(u32, Failure)> {
                 outcome: Outcome::Returned,
                 diagnosis: r.diagnosis,
                 members: r.returned,
+                lapse: None,
             };
             (r.pass, failure)
         })
@@ -657,18 +676,21 @@ mod tests {
                 outcome: Outcome::Mended,
                 diagnosis: String::new(),
                 members: vec![],
+                lapse: None,
             },
             Failure {
                 suite: "merge:sp-b".into(),
                 outcome: Outcome::Returned,
                 diagnosis: String::new(),
                 members: vec![],
+                lapse: None,
             },
             Failure {
                 suite: "unit".into(),
                 outcome: Outcome::Mended,
                 diagnosis: String::new(),
                 members: vec![],
+                lapse: None,
             },
         ];
         assert_eq!(mended_owners(&mixed), ["sp-a"]);

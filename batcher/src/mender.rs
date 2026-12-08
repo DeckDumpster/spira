@@ -21,6 +21,36 @@ pub struct Failure {
     pub diagnosis: String,
     /// The members the outcome concerns.
     pub members: Vec<Id>,
+    /// Set when the row is RETURNED but no mender said so.
+    pub lapse: Option<Lapse>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Lapse {
+    Expired { deadline: String },
+    Refused,
+}
+
+impl Failure {
+    /// A lapsed row's account of itself; its diagnosis is never worded as a verdict.
+    pub fn lapsed(&self) -> Option<String> {
+        let said = self.diagnosis.trim();
+        Some(match self.lapse.as_ref()? {
+            Lapse::Expired { deadline } if said.is_empty() => {
+                format!("mender expired at {deadline}")
+            }
+            Lapse::Expired { deadline } => {
+                format!("mender expired at {deadline}; partial diagnosis: {said}")
+            }
+            // A refusal is appended on its own line to whatever diagnosis the row held.
+            Lapse::Refused => match said.rsplit_once('\n') {
+                Some((partial, why)) => {
+                    format!("mend refused: {why}; partial diagnosis: {partial}")
+                }
+                None => format!("mend refused: {said}"),
+            },
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,6 +192,7 @@ mod tests {
             outcome,
             diagnosis: format!("{suite} diagnosis"),
             members: members.iter().map(|m| m.to_string()).collect(),
+            lapse: None,
         }
     }
     fn tips(next: &Next) -> Vec<(String, String)> {
@@ -225,6 +256,7 @@ mod tests {
             outcome,
             diagnosis: format!("{id} diagnosis"),
             members: vec![],
+            lapse: None,
         }
     }
 
@@ -277,6 +309,7 @@ mod tests {
             outcome: Outcome::Unsure,
             diagnosis: "no mender outcome by the last deadline (MENDING)".into(),
             members: vec![],
+            lapse: None,
         };
         let d = decide(&round(), &mended(&[]), &[expired]);
         assert_eq!(left(&d.next), ["c"]);

@@ -192,8 +192,9 @@ pub trait RoundOps {
     fn package_graph(&self) -> Option<PackageGraph> {
         None
     }
-    /// `kind`: `unattributed` or `attribution-stalled`.
-    fn incident(&mut self, kind: &str, suites: &[String]);
+    /// `kind`: `unattributed` or `attribution-stalled`. `suites` name the incident; `detail`
+    /// is said in its body only.
+    fn incident(&mut self, kind: &str, suites: &[String], detail: &str);
     /// The commit each member's branch stands at now; one that cannot be read is left out.
     fn branch_heads(&self, _members: &[Member]) -> BTreeMap<Id, String> {
         BTreeMap::new()
@@ -686,6 +687,26 @@ impl Red {
     }
 }
 
+/// A red the round has no answer to execute for.
+struct Unjudged<'a> {
+    /// Its mender row, when the mender gave no verdict on it.
+    row: Option<&'a str>,
+    red: String,
+    why: String,
+    lapsed: bool,
+}
+
+impl Unjudged<'_> {
+    fn of(red: &str, why: String) -> Self {
+        Unjudged {
+            row: None,
+            red: red.to_string(),
+            why,
+            lapsed: false,
+        }
+    }
+}
+
 /// Who goes on after the answers were executed, and which tests were disabled.
 struct Judged {
     members: Vec<Member>,
@@ -696,7 +717,13 @@ struct Judged {
 /// What a round nobody judged comes to, as its incident, log line and record say it.
 pub const UNJUDGED_END: &str = "the round is abandoned (ABANDONED, round-unjudged): nobody is charged and its members go back to the queue at their branch heads";
 
-fn held<O: RoundOps>(ops: &mut O, members: &[Member], why: &str) -> RoundEnd {
+/// `names` stand in for the reason as the incident's suites when it carries a mender's free text.
+fn held<O: RoundOps>(
+    ops: &mut O,
+    members: &[Member],
+    why: &str,
+    names: Option<&[String]>,
+) -> RoundEnd {
     let ids: Vec<&str> = members.iter().map(|m| m.id.as_str()).collect();
     let heads = ops.branch_heads(members);
     let moved: String = members
@@ -711,7 +738,10 @@ fn held<O: RoundOps>(ops: &mut O, members: &[Member], why: &str) -> RoundEnd {
         .collect();
     // The red leads: the incident's dedup ref is cut from the front of this text.
     let why = format!("{why}; {UNJUDGED_END}; members: {}{moved}", ids.join(","));
-    ops.incident("unattributed", std::slice::from_ref(&why));
+    match names {
+        Some(names) => ops.incident("unattributed", names, &why),
+        None => ops.incident("unattributed", std::slice::from_ref(&why), ""),
+    }
     RoundEnd::Faulted(why)
 }
 
@@ -760,25 +790,30 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
     }
     let mut returned: BTreeMap<Id, (Vec<String>, Vec<String>)> = BTreeMap::new();
     let mut flips: Vec<(String, String)> = vec![];
-    // Each with its mender row when the mender gave no verdict on it.
-    let mut unjudged: Vec<(Option<&str>, String)> = vec![];
+    let mut unjudged: Vec<Unjudged> = vec![];
     let mut mended = false;
     for (red, answer) in answers {
         let name = &red.name;
         let said = match answer {
             Ok(said) => said,
             Err(why) => {
-                unjudged.push((
-                    Some(mender_row(name)),
-                    format!("{name} red: its mender gave no answer ({why})"),
-                ));
+                unjudged.push(Unjudged {
+                    row: Some(mender_row(name)),
+                    ..Unjudged::of(
+                        name,
+                        format!("{name} red: its mender gave no answer ({why})"),
+                    )
+                });
                 continue;
             }
         };
-        let what = format!(
-            "{name} red: its mender said {:?}: {}",
-            said.outcome, said.diagnosis
-        );
+        let what = match said.lapsed() {
+            Some(lapse) => format!("{name} red: {lapse}"),
+            None => format!(
+                "{name} red: its mender said {:?}: {}",
+                said.outcome, said.diagnosis
+            ),
+        };
         match said.outcome {
             Said::Returned => {
                 let named: Vec<&Id> = said
@@ -787,10 +822,11 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
                     .filter(|id| members.iter().any(|m| &m.id == *id))
                     .collect();
                 if named.is_empty() {
-                    unjudged.push((
-                        said.members.is_empty().then(|| mender_row(name)),
-                        format!("{what}, naming no member of this round"),
-                    ));
+                    unjudged.push(Unjudged {
+                        row: said.members.is_empty().then(|| mender_row(name)),
+                        lapsed: said.lapse.is_some(),
+                        ..Unjudged::of(name, format!("{what}, naming no member of this round"))
+                    });
                 }
                 for id in named {
                     let (suites, why) = returned.entry(id.clone()).or_default();
@@ -807,13 +843,13 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
                 .filter(|ids| ids.len() <= MAX_FLIP_TESTS)
             {
                 Some(ids) => flips.extend(flips_with(ids, &said.diagnosis)),
-                None => unjudged.push((
-                    None,
+                None => unjudged.push(Unjudged::of(
+                    name,
                     format!("{what}, with no test the registry can disable"),
                 )),
             },
             Said::Mended => mended = true,
-            Said::Environment | Said::Unsure => unjudged.push((None, what)),
+            Said::Environment | Said::Unsure => unjudged.push(Unjudged::of(name, what)),
         }
     }
     let names: Vec<&str> = reds.iter().map(|r| r.name.as_str()).collect();
@@ -866,14 +902,14 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
             return Ok(Err(RoundEnd::FlipLimit { tests }));
         }
         if let Err(e) = ops.disable_flips(&flips) {
-            unjudged.push((
-                None,
+            unjudged.push(Unjudged::of(
+                &names,
                 format!("cannot disable the flip {}: {e}", disabled.join(", ")),
             ));
         }
     }
     let mut moved = !out.is_empty();
-    let silent: Vec<&str> = unjudged.iter().filter_map(|(row, _)| *row).collect();
+    let silent: Vec<&str> = unjudged.iter().filter_map(|u| u.row).collect();
     if !silent.is_empty() {
         let carried = ops.carry_expired_mend(&silent, &rest).unwrap_or_else(|e| {
             println!("batcher: what the expired menders left cannot be told: {e}");
@@ -881,7 +917,7 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
         });
         if take_tips(&mut rest, &carried.tips) {
             moved = true;
-            unjudged.retain(|(row, _)| !row.is_some_and(|r| carried.reds.iter().any(|c| c == r)));
+            unjudged.retain(|u| !u.row.is_some_and(|r| carried.reds.iter().any(|c| c == r)));
         }
     }
     if mended {
@@ -897,8 +933,10 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
         }
     }
     if !unjudged.is_empty() {
-        let why: Vec<String> = unjudged.into_iter().map(|(_, why)| why).collect();
-        return Ok(Err(held(ops, &rest, &why.join("; "))));
+        let named: Vec<String> = unjudged.iter().map(|u| u.red.clone()).collect();
+        let named = unjudged.iter().any(|u| u.lapsed).then_some(named);
+        let why: Vec<String> = unjudged.into_iter().map(|u| u.why).collect();
+        return Ok(Err(held(ops, &rest, &why.join("; "), named.as_deref())));
     }
     Ok(Ok(Judged {
         members: rest,
@@ -1143,7 +1181,7 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
             continue;
         }
         if let MainEnd::Stalled { waiting, idle_secs } = &s.end {
-            ops.incident(ATTRIBUTION_STALLED, waiting);
+            ops.incident(ATTRIBUTION_STALLED, waiting, "");
             return Ok(RoundEnd::Stalled(format!(
                 "attribution stalled: no progress for {idle_secs}s, waiting on {}; {UNJUDGED_END}",
                 waiting.join(", ")
@@ -1214,7 +1252,7 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mender::{Failure, Left, Next, Outcome};
+    use crate::mender::{Failure, Lapse, Left, Next, Outcome};
     use std::collections::VecDeque;
 
     fn member(id: &str) -> Member {
@@ -1261,6 +1299,7 @@ mod tests {
             outcome,
             diagnosis: diagnosis.into(),
             members: members.iter().map(|m| m.to_string()).collect(),
+            lapse: None,
         }
     }
 
@@ -1416,6 +1455,7 @@ mod tests {
         refuse_eject: Option<String>,
         refuse_disable: Option<String>,
         incidents: Vec<(String, Vec<String>)>,
+        details: Vec<String>,
         merges: Option<Next>,
         moves: Option<String>,
         mid_pass: Vec<Failure>,
@@ -1487,8 +1527,9 @@ mod tests {
         fn package_graph(&self) -> Option<PackageGraph> {
             self.graph.clone()
         }
-        fn incident(&mut self, kind: &str, suites: &[String]) {
+        fn incident(&mut self, kind: &str, suites: &[String], detail: &str) {
             self.incidents.push((kind.into(), suites.to_vec()));
+            self.details.push(detail.into());
         }
         fn branch_heads(&self, _: &[Member]) -> BTreeMap<Id, String> {
             self.heads.clone()
@@ -1902,7 +1943,55 @@ mod tests {
                 .iter()
                 .map(|(m, t)| (m.to_string(), t.to_string()))
                 .collect(),
-            ..Ops::saying("test-a.sh", said(Outcome::Returned, &[], "early diagnosis"))
+            ..Ops::saying(
+                "test-a.sh",
+                lapsed(
+                    Lapse::Expired {
+                        deadline: "then".into(),
+                    },
+                    "early diagnosis",
+                ),
+            )
+        }
+    }
+
+    fn lapsed(lapse: Lapse, diagnosis: &str) -> Failure {
+        Failure {
+            lapse: Some(lapse),
+            ..said(Outcome::Returned, &[], diagnosis)
+        }
+    }
+
+    #[test_id(t5yq3eh)]
+    #[test]
+    fn a_refused_mend_holds_the_round_as_refused_and_its_text_names_no_incident() {
+        let cases = [
+            (
+                "fix no longer applies",
+                "mend refused: fix no longer applies,",
+            ),
+            (
+                "half done\nfix no longer applies",
+                "mend refused: fix no longer applies; partial diagnosis: half done,",
+            ),
+        ];
+        for (diagnosis, told) in cases {
+            let mut f = Fake::of(vec![red(&["test-a.sh", "test-b.sh"])]);
+            let mut ops = Ops::saying("test-a.sh", lapsed(Lapse::Refused, diagnosis));
+            ops.says
+                .insert("test-b.sh", said(Outcome::Unsure, &[], "cannot say"));
+            let why = held_why(run(&mut f, &mut ops, three()));
+            assert!(why.contains(told), "{why}");
+            assert!(!why.contains("said Returned"), "{why}");
+            assert_eq!(
+                ops.incidents,
+                [(
+                    "unattributed".to_string(),
+                    vec!["test-a.sh".to_string(), "test-b.sh".to_string()]
+                )]
+            );
+            assert_eq!(ops.details, [why]);
+            nobody_leaves(&ops);
         }
     }
 

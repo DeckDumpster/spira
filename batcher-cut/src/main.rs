@@ -672,7 +672,12 @@ impl drive::RoundOps for LiveOps<'_> {
         Ok(Some((sha, rebuilt)))
     }
 
-    fn incident(&mut self, kind: &str, suites: &[String]) {
+    fn incident(&mut self, kind: &str, suites: &[String], detail: &str) {
+        let evidence = if detail.is_empty() {
+            self.evidence.clone()
+        } else {
+            format!("{detail}\n{}", self.evidence)
+        };
         let what = match kind {
             "unattributed" => "local red could not be attributed to anyone",
             "mender-page" => "the menders' passes ended in a box fault the loop cannot fix",
@@ -685,7 +690,7 @@ impl drive::RoundOps for LiveOps<'_> {
             self.repo,
             suites,
             &self.round_branch,
-            &self.evidence,
+            &evidence,
             kind,
         ) {
             Ok(id) => println!(
@@ -2955,6 +2960,88 @@ mod tests {
         assert!(edge.done.borrow().ejected.is_empty(), "{line}");
     }
 
+    #[test_id(tyzymz3)]
+    #[test]
+    fn a_round_whose_mender_expired_is_held_as_expired_with_its_diagnosis_marked_partial() {
+        use batcher_cut::replay_run::{bare_members, Fixture, ReplayEdge};
+        use lifecycle::mending::{apply, MendingEvent, MendingEventKind as Kind, MendingRow};
+        let row = [
+            Kind::Pickup {
+                at: 1000,
+                deadline_s: 300,
+            },
+            Kind::Diagnosis {
+                text: "Verifying the test is green.".into(),
+            },
+            Kind::Expire { at: 1300 },
+        ]
+        .into_iter()
+        .fold(MendingRow::failed("b1", 1, "unit-tests"), |row, kind| {
+            let event = MendingEvent {
+                expect: row.state,
+                version: row.version,
+                kind,
+                actor: "batcher".into(),
+            };
+            apply(&row, &event).row
+        });
+        let mut listed = serde_json::to_value(&row).unwrap();
+        listed["state"] = row.state.as_str().into();
+        let d = testkit::TempDir::new("batcher-cut-expired");
+        let put = |f: &str, t: &str| std::fs::write(d.path().join(f), t).unwrap();
+        std::fs::create_dir(d.path().join("results")).unwrap();
+        put(
+            "results/deny-list",
+            "# test-registry deny-list at=1 rows=0\n",
+        );
+        put(
+            "results/integration.json",
+            r#"{"stage":"integration-tests","verdict":"red","failed":["compose::a"]}"#,
+        );
+        put(
+            "results/integration-tests.out",
+            "FAIL dir:spira-runtime compose::a\n",
+        );
+        put(
+            "round.json",
+            r#"{"batch":"b1","base":"base","cut_head":"h","head":"h","members":[{"id":"sp-a","tip":"t","changed":["a.rs"]}],"red_suites":["integration-tests"],"place":null,"round_commit_paths":[]}"#,
+        );
+        put("mending.json", &serde_json::json!([listed]).to_string());
+        put("expect.json", r#"{"ejected":[],"survivors":["sp-a"]}"#);
+        let scratch = testkit::TempDir::new("batcher-cut-expired-run");
+        let fx = Fixture::load(d.path(), scratch.path()).unwrap();
+        let pass = fx.results().display().to_string();
+        let argv: Vec<String> = ["batcher", "attribute", "r", "--after-pass", pass.as_str()]
+            .map(String::from)
+            .to_vec();
+        let mut edge = ReplayEdge::new(&fx);
+        let line = judge::attribute(
+            &parse(&argv).unwrap(),
+            &mut edge,
+            bare_members(&fx.members()),
+            Ok(vec![]),
+        )
+        .unwrap();
+        assert!(
+            matches!(
+                batcher_cut::attribute::Attribution::parse(&line),
+                Some(batcher_cut::attribute::Attribution::Faulted(_))
+            ),
+            "{line}"
+        );
+        assert!(
+            line.contains("mender expired at 19700101T002140Z"),
+            "{line}"
+        );
+        assert!(
+            line.contains("partial diagnosis: Verifying the test is green."),
+            "{line}"
+        );
+        assert!(!line.contains("said Returned"), "{line}");
+        assert!(edge.done.borrow().ejected.is_empty(), "{line}");
+        assert_eq!(edge.done.borrow().incidents, [["integration-tests"]]);
+    }
+
     #[test_id(twnbrja)]
     #[test]
     fn each_red_of_a_two_red_pass_reaches_its_own_mender_and_both_answers_are_reported() {
@@ -3153,7 +3240,12 @@ mod tests {
         };
         let (_, mut ops) =
             judge::Edge::open(&mut edge, &[], BTreeMap::new(), &deny, Default::default()).unwrap();
-        drive::RoundOps::incident(&mut ops, "unattributed", &["nobody judged it".to_string()]);
+        drive::RoundOps::incident(
+            &mut ops,
+            "unattributed",
+            &["nobody judged it".to_string()],
+            "",
+        );
         assert_eq!(
             port.calls_to("incident.sh").len(),
             1,
