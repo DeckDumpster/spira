@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const SLEEP_SECS: u64 = 600;
+const HANG_SECS_UNUSED: u64 = 3333;
+const KEY: &str = "SPIRA_TESTENV_BUILD_HANG_SECS";
 
 fn workspace() -> PathBuf {
     testkit::manifest_dir().parent().unwrap().to_path_buf()
@@ -66,12 +68,26 @@ impl Fixture {
             .unwrap()
     }
 
+    /// A build script that never finishes, with a child of its own.
+    fn hang_the_compile(&self) {
+        let script = format!(
+            "fn main() {{\n    let marks = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/marks/\");\n    let child = std::process::Command::new(\"sleep\").arg(\"{SLEEP_SECS}\").spawn().unwrap();\n    std::fs::write(format!(\"{{marks}}build_child.pid\"), child.id().to_string()).unwrap();\n    std::fs::write(format!(\"{{marks}}build.pid\"), std::process::id().to_string()).unwrap();\n    std::thread::sleep(std::time::Duration::from_secs({SLEEP_SECS}));\n}}\n"
+        );
+        std::fs::write(self.dir.path().join("build.rs"), script).unwrap();
+    }
+
     /// `work test -p fx <args>` with the four deadline keys as `(unit secs, periods, integration secs, periods)`.
     fn work_test(&self, keys: (u64, u64, u64, u64), args: &[&str]) -> Ran {
+        self.work_test_guarded(HANG_SECS_UNUSED, keys, args)
+    }
+
+    fn work_test_guarded(&self, hang: u64, keys: (u64, u64, u64, u64), args: &[&str]) -> Ran {
+        let hang = hang.to_string();
         let secs = [keys.0, keys.1, keys.2, keys.3].map(|n| n.to_string());
         let toml = spira_config::process::fixture_toml(
             self.dir.path(),
             &[
+                ("SPIRA_TESTENV_BUILD_HANG_SECS", &hang),
                 ("SPIRA_UNIT_TEST_DEADLINE_SECS", &secs[0]),
                 ("SPIRA_UNIT_TEST_DEADLINE_PERIODS", &secs[1]),
                 ("SPIRA_INTEGRATION_TEST_DEADLINE_SECS", &secs[2]),
@@ -163,4 +179,81 @@ fn a_filter_after_the_double_dash_runs_only_the_matching_tests() {
         "{}",
         r.out
     );
+}
+
+#[test_id(t3qflsy)]
+#[test]
+fn a_compile_still_running_at_the_hang_guard_is_ended_with_its_tree_and_no_test_runs() {
+    let f = Fixture::new();
+    f.hang_the_compile();
+    let r = f.work_test_guarded(10, (30, 1, 30, 1), &["--lib"]);
+    assert_eq!(r.code, 124, "{}", r.out);
+    let line = r
+        .out
+        .lines()
+        .find(|l| l.contains(KEY))
+        .unwrap_or_else(|| panic!("no line names the key: {}", r.out));
+    assert!(
+        line.starts_with("work test: test compile was still running after ")
+            && line.contains(" seconds")
+            && line.contains(&format!("{KEY} = 10")),
+        "{line}"
+    );
+    assert!(!f.marked("unit_quick.ran"), "{}", r.out);
+    for name in ["build", "build_child"] {
+        assert!(gone(f.pid_of(name)), "{name} is still running");
+    }
+}
+
+#[test_id(tr3doit)]
+#[test]
+fn a_test_bins_build_at_the_hang_guard_is_named_as_such_and_nextest_never_starts() {
+    let f = Fixture::new();
+    f.hang_the_compile();
+    let manifest = f.dir.path().join("Cargo.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        format!("{text}[package.metadata.spira]\ntest-bins = [\"fx\"]\n"),
+    )
+    .unwrap();
+    std::fs::write(f.dir.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+    let r = f.work_test_guarded(10, (30, 1, 30, 1), &["--lib"]);
+    assert_eq!(r.code, 124, "{}", r.out);
+    assert!(
+        r.out
+            .contains("work test: test-bins build was still running after ")
+            && r.out.contains(&format!("{KEY} = 10")),
+        "{}",
+        r.out
+    );
+    assert!(!r.out.contains("nextest run"), "{}", r.out);
+    assert!(gone(f.pid_of("build")), "the build script is still running");
+}
+
+#[test_id(tc0yebm)]
+#[test]
+fn a_zero_compile_guard_is_refused_by_name_before_any_cargo_command_runs() {
+    let f = Fixture::new();
+    std::fs::write(f.dir.path().join("Cargo.toml"), "not a manifest").unwrap();
+    let r = f.work_test_guarded(0, (30, 1, 30, 1), &["--lib"]);
+    assert_ne!(r.code, 0, "{}", r.out);
+    assert!(r.out.contains(KEY), "{}", r.out);
+}
+
+#[test_id(t8ysvfq)]
+#[test]
+fn a_test_run_longer_than_the_compile_guard_is_left_to_its_own_deadline() {
+    let f = Fixture::new();
+    let warm = f.work_test((30, 1, 30, 1), &["--lib", "--", "unit_quick"]);
+    assert_eq!(warm.code, 0, "{}", warm.out);
+    for color in [&[][..], &["--color", "always"][..]] {
+        let args = [color, &["--lib"]].concat();
+        let r = f.work_test_guarded(8, (12, 1, 30, 1), &args);
+        assert!(
+            r.out.contains("was ended at the deadline of 12 seconds") && !r.out.contains(KEY),
+            "{}",
+            r.out
+        );
+    }
 }

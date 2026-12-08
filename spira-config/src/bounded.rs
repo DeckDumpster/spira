@@ -362,6 +362,12 @@ impl BoundedChild {
         }
     }
 
+    /// SIGKILL every descendant, then the process group: what [`Bounded::kill_tree`] does at a
+    /// deadline, for a caller that ends one itself. Call it before `wait`, while the pid is ours.
+    pub fn kill_tree(&mut self) {
+        expire(self.child.id() as libc::pid_t, true);
+    }
+
     pub fn wait(&mut self) -> io::Result<ExitStatus> {
         drop(self.stdin.take());
         self.child.wait().map(|s| self.map(s))
