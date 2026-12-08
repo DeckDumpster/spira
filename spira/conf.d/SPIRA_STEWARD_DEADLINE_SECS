@@ -1,0 +1,6 @@
+TYPE=u64
+GROUP=steward
+DOC=SPIRA_STEWARD_DEADLINE_SECS — Seconds after a Skuld request's drafts are ready with no steward verdict before it is reported as overdue; it stays unfileable either way.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_STEWARD_DEADLINE_SECS:=1800}"
+SPIRA_CONF_DEFAULT_EOF

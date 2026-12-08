@@ -100,6 +100,8 @@ pub struct Config {
     pub pilgrim_label: String,
     /// `SPIRA_SKULD_LABEL` — a Skuld session runs the release and never stacks on a blocker that has not landed.
     pub skuld_label: String,
+    /// `SPIRA_STEWARD_LABEL` — a steward pass over an express item never stacks on it before it lands.
+    pub steward_label: String,
     /// `SPIRA_QUEUE_DIR` — where each repo's `integrations` record lives; a member it names is not claimable.
     pub queue_dir: String,
     /// `SPIRA_DWARF_BUILD_BASE` — where the build folders whose leases decide whether a repository is full live.
@@ -130,6 +132,7 @@ pub fn load_config() -> Result<Config, String> {
         incident_label: spira_config::process::cfg("SPIRA_INCIDENT_LABEL")?,
         pilgrim_label: spira_config::process::cfg("SPIRA_PILGRIM_LABEL")?,
         skuld_label: spira_config::process::cfg("SPIRA_SKULD_LABEL")?,
+        steward_label: spira_config::process::cfg("SPIRA_STEWARD_LABEL")?,
         queue_dir: spira_config::process::cfg("SPIRA_QUEUE_DIR")?,
         build_base: spira_config::process::cfg(spira_config::build_dir::BASE_ENV)?,
         build_ceiling: spira_config::process::cfg_parse(spira_config::build_dir::CEILING_ENV)?,

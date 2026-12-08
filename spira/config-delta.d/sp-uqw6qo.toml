@@ -1,0 +1,5 @@
+[spira]
+steward_deadline_secs = 1800
+steward_label = "steward"
+[persona.steward]
+model = "claude-opus-5-5"

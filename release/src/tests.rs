@@ -2444,6 +2444,46 @@ fn completion_adds_a_key_the_active_registry_declares_and_the_config_lacks_at_it
     );
 }
 
+#[test_id(tqud8lr)]
+#[test]
+fn completion_adds_a_newly_shipped_persona_to_an_explicit_roster_and_no_other() {
+    let tmp = TempDir::new("complete-roster");
+    let tree = |name: &str, runes: &[(&str, &str)]| {
+        let root = tree_declaring(&tmp.path().join(name), &[]);
+        std::fs::create_dir_all(root.join("spira/runes")).unwrap();
+        for (rune, text) in runes {
+            std::fs::write(root.join(format!("spira/runes/{rune}.rune")), text).unwrap();
+        }
+        root
+    };
+    let active = tree("old", &[("builder", ""), ("spike", "")]);
+    let new = tree(
+        "new",
+        &[
+            ("builder", ""),
+            ("spike", ""),
+            ("steward", ""),
+            ("chat", "RUNE_CALL=operator\n"),
+        ],
+    );
+    let roster = |cfg: &str| {
+        let cfg: toml::Table = cfg.parse().unwrap();
+        config_delta::complete(&[cfg], &new, Some(&active), None)
+            .unwrap()
+            .and_then(|d| d.replaced.get("spira.runes").cloned())
+    };
+    assert_eq!(
+        roster("[spira]\nrunes = [\"builder\"]\n"),
+        Some(toml::Value::Array(vec!["builder".into(), "steward".into()])),
+        "spike was already shipped and the operator left it out"
+    );
+    assert_eq!(
+        roster("[spira]\nrunes = [\"builder\", \"steward\"]\n"),
+        None
+    );
+    assert_eq!(roster("[spira]\nid_prefix = \"sp\"\n"), None);
+}
+
 #[test_id(tuijdjm)]
 #[test]
 fn completion_leaves_a_key_the_config_already_sets() {

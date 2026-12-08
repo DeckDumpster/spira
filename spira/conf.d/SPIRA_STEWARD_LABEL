@@ -1,0 +1,8 @@
+TYPE=string
+GROUP=steward
+DOC=THE STEWARD PARTITION LABEL — the label on a pass bead that calls a steward to read a Skuld request's drafts.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    # THE STEWARD PARTITION LABEL — read by steward.rune's predicate and stamped on each pass
+    # (law-schema-over-code). Disjoint from the plan label: a steward must never claim plan work.
+    : "${SPIRA_STEWARD_LABEL:=steward}"
+SPIRA_CONF_DEFAULT_EOF
