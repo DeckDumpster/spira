@@ -1,8 +1,7 @@
 //! The `batcher attribute` verb's outcome: one line on stdout, read back by the scheduler's
 //! batcher tasks from the leg's captured output (`unit.ran`'s stdout tail). The verb runs
-//! `batcher::drive::attribute_round` on a round whose corpus was red: each red is attributed,
-//! its owners ejected (or handed to their menders), and only the owners' suites re-run on the
-//! survivors; the line says what is left to land, or why nothing does.
+//! `batcher::drive::attribute_round` on a red round: each red goes to its mender and the answer
+//! is executed; the line says what is left to land, or why nothing does.
 
 use serde_json::{json, Value};
 
@@ -28,19 +27,9 @@ pub enum Attribution {
     Fault(String),
     /// The attribution's own reruns faulted: the round is not judged and is left open.
     Faulted(String),
-    /// The probe ceiling was reached without naming a member: the red is kept for the next
-    /// round to convict, and the round is abandoned.
-    Unconverged(String),
     /// A third pass of the round was red on tests that would again go to the flip judgement: the
     /// registry ids the round flipped. No member is charged or suspected.
     FlipLimit(Vec<String>),
-    /// A tier red on one runner is green on the host it last ran green on: no member is
-    /// charged, and the round certifies again pinned to the host.
-    RunnerDifference {
-        tests: Vec<String>,
-        red_on: String,
-        green_on: String,
-    },
     /// The round was abandoned while the attribution ran: it is not judged, red or green.
     Abandoned,
 }
@@ -61,11 +50,7 @@ impl Attribution {
             Attribution::Emptied(why) => json!({ "end": "emptied", "why": why }),
             Attribution::Fault(why) => json!({ "end": "fault", "why": why }),
             Attribution::Faulted(why) => json!({ "end": "faulted", "why": why }),
-            Attribution::Unconverged(why) => json!({ "end": "unconverged", "why": why }),
             Attribution::FlipLimit(tests) => json!({ "end": "flip-limit", "tests": tests }),
-            Attribution::RunnerDifference { tests, red_on, green_on } => {
-                json!({ "end": "runner-difference", "tests": tests, "red_on": red_on, "green_on": green_on })
-            }
             Attribution::Abandoned => json!({ "end": "abandoned" }),
         };
         format!("{PREFIX}{body}")
@@ -101,13 +86,7 @@ impl Attribution {
             "emptied" => Some(Attribution::Emptied(body.get("why")?.as_str()?.to_string())),
             "fault" => Some(Attribution::Fault(body.get("why")?.as_str()?.to_string())),
             "faulted" => Some(Attribution::Faulted(body.get("why")?.as_str()?.to_string())),
-            "unconverged" => Some(Attribution::Unconverged(body.get("why")?.as_str()?.to_string())),
             "flip-limit" => Some(Attribution::FlipLimit(body.get("tests")?.as_array()?.iter().filter_map(|t| t.as_str().map(String::from)).collect())),
-            "runner-difference" => Some(Attribution::RunnerDifference {
-                tests: body.get("tests")?.as_array()?.iter().filter_map(|t| t.as_str().map(String::from)).collect(),
-                red_on: body.get("red_on")?.as_str()?.to_string(),
-                green_on: body.get("green_on")?.as_str()?.to_string(),
-            }),
             "abandoned" => Some(Attribution::Abandoned),
             _ => None,
         }
@@ -143,14 +122,6 @@ pub fn is_round_vm_fault(err: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test_id(t68u0e5)]
-    #[test]
-    fn a_runner_difference_outcome_reads_back_with_its_tests_and_both_runners() {
-        let seen = Attribution::RunnerDifference { tests: vec!["FAIL a b".into()], red_on: "ec2".into(), green_on: "host".into() };
-        assert!(seen.line().contains("\"end\":\"runner-difference\""));
-        assert_eq!(Attribution::parse(&seen.line()), Some(seen));
-    }
 
     #[test_id(t9r3dg5)]
     #[test]
@@ -220,14 +191,6 @@ mod tests {
             Some(blocked),
             "the last line wins"
         );
-    }
-
-    #[test_id(t7ggq6a)]
-    #[test]
-    fn an_unconverged_outcome_round_trips_and_its_line_says_unconverged() {
-        let u = Attribution::Unconverged("unit-tests red reproduces but 8 probes named no member (8 red on the failing tests, 0 green, 0 with no verdict)".into());
-        assert!(u.line().contains(r#""end":"unconverged""#), "{}", u.line());
-        assert_eq!(Attribution::parse(&u.line()), Some(u));
     }
 
     #[test_id(t7y9yca)]

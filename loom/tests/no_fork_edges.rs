@@ -34,7 +34,8 @@ fn banned_in(s: &str) -> bool {
 
 /// Every `file:line` that spawns a banned child with no `FORK-EDGE:` reason near it.
 fn unmarked(name: &str, text: &str) -> Vec<String> {
-    let lines: Vec<&str> = text.lines().collect();
+    let joined = testkit::rejoined_calls(text);
+    let lines: Vec<&str> = joined.lines().collect();
     let mut found = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         let Some(open) = RUNNERS.iter().find(|r| line.contains(**r)) else { continue };

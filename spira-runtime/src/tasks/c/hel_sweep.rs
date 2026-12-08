@@ -71,8 +71,8 @@
 //! | Effect | Class | Deadline | Idempotency key | Refuses |
 //! |---|---|---|---|---|
 //! | `hel.sweep.send` | git | 120 s | `repo:br:tip` | **re-checks the witness mid-send** (`real.rs:230-246`); a path outside `run/worktree` (`reap.rs:342-346`); a failed salvage (`reap.rs:362-364`); CERTIFIED/IN_DELIVERY → `Queued` (`reap.rs:404-406`, another `spira-lc state`); the content fence (`reap.rs:397`). Removes the worktree, the branch, the remote branch (`git.rs:231`) and the `branch:` label (`real.rs:122`, today `bdq` through the seam `seam.rs:84`) |
-//! | `hel.sweep.content_on_base` | store | 5 s | `id:merge-tree:<landsha>` | a terminal row (`sweep.rs:344-347`); today `spira-lc content-on-base` (`real.rs:280-287`) |
-//! | `hel.sweep.close_on_land` | store | 5 s | `id:sha` | nothing: a row not SUBMITTED, CERTIFIED or IN_DELIVERY is answered ok with no write (`lifecycle_row::landed_record_on`) |
+//! | `hel.sweep.content_on_base` | store | 5 s | `id:merge-tree:<landsha>` | a terminal row or one holding an ask (`sweep.rs:344-347`); today `spira-lc content-on-base` (`real.rs:280-287`) |
+//! | `hel.sweep.close_on_land` | store | 5 s | `id:sha` | nothing: a row holding an ask, or not SUBMITTED, CERTIFIED or IN_DELIVERY, is answered ok with no write (`lifecycle_row::landed_record_on`) |
 //! | `hel.sweep.archive` | git | 30 s | `repo:refs/archive/<br>:tip` | a read-back that differs from the tip (`sweep.rs:407-428`); on success it chains `hel.sweep.send` with caller `archived` |
 //! | `hel.sweep.free_worktree` | git | 120 s | `id:path` | the same witness, fence and salvage rules as `send` (`sweep.rs:313-319`, `reap.rs:331`) |
 //! | `hel.sweep.orphan_worktree` | git | 120 s | `id:path` | a branch that still exists, or a held bead (`sweep.rs:256-292`) |
@@ -92,9 +92,9 @@
 //!
 //! A repository's snapshot is held under its [`skip_key`]: while no ref, worktree registration,
 //! store row, holder, registry entry or resume cursor moves, the observe answers it with no git,
-//! store or forge read. One that plans nothing is walked past in the same run; one whose acts
-//! `refused` holds back is answered. A read git, the store or the forge did not answer is not held. A repository with `spira/*` branches and a remote is fetched
-//! first and the key taken after. Without a store revision to key on, nothing is skipped; the
+//! store or forge read, and opens none of its ref or registration files. One that plans nothing is walked past in the same run; one whose acts
+//! `refused` holds back is answered. A read git, the store or the forge did not answer is not held. A repository with `spira/*` branches and a remote that
+//! misses is fetched and the key taken again. Without a store revision to key on, nothing is skipped; the
 //! repository-wide git reads are held all the same ([`hel::sweep::scan_repo_held`]).
 //!
 //! A pass writes its `pass` row when it opens and when it closes. A restart mid-pass walks again
@@ -211,6 +211,8 @@ pub struct Snapshot {
     pub branches: Vec<Branch>,
     pub orphans: Vec<Orphan>,
     pub rows: BTreeMap<String, String>,
+    /// Live beads holding an ask: their landing cannot be recorded yet.
+    pub asking: std::collections::BTreeSet<String>,
     pub beads: BTreeMap<String, Bead>,
     /// A bead whose store did not answer is held (the positive control).
     pub holders: BTreeMap<String, String>,
@@ -230,10 +232,12 @@ pub struct Snapshot {
 impl Snapshot {
     /// The facts a refusal is later judged against: the base and its commit, the row states,
     /// and what a scan resumed after `cursor`, and cut after its `last` branch or not, listed.
-    pub fn read_inputs(&mut self, root: &std::path::Path, base: hel::ports::Base, cursor: Option<&str>, cut: bool, last: Option<&str>, rows: Result<BTreeMap<String, String>, String>) {
+    pub fn read_inputs(&mut self, root: &std::path::Path, base: hel::ports::Base, cursor: Option<&str>, cut: bool, last: Option<&str>, rows: Result<Vec<spira_store::lc_state::Row>, String>) {
         let sha = spira_config::git_refs::sha_of(root, &base.landref).or_else(|| hel::git::Git(root).rev_parse(&base.landref)).unwrap_or_default();
         self.inputs_unread = rows.is_err() || sha.is_empty();
-        self.rows = rows.unwrap_or_default();
+        let rows = rows.unwrap_or_default();
+        self.asking = rows.iter().filter(|r| !r.terminal() && r.held("ask")).map(|r| r.bead_id.clone()).collect();
+        self.rows = rows.into_iter().map(|r| (r.bead_id, r.state)).collect();
         self.base = Base { landref: base.landref, landrefs: base.landrefs, remote: base.remote.unwrap_or_default(), sha };
         self.resumed_after = cursor.unwrap_or_default().to_string();
         self.cut_at = last.filter(|_| cut).unwrap_or_default().to_string();
@@ -502,6 +506,8 @@ fn plan_labelled(label: &str, s: &Snapshot, refused: &BTreeMap<String, String>, 
         let landed = s.rows.get(&b.id).is_some_and(|r| r == "LANDED");
         match hel::sweep::judge(&Snap { s, b, submitted_label: label }) {
             Disp::KeepUnlanded => {}
+            // Kept, not attempted and refused: lifting the hold moves nothing a refusal is judged from.
+            Disp::SendContentLanded | Disp::SendOtherPr | Disp::ReapSquashMerged if s.asking.contains(&b.id) => {}
             Disp::KeepSupersededUnsafe => {
                 if b.worktree.is_some() {
                     acts.push(job(jobs, FREE_WORKTREE, &target, inputs)?);
@@ -639,22 +645,24 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
             let mut jobs = BTreeMap::new();
             let (acts, held_back) = plan_labelled(cfg.get("SPIRA_SUBMITTED_LABEL").map_or("", String::as_str), s, &next.refused, &mut jobs)?;
             next.tally.refused += held_back;
+            // A cut observe is continued by the walk itself: the cursor it parked wakes nobody.
+            let left: Vec<String> = (!s.cut_at.is_empty()).then(|| s.repo.clone()).into_iter().chain(s.repos.iter().cloned()).collect();
             if continuing {
-                next.walk = Walk { repos_left: s.repos.clone(), live: true };
+                next.walk = Walk { repos_left: left.clone(), live: true };
             }
             if acts.is_empty() {
                 if continuing {
                     return settle(next, "", vec![]);
                 }
                 // Nothing here; the remaining repositories are observed in turn, unjournaled.
-                return Ok(match s.repos.first() {
+                return Ok(match left.first() {
                     Some(r) => (if next.phase == Phase::Observing { Carry { phase: Phase::Idle, ..next } } else { next }, vec![observe_next(r)]),
                     None => (if next.phase == Phase::Observing { Carry { phase: Phase::Idle, ..next } } else { next }, vec![]),
                 });
             }
             if !continuing {
                 next.pass = Some(Pass { started: now_ms });
-                next.walk = Walk { repos_left: s.repos.clone(), live: true };
+                next.walk = Walk { repos_left: left, live: true };
                 next.last_fired = Some(now_ms);
             }
             next.phase = Phase::Acting;
@@ -737,10 +745,10 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
     }
 }
 
-/// What the observe reads off the disk: the halt stamp, each repository's land refs and its worktree directory.
+/// What the observe reads off the disk: the halt stamp, the holder records, the repository map and each worktree directory.
 pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
     let mut files = vec![s.world.run_dir.join("world.halted")];
-    files.push(s.world.run_dir.clone());
+    files.extend(hel::reap::HOLDER_RECORDS.iter().map(|p| s.world.run_dir.join(p)));
     files.extend(crate::tasks::repo_map_files(s));
     files.extend(crate::tasks::worktree_dirs(s));
     files
@@ -842,19 +850,26 @@ fn observe_repo(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, ref
     // A repository the pass cannot read is skipped, as today: its snapshot carries nothing.
     let unread = || Snapshot { repo: r.name.clone(), unread: true, ..Snapshot::default() };
     let Some(root) = r.root.as_deref() else { return Ok(Some(unread())) };
+    let base = real.base(root);
+    // Taken before the reads, so a change that lands during them is read again.
+    let take = || skip_key(real, r, root, base.as_ref(), &p.submitted_label, store_rev);
+    // A miss reads nothing here and holds nothing.
+    let held_at = |key: &Option<String>| key.as_ref().and_then(|k| spira_config::git_refs::held::<Snapshot>(root, SNAPSHOT_QUESTION, k, || Err(String::new())).ok());
+    let answer = |held: Snapshot| Ok(if plans_nothing(&p.submitted_label, &held)? { None } else { Some(held) });
+    let mut key = take();
+    if let Some(held) = held_at(&key) {
+        return answer(held);
+    }
     // Told from the ref files; where they cannot say, the scan lists and fetches itself.
     let tips = spira_config::git_refs::spira_tips(root);
-    let base = real.base(root);
     if let Some((remote, landref)) = base.as_ref().and_then(|b| Some((b.remote.as_deref()?, &b.landref))) {
         if tips.as_ref().is_some_and(|t| !t.is_empty()) {
             crate::tasks::a::queue_step::edge::fetching(refs, &r.name, root, landref, || hel::git::Git(root).fetch(remote));
+            key = take();
+            if let Some(held) = held_at(&key) {
+                return answer(held);
+            }
         }
-    }
-    // Taken before the reads, so a change that lands during them is read again.
-    let key = skip_key(real, r, root, base.as_ref(), &p.submitted_label, store_rev);
-    // A miss reads nothing here and holds nothing.
-    if let Some(held) = key.as_ref().and_then(|k| spira_config::git_refs::held::<Snapshot>(root, SNAPSHOT_QUESTION, k, || Err(String::new())).ok()) {
-        return Ok(if plans_nothing(&p.submitted_label, &held)? { None } else { Some(held) });
     }
     let cursor = real.resume_after(&r.name);
     let hel::sweep::Scan { base, branches, orphans, cut, complete } = match hel::sweep::scan_repo_held(real, root, &p.submitted_label, tips.is_none(), cursor.as_deref(), OBSERVE_SLICE) {
@@ -865,7 +880,7 @@ fn observe_repo(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, ref
     let mut snap = Snapshot { repo: r.name.clone(), ..Snapshot::default() };
     park_cursor(real, &r.name, cut, branches.last().map(|b| b.br.as_str()));
     let ids: Vec<String> = branches.iter().map(|b| b.id.clone()).chain(orphans.iter().map(|o| o.id.clone())).collect();
-    let rows = spira_store::lc_state::list_ids_on(lc, &ids).map(|rs| rs.into_iter().map(|r| (r.bead_id, r.state)).collect()).map_err(|e| e.to_string());
+    let rows = spira_store::lc_state::list_ids_on(lc, &ids).map_err(|e| e.to_string());
     snap.read_inputs(root, base, cursor.as_deref(), cut, branches.last().map(|b| b.br.as_str()), rows);
     for b in branches {
         if let Some(why) = &b.held {
@@ -973,7 +988,7 @@ pub fn send(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, units: 
     if s.proof {
         let base = real.base(&root).ok_or_else(|| format!("{}: the land ref does not resolve", s.repo))?;
         let sha = hel::git::Git(&root).rev_parse(&base.landref).unwrap_or_default();
-        record_content_on_base(lc, &s.id, &sha)?;
+        evidence_before_delete(lc, &s.id, &sha)?;
     }
     let started = start_leg(units, release, &real.run(), &root, &s)?;
     mark_handled(real, &s.repo, &s.br);
@@ -1007,11 +1022,21 @@ pub fn content_on_base(real: &hel::real::Real, lc: &spira_store::lc_call::LcClie
     let root = root_of(real, &t.repo)?;
     let base = real.base(&root).ok_or_else(|| format!("{}: the land ref does not resolve", t.repo))?;
     let sha = hel::git::Git(&root).rev_parse(&base.landref).unwrap_or_default();
-    record_content_on_base(lc, &t.id, &sha).map(|()| String::new())
+    record_content_on_base(lc, &t.id, &sha).map(|_| String::new())
 }
 
-fn record_content_on_base(lc: &spira_store::lc_call::LcClient, id: &str, land_sha: &str) -> Result<(), String> {
-    spira_store::lifecycle_row::content_on_base_on(lc, id, &format!("merge-tree:{land_sha}"), "hel").map(|_| ())
+fn record_content_on_base(lc: &spira_store::lc_call::LcClient, id: &str, land_sha: &str) -> Result<spira_store::lifecycle_row::LandedRecord, String> {
+    spira_store::lifecycle_row::content_on_base_on(lc, id, &format!("merge-tree:{land_sha}"), "hel")
+}
+
+/// The branch is what brings the sweep back: deleted while its row holds an ask, the landing is never recorded.
+fn evidence_before_delete(lc: &spira_store::lc_call::LcClient, id: &str, land_sha: &str) -> Result<(), String> {
+    match record_content_on_base(lc, id, land_sha)? {
+        spira_store::lifecycle_row::LandedRecord::Nothing { state } if !spira_store::lc_state::is_terminal(&state) => {
+            Err(format!("{id}: {state} and holding an ask — branch kept until it is lifted"))
+        }
+        _ => Ok(()),
+    }
 }
 
 fn record_landed(lc: &spira_store::lc_call::LcClient, id: &str, sha: &str) -> Result<String, String> {
@@ -1287,6 +1312,23 @@ mod tests {
                 r#"event bead sp-a --expect SUBMITTED --version 3 --actor hel --kind {"ContentOnBase":{"proof":"merge-tree:abc"}}"#.to_string()
             ]
         );
+    }
+
+    #[test_id(tk9lss4)]
+    #[test]
+    fn a_branch_whose_row_holds_an_ask_is_kept_and_its_row_is_sent_nothing() {
+        struct Asking(std::sync::Mutex<Vec<String>>);
+        impl spira_store::lc_call::Transport for Asking {
+            fn exchange(&self, argv: &[String], _stdin: Option<&str>, _d: std::time::Duration) -> Result<spira_store::lc_call::Reply, String> {
+                self.0.lock().unwrap().push(argv.join(" "));
+                let out = r#"{"bead":{"state":"READY","version":3,"holds":["ask"]}}"#.to_string();
+                Ok(spira_store::lc_call::Reply { code: 0, out, err: String::new(), read_ended: false })
+            }
+        }
+        let store = std::sync::Arc::new(Asking(Default::default()));
+        let lc = spira_store::lc_call::LcClient::over(store.clone(), true);
+        assert!(evidence_before_delete(&lc, "sp-a", "abc").unwrap_err().contains("holding an ask"));
+        assert_eq!(*store.0.lock().unwrap(), vec!["show sp-a".to_string()]);
     }
 
     #[test_id(t9dskua)]

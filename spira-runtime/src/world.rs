@@ -7,7 +7,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use runtime::ports::{Proc, SysProc};
-use runtime::socket::lc_call;
 use spira_config::nonwork::{status_args, Kind, Which};
 use serde_json::Value;
 
@@ -31,12 +30,10 @@ use crate::watchers::halt::Halt;
 
 /// The revisions one `event-seq --since` reads, here and in the readiness look.
 pub const EVENT_SEQ_SPAN: u64 = 10_000;
-const STORE_ATTEMPTS: u32 = 3;
 /// Ids per `plan items` call when the flow pass reads the live beads' type and labels.
 const FLOW_CONTENT_CHUNK: usize = 200;
 const REFRESH_FETCH: std::time::Duration = std::time::Duration::from_secs(spira_config::repo_admin::FORGE_FETCH_SECS);
 const TMUX_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3);
-const STORE_BACKOFF: std::time::Duration = std::time::Duration::from_millis(250);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct World {
@@ -697,23 +694,13 @@ impl World {
         fs::read_to_string(p).ok()
     }
 
-    /// One spira-lc call, retried so a store restart inside the tick is not an outage; an error
-    /// names the command and what the store said.
+    /// One spira-lc call, held to the observe's bound when it has one; an error names the command
+    /// and what the store said.
     fn lc_named(&self, argv: &[&str]) -> Result<String, String> {
         if let Some((began, total)) = self.observe_bound {
             return lc_bounded(&spira_store::lc_call::LcClient::socket(&self.lc_socket), total, self.time.since(began), argv);
         }
-        let mut last = String::new();
-        for attempt in 0..STORE_ATTEMPTS {
-            if attempt > 0 {
-                std::thread::sleep(STORE_BACKOFF);
-            }
-            match lc_call(&self.lc_socket, argv) {
-                Ok(out) => return Ok(out),
-                Err(e) => last = e.to_string(),
-            }
-        }
-        Err(format!("spira-lc {} failed after {STORE_ATTEMPTS} attempts: {}", argv.join(" "), last.trim()))
+        lc_call(&self.lc_socket, argv).map_err(|e| format!("spira-lc {} failed: {}", argv.join(" "), e.to_string().trim()))
     }
 
     /// A lifecycle `list` from the store view when this process keeps one (a stale view refuses, it
@@ -928,9 +915,11 @@ impl World {
         overrides_apply(&self.overrides_dir, input.trim().parse().ok(), held)
     }
 
-    /// lc-serve's kept verdict on the content writer's grants, as the `writer-grants` verb answers it.
+    /// lc-serve's kept verdict on the content writer's grants, as the `writer-grants` verb answers it,
+    /// and whether an activation is under way when it holds an error.
     pub fn writer_grants_snapshot(&self) -> Result<String, String> {
-        lc_call(&self.lc_socket, &["writer-grants"]).map_err(|e| e.to_string())
+        let answer = lc_call(&self.lc_socket, &["writer-grants"]).map_err(|e| e.to_string())?;
+        beside_activation(answer, &self.run_dir)
     }
 
     /// The control store's newest revision and its oldest unshipped one, as lc-serve's
@@ -1136,18 +1125,27 @@ impl World {
             if left.is_zero() {
                 return Err(format!("store unavailable: tried for {} s, the observe's bound, before the bead-stage check", total.as_secs()));
             }
-            lc = lc.within(left);
+            lc = lc.at_most(left);
             metrics = metrics.with_deadline(left);
         }
         tsd_lifecycle_export::check(&lc, &metrics)
     }
 
-    fn flow_live(&self) -> Result<Vec<spira_store::lc_state::Row>, String> {
-        spira_store::lc_state::parse_rows(&self.lc_listed(&["list", "--live"])?).map_err(|e| format!("lifecycle state unreadable: {e}"))
+    /// The live rows, and when each one parked inside its review time at `now` falls due.
+    fn flow_live(&self, now: u64) -> Result<(Vec<spira_store::lc_state::Row>, BTreeMap<String, i64>), String> {
+        let listed = self.lc_listed(&["list", "--live"])?;
+        let rows = spira_store::lc_state::parse_rows(&listed).map_err(|e| format!("lifecycle state unreadable: {e}"))?;
+        let raw: Vec<Value> = serde_json::from_str(listed.trim()).map_err(|e| format!("lifecycle state unreadable: {e}"))?;
+        let raised = manual_raises(&listed);
+        let parked = raw.iter().filter_map(sweep_row).filter_map(|r| {
+            let until = bead_sweep::parked_until(&r.holds, &r.reason, raised.get(&r.id).map(String::as_str), now as f64)?;
+            Some((r.id, until))
+        });
+        Ok((rows, parked.collect()))
     }
 
     /// Each repository's landings from the lifecycle's own landing record, with the unheld work waiting on it.
-    fn flow_velocity(&self, live: &[spira_store::lc_state::Row], p: &Params) -> Result<Vec<RepoVelocity>, String> {
+    fn flow_velocity(&self, live: &[spira_store::lc_state::Row], p: &Params) -> Result<(Vec<RepoVelocity>, Option<u64>), String> {
         use ::reconciler_flow::io as flow;
         let baseline_s = (p.baseline_hours * 3600.0) as u64;
         let window_s = (p.window_hours * 3600.0) as u64;
@@ -1161,9 +1159,11 @@ impl World {
         fn entry<'a>(repos: &'a mut BTreeMap<String, RepoVelocity>, repo: &str) -> &'a mut RepoVelocity {
             repos.entry(repo.to_string()).or_insert_with(|| RepoVelocity { repo: repo.to_string(), landed: 0, landed_baseline: 0, waiting: 0 })
         }
+        let mut counted = vec![];
         for (repo, landings) in answer["landed_after"].as_object().into_iter().flatten() {
             for at in landings.as_array().into_iter().flatten().filter_map(|l| l["at"].as_u64()) {
                 if at >= baseline_start && at <= p.now {
+                    counted.push(at);
                     entry(&mut repos, repo).landed_baseline += 1;
                     if at >= window_start {
                         entry(&mut repos, repo).landed += 1;
@@ -1175,7 +1175,7 @@ impl World {
         for row in live.iter().filter(|r| flow::is_waiting_unheld(r)) {
             entry(&mut repos, repo_of.get(row.bead_id.as_str()).copied().unwrap_or("-")).waiting += 1;
         }
-        Ok(repos.into_values().collect())
+        Ok((repos.into_values().collect(), flow::ages_out_next(p.now, counted, &[window_s, baseline_s])))
     }
 
     pub fn flow_snapshot(&self, input: &str) -> Result<String, String> {
@@ -1187,14 +1187,21 @@ impl World {
         let export = self.flow_export();
         let (velocity_floor, dwell_limit) = (self.velocity_floor, self.dwell_limit);
         let baseline = flow::backlog_baseline_in_process(&self.run_dir, p.now, p.baseline_hours);
-        let live = self.flow_live();
-        let velocity = live.as_ref().map_err(String::clone).and_then(|rows| self.flow_velocity(rows, &p));
-        let backlog = live.and_then(|rows| self.flow_backlog(rows));
+        let live = self.flow_live(p.now);
+        let (velocity, velocity_ages) = match live.as_ref().map_err(String::clone).and_then(|(rows, _)| self.flow_velocity(rows, &p)) {
+            Ok((repos, ages)) => (Ok(repos), ages),
+            Err(e) => (Err(e), None),
+        };
+        let hold_falls_due = live.as_ref().ok().and_then(|(_, parked)| parked.values().min()).map(|at| *at as u64);
+        let backlog = live.and_then(|(rows, parked)| self.flow_backlog(rows.into_iter().filter(|r| !parked.contains_key(&r.bead_id)).collect()));
+        let mut backlog_turns = None;
         if let Ok(count) = &backlog {
             let _ = flow::record_backlog_in_process(&self.run_dir, p.now, *count, (p.baseline_hours * 1800.0) as u64);
+            backlog_turns = flow::backlog_turns_at(&self.run_dir, p.now, p.baseline_hours, *count).ok().flatten();
         }
         let endpoint = self.metrics_endpoint.as_deref();
-        let stage = flow::stage_rows(endpoint).map(|rows| Stage {
+        let mut stage_ages = None;
+        let stage = flow::stage_rows(endpoint).inspect(|rows| stage_ages = flow::stage_ages_next(rows, p.now, p.window_hours, p.baseline_hours, p.rework_window_hours)).map(|rows| Stage {
             dwell: flow::dwell_metrics(&rows, p.now, p.window_hours, p.baseline_hours),
             round_health: flow::round_health_metrics(&rows, p.now, p.window_hours, p.baseline_hours),
             rework: flow::rework_metrics(&rows, p.now, p.rework_window_hours),
@@ -1202,10 +1209,15 @@ impl World {
         });
         let cadence = spira_config::process::cfg(crate::tasks::g::cockpit_tier_60s::CADENCE_KEY)
             .and_then(|v| v.parse::<u64>().map_err(|e| format!("the slots sampling cadence: {e}")));
+        let slots_settle = cadence.as_ref().ok().and_then(|c| flow::slots_settle_at(&self.run_dir, p.now, *c));
         let slots = cadence.and_then(|c| flow::slots_samples_in_process(&self.run_dir, p.now, c)).map(|(prev, cur)| (Slots::from(prev), Slots::from(cur)));
         let sentinel_window = (p.sentinel_timer_secs * 3).max(3600);
-        let sentinel = flow::sentinel_pass_wall_seconds(endpoint, p.now, sentinel_window);
-        serde_json::to_string(&FlowSnapshot { now: p.now, halted: false, export, velocity_floor, dwell_limit, backlog, baseline, velocity, stage, slots, sentinel }).map_err(|e| e.to_string())
+        let (sentinel, sentinel_ages) = match flow::sentinel_pass_wall_seconds(endpoint, p.now, sentinel_window) {
+            Ok((wall, ages)) => (Ok(wall), ages),
+            Err(e) => (Err(e), None),
+        };
+        let next_change = [velocity_ages, backlog_turns, hold_falls_due, stage_ages, slots_settle, sentinel_ages].into_iter().flatten().min();
+        serde_json::to_string(&FlowSnapshot { now: p.now, halted: false, export, velocity_floor, dwell_limit, backlog, baseline, velocity, stage, slots, sentinel, next_change }).map_err(|e| e.to_string())
     }
 
     /// Records each verdict as a `reconciler-status` row; a row the store refuses is dropped, as the pass always did.
@@ -1390,7 +1402,7 @@ impl World {
         let now = spira_config::vtime::now_epoch() as u64;
         let measurement = measure(git, name, now)?;
         if let Err(e) = lc_call(&self.lc_socket, &["git-fact", "put", "unpublished", "--json", &measurement.record(name)]) {
-            eprintln!("publish-backlog: the measurement of {name} was not recorded: {}", e.0);
+            eprintln!("publish-backlog: the measurement of {name} was not recorded: {e}");
         }
         Ok(match measurement {
             crate::unpublished::Measurement::Declared => None,
@@ -1947,6 +1959,11 @@ fn run_within_noting<T: Send + 'static>(time: &ObserveTime, left: std::time::Dur
     }
 }
 
+/// One call to the control store through the shared client, which sends it again through a restart.
+pub(crate) fn lc_call(socket: &Path, argv: &[&str]) -> Result<String, spira_store::lc_call::LcError> {
+    spira_store::lc_call::LcClient::socket(socket).answer(argv)
+}
+
 /// One store call held to what is left of its observe's bound; an absent store, a silent one, or no time left,
 /// answers `store unavailable`, which an observe's snapshot carries as its `why`.
 fn lc_bounded(client: &spira_store::lc_call::LcClient, total: std::time::Duration, spent: std::time::Duration, argv: &[&str]) -> Result<String, String> {
@@ -1955,7 +1972,7 @@ fn lc_bounded(client: &spira_store::lc_call::LcClient, total: std::time::Duratio
     if left.is_zero() {
         return Err(format!("store unavailable: tried for {} s, the observe's bound, before spira-lc {}", total.as_secs(), argv.join(" ")));
     }
-    client.within(left).answer(argv).map_err(|e| match e {
+    client.at_most(left).answer(argv).map_err(|e| match e {
         LcError::NotRunning(m) | LcError::Fault(m) => format!("store unavailable: {m}"),
         LcError::ReadEnded(m) => format!("read ended at the store's read limit: {m}"),
         e => e.to_string(),
@@ -2094,6 +2111,12 @@ fn manual_hold_of(r: &Value) -> Option<&Value> {
     Some(&r["manual_hold"]).filter(|m| m.is_object())
 }
 
+/// The detail each row of a lifecycle `list` had its manual hold raised with, by bead id.
+pub fn manual_raises(listed: &str) -> BTreeMap<String, String> {
+    let rows: Vec<Value> = serde_json::from_str(listed.trim()).unwrap_or_default();
+    rows.iter().filter_map(|r| Some((r["bead_id"].as_str()?.to_string(), manual_hold_of(r)?["detail"].as_str()?.to_string()))).collect()
+}
+
 fn sweep_row(r: &Value) -> Option<Row> {
     let since = [&r["since"], &r["updated_at"]].into_iter().map(as_num).find(|n| *n != 0.0);
     Some(Row {
@@ -2135,6 +2158,35 @@ fn sweep_bead(b: &Value) -> Option<Bead> {
         priority: b["priority"].as_i64().unwrap_or(2),
         title: b["title"].as_str().unwrap_or("").to_string(),
     })
+}
+
+/// `answer` with `activating` set from the release component's activation record. An answer that
+/// is no snapshot, or holds no error, is passed on as it is.
+fn beside_activation(answer: String, run_dir: &Path) -> Result<String, String> {
+    use crate::watchers::writer_grants::Snapshot;
+    let Some(mut snap) = serde_json::from_str::<Snapshot>(&answer).ok().filter(|s| s.error.is_some()) else { return Ok(answer) };
+    snap.activating = release::waiting::query(&run_dir.join("release"))?.is_some();
+    serde_json::to_string(&snap).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod writer_grants_tests {
+    #[test_id(tvxsbrm)]
+    #[test]
+    fn a_grant_error_carries_whether_the_release_records_an_activation_under_way() {
+        let run = testkit::TempDir::new("grants-activating");
+        let state = run.path().join("release");
+        std::fs::create_dir_all(&state).unwrap();
+        let sock = run.path().join("lc.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        std::thread::spawn(move || runtime::socket::answer(&listener, &|_| Ok(r#"{"checked_at":1,"writer":true,"missing":[],"error":"refused"}"#.into())));
+        let world = crate::world::World { run_dir: run.path().into(), lc_socket: sock, ..Default::default() };
+        let activating = || serde_json::from_str::<serde_json::Value>(&world.writer_grants_snapshot().unwrap()).unwrap()["activating"].clone();
+        let held = release::waiting::begin(&state, "abc", &["lc-serve.service".into()]).unwrap();
+        assert_eq!(activating(), serde_json::json!(true));
+        drop(held);
+        assert_eq!(activating(), serde_json::json!(false));
+    }
 }
 
 #[cfg(test)]
@@ -2706,6 +2758,24 @@ mod bounded_store_tests {
             assert!(!snap.readable && snap.why.starts_with(cause), "{cause}: {}", snap.why);
             assert!(snap.store_down && snap.activation.is_some_and(|a| a.sha == "a".repeat(40)), "{cause}");
         }
+    }
+
+    #[test_id(tkwhqxl)]
+    #[test]
+    fn an_unbounded_store_read_cut_more_than_three_times_is_asked_until_it_answers() {
+        crate::fixture::fixture_config_door();
+        let t = testkit::TempDir::new("world-cut-read");
+        let sock = t.path().join("lc.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        std::thread::spawn(move || {
+            let asked = std::sync::atomic::AtomicUsize::new(0);
+            runtime::socket::answer(&listener, &|_| match asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0..4 => Err(runtime::RuntimeError::cannot_tell(spira_store::lc_call::DEADLINE_ANSWER)),
+                _ => Ok(r#"[{"bead_id":"sp-a"}]"#.to_string()),
+            })
+        });
+        let world = super::super::World { lc_socket: sock, ..Default::default() };
+        assert_eq!(world.held_asks(), Ok(vec!["sp-a".to_string()]));
     }
 
     #[test_id(t4brhmz)]

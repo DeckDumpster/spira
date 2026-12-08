@@ -21,6 +21,7 @@ pub mod flip;
 pub mod forced;
 pub mod fencecache;
 pub mod fences;
+pub mod lint_run;
 pub mod redcache;
 pub mod stall;
 pub mod key;
@@ -49,6 +50,7 @@ pub const USAGE: &str = "usage:
   gate spawn-tally --tree <dir> --base <rev>                       refuse an uncounted program start
   gate grafana-log < log                                           read a started Grafana's log: 0 provisioned, 1 refused, 3 unfinished
   gate check-crates [--repo <path>] < changed-paths                the packages cargo check must cover
+  gate lint-run --tree <dir> --base <ref> [--bead <id>]             run the tree's lint step before a submit
   gate fence-run <name> --repo <root> --tip <sha> --base <ref>     run one fence
   gate status <bead>                                               print a gate run's record
   gate cancel <bead> [--why <text>]                                ask a gate run to stop

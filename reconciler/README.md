@@ -29,7 +29,7 @@ The scheduler's cadence key is `SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS`, the lon
 | File | Format |
 |---|---|
 | `<run>/reconciler.log` | One line per decision. |
-| `<run>/main-health-tree`, `main-health-<class>.log`, `main-health-verdicts.json` | A scratch checkout of the landing ref, the fence output and cached verdicts. |
+| `<run>/main-health-tree`, `main-health-<class>.log`, `main-health-deny-list`, `main-health-verdicts.json` | A scratch checkout of the landing ref, the fence output, the registry snapshot lint reads (`test-registry deny-list`) and cached verdicts. A cached lint verdict stands only while the registry rows are unchanged. |
 
 The hold sweep and the reminders carry their own state in their tasks' journaled books (`hold-sweep.json` for a shell reader of the sweep's last run).
 
@@ -43,7 +43,7 @@ built by `rows::duties` (`duty_row`, `hold_lift_row`) over the same observers th
 
 | Row | Gap (unit) | One step |
 |---|---|---|
-| `units` | declared units not running | `systemctl --user restart` or `enable` of one unit; a unit a live release activation waits on is deliberate, and a query that cannot be answered reads unknown |
+| `units` | declared units not running | `systemctl --user start` or `enable` of one unit; a unit a live release activation waits on is deliberate, and a query that cannot be answered reads unknown |
 | `fleet` | builders short of the claimable work, bounded by `SPIRA_MAX_LIVE_DWARVES` | one call of the scheduler for builders |
 | `lc-orphans` | items in delivery with no open batch | `spira-lc requeue-orphans --apply --only <item>` |
 | `batch-landed` | green batches whose head is on the land ref | `spira-lc land` of one batch |

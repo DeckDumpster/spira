@@ -172,10 +172,9 @@ fn undelivered(doubles: &Doubles, hosted: &Hosted, settings: &spira_runtime::Set
 /// What a source reads of its configuration, every optional source left dormant.
 fn source_key(doubles: &Doubles, key: &str) -> String {
     match key {
+        "SPIRA_BROKER_SOCKET" => doubles.broker.socket().display().to_string(),
         "SPIRA_MAIL_READERS" => "concierge=".into(),
         "SPIRA_MAIL" => doubles.dir.path().join("mail").display().to_string(),
-        // The task table declares topics, so the topic source needs a broker.
-        "SPIRA_BROKER_SOCKET" => doubles.broker.socket().display().to_string(),
         "SPIRA_FORGE_HOOK_MAX_BYTES" | "SPIRA_FORGE_HOOK_IO_SECS" | "SPIRA_FORGE_HOOK_MAX_CONNS" | "SPIRA_FORGE_HOOK_FUNNEL_PORT" => "1".into(),
         "SPIRA_CTX_WARN" | "SPIRA_CTX_HIGH" | "SPIRA_CTX_LIMIT" | "SPIRA_CTX_IDLE" => "1".into(),
         _ => String::new(),
@@ -218,7 +217,7 @@ fn a_topic_published_on_the_broker_arrives_through_the_sources_the_composition_b
     let hosted = compose(&settings, doubles.edges());
     let socket = doubles.broker.socket().to_path_buf();
     testkit::broker::retain(&socket, &[("probe/state".into(), "stood".into())]);
-    let cfg = |k: &str| -> Result<String, String> { Ok(if k == "SPIRA_BROKER_SOCKET" { socket.display().to_string() } else { source_key(&doubles, k) }) };
+    let cfg = |k: &str| -> Result<String, String> { Ok(source_key(&doubles, k)) };
     let sources = hosted.sources(&settings, &cfg, None, Default::default()).unwrap();
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let heard = rt.block_on(async {

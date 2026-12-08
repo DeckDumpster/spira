@@ -137,6 +137,8 @@ pub struct Settings {
     /// control). The pr pass refuses to run rather than treat that as a quiet empty queue;
     /// only it consults this, because the gated pass always has the home repository.
     pub repo_map_ok: bool,
+    /// `SPIRA_QUEUE_TEXT_ONLY`, split: the paths a queue.forge tip may change and be certified by lint.
+    pub text_only: Vec<String>,
 }
 
 impl Settings {
@@ -182,12 +184,20 @@ impl Settings {
             rebase_decompose_files: 4,
             rebase_generated_files: String::new(),
             repo_map_ok: true,
+            text_only: Vec::new(),
             run,
         }
     }
 }
 
 /// One bead from the bulk scan (`bd show --json`), read the way landing.sh's scan read it.
+/// A gate FAIL at `tip` judged under the deny list `deny`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JudgedRed {
+    pub tip: String,
+    pub deny: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BeadRow {
     pub id: String,
@@ -218,6 +228,9 @@ pub struct BeadRow {
     /// The lifecycle row's reason: a timed `wait` hold's `snooze-until:<epoch>` lives here.
     #[serde(default)]
     pub reason: Option<String>,
+    /// The gate red that left a REWORK row there, when a deny list shaped it.
+    #[serde(default)]
+    pub red: Option<JudgedRed>,
 }
 
 fn no_state() -> String {
@@ -291,7 +304,7 @@ impl BeadRow {
             .map(String::from);
         let title = v.get("title").and_then(|x| x.as_str()).unwrap_or("").to_string();
         let notes = normalize_notes(v.get("notes"));
-        Some(BeadRow { id, state: no_state(), repo, labels, superseded, closed_at, priority, external_ref, title, notes, express: false, holds: Vec::new(), reason: None })
+        Some(BeadRow { id, state: no_state(), repo, labels, superseded, closed_at, priority, external_ref, title, notes, express: false, holds: Vec::new(), reason: None, red: None })
     }
 
     /// The builder has handed this bead on (its lifecycle row is SUBMITTED onward).
@@ -408,6 +421,10 @@ impl GateRun {
     /// bookkeeping. Either is empty when the output does not say.
     pub fn red_at(&self) -> (String, String) {
         spira_config::red_at::red_at(&self.suite, &self.out)
+    }
+    /// The deny list the gate said it judged under; empty when it resolved none.
+    pub fn deny_judged(&self) -> &str {
+        self.out.lines().rev().find_map(|l| l.strip_prefix(spira_config::unit_tier::JUDGED_LINE)).unwrap_or("").trim()
     }
     pub fn reason_or(&self, dflt: &str) -> String {
         self.reason.clone().filter(|r| !r.is_empty()).unwrap_or_else(|| dflt.to_string())

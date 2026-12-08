@@ -13,7 +13,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::core::{BATCH_DWELL_STATES, BEAD_DWELL_STATES, DWELL_REGRESSION_PERCENTILE, DWELL_REGRESSION_STATES};
+use crate::core::{backlog_trend_raw, BacklogObserved, BATCH_DWELL_STATES, BEAD_DWELL_STATES, DWELL_REGRESSION_PERCENTILE, DWELL_REGRESSION_STATES};
+use reconciler_engine::core::RawStatus;
 
 /// One duckdb -json -c invocation, parsed. Empty stdout (a `SELECT` with no matching rows in
 /// an old duckdb, or a query that legitimately returns nothing) is `Ok(vec![])`, not an
@@ -136,6 +137,18 @@ fn seq(row: &Value) -> f64 {
 
 fn cutoff(now: u64, hours: f64) -> f64 {
     now as f64 - hours * 3600.0
+}
+
+/// The first instant after `now` at which one of `times` leaves a window of one of `spans` seconds:
+/// a reading cut by that window can differ then with no new row.
+pub fn ages_out_next(now: u64, times: impl IntoIterator<Item = u64>, spans: &[u64]) -> Option<u64> {
+    times.into_iter().flat_map(|t| spans.iter().map(move |s| t.saturating_add(*s).saturating_add(1))).filter(|at| *at > now).min()
+}
+
+/// [`ages_out_next`] for every window the `bead-stage` readings are cut by.
+pub fn stage_ages_next(rows: &[Value], now: u64, window_hours: f64, baseline_hours: f64, rework_window_hours: f64) -> Option<u64> {
+    let secs = |hours: f64| (hours * 3600.0) as u64;
+    ages_out_next(now, rows.iter().filter_map(tsd::query::ts_of), &[secs(window_hours), secs(rework_window_hours), secs(baseline_hours), secs(window_hours + baseline_hours)])
 }
 
 /// How many beads still need to land and are not held on purpose. A `wait` hold lifts itself and
@@ -323,11 +336,15 @@ fn backlog_series(root: &Path) -> Result<Vec<(u64, f64)>, String> {
 /// in force when the window opened counts from the window's start. `0.0` when there is no sample
 /// at or before `now`.
 pub fn backlog_baseline_in_process(root: &Path, now: u64, baseline_hours: f64) -> Result<f64, String> {
+    Ok(mean_held(&backlog_series(root)?, now, baseline_hours))
+}
+
+fn mean_held(series: &[(u64, f64)], now: u64, baseline_hours: f64) -> f64 {
     let opens = cutoff(now, baseline_hours).max(0.0) as u64;
-    let series: Vec<(u64, f64)> = backlog_series(root)?.into_iter().filter(|(at, _)| *at <= now).collect();
-    let Some(latest) = series.last().map(|(_, count)| *count) else { return Ok(0.0) };
+    let series = &series[..series.partition_point(|(at, _)| *at <= now)];
+    let Some(latest) = series.last().map(|(_, count)| *count) else { return 0.0 };
     let (mut held, mut area, mut span) = (None::<(u64, f64)>, 0.0, 0u64);
-    for (at, count) in series {
+    for &(at, count) in series {
         let at = at.max(opens);
         if let Some((since, was)) = held {
             area += was * (at - since) as f64;
@@ -339,7 +356,35 @@ pub fn backlog_baseline_in_process(root: &Path, now: u64, baseline_hours: f64) -
         area += was * (now - since) as f64;
         span += now - since;
     }
-    Ok(if span == 0 { latest } else { area / span as f64 })
+    if span == 0 { latest } else { area / span as f64 }
+}
+
+/// The first instant after `now` at which a backlog standing at `current` is judged differently
+/// against its trailing mean, no new sample arriving. The mean moves one way between the instants a
+/// sample leaves the window, so each such stretch is searched by halving.
+pub fn backlog_turns_at(root: &Path, now: u64, baseline_hours: f64, current: u64) -> Result<Option<u64>, String> {
+    let mut series = backlog_series(root)?;
+    let window = (baseline_hours * 3600.0) as u64;
+    let in_force = series.partition_point(|(at, _)| *at <= now.saturating_sub(window)).saturating_sub(1);
+    series.drain(..in_force);
+    let gap = |at: u64| backlog_trend_raw(&BacklogObserved { current, baseline: mean_held(&series, at, baseline_hours) }) != RawStatus::Satisfied;
+    let (was, mut from) = (gap(now), now);
+    for to in series.iter().map(|(at, _)| at.saturating_add(window)).filter(|at| *at > now) {
+        if gap(to) != was {
+            let mut to = to;
+            while to - from > 1 {
+                let mid = from + (to - from) / 2;
+                if gap(mid) == was {
+                    from = mid;
+                } else {
+                    to = mid;
+                }
+            }
+            return Ok(Some(to));
+        }
+        from = to;
+    }
+    Ok(None)
 }
 
 /// Records the backlog count when it differs from the last sample, or when that sample is
@@ -389,6 +434,12 @@ pub fn slots_samples_in_process(root: &Path, now: u64, cadence_s: u64) -> Result
     Ok((sample(stamped[previous].2)?, sample(stamped[0].2)?))
 }
 
+/// When the newest `slots` row, standing, becomes both samples of [`slots_samples_in_process`].
+pub fn slots_settle_at(root: &Path, now: u64, cadence_s: u64) -> Option<u64> {
+    let rows = (tsd::query::Source { reader: None, root }).rows("slots", 0).ok()?;
+    rows.iter().filter_map(tsd::query::ts_of).max().map(|newest| newest.saturating_add(cadence_s.saturating_mul(2))).filter(|at| *at > now)
+}
+
 /// The last two `slots` samples, most recent second — "two samples a pass apart" (design §3).
 /// `Err` when fewer than two rows exist yet (a fresh install, or the collector not running
 /// long enough), or when a sample has a field the collector could not read (written as the
@@ -425,13 +476,15 @@ pub fn slots_samples(duckdb_bin: &str, root: &Path) -> Result<(crate::core::Slot
 /// the pass with the latest timestamp, summed — sentinel.sh's own `_phase` gives every second
 /// of a pass to exactly one CHECK row, so the sum over one `pass` id is that pass's wall time.
 /// Only rows within `window_secs` are read: a sentinel that has not run in that long is `Err`,
-/// not a stale pass read as healthy.
-pub fn sentinel_pass_wall_seconds(endpoint: Option<&str>, now: u64, window_secs: u64) -> Result<u64, String> {
+/// not a stale pass read as healthy. Returned with the instant the pass leaves that window.
+pub fn sentinel_pass_wall_seconds(endpoint: Option<&str>, now: u64, window_secs: u64) -> Result<(u64, Option<u64>), String> {
     let rows = held_rows().from(endpoint, "sentinel-phase", now.saturating_sub(window_secs))?;
     if rows.is_empty() {
         return Err(format!("sentinel-phase: no row since {}", tsd::iso_utc(now.saturating_sub(window_secs))));
     }
-    sentinel_wall(&rows).ok_or_else(|| "sentinel-phase: no row carries a pass id".to_string())
+    let wall = sentinel_wall(&rows).ok_or_else(|| "sentinel-phase: no row carries a pass id".to_string())?;
+    let newest = rows.iter().filter_map(tsd::query::ts_of).max();
+    Ok((wall, ages_out_next(now, newest, &[window_secs])))
 }
 
 pub fn sentinel_wall(rows: &[Value]) -> Option<u64> {
@@ -546,6 +599,16 @@ mod held_slots_tests {
         slots_samples_in_process(t.path(), now, cadence_s).map(|(prev, current)| (prev.live, current.live))
     }
 
+    #[test_id(ti9afwh)]
+    #[test]
+    fn the_newest_slots_row_names_when_it_will_have_stood_for_both_samples() {
+        let t = testkit::TempDir::new("flow-slots-settle");
+        let fields: Vec<_> = ["live=1", "ceiling=4", "ready=2", "capacity_paused=0"].iter().map(|f| tsd::parse_field(f).unwrap()).collect();
+        tsd::append_line(&family_path(t.path(), "slots"), &tsd::build_row(&tsd::iso_utc(AT), "host", "slots", &fields).unwrap()).unwrap();
+        assert_eq!(slots_settle_at(t.path(), AT + 10, 60), Some(AT + 120));
+        assert_eq!(slots_settle_at(t.path(), AT + 120, 60), None);
+    }
+
     /// A pass lands one cadence plus its probe time after the last, so a row is only known to
     /// have held once a second cadence has gone by with no newer one.
     #[test_id(t0whrux)]
@@ -593,6 +656,26 @@ mod backlog_sample_tests {
     }
 
     const DAY: u64 = 86_400;
+
+    #[test_id(t42hzsz)]
+    #[test]
+    fn a_backlog_that_only_time_turns_into_a_gap_names_the_first_second_it_reads_as_one() {
+        let t = family(&[(DAY, 100), (DAY + 36_000, 20), (DAY + 72_000, 60)]);
+        let now = DAY + 80_000;
+        let gap = |at: u64| 60.0 > 1.25 * backlog_baseline_in_process(t.path(), at, 24.0).unwrap();
+        assert!(!gap(now), "positive control: no gap yet");
+        let turns = backlog_turns_at(t.path(), now, 24.0, 60).unwrap().expect("the hundreds leave the window and the mean falls");
+        assert!(turns > now && gap(turns) && !gap(turns - 1), "{turns}");
+        assert_eq!(backlog_turns_at(family(&[(DAY, 33)]).path(), now, 24.0, 33).unwrap(), None, "a count that never moved turns nothing");
+    }
+
+    #[test_id(tn172r8)]
+    #[test]
+    fn a_time_leaves_each_of_its_windows_once_and_a_past_one_is_not_named() {
+        assert_eq!(ages_out_next(1_000, [100, 900], &[500, 2_000]), Some(1_401));
+        assert_eq!(ages_out_next(1_401, [100, 900], &[500, 2_000]), Some(2_101));
+        assert_eq!(ages_out_next(10_000, [100, 900], &[500, 2_000]), None);
+    }
 
     #[test_id(tpzowey)]
     #[test]
@@ -873,8 +956,8 @@ mod held_rows_tests {
     fn a_second_sentinel_read_asks_only_past_the_newest_row_and_still_refuses_an_aged_out_window() {
         let store = FakeStore::start();
         push(&store, "sentinel-phase", NOW - 100, "p1");
-        assert_eq!(sentinel_pass_wall_seconds(Some(store.addr()), NOW, 3_600), Ok(5));
-        assert_eq!(sentinel_pass_wall_seconds(Some(store.addr()), NOW + 60, 3_600), Ok(5));
+        assert_eq!(sentinel_pass_wall_seconds(Some(store.addr()), NOW, 3_600), Ok((5, Some(NOW - 100 + 3_601))));
+        assert_eq!(sentinel_pass_wall_seconds(Some(store.addr()), NOW + 60, 3_600).map(|(wall, _)| wall), Ok(5));
         assert_eq!(store.export_starts(), [(NOW - 3_600) as i64, (NOW - 100 - LATE_ROW_SECS) as i64]);
         assert!(sentinel_pass_wall_seconds(Some(store.addr()), NOW + 7_200, 3_600).is_err());
     }

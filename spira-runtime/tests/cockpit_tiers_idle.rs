@@ -53,7 +53,7 @@ impl Store {
             ("content", "gate") => "[]".to_string(),
             ("list-asks", _) => Value::Array(self.asks.clone()).to_string(),
             ("claimable", _) => json!({ "rev": 5, "cannot_tell": 0, "beads": [] }).to_string(),
-            ("section", "snapshot") => json!({ "sections": [], "intents": [], "knobs": {}, "pass": null, "list_rev": 5 }).to_string(),
+            ("section", "snapshot") => json!({ "sections": [], "list_rev": 5 }).to_string(),
             ("plan", "repo-labels") => json!({ "watermark": 1, "unmapped": 0, "absent": 0 }).to_string(),
             ("plan", _) => json!({ "watermark": 1, "items": [], "edges": [] }).to_string(),
             ("condition", _) => json!({ "conditions": [] }).to_string(),

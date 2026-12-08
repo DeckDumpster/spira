@@ -34,7 +34,8 @@ fn first_arg(lines: &[&str], from: usize) -> Option<String> {
 
 /// Every unmarked banned site in `text`, as 1-based line numbers.
 pub fn unmarked(text: &str) -> Vec<usize> {
-    let lines: Vec<&str> = text.lines().collect();
+    let joined = testkit::rejoined_calls(text);
+    let lines: Vec<&str> = joined.lines().collect();
     let mut out = Vec::new();
     let mut in_tests = false;
     for (i, line) in lines.iter().enumerate() {

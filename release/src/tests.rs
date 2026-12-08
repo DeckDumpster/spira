@@ -2,6 +2,7 @@
 //! unit fails to come up, the hotfix supersede rule, and prune. Nothing here touches the
 //! host's systemd or runs cargo: `FakeGit`, `FakeCargo` and `FakeSystemctl` stand in.
 
+use runtime::ports::{Clock as _, VirtualClock};
 use crate::activate;
 use crate::config::{Config, Env, Flags, Registered};
 use crate::config_delta;
@@ -204,12 +205,17 @@ struct FakeSystemctl {
     exes: RefCell<BTreeMap<String, PathBuf>>,
     restart_lands: Option<PathBuf>,
     pinned: BTreeSet<String>,
+    /// Restarts of a unit that leave its process where it was, before one that moves it.
+    stays_for: RefCell<BTreeMap<String, usize>>,
     /// Restarts of a unit that leave it `activating`, as a slow boot does, before one that comes up.
     slow_starts: RefCell<BTreeMap<String, usize>>,
     start_budgets: BTreeMap<String, std::time::Duration>,
     /// How long after a restart a unit stays `activating` before it is `active`.
     holds: BTreeMap<String, Duration>,
     held_until: RefCell<BTreeMap<String, std::time::Instant>>,
+    /// How far a unit's restart advances `clock`, standing for how long its command takes.
+    restart_takes: BTreeMap<String, Duration>,
+    clock: VirtualClock,
     /// Run at every state read that finds a unit `activating`, as the activation's wait does.
     on_activating_read: Option<Box<dyn Fn() -> String>>,
     at_activating_read: RefCell<Vec<String>>,
@@ -247,10 +253,13 @@ impl FakeSystemctl {
             exes: RefCell::new(BTreeMap::new()),
             restart_lands: None,
             pinned: BTreeSet::new(),
+            stays_for: RefCell::new(BTreeMap::new()),
             slow_starts: RefCell::new(BTreeMap::new()),
             start_budgets: BTreeMap::new(),
             holds: BTreeMap::new(),
             held_until: RefCell::new(BTreeMap::new()),
+            restart_takes: BTreeMap::new(),
+            clock: VirtualClock::default(),
             on_activating_read: None,
             at_activating_read: RefCell::new(vec![]),
         }
@@ -329,7 +338,11 @@ impl Systemctl for FakeSystemctl {
         }
         self.restarts.borrow_mut().push(unit.into());
         self.order.borrow_mut().push(format!("restart {unit}"));
-        if let (Some(to), false) = (&self.restart_lands, self.pinned.contains(unit)) {
+        if let Some(took) = self.restart_takes.get(unit) {
+            self.clock.advance(took.as_millis() as u64);
+        }
+        let stays = self.stays_for.borrow_mut().get_mut(unit).is_some_and(|n| std::mem::replace(n, n.saturating_sub(1)) > 0);
+        if let (Some(to), false) = (&self.restart_lands, stays || self.pinned.contains(unit)) {
             self.exes.borrow_mut().insert(unit.into(), to.clone());
         }
         if let Some(p) = &self.on_restart {
@@ -529,7 +542,7 @@ fn world_rolling_back_to_a() -> World {
 fn rollback_with(w: &World, sc: &FakeSystemctl) -> Result<String, String> {
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &no_broker, downtime: None };
+    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), now: &std::time::Instant::now, report: &|_| {}, gc: None, publisher: &no_broker, downtime: None };
     activate::rollback(&ctx)
 }
 
@@ -620,7 +633,7 @@ fn broker_running(w: &World) -> FakeSystemctl {
 fn activate_sha(w: &World, sc: &FakeSystemctl, sha: &str) -> Result<activate::Switched, String> {
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &no_broker, downtime: None };
+    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), now: &std::time::Instant::now, report: &|_| {}, gc: None, publisher: &no_broker, downtime: None };
     activate::activate(&ctx, sha, None)
 }
 
@@ -662,7 +675,7 @@ fn the_broker_is_restarted_though_the_new_releases_unit_ensure_writes_the_same_c
     };
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc: &sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &unit_ensure, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &no_broker, downtime: None };
+    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc: &sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &unit_ensure, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), now: &std::time::Instant::now, report: &|_| {}, gc: None, publisher: &no_broker, downtime: None };
     assert_eq!(activate::activate(&ctx, B, None).unwrap().restarted, [BROKER]);
 }
 
@@ -729,7 +742,7 @@ fn rollback_publishing(w: &World, sc: &FakeSystemctl, socket: &Path) -> Result<S
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
     let publisher = || publisher_to(socket);
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &publisher, downtime: None };
+    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), now: &std::time::Instant::now, report: &|_| {}, gc: None, publisher: &publisher, downtime: None };
     activate::rollback(&ctx)
 }
 
@@ -739,7 +752,7 @@ fn activate_publishing(w: &World, sc: &FakeSystemctl, sha: &str, socket: &Path) 
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
     let publisher = || publisher_to(socket);
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &publisher, downtime: None };
+    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), now: &std::time::Instant::now, report: &|_| {}, gc: None, publisher: &publisher, downtime: None };
     activate::activate(&ctx, sha, None)
 }
 
@@ -871,7 +884,7 @@ fn world_activating_over_a_landed_hotfix() -> World {
 fn activate_as_the_batcher(w: &World, sc: &FakeSystemctl) -> Result<activate::Switched, String> {
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: Some(w.cfg.releases.clone()), landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(5), report: &|_| {}, gc: None, publisher: &no_broker, downtime: None };
+    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: Some(w.cfg.releases.clone()), landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(5), now: &std::time::Instant::now, report: &|_| {}, gc: None, publisher: &no_broker, downtime: None };
     activate::activate(&ctx, A, None)
 }
 
@@ -1208,6 +1221,20 @@ fn install_tarball_dry_run_reports_intent_and_changes_nothing() {
 
 fn delta_git(delta: &str) -> FakeGit {
     FakeGit { validator: true, delta_for: Some((B.to_string(), delta.to_string())), ..Default::default() }
+}
+
+#[test_id(thscx9w)]
+#[test]
+fn a_staged_config_refusal_names_every_undeclared_key() {
+    let w = World::with_git(delta_git(""));
+    file(Path::new(&w.cfg.toml_spec().unwrap()), "[spira]\nid_prefix = \"sp\"\n");
+    let rel = w.cfg.releases.join("new");
+    fs::create_dir_all(rel.join("bin")).unwrap();
+    testkit::write_exe(rel.join("bin/spira-config"), "#!/bin/sh\nfor k in 1 2 3 4 5 6 7; do echo \"K$k is not declared\" >&2; done\nexit 1\n");
+    tree_declaring(&rel, &["SPIRA_OTHER_SECS"]);
+    let delta = config_delta::Delta::parse("[spira]\nother_secs = 1\n").unwrap();
+    let e = config_delta::prepare(&w.cfg, &rel, &delta, true).map(|_| ()).unwrap_err();
+    assert!((1..=7).all(|k| e.contains(&format!("K{k} is not declared"))), "{e}");
 }
 
 const DELTA_BOTH: &str = "removed = [\"spira.old_key\"]\n[spira]\nnew_key = 300\n";
@@ -1585,13 +1612,15 @@ struct FakeReads {
     asked: RefCell<Vec<String>>,
     /// How many `dwell` reads answer "deadline" before the server is warm.
     cold_dwells: Cell<u32>,
+    /// Advanced by [`REFUSAL_TAKES`] at each of those refusals.
+    clock: VirtualClock,
     /// The time bound the index step was asked under.
     index_bound: Cell<Option<Duration>>,
 }
 
 impl FakeReads {
     fn serving() -> FakeReads {
-        FakeReads { refuses: None, asked: RefCell::new(vec![]), cold_dwells: Cell::new(0), index_bound: Cell::new(None) }
+        FakeReads { refuses: None, asked: RefCell::new(vec![]), cold_dwells: Cell::new(0), clock: VirtualClock::default(), index_bound: Cell::new(None) }
     }
 }
 
@@ -1604,6 +1633,7 @@ impl activate::Reads for FakeReads {
         }
         if call.starts_with("dwell") && self.cold_dwells.get() > 0 {
             self.cold_dwells.set(self.cold_dwells.get() - 1);
+            self.clock.advance(REFUSAL_TAKES.as_millis() as u64);
             return Err("dwell (exit status: 2): spira-lc: cannot tell: deadline".into());
         }
         if self.refuses.is_some_and(|r| call.starts_with(r)) {
@@ -1630,7 +1660,7 @@ fn activate_reading_within(w: &World, sc: &FakeSystemctl, reads: &FakeReads, ste
 
 fn activate_reporting(w: &World, sc: &FakeSystemctl, reads: &FakeReads, steady: Duration, warm_wait: Duration, report: &dyn Fn(&str)) -> Result<activate::Switched, String> {
     let nix = FakeNix::default();
-    let ctx = activate::Ctx { cfg: &w.cfg, reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady, warm_wait, warm_pause: Duration::from_millis(5), report, gc: None, publisher: &no_broker, downtime: None };
+    let ctx = activate::Ctx { cfg: &w.cfg, reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady, warm_wait, warm_pause: Duration::from_millis(5), now: &std::time::Instant::now, report, gc: None, publisher: &no_broker, downtime: None };
     activate::activate(&ctx, A, None)
 }
 
@@ -1824,6 +1854,45 @@ fn a_record_left_by_a_dead_activation_answers_none_and_an_unreadable_held_one_is
     assert!(crate::waiting::query(d.path()).is_err());
     drop(held);
     assert_eq!(crate::waiting::query(d.path()), Ok(None));
+}
+
+#[test_id(ti2l7el)]
+#[test]
+fn a_rollback_records_the_span_of_its_restarts() {
+    let w = world_rolling_back_to_a();
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    rollback_with(&w, &sc).unwrap();
+    let spans = crate::waiting::spans(&w.cfg.state_dir().unwrap()).unwrap();
+    assert!(matches!(spans[..], [(from, Some(to))] if from <= to), "{spans:?}");
+}
+
+#[test_id(tx6y1dy)]
+#[test]
+fn a_dead_wait_gives_no_span_and_does_not_stretch_the_next_one() {
+    let d = TempDir::new("waiting-spans");
+    fs::write(d.path().join("activation-spans"), "start 100\n").unwrap();
+    assert_eq!(crate::waiting::spans(d.path()), Ok(vec![]), "nobody holds it");
+    let at = std::rc::Rc::new(std::cell::Cell::new(500));
+    let clock = at.clone();
+    let held = crate::waiting::begin_with(d.path(), A, &["u.service".into()], Box::new(move || clock.get())).unwrap();
+    assert_eq!(crate::waiting::spans(d.path()), Ok(vec![(500, None)]));
+    at.set(600);
+    drop(held);
+    assert_eq!(crate::waiting::spans(d.path()), Ok(vec![(500, Some(600))]));
+}
+
+#[test_id(toxbaix)]
+#[test]
+fn a_damaged_span_line_hides_no_later_span_and_the_log_stays_bounded() {
+    let d = TempDir::new("waiting-damaged");
+    let path = d.path().join("activation-spans");
+    fs::write(&path, "star\nstart 1\n").unwrap();
+    let wait = |at: u64| drop(crate::waiting::begin_with(d.path(), A, &[], Box::new(move || at)).unwrap());
+    wait(7);
+    assert_eq!(crate::waiting::spans(d.path()), Ok(vec![(7, Some(7))]));
+    (0..60).for_each(wait);
+    assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 100);
+    assert_eq!(crate::waiting::spans(d.path()).unwrap().last(), Some(&(59, Some(59))));
 }
 
 #[test_id(t6t2071)]
@@ -3092,7 +3161,7 @@ fn world_activating_a_flake_release() -> World {
 }
 
 fn ctx_with_nix<'a>(w: &'a World, sc: &'a FakeSystemctl, nix: &'a FakeNix, reads: &'a FakeReads) -> activate::Ctx<'a> {
-    activate::Ctx { cfg: &w.cfg, reads, sc, nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &no_broker, downtime: None }
+    activate::Ctx { cfg: &w.cfg, reads, sc, nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), now: &std::time::Instant::now, report: &|_| {}, gc: None, publisher: &no_broker, downtime: None }
 }
 
 fn activate_with_nix(w: &World, sc: &FakeSystemctl, nix: &FakeNix) -> Result<activate::Switched, String> {
@@ -3789,6 +3858,91 @@ fn the_store_servers_downtime_ends_when_its_first_read_answers() {
     assert!(took >= 0.04, "twenty refused first reads 2 ms apart: {took} s");
 }
 
+const LATER_RESTART: Duration = Duration::from_secs(600);
+const REFUSAL_TAKES: Duration = Duration::from_secs(1);
+
+/// Activates the store server and units after it, one of whose restarts takes [`LATER_RESTART`] on
+/// the activation's clock, which only the fakes move: the store's pushed downtime and its reported
+/// answer time, both in seconds.
+fn store_figures_with_a_slow_later_unit(cold_dwells: u32) -> (f64, f64) {
+    let w = world_activating_the_store_server_among_others();
+    let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    run_the_three(&sc);
+    sc.restart_takes.insert("a-early.service".into(), LATER_RESTART);
+    let reads = FakeReads { clock: sc.clock.clone(), ..FakeReads::serving() };
+    reads.cold_dwells.set(cold_dwells);
+    let nix = FakeNix::default();
+    let cap = Capture::start();
+    let d = downtime_to(&cap.addr, None);
+    let said = RefCell::new(Vec::<String>::new());
+    let report = |l: &str| said.borrow_mut().push(l.to_string());
+    let (start, clock) = (std::time::Instant::now(), sc.clock.clone());
+    let now = move || start + Duration::from_millis(clock.now_ms());
+    let ctx = activate::Ctx { downtime: Some(&d), report: &report, now: &now, ..ctx_with_nix(&w, &sc, &nix, &reads) };
+    activate::activate(&ctx, A, None).unwrap();
+    assert_eq!(sc.restarts.borrow().first().map(String::as_str), Some("lc-serve.service"));
+    assert!(sc.restarts.borrow().contains(&"a-early.service".to_string()));
+    assert_eq!(sc.clock.now_ms(), (LATER_RESTART + REFUSAL_TAKES * cold_dwells).as_millis() as u64, "the later restart and each refusal took their time");
+    let pushed = gauge(&cap.settled(), crate::downtime::DOWNTIME, "lc-serve.service").expect("a point for the store server");
+    let said = said.into_inner();
+    let ms: u32 = said.iter().find_map(|l| l.strip_prefix("release: the store answered ")?.split(' ').next()?.parse().ok()).unwrap_or_else(|| panic!("no store answered line: {said:?}"));
+    (pushed, f64::from(ms) / 1000.0)
+}
+
+#[test_id(thae9bk)]
+#[test]
+fn the_store_servers_figures_leave_out_the_restart_of_a_unit_restarted_after_it() {
+    assert_eq!(store_figures_with_a_slow_later_unit(0), (0.0, 0.0));
+}
+
+#[test_id(thootif)]
+#[test]
+fn a_cold_stores_refused_reads_count_in_its_figures_and_a_later_units_restart_does_not() {
+    let refused = (REFUSAL_TAKES * 20).as_secs_f64();
+    assert_eq!(store_figures_with_a_slow_later_unit(20), (refused, refused));
+}
+
+#[test_id(tdf6dx4)]
+#[test]
+fn a_store_restarted_again_to_clear_a_superseded_binary_is_timed_from_that_restart() {
+    let (w, old_bin) = world_with_an_lc_serve_left_on_the_previous_release();
+    let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    sc.restart_lands = Some(w.cfg.releases.join(A).join("bin/spira-lc"));
+    sc.stays_for.borrow_mut().insert("lc-serve.service".into(), 1);
+    sc.restart_takes.insert("lc-serve.service".into(), Duration::from_secs(5));
+    lc_serve_running(&sc, &old_bin);
+    let (nix, reads) = (FakeNix::default(), FakeReads::serving());
+    let cap = Capture::start();
+    let d = downtime_to(&cap.addr, None);
+    let said = RefCell::new(Vec::<String>::new());
+    let report = |l: &str| said.borrow_mut().push(l.to_string());
+    let (start, clock) = (std::time::Instant::now(), sc.clock.clone());
+    let now = move || start + Duration::from_millis(clock.now_ms());
+    let ctx = activate::Ctx { downtime: Some(&d), report: &report, now: &now, ..ctx_with_nix(&w, &sc, &nix, &reads) };
+    activate::activate(&ctx, A, None).unwrap();
+    assert_eq!(sc.restarts.borrow().len(), 2);
+    let said: Vec<String> = said.into_inner().into_iter().filter(|l| l.contains("the store")).collect();
+    assert_eq!(said, vec!["release: the store answered 5000 ms after its restart (bound 60 s)".to_string(); 2]);
+    assert_eq!(gauge(&cap.settled(), crate::downtime::DOWNTIME, "lc-serve.service"), Some(5.0));
+}
+
+#[test_id(thhe5py)]
+#[test]
+fn a_restarted_store_that_never_answers_is_waited_for_once_not_again_by_the_warm_reads() {
+    let w = world_activating_the_store_server_among_others();
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    run_the_three(&sc);
+    let nix = FakeNix::default();
+    let reads = FakeReads { clock: sc.clock.clone(), ..FakeReads::serving() };
+    reads.cold_dwells.set(u32::MAX);
+    let (start, clock) = (std::time::Instant::now(), sc.clock.clone());
+    let now = move || start + Duration::from_millis(clock.now_ms());
+    let ctx = activate::Ctx { now: &now, ..ctx_with_nix(&w, &sc, &nix, &reads) };
+    activate::activate(&ctx, A, None).unwrap();
+    let dwells = reads.asked.borrow().iter().filter(|a| *a == "dwell").count();
+    assert_eq!(dwells, 60 + 1, "a warm_wait of 60 s of 1 s refusals, then the one ask the warm reads still make");
+}
+
 // ---------------------------------------------------------------- every activation restarts every service
 
 const FLEET: [(&str, &str); 5] = [
@@ -3823,7 +3977,7 @@ fn world_activating_over_an_unchanged_fleet() -> (World, FakeSystemctl) {
 fn activate_as(w: &World, sc: &FakeSystemctl, hotfix: Option<&str>) -> Result<activate::Switched, String> {
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(5), report: &|_| {}, gc: None, publisher: &no_broker, downtime: None };
+    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(5), now: &std::time::Instant::now, report: &|_| {}, gc: None, publisher: &no_broker, downtime: None };
     activate::activate(&ctx, A, hotfix)
 }
 
@@ -3908,4 +4062,15 @@ fn polls_of_the_running_oneshot(oneshot_changes: bool) -> usize {
 #[test]
 fn a_running_oneshot_is_neither_restarted_nor_waited_for() {
     assert_eq!(polls_of_the_running_oneshot(true), polls_of_the_running_oneshot(false), "a changed oneshot is read as often as an unchanged one: nothing waits on it");
+}
+
+#[test_id(t6d49gl)]
+#[test]
+fn the_activation_record_is_unlocked_before_its_file_is_closed() {
+    let d = testkit::TempDir::new("waiting-unlock");
+    let held = crate::waiting::begin(d.path(), A, &["u.service".into()]).unwrap();
+    let still_open = held.file().try_clone().unwrap();
+    drop(held);
+    assert_eq!(crate::waiting::query(d.path()), Ok(None), "a watcher woken by the close would still read an activation");
+    drop(still_open);
 }

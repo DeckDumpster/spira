@@ -13,7 +13,7 @@ fn the_service_builds_the_transition_topics_row() {
     if std::env::var_os(CHILD).is_none() {
         let release = testkit::TempDir::new("transition-topics-release");
         std::fs::create_dir(release.path().join("bin")).unwrap();
-        for tool in ["forge", "units-install", "spira-config", "spira-claim", "strand", "queue-helpers", "queue", "spira-lc", "bead", "target-reap", "rebuild", "layout", "spira-lint", "lifecycle-guard", "release"] {
+        for tool in ["forge", "units-install", "spira-config", "spira-claim", "strand", "queue-helpers", "queue", "spira-lc", "bead", "target-reap", "rebuild", "layout", "spira-lint", "lifecycle-guard", "test-registry", "release"] {
             testkit::write_exe(release.path().join("bin").join(tool), "#!/bin/sh\nexit 1\n");
         }
         let out = std::process::Command::new(std::env::current_exe().unwrap())

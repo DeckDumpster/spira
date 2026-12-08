@@ -140,11 +140,21 @@ pub fn snooze_on(c: &LcClient, id: &str, until: i64, why: &str, actor: &str) -> 
 
 /// The live row's state and version; a row that cannot be read is an error.
 fn markable_row(c: &LcClient, id: &str) -> Result<(String, String), String> {
+    row_head(id, &shown_row(c, id)?)
+}
+
+fn shown_row(c: &LcClient, id: &str) -> Result<String, String> {
     let shown = c.call(&["show", id])?;
     if shown.code != 0 {
         return Err(format!("{id}: no lifecycle row to mark: {}", shown.why()));
     }
-    row_head(id, &shown.out)
+    Ok(shown.out)
+}
+
+/// The machine refuses `ContentOnBase` on such a row, so a repeating caller sends none. Holds
+/// that do not read are not an ask: the event goes and the machine judges it.
+fn holds_ask(shown: &serde_json::Value) -> bool {
+    crate::lc_state::holds(shown["bead"].get("holds")).is_ok_and(|h| h.iter().any(|h| crate::lc_state::hold_kind(h) == Some(HoldKind::Ask)))
 }
 
 /// The bead row's state and version, from what `show` answered.
@@ -163,8 +173,9 @@ fn send_bead_event(c: &LcClient, id: &str, state: &str, version: &str, kind: &Be
 }
 
 pub fn content_on_base_on(c: &LcClient, id: &str, proof: &str, actor: &str) -> Result<LandedRecord, String> {
-    let (state, version) = markable_row(c, id)?;
-    if crate::lc_state::is_terminal(&state) {
+    let shown = shown_row(c, id)?;
+    let (state, version) = row_head(id, &shown)?;
+    if crate::lc_state::is_terminal(&state) || serde_json::from_str(&shown).is_ok_and(|v| holds_ask(&v)) {
         return Ok(LandedRecord::Nothing { state });
     }
     let kind = BeadEventKind::ContentOnBase { proof: proof.into() };
@@ -175,7 +186,7 @@ pub fn content_on_base_on(c: &LcClient, id: &str, proof: &str, actor: &str) -> R
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LandedRecord {
     Recorded,
-    /// The row holds no landing to record; `state` is where it is.
+    /// The row takes no landing now: it is terminal, or it holds an ask. `state` is where it is.
     Nothing { state: String },
 }
 
@@ -190,7 +201,8 @@ pub fn landed_record_on(c: &LcClient, id: &str, sha: &str, actor: &str) -> Resul
         _ => return Err(format!("{id}: show exited {}: {}", shown.code, shown.why())),
     }
     let (state, version) = row_head(id, &shown.out)?;
-    if !matches!(state.as_str(), "SUBMITTED" | "CERTIFIED" | "IN_DELIVERY") {
+    let asking = serde_json::from_str(&shown.out).is_ok_and(|v| holds_ask(&v));
+    if asking || !matches!(state.as_str(), "SUBMITTED" | "CERTIFIED" | "IN_DELIVERY") {
         return nothing(&state);
     }
     let sha = if sha.is_empty() { "unknown" } else { sha };
@@ -236,6 +248,7 @@ pub enum NotRecorded {
     NotLive { state: String },
     NotCertified { state: String },
     ProofNotInForce,
+    AwaitingReply,
 }
 
 impl std::fmt::Display for NotRecorded {
@@ -246,6 +259,7 @@ impl std::fmt::Display for NotRecorded {
             NotRecorded::NotLive { state } => write!(f, "the row is {state}, not a live one"),
             NotRecorded::NotCertified { state } => write!(f, "the row is {state}, not CERTIFIED"),
             NotRecorded::ProofNotInForce => write!(f, "its change is not in force on the landing ref"),
+            NotRecorded::AwaitingReply => write!(f, "the row holds an ask"),
         }
     }
 }
@@ -276,7 +290,10 @@ pub fn plan_delivery(d: &Delivery, shown: &serde_json::Value) -> Step {
     if row.is_object() {
         return Step::Skip(NotRecorded::InDeliveryRound { state: json_field(row, "state") });
     }
-    let on_base = |proof: String| Step::Bead { expect: state.clone(), version: version.clone(), kind: BeadEventKind::ContentOnBase { proof } };
+    let on_base = |proof: String| match holds_ask(shown) {
+        true => Step::Skip(NotRecorded::AwaitingReply),
+        false => Step::Bead { expect: state.clone(), version: version.clone(), kind: BeadEventKind::ContentOnBase { proof } },
+    };
     match d {
         Delivery::PrMerged { in_force, .. } => {
             if matches!(state.as_str(), "LANDED" | "SUPERSEDED" | "DROPPED" | "DONE") {
@@ -413,7 +430,7 @@ pub trait Pace: Send + Sync {
     fn sleep(&self, d: std::time::Duration);
 }
 
-struct RealPace(std::time::Instant);
+pub(crate) struct RealPace(pub(crate) std::time::Instant);
 
 impl Pace for RealPace {
     fn now(&self) -> std::time::Duration {
@@ -860,6 +877,31 @@ mod tests {
                 expect.push(format!(r#"event bead sp-a --expect {state} --version 12 --actor hel --kind {{"ContentOnBase":{{"proof":"p"}}}}"#));
             }
             assert_eq!(*t.seen.lock().unwrap(), expect, "{state}");
+        }
+    }
+
+    fn held_row(state: &str, holds: &str) -> String {
+        format!(r#"{{"bead":{{"state":"{state}","version":12,"holds":{holds}}},"delivery":null}}"#)
+    }
+
+    #[test_id(tge9n0h)]
+    #[test]
+    fn a_row_holding_an_ask_is_sent_no_content_on_base_until_the_hold_is_lifted() {
+        type Send = fn(&LcClient) -> bool;
+        let senders: [(&str, &str, Send); 3] = [
+            ("content_on_base", "READY", |c| content_on_base_on(c, "sp-a", "p", "hel").unwrap() == LandedRecord::Recorded),
+            ("landed_record", "SUBMITTED", |c| record_landed_on(c, "sp-a", "abc", "hel").unwrap()),
+            ("deliver", "SUBMITTED", |c| {
+                let d = merged(Some("merge-tree:m1"));
+                deliver_on(c, "sp-a", &d, d.actor()).unwrap() == Delivered::Recorded
+            }),
+        ];
+        for (name, state, send) in senders {
+            for (holds, sent) in [(r#"["ask"]"#, false), (r#""[\"wait\",\"ask\"]""#, false), (r#"["wait"]"#, true), ("[]", true)] {
+                let t = Arc::new(Socket { row: held_row(state, holds), event: 0, seen: Mutex::new(Vec::new()) });
+                assert_eq!(send(&LcClient::over(t.clone(), true)), sent, "{name} {holds}");
+                assert_eq!(t.seen.lock().unwrap().len(), if sent { 2 } else { 1 }, "{name} {holds}");
+            }
         }
     }
 

@@ -57,7 +57,7 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: cockpit_tier_60s::NAME,
-        reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "batches/", "planning/", "asks/", "edges/", "stays/", "telemetry/sections/", "telemetry/reconciler/", "intents/", "knobs/", "deliveries/"], looks: &["locks/lifecycle/"] },
+        reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "batches/", "planning/", "asks/", "edges/", "stays/", "telemetry/sections/", "deliveries/"], looks: &["locks/lifecycle/"] },
         plane: runtime::Plane::Work,
         signal: &[],
         boot: cockpit_tier_60s::CockpitTier60s::boot,
@@ -419,12 +419,20 @@ pub mod cockpit {
         serde_json::to_string(&snap).map_err(|e| e.to_string())
     }
 
+    /// `wait_ms` from `now`, or the shorter wait until `due`.
+    fn no_later_than(wait_ms: Option<u64>, due: Option<i64>, now: i64) -> Option<u64> {
+        let due = due.map(|at| u64::try_from(at - now).unwrap_or(0) * 1000);
+        wait_ms.into_iter().chain(due).min()
+    }
+
     /// What every pass does whether or not it publishes: the ops document, written only when it
-    /// shows something new, and the in-flight segment on the status line files.
+    /// shows something new, and the in-flight segment on the status line files. A document that
+    /// must be written again though nothing moves shortens the tier's wait to then.
     fn every_pass(e: &crate::Effects, tier: Option<&str>, snap: &mut Snapshot) {
         if snap.fragments.contains_key(view::FAST_PROBE) && !e.world.cockpit_view_dir.as_os_str().is_empty() {
-            if let Err(why) = view::publish(&e.world.cockpit_view_dir) {
-                eprintln!("cockpit: the ops document was not written: {why}");
+            match view::publish(&e.world.cockpit_view_dir) {
+                Ok(due) => snap.read_again_in_ms = no_later_than(snap.read_again_in_ms, due, cockpit_collect::io::now()),
+                Err(why) => eprintln!("cockpit: the ops document was not written: {why}"),
             }
         }
         if e.world.run_dir.as_os_str().is_empty() {
@@ -686,13 +694,53 @@ pub mod cockpit {
         }
 
         /// The tiers' two groups, written by [`lcgather::write_document`].
-        pub fn publish(dir: &Path) -> Result<(), String> {
+        pub fn publish(dir: &Path) -> Result<Option<i64>, String> {
             if dir.as_os_str().is_empty() {
                 return Err(NO_RUNTIME_DIR.into());
             }
             let (fast, slow) = (held(&FAST_HELD), held(&SLOW_HELD));
-            let (Some(fast), Some(slow)) = (fast.as_ref(), slow.as_ref()) else { return Ok(()) };
-            lcgather::write_document(dir, fast, slow)
+            let (Some(fast), Some(slow)) = (fast.as_ref(), slow.as_ref()) else { return Ok(None) };
+            lcgather::write_document(dir, fast, slow, now())
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+
+            #[test_id(t8pp0x7)]
+            #[test]
+            fn a_pass_that_holds_a_heartbeat_back_is_run_again_before_the_written_lease_runs_out() {
+                let dir = testkit::TempDir::new("g-held-heartbeat");
+                let repos = spira_config::repos::Registry::new(None, &Default::default(), dir.path());
+                let gather = |beat: i64| {
+                    let lc = |args: &[&str]| -> Result<String, LcError> {
+                        Ok(match args {
+                            ["list", "--live"] => serde_json::json!([{"bead_id": "sp-w", "state": "WORKING", "holder": "dwarf-x@7.1", "repo": "spira", "updated_at": beat, "since": 1, "lease_until": beat + 600}]).to_string(),
+                            _ => "[]".into(),
+                        })
+                    };
+                    let env = lcgather::Env { run_dir: dir.path(), lc: &lc, units: None, vm_status: None, cfg: &|k| Err(k.into()), release: None, repos: &repos, config_digest: None, logs: &|| Err("no logs".into()) };
+                    let mut group = Held::default();
+                    lcgather::gather_fast(&env, beat, &mut group);
+                    lcgather::gather_slow(&env, beat, &mut group);
+                    *held(&FAST_HELD) = Some(group.clone());
+                    *held(&SLOW_HELD) = Some(group);
+                };
+                let mut effects = crate::Effects::default();
+                effects.world.cockpit_view_dir = dir.path().join("view");
+                let pass = || {
+                    let fragments = [(FAST_PROBE.to_string(), crate::tasks::g::cockpit::Fragment { status: crate::tasks::g::cockpit::FragmentState::Ok, at: 0, killed: false, kv: Default::default() })].into();
+                    let mut snap = crate::tasks::g::cockpit::Snapshot { supervised: true, unpublished: false, read_again_in_ms: Some(3_600_000), fragments };
+                    crate::tasks::g::cockpit::every_pass(&effects, None, &mut snap);
+                    snap.read_again_in_ms.unwrap()
+                };
+                let beat = now();
+                gather(beat);
+                assert_eq!(pass(), 3_600_000, "the first write holds nothing back");
+                gather(beat + 1);
+                let wait = pass();
+                assert!(wait <= 301_000, "run again with half the written lease left: {wait}");
+            }
         }
     }
 
@@ -755,6 +803,15 @@ pub mod cockpit {
             assert_eq!(sampled(&kv), "live=3\nceiling=4\ncapacity_paused=?\n", "ready is the claim view's, read when the sample runs");
         }
 
+        #[test_id(tmj0lmp)]
+        #[test]
+        fn a_document_that_must_be_written_again_shortens_the_wait_and_never_lengthens_it() {
+            assert_eq!(no_later_than(Some(3_600_000), Some(1_300), 1_000), Some(300_000));
+            assert_eq!(no_later_than(Some(5_000), Some(1_300), 1_000), Some(5_000));
+            assert_eq!(no_later_than(Some(5_000), None, 1_000), Some(5_000));
+            assert_eq!(no_later_than(None, Some(990), 1_000), Some(0));
+        }
+
         #[test_id(ttkswdi)]
         #[test]
         fn the_digest_ignores_the_pass_time_and_sees_every_other_key() {
@@ -774,7 +831,7 @@ pub mod cockpit {
 
         fn goodput_rows(observed_at: &str, _now_ms: u64) -> Vec<(String, String)> {
             let section = serde_json::json!({ "key": "telemetry/sections/Lifecycle/all", "freshness": { "state": "Fresh" }, "section": { "apiVersion": "spira/v1", "kind": "Lifecycle", "metadata": { "name": "all", "owner": "o", "observedAt": observed_at, "target_latency": "5m", "max_age": "15m" }, "status": {}, "actions": [] } });
-            let snapshot = serde_json::json!({ "list_rev": 9, "undecodable": [], "knobs": {}, "sections": [section], "intents": [], "pass": null });
+            let snapshot = serde_json::json!({ "list_rev": 9, "undecodable": [], "sections": [section] });
             let client = spira_store::lc_call::LcClient::over(std::sync::Arc::new(Answers(snapshot.to_string())), true);
             cockpit_collect::probes::goodput::keys_at(&client)
         }

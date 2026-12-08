@@ -453,6 +453,25 @@ pub fn collector_endpoint(read: impl FnOnce(&str) -> Result<String, String>) -> 
     read("SPIRA_OTEL_COLLECTOR_ENDPOINT").unwrap_or_default()
 }
 
+/// `<test_registry> deny-list --at <at>`, under `env` alone when one is given.
+pub fn deny_list_at(test_registry: &str, at: u64, env: Option<&[(String, String)]>) -> Result<String, String> {
+    let mut cmd = spira_config::bounded::bounded(test_registry);
+    cmd.args(["deny-list", "--at", &at.to_string()]).stdin(Stdio::null());
+    if let Some(env) = env {
+        cmd.env_clear().envs(env.iter().map(|(k, v)| (k, v)));
+    }
+    let o = cmd.output().map_err(|e| format!("test-registry: {e}"))?;
+    if o.status.success() {
+        return Ok(String::from_utf8_lossy(&o.stdout).into_owned());
+    }
+    Err(format!(
+        "test-registry deny-list exited {}: {}{}",
+        o.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    ))
+}
+
 impl World for Real {
     fn context(&self, repo_name: Option<&str>) -> Result<Ctx, String> {
         // batch-job: runs a gate, build or forge script that takes as long as its work
@@ -520,21 +539,7 @@ impl World for Real {
     }
 
     fn deny_list(&self, at: u64) -> Result<String, String> {
-        let bin = spira_config::release_env::tool("test-registry")?;
-        let o = spira_config::bounded::bounded(&bin)
-            .args(["deny-list", "--at", &at.to_string()])
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("test-registry: {e}"))?;
-        if o.status.success() {
-            return Ok(String::from_utf8_lossy(&o.stdout).into_owned());
-        }
-        Err(format!(
-            "test-registry deny-list exited {}: {}{}",
-            o.status.code().unwrap_or(-1),
-            String::from_utf8_lossy(&o.stdout),
-            String::from_utf8_lossy(&o.stderr)
-        ))
+        deny_list_at(&spira_config::release_env::tool("test-registry")?, at, None)
     }
     fn readable(&self, p: &Path) -> bool {
         File::open(p).is_ok()
@@ -933,11 +938,11 @@ impl World for Real {
             .stderr(Stdio::null())
             .counted().status();
     }
-    fn lc_certify(&self, bead: &str, tip: &str, outcome: &str, detail: &str, step: &str, message: &str) -> String {
+    fn lc_certify(&self, bead: &str, tip: &str, outcome: &str, detail: &str, step: &str, message: &str, deny: &str) -> String {
         // spira-lc's caller verb: it reads the switch itself and answers "cannot tell" having
         // touched nothing when it is off.
         spira_config::bounded::bounded("spira-lc")
-            .args(["certify", bead, tip, outcome, detail, "gate", step, message])
+            .args(["certify", bead, tip, outcome, detail, "gate", step, message, deny])
             .stdin(Stdio::null())
             .stderr(Stdio::piped())
             .stdout(Stdio::null())

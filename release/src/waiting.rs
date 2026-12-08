@@ -10,7 +10,11 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-const RECORD: &str = "activating";
+/// The record's file name under the release state directory; its holder closes it when it ends.
+pub const RECORD: &str = "activating";
+/// `start <epoch>` and `end <epoch>` lines, one pair per wait; the newest [`MARKS_KEPT`].
+const SPANS: &str = "activation-spans";
+const MARKS_KEPT: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Waiting {
@@ -18,8 +22,30 @@ pub struct Waiting {
     pub units: Vec<String>,
 }
 
-/// Held for the life of an activation's wait; dropping it empties the record and unlocks it.
-pub struct Held(File);
+/// Held for the life of an activation's wait; dropping it ends the span, empties the record and
+/// unlocks it.
+pub struct Held {
+    file: File,
+    state: PathBuf,
+    clock: Box<dyn Fn() -> u64>,
+}
+
+fn wall() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Never fails the activation: a span that is not written only leaves its restarts unexplained.
+/// The caller holds the record's lock, so marks are not written concurrently.
+fn mark(state: &Path, word: &str, at: u64) {
+    let path = state.join(SPANS);
+    let old = fs::read_to_string(&path).unwrap_or_default();
+    let lines: Vec<&str> = old.lines().collect();
+    let mut text: String = lines[lines.len().saturating_sub(MARKS_KEPT - 1)..].iter().map(|l| format!("{l}\n")).collect();
+    text.push_str(&format!("{word} {at}\n"));
+    if let Err(e) = crate::fsutil::write_atomic(&path, &text) {
+        eprintln!("release: WARN: {e}");
+    }
+}
 
 fn lock(file: &File, op: libc::c_int) -> std::io::Result<()> {
     match unsafe { libc::flock(file.as_raw_fd(), op | libc::LOCK_NB) } {
@@ -28,7 +54,8 @@ fn lock(file: &File, op: libc::c_int) -> std::io::Result<()> {
     }
 }
 
-fn record_path(state: &Path) -> PathBuf {
+/// The record's file, for a reader that wakes when it is closed.
+pub fn record_path(state: &Path) -> PathBuf {
     state.join(RECORD)
 }
 
@@ -39,6 +66,11 @@ const SETTLE_PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
 /// Records that `sha`'s activation waits on `units`. `Err` when another activation holds the
 /// record or it cannot be written.
 pub fn begin(state: &Path, sha: &str, units: &[String]) -> Result<Held, String> {
+    begin_with(state, sha, units, Box::new(wall))
+}
+
+/// [`begin`], the span stamped by `clock`.
+pub fn begin_with(state: &Path, sha: &str, units: &[String], clock: Box<dyn Fn() -> u64>) -> Result<Held, String> {
     let path = record_path(state);
     let said = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
     let mut file = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path).map_err(|e| said(&e))?;
@@ -52,12 +84,23 @@ pub fn begin(state: &Path, sha: &str, units: &[String]) -> Result<Held, String> 
     }
     let body = serde_json::to_string(&Waiting { sha: sha.to_string(), units: units.to_vec() }).map_err(|e| said(&e))?;
     file.set_len(0).and_then(|()| file.rewind()).and_then(|()| file.write_all(body.as_bytes())).and_then(|()| file.sync_data()).map_err(|e| said(&e))?;
-    Ok(Held(file))
+    mark(state, "start", clock());
+    Ok(Held { file, state: state.to_path_buf(), clock })
+}
+
+impl Held {
+    #[cfg(test)]
+    pub(crate) fn file(&self) -> &File {
+        &self.file
+    }
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
-        let _ = self.0.set_len(0);
+        mark(&self.state, "end", (self.clock)());
+        let _ = self.file.set_len(0);
+        // The kernel reports a close before it drops the lock, and a reader woken by it asks at once.
+        let _ = lock(&self.file, libc::LOCK_UN);
     }
 }
 
@@ -72,19 +115,62 @@ pub fn query(state: &Path) -> Result<Option<Waiting>, String> {
     };
     match lock(&file, libc::LOCK_SH) {
         Ok(()) => Ok(None),
-        Err(e) if e.raw_os_error() == Some(libc::EWOULDBLOCK) => held_record(&path),
+        Err(e) if e.raw_os_error() == Some(libc::EWOULDBLOCK) => held_record(&file, &path),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
 }
 
-fn held_record(path: &Path) -> Result<Option<Waiting>, String> {
+/// When each activation was restarting units, rollbacks included, in epoch seconds with both
+/// ends included; `None` ends the one running now. A wait whose process died wrote no end, so
+/// it is no span.
+pub fn spans(state: &Path) -> Result<Vec<(u64, Option<u64>)>, String> {
+    // Asked first: a wait that ends between the two reads then has its end on file.
+    let running = query(state)?.is_some();
+    let path = state.join(SPANS);
+    let text = match fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let mut spans = Vec::new();
+    let mut open = None;
+    for line in text.lines() {
+        // A damaged line costs its own span, never the ones after it.
+        match line.split_once(' ').and_then(|(w, at)| Some((w, at.parse::<u64>().ok()?))) {
+            Some(("start", at)) => open = Some(at),
+            Some(("end", at)) => spans.extend(open.take().map(|from| (from, Some(at)))),
+            _ => {}
+        }
+    }
+    spans.extend(open.filter(|_| running).map(|from| (from, None)));
+    Ok(spans)
+}
+
+/// An empty record is one still being written, or one whose holder is closing it: the close is
+/// heard before the lock is gone.
+fn held_record(file: &File, path: &Path) -> Result<Option<Waiting>, String> {
     let mut text = String::new();
     for _ in 0..SETTLE_TRIES {
         text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         if !text.is_empty() {
             break;
         }
+        if lock(file, libc::LOCK_SH).is_ok() {
+            return Ok(None);
+        }
         std::thread::sleep(SETTLE_PAUSE); // clock-safe: the holder writes its record right after locking
     }
     serde_json::from_str(&text).map(Some).map_err(|e| format!("{}: an activation holds it but its record is unreadable: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod writer_closing_tests {
+    #[test_id(tlrqsfy)]
+    #[test]
+    fn an_empty_record_whose_holder_has_gone_is_none() {
+        let state = testkit::TempDir::new("waiting-closing");
+        let path = crate::waiting::record_path(state.path());
+        let file = std::fs::File::create(&path).unwrap();
+        assert_eq!(crate::waiting::held_record(&file, &path), Ok(None));
+    }
 }

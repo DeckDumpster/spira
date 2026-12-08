@@ -205,6 +205,21 @@ pub fn review(reason: &str) -> Option<(i64, String)> {
     Some((due, tail.trim_start().chars().take(70).collect()))
 }
 
+/// When the manual hold a row stands under is due for review, and its text: from the row's own
+/// reason, else from the detail the hold was raised with, which a later write does not replace.
+pub fn hold_review_of(holds: &[String], reason: &str, raised: Option<&str>) -> Option<(i64, String)> {
+    if !holds.iter().any(|h| h == "manual") {
+        return None;
+    }
+    review(reason).or_else(|| raised.and_then(review))
+}
+
+/// The epoch second until which a row is deliberately parked: held, and not yet due for review.
+/// Every detector of stuck work asks this, so none counts what another reads as parked.
+pub fn parked_until(holds: &[String], reason: &str, raised: Option<&str>, now: f64) -> Option<i64> {
+    hold_review_of(holds, reason, raised).map(|(due, _)| due).filter(|due| *due as f64 > now)
+}
+
 fn details(x: &Value) -> Vec<String> {
     match x {
         Value::String(s) => serde_json::from_str::<Value>(s).map(|v| details(&v)).unwrap_or_default(),
@@ -331,7 +346,6 @@ pub fn suspects(p: &BeadSweep, snap: &Snapshot, room: Option<&Room>, claimed: &[
         let live: Vec<&String> = r.blocked_by.iter().filter(|x| !term.get(x.as_str()).is_some_and(|s| DONE.contains(s))).collect();
         let why = cut(&r.reason, 70);
         let reserved = snap.reserved.iter().rev().find(|x| x.bead == i);
-        let hold_reason = if review(&r.reason).is_some() { r.reason.as_str() } else { r.hold_review.as_deref().unwrap_or(&r.reason) };
         let has = |h: &str| r.holds.iter().any(|x| x == h);
         let queued_behind_batch = labels.iter().any(|l| open_batch.get(l.as_str()).is_some_and(|&t| (now - t) / 60.0 <= p.batch_min as f64));
         let explained = !live.is_empty()
@@ -348,8 +362,7 @@ pub fn suspects(p: &BeadSweep, snap: &Snapshot, room: Option<&Room>, claimed: &[
             Some(format!("POISONED ({why})"))
         } else if has("ask") {
             Some(format!("ASK HOLD unanswered ({why})"))
-        } else if has("manual") && review(hold_reason).is_some() {
-            let (due, text) = review(hold_reason).unwrap_or_default();
+        } else if let Some((due, text)) = hold_review_of(&r.holds, &r.reason, r.hold_review.as_deref()) {
             (due as f64 <= now).then(|| format!("HOLD REVIEW OVERDUE since {} ({text})", iso8601(due.max(0) as u64)))
         } else if has("manual") {
             match r.held_at {
@@ -423,8 +436,7 @@ pub fn crossing(p: &BeadSweep, snap: &Snapshot, now_ms: u64) -> Option<u64> {
         }
         if r.holds.iter().any(|h| h == "manual") {
             at.extend(r.held_at.map(|held| held + min(p.hold_min)));
-            let reason = if review(&r.reason).is_some() { Some(r.reason.as_str()) } else { r.hold_review.as_deref() };
-            at.extend(reason.and_then(review).map(|(due, _)| due as f64));
+            at.extend(hold_review_of(&r.holds, &r.reason, r.hold_review.as_deref()).map(|(due, _)| due as f64));
         }
         if r.state == "WORKING" && r.lease_until != 0.0 {
             at.push(r.lease_until);

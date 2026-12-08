@@ -25,7 +25,7 @@ spira-lint --only inventory --scan <file>
 | `--diff <rev>` | As `--base`, and report only findings the branch's change accounts for (see "Diff scope" below). |
 | `--emit-allow` | With `--only`, print the allow list that matches the tree as it stands and exit 0. Supported for `call-deadline`, `hash-iter-output`, `config-key-registered`, `state-from-text`, `bdq-read`, `store-door` and `loop-blocking`. |
 | `--findings <file>` | Also write each finding as one JSON line, with the rule's source file and allow file. |
-| `--deny-list <file>` | The test deny list, for `test-id-row-orphan`. An empty value exits 2. |
+| `--deny-list <file>` | The test deny list, for `test-id-row-orphan`. An empty value exits 2; without the flag the rule refuses (see below). |
 | `--gate-bead <id>` | The bead the gate is judging, which may delete its own disabled test. An empty value names none. |
 | `--scan <file>` | With `--only inventory`: scan one file's content instead of a tree and print each offending token. Always exit 0. |
 
@@ -230,8 +230,9 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 - `scratch-fence` refuses only when nothing at all is tracked. Having no offending file is its normal clean
   result, not an empty scope.
 
-When the gate runs the program with no deny list configured, `test-id-row-orphan` reports a count of zero and
-the gate treats that as a silent fence.
+With no deny list `test-id-row-orphan` refuses (exit 3). Two calls an older release makes are excepted, and
+there the rule judges nothing and reports a count of zero: a run given `--findings` (a round's), and a `--diff`
+run on the same ref as `SPIRA_GATE_BASE` (the fast tier's).
 
 ## How it is tested
 

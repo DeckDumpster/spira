@@ -75,7 +75,11 @@ pub(crate) enum Screen<'w> {
     Retry,
     Queue(&'w BeadRow),
     Push(&'w BeadRow),
+    /// REWORK on a gate red at the branch's tip that a changed deny list may overturn.
+    Rejudge(&'w BeadRow),
 }
+
+mod rejudge;
 
 /// A gate the concurrent walk has started and not yet decided.
 struct Job {
@@ -188,7 +192,7 @@ impl<'a> Pass<'a> {
     /// A red verdict recorded with the step it failed at and that step's message.
     fn lc_certify_red(&self, id: &str, tip: &str, reason: &str, g: &GateRun) -> bool {
         let (step, message) = g.red_at();
-        match self.lc.certify_red(id, tip, reason, &step, &message) {
+        match self.lc.certify_red(id, tip, &crate::lifecycle::Red { reason, step: &step, message: &message, deny: g.deny_judged() }) {
             Ok(a) => {
                 self.log(&format!("CHECK6 {id}: lifecycle certify red at {tip}: {a}"));
                 true
@@ -533,6 +537,7 @@ impl<'a> Pass<'a> {
             Screen::Retry => Flow::Next,
             Screen::Queue(bead) => self.certify(w, br, id, bead),
             Screen::Push(bead) => crate::push::push_or_hold(self, w, br, id, bead),
+            Screen::Rejudge(bead) => self.rejudge(w, br, id, bead),
         }
     }
 
@@ -578,6 +583,9 @@ impl<'a> Pass<'a> {
         if !crate::model::handed_on(st) {
             if w.merged.contains(br) {
                 return Screen::Done(Flow::Next);
+            }
+            if let Some(b) = bead.filter(|b| self.may_rejudge(w, br, b)) {
+                return Screen::Rejudge(b);
             }
             let shown = if st.is_empty() { "-" } else { st };
             if self.procs.holder_alive(id) {
@@ -713,6 +721,9 @@ impl<'a> Pass<'a> {
             self.files.forget_marked(br);
             self.files.clear_backoff(br);
         }
+        if self.text_only_tip(w, &tip) {
+            return self.certify_by_lint(w, br, id, &tip);
+        }
         if self.s.gate_worker {
             return self.certify_queued(w, br, id, bead, &tip);
         }
@@ -723,6 +734,107 @@ impl<'a> Pass<'a> {
         }
         let g = self.run_gate(&w.repo.name, br, id);
         self.certify_judge(w, br, id, bead, &tip, g, &Cell::new(false))
+    }
+
+    /// A queue.forge tip whose whole diff against its merge base is declared text.
+    fn text_only_tip(&self, w: &Walk, tip: &str) -> bool {
+        let repo = w.repo;
+        if repo.mode != LandMode::Queue {
+            return false;
+        }
+        let from = self.git.merge_base(&repo.path, &w.base_fq, tip).unwrap_or_else(|| w.base_fq.clone());
+        self.git.changed_paths(&repo.path, &from, tip).is_some_and(|p| crate::text_only::is_text_only(&p, &self.s.text_only))
+    }
+
+    /// Text is certified by its lint and never gated (law-text-only-changes-land-without-a-round);
+    /// a lint that could not run certifies nothing.
+    fn certify_by_lint(&self, w: &Walk, br: &str, id: &str, tip: &str) -> Flow {
+        let name = &w.repo.name;
+        self.drop_foreign_backoff(br, id, tip);
+        if self.files.backing_off(br, tip, &self.base_sha(w), self.clock.now()) {
+            self.log(&format!("CHECK6 {id}: {br} at {tip} could not be linted lately — not linted again yet"));
+            return Flow::Next;
+        }
+        let (rc, out) = self.tools.lint(tip, &w.repo.path);
+        if rc == 1 {
+            return self.lint_red(w, br, id, tip, out);
+        }
+        let later = self.clock.now() + self.s.gate_backoff.max(0) as u64;
+        if rc != 0 {
+            self.log(&format!("CHECK6 {id}: {br} in {name} at {tip} is text-only and its lint could not run (rc={rc}: {}) — the bead stays SUBMITTED", out.trim()));
+            self.lint_unrunnable(w, br, id, tip, rc, &out);
+            return Flow::Next;
+        }
+        let (closed, st) = self.handed_on_now(id);
+        if !closed {
+            self.log(&format!("CHECK6 {id}: bead is now {st} (was closed at scan time) — not certifying {br}"));
+            return Flow::Next;
+        }
+        let written = self
+            .git
+            .rev_parse(&w.repo.path, &format!("{tip}^{{tree}}"))
+            .ok_or_else(|| "its tree does not resolve".to_string())
+            .and_then(|tree| {
+                let cert = gate::cert::Cert::lint_only(name, tree, tip, id, "landing-pass".into(), self.clock.now());
+                gate::cert::write(&self.s.verdicts, &cert).map_err(|e| e.to_string())
+            });
+        if let Err(e) = written {
+            self.log(&format!("CHECK6 {id}: cannot record the lint-only certificate of {br} at {tip}: {e} — not certified"));
+            self.files.back_off(br, tip, later);
+            return Flow::Next;
+        }
+        if !self.lc_certify_at_tip(id, tip, "pass", "lint-only") {
+            self.files.refuse_pass(br, tip);
+            self.log(&format!("CHECK6 {id}: lifecycle refused the pass at {tip} — {br} stays uncertified"));
+            return Flow::Next;
+        }
+        self.files.forget_marked(br);
+        self.files.clear_noverdict(br);
+        self.out.progress(&format!("certified {br} in {name} by lint — text-only, no gate; the batch PR's CI is the remaining judge"));
+        Flow::Next
+    }
+
+    /// A red lint is the branch's, and no gate ran: nothing a gate records is touched.
+    fn lint_red(&self, w: &Walk, br: &str, id: &str, tip: &str, out: String) -> Flow {
+        if self.git.rev_parse(&w.repo.path, br).unwrap_or_default() != tip {
+            self.log(&format!("CHECK6 {id}: {br} moved during its lint — the red on {tip} is not recorded"));
+            return Flow::Next;
+        }
+        let g = GateRun::parse(1, out);
+        let message = g.out.lines().next().unwrap_or_default().to_string();
+        if let Err(e) = self.lc.certify_red(id, tip, &crate::lifecycle::Red { reason: "lint-red", step: "lint", message: &message, deny: "" }) {
+            self.log(&format!("CHECK6 {id}: LIFECYCLE: certify red at {tip} did not happen ({e})"));
+        }
+        let why = format!("branch {br} failed {}'s compile-and-lint check.", w.repo.name);
+        self.reopen_red(w, br, id, &g, "lint-red", why, "compile-and-lint check")
+    }
+
+    /// A lint that cannot run is a harness fault: past `noverdict_max` in a row at one tip it is
+    /// filed once and the tip is left until the window ends.
+    fn lint_unrunnable(&self, w: &Walk, br: &str, id: &str, tip: &str, rc: i32, out: &str) {
+        let repo = &w.repo.name;
+        let n = self.files.note_exhaust(br, tip, &format!("lint rc={rc}")).len();
+        let mut wait = self.s.gate_backoff;
+        if n >= self.s.noverdict_max.max(1) as usize {
+            wait = self.s.noverdict_class_window;
+            let filing = crate::model::IncidentFiling {
+                clear: spira_store::incident::Clear::NoClear,
+                cause: "lint-unrunnable".into(),
+                repo: repo.to_string(),
+                reference: format!("lint-unrunnable:{repo}"),
+                title: format!("{repo}'s compile-and-lint check cannot run"),
+                body: format!(
+                    "`testenv lint` could not run on {id} ({br} at {tip}) {n} times running, so the text-only tip stays SUBMITTED. The bead was not reopened.\n\n{}",
+                    tail_bytes(out, 6000)
+                ),
+            };
+            match self.lib.file_incident(&filing) {
+                Ok(inc) => self.log(&format!("CHECK6 {id}: filed incident {inc} — {repo}'s lint cannot run")),
+                Err(e) => self.log(&format!("CHECK6 {id}: the lint-unrunnable incident was not filed: {e}")),
+            }
+            self.files.clear_exhaust(br);
+        }
+        self.files.back_off(br, tip, self.clock.now() + wait.max(0) as u64);
     }
 
     fn base_sha(&self, w: &Walk) -> String {
@@ -912,7 +1024,7 @@ impl<'a> Pass<'a> {
                     self.log(&format!("CHECK6 {id}: {br} has no per-bead gate and no round yet — not counted or escalated until the batcher has passed it over {}s", self.s.unrounded_grace));
                 }
                 GateOutcome::NoVerdict => regate.set(self.no_verdict_path(w, br, id, &tip, &g, &reason, moved)),
-                _ => return self.reopen_red(w, br, id, &g, &reason, format!("branch {br} failed {}'s certification gate.", w.repo.name)),
+                _ => return self.reopen_red(w, br, id, &g, &reason, format!("branch {br} failed {}'s certification gate.", w.repo.name), "certification gate"),
             }
             return Flow::Next;
         }
@@ -1061,7 +1173,7 @@ impl<'a> Pass<'a> {
                     "{}'s certification gate could not finish this branch: it died {k} times running ({reason}). A mender judged the branch the cause: {diagnosis}\nEvidence it relied on: {evidence}\nLook at the phase and test the tail below was in.",
                     w.repo.name
                 );
-                self.reopen_red(w, br, id, g, &reason, why)
+                self.reopen_red(w, br, id, g, &reason, why, "certification gate")
             }
             DeathVerdict::Host { .. } => {
                 let _ = self.lc_certify(id, tip, "infra", "");
@@ -1103,7 +1215,7 @@ impl<'a> Pass<'a> {
 
     /// Reopens the bead for a red verdict on `tip`, the note carrying `why` and the gate's tail.
     #[allow(clippy::too_many_arguments)]
-    fn reopen_red(&self, w: &Walk, br: &str, id: &str, g: &GateRun, reason: &str, why: String) -> Flow {
+    fn reopen_red(&self, w: &Walk, br: &str, id: &str, g: &GateRun, reason: &str, why: String, check: &str) -> Flow {
         let name = &w.repo.name;
         let (closed, st) = self.handed_on_now(id);
         if !closed && st != "REWORK" {
@@ -1126,8 +1238,8 @@ impl<'a> Pass<'a> {
             return Flow::Next;
         }
         self.lib.reopen(id, &cause, &note);
-        self.out.progress(&format!("reopened {id} — failed the certification gate"));
-        self.lib.event("bead.reopened", id, &format!("reopened {id} — {br} failed {name}'s certification gate"), &tail_lines(&g.out, 3));
+        self.out.progress(&format!("reopened {id} — failed the {check}"));
+        self.lib.event("bead.reopened", id, &format!("reopened {id} — {br} failed {name}'s {check}"), &tail_lines(&g.out, 3));
         Flow::Next
     }
 
@@ -1256,6 +1368,10 @@ impl<'a> Pass<'a> {
                         continue;
                     }
                     Screen::Queue(b) => b.clone(),
+                    Screen::Rejudge(b) => {
+                        let _ = self.rejudge(w, &br, &id, b);
+                        continue;
+                    }
                 };
                 let tip = match self.certify_screen(w, &br, &id, &bead) {
                     Ok(t) => t,
@@ -1268,6 +1384,10 @@ impl<'a> Pass<'a> {
                         break;
                     }
                 };
+                if self.text_only_tip(w, &tip) {
+                    let _ = self.certify_by_lint(w, &br, &id, &tip);
+                    continue;
+                }
                 let wait = gate_lock_wait(self.s.gate_timeout, self.s.gate_lock_wait.as_deref());
                 let ticket = self.tools.gate_start(&br, &name, &wait, &id);
                 let fix = is_base_fix(bead.external_ref.as_deref(), &name);

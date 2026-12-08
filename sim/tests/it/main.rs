@@ -15,4 +15,5 @@ mod reconciler_table;
 mod reconciler_transitions;
 mod replay;
 mod runtime_tasks;
+mod store_redrive;
 mod whole_loop;

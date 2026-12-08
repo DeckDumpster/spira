@@ -12,6 +12,7 @@ const MARK: &str = "FORK-EDGE";
 /// `file:line` of every child start of a [`BANNED`] program in `text`, unless that line or the
 /// comment block directly above it carries the mark.
 pub fn sites(name: &str, text: &str, banned: &[&str]) -> Vec<String> {
+    let text = forge::fork_scan::source_text::rejoined_calls(text);
     let lines: Vec<&str> = text.lines().collect();
     let mut hits = Vec::new();
     for (i, line) in lines.iter().enumerate() {

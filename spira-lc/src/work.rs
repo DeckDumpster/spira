@@ -286,58 +286,61 @@ fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
     if let Some(refusal) = unanswered_amendment_refusal(bead_id) {
         return refusal;
     }
-    let stack_tips = match stack_evidence(bead_id, &row, &|id| crate::plane::bead(id).map_err(|e| format!("{e:?}"))) {
-        Ok(tips) => tips,
-        Err(refusal) => return refusal,
-    };
     if row.ejected_red_tip.as_deref() == Some(tip.as_str()) {
         let round = ejected_reasons(bead_id, &tip);
         let gate = if round.is_none() { gate_red_at(bead_id, &tip) } else { None };
         return (REFUSED, red_tip_refusal(bead_id, &tip, round.as_deref(), gate.as_ref()));
     }
-    if let Some(refusal) = branch_refusal(bead_id, &tip, &stack_tips) {
-        return refusal;
-    }
-    if let Some(refusal) = lint_refusal(bead_id, &tip, &actor) {
-        return refusal;
-    }
     let run = spira_config::process::cfg("SPIRA_RUN").ok().filter(|r| !r.is_empty()).map(std::path::PathBuf::from);
-    if let Some(run) = &run {
-        let repo = match submit_repo(bead_id) {
-            Ok(r) => r,
-            Err(refusal) => return refusal,
-        };
-        let checkout = repo_checkout(&repo);
-        if let Some((root, landref)) = &checkout {
-            let record = |cause: &str| crate::facts::append(&[crate::facts::fact_of(bead_id, spira_config::fact_kind::SUITE_DROPPED, cause, &actor, crate::db::now_epoch())]);
-            if let Err(e) = spira_config::proof::drop_deleted_suites(run, bead_id, root, landref, &record) {
-                return (CANNOT_TELL, format!("cannot tell: {e}"));
+    let gates = || -> Option<(i32, String)> {
+        if let Some(refusal) = lint_refusal(bead_id, &tip, &actor) {
+            return Some(refusal);
+        }
+        if let Some(run) = &run {
+            let repo = match submit_repo(bead_id) {
+                Ok(r) => r,
+                Err(refusal) => return Some(refusal),
+            };
+            let checkout = repo_checkout(&repo);
+            if let Some((root, landref)) = &checkout {
+                let record = |cause: &str| crate::facts::append(&[crate::facts::fact_of(bead_id, spira_config::fact_kind::SUITE_DROPPED, cause, &actor, crate::db::now_epoch())]);
+                if let Err(e) = spira_config::proof::drop_deleted_suites(run, bead_id, root, landref, &record) {
+                    return Some((CANNOT_TELL, format!("cannot tell: {e}")));
+                }
+            }
+            let runner = |check: &str, secs: u64| {
+                let Some((program, args)) = check_invocation(check, &tip, &repo, checkout.as_ref().map(|(r, l)| (r.as_str(), l.as_str()))) else {
+                    return (CANNOT_TELL, format!("{check} is a fence and {repo} names no checkout or landing ref to run it in"));
+                };
+                // batch-job: one check by its own runner, bounded by what is left of the submit's budget
+                crate::bd::tool(program, &args, None, &actor, secs)
+            };
+            let owed = match owed_tiers(&tip, &repo, &actor) {
+                Ok(o) => o,
+                Err(refusal) => return Some(refusal),
+            };
+            if let Some(refusal) = proof_refusal(run, bead_id, &tip, &owed, PROOF_BUDGET_SECS, &runner) {
+                return Some(refusal);
             }
         }
-        let runner = |check: &str, secs: u64| {
-            let Some((program, args)) = check_invocation(check, &tip, &repo, checkout.as_ref().map(|(r, l)| (r.as_str(), l.as_str()))) else {
-                return (CANNOT_TELL, format!("{check} is a fence and {repo} names no checkout or landing ref to run it in"));
-            };
-            // batch-job: one check by its own runner, bounded by what is left of the submit's budget
-            crate::bd::tool(program, &args, None, &actor, secs)
-        };
-        let owed = match owed_tiers(&tip, &repo, &actor) {
-            Ok(o) => o,
-            Err(refusal) => return refusal,
-        };
-        if let Some(refusal) = proof_refusal(run, bead_id, &tip, &owed, PROOF_BUDGET_SECS, &runner) {
-            return refusal;
-        }
-    }
-    if let Err(refusal) = record_target_verdict(bead_id, "submit", args) {
-        return refusal;
-    }
-    if let Err(refusal) = record_unit_red_on_base(bead_id, args) {
-        return refusal;
-    }
+        record_target_verdict(bead_id, "submit", args).and_then(|()| record_unit_red_on_base(bead_id, args)).err()
+    };
     let build_dir = flag(args, "--build-dir").filter(|d| !d.is_empty());
-    let done = crate::plane::apply(bead_id, &actor, BeadEventKind::Submit { tip: tip.clone() });
-    let done = with_pair_advice(done, || submit_pair_advice(bead_id, &tip, &row.stack.keys().cloned().collect::<Vec<_>>()));
+    let repo = submit_repo(bead_id).ok();
+    let checkout = repo.as_deref().and_then(live_checkout);
+    let (done, stack) = submit_tip(
+        SubmitPorts {
+            checkout,
+            read: &|id| crate::plane::bead(id).map_err(|e| format!("{e:?}")),
+            in_flight: &|id| repo.as_deref().is_some_and(|r| sibling_in_flight(id, r)),
+            known: &mut |ids| crate::callers::Bd::known(&mut crate::bd::LiveBd, ids),
+            apply: &|kind| crate::plane::apply(bead_id, &actor, kind),
+        },
+        &row,
+        &tip,
+        gates,
+    );
+    let done = with_pair_advice(done, || submit_pair_advice(bead_id, &tip, &stack.keys().cloned().collect::<Vec<_>>()));
     if let (0, Some(dir)) = (done.0, build_dir) {
         let fact = crate::facts::build_dir(bead_id, &tip, &dir, &actor, crate::db::now_epoch());
         if let Err(e) = crate::facts::append(&[fact]) {
@@ -546,16 +549,119 @@ fn landing_checkout(repo: &str) -> Option<(String, String)> {
     Some((root, landref))
 }
 
+/// Git in one checkout: arguments in, exit code and stdout out.
+type Git = dyn Fn(&[&str]) -> (i32, String);
+type Fetch = dyn Fn(&str, &str) -> (i32, String);
+
+/// The repository a submit's branch rules read: its landing ref and its git.
+struct SubmitCheckout {
+    landref: String,
+    base_fq: String,
+    remote: Option<String>,
+    prefix: Result<String, String>,
+    git: Box<Git>,
+    fetch: Box<Fetch>,
+}
+
+fn live_checkout(repo: &str) -> Option<SubmitCheckout> {
+    let (root, landref) = landing_checkout(repo)?;
+    let base_fq = Some(spira_config::repos::qualify_base_ref(&landref, &root)).filter(|b| !b.is_empty()).unwrap_or_else(|| landref.clone());
+    let remote = spira_config::repos::ref_remote(&landref, Some(&root));
+    let (git_root, fetch_root) = (std::path::PathBuf::from(&root), std::path::PathBuf::from(&root));
+    Some(SubmitCheckout {
+        landref,
+        base_fq,
+        remote,
+        prefix: spira_config::process::cfg("SPIRA_ID_PREFIX"),
+        git: Box::new(move |a| crate::git_evidence::git_code_output(&git_root, a)),
+        fetch: Box::new(move |remote, branch| fetch_landing_ref(&fetch_root, remote, branch)),
+    })
+}
+
+/// What a submit reads and writes beyond its row and tip.
+struct SubmitPorts<'a> {
+    checkout: Option<SubmitCheckout>,
+    read: &'a dyn Fn(&str) -> Result<Option<bead::LifecycleRow>, String>,
+    in_flight: &'a dyn Fn(&str) -> bool,
+    known: &'a mut spira_config::cite::Lookup<'a>,
+    apply: &'a dyn Fn(BeadEventKind) -> (i32, String),
+}
+
+/// Judges the stack and branch of `tip`, runs `gates`, then records the submit. The answer is
+/// paired with the stack it was judged on.
+fn submit_tip(ports: SubmitPorts<'_>, row: &bead::LifecycleRow, tip: &str, gates: impl FnOnce() -> Option<(i32, String)>) -> ((i32, String), bead::Stack) {
+    let git = ports.checkout.as_ref().map(|c| c.git.as_ref());
+    let judged = match held_stack(row, tip, git, ports.read) {
+        Ok(judged) => judged,
+        Err(refusal) => return (refusal, row.stack.clone()),
+    };
+    let stack = judged.stack.clone();
+    let tips = match stack_evidence(&row.bead_id, &judged, ports.read) {
+        Ok(tips) => tips,
+        Err(refusal) => return (refusal, stack),
+    };
+    let refused = ports.checkout.as_ref().and_then(|c| branch_refusal(c, &row.bead_id, tip, &tips, ports.in_flight, ports.known));
+    if let Some(refusal) = refused.or_else(gates) {
+        return (refusal, stack);
+    }
+    if judged.stack != row.stack {
+        let (code, out) = (ports.apply)(BeadEventKind::Unstack { stack: judged.stack, stack_depth: judged.stack_depth });
+        if code != 0 {
+            return ((code, out), stack);
+        }
+    }
+    ((ports.apply)(BeadEventKind::Submit { tip: tip.to_string() }), stack)
+}
+
+/// The row with only the recorded prerequisites whose tip `tip` holds, and the depth of what is
+/// left: a branch that does not carry a prerequisite is not stacked on it. An ancestry that
+/// cannot be read drops nothing and answers cannot tell. Only a WORKING row is narrowed: a
+/// waiting row whose submit then failed would keep its old tip with the prerequisite unnamed.
+fn held_stack(
+    row: &bead::LifecycleRow,
+    tip: &str,
+    git: Option<&Git>,
+    read: &dyn Fn(&str) -> Result<Option<bead::LifecycleRow>, String>,
+) -> Result<bead::LifecycleRow, (i32, String)> {
+    let mut held = row.clone();
+    if row.state != bead::BeadState::Working || row.stack.is_empty() {
+        return Ok(held);
+    }
+    let cannot = |why: String| (CANNOT_TELL, format!("cannot tell: whether {tip} holds the stack {} recorded: {why}", row.bead_id));
+    let git = git.ok_or_else(|| cannot("its repository names no checkout or landing ref".into()))?;
+    for (id, recorded) in &row.stack {
+        match git(&["merge-base", "--is-ancestor", recorded, tip]) {
+            (0, _) => {}
+            (1, _) => {
+                held.stack.remove(id);
+            }
+            (code, _) => return Err(cannot(format!("git merge-base --is-ancestor {recorded} exited {code}"))),
+        }
+    }
+    if held.stack.len() < row.stack.len() {
+        // A prerequisite with no row counts as unstacked here; `stack_evidence` refuses it.
+        let depths = held.stack.keys().map(|id| read(id).map(|p| p.map_or(0, |p| p.stack_depth))).collect::<Result<Vec<_>, _>>().map_err(cannot)?;
+        held.stack_depth = depth_over(depths);
+    }
+    Ok(held)
+}
+
 /// The branch rules of a submit, read against that checkout.
-fn branch_refusal(bead_id: &str, tip: &str, stack_tips: &[String]) -> Option<(i32, String)> {
-    let repo = submit_repo(bead_id).ok()?;
-    let (root, landref) = landing_checkout(&repo)?;
-    let in_flight = |id: &str| sibling_in_flight(id, &repo);
-    let (fork, commits) = branch_evidence(std::path::Path::new(&root), &landref, tip, stack_tips);
-    if let Some(m) = finishing_refusal(&landref, tip, bead_id, fork.as_deref(), commits.as_deref(), &in_flight) {
+fn branch_refusal(
+    checkout: &SubmitCheckout,
+    bead_id: &str,
+    tip: &str,
+    stack_tips: &[String],
+    in_flight: &dyn Fn(&str) -> bool,
+    known: &mut spira_config::cite::Lookup<'_>,
+) -> Option<(i32, String)> {
+    let git = checkout.git.as_ref();
+    let landref = checkout.landref.as_str();
+    let (fork, commits) = branch_evidence(git, landref, tip, stack_tips);
+    if let Some(m) = finishing_refusal(landref, tip, bead_id, fork.as_deref(), commits.as_deref(), in_flight) {
         return Some((REFUSED, m));
     }
-    let prefix = match spira_config::process::cfg("SPIRA_ID_PREFIX") {
+    let prefix = match &checkout.prefix {
         Ok(p) => p,
         Err(e) => return Some((CANNOT_TELL, format!("cannot tell: {e}"))),
     };
@@ -563,24 +669,13 @@ fn branch_refusal(bead_id: &str, tip: &str, stack_tips: &[String]) -> Option<(i3
         return Some((CANNOT_TELL, format!("cannot tell: the commits of {tip} could not be read for the citation check")));
     };
     let pairs: Vec<(String, String)> = commits.iter().map(|(sha, _, msg)| (sha.clone(), msg.clone())).collect();
-    if let Some(r) = phantom_refusal(&pairs, &prefix, &mut |ids| crate::callers::Bd::known(&mut crate::bd::LiveBd, ids)) {
+    if let Some(r) = phantom_refusal(&pairs, prefix, known) {
         return Some(r);
     }
     if !stack_tips.is_empty() {
         return None;
     }
-    let base_fq = Some(spira_config::repos::qualify_base_ref(&landref, &root)).filter(|b| !b.is_empty()).unwrap_or_else(|| landref.clone());
-    let remote = spira_config::repos::ref_remote(&landref, Some(&root));
-    let fetch = |remote: &str, branch: &str| fetch_landing_ref(std::path::Path::new(&root), remote, branch);
-    merge_refusal(
-        &|a| crate::git_evidence::git_code_output(std::path::Path::new(&root), a),
-        &fetch,
-        remote.as_deref(),
-        &prefix,
-        &landref,
-        &base_fq,
-        tip,
-    )
+    merge_refusal(git, checkout.fetch.as_ref(), checkout.remote.as_deref(), prefix, landref, &checkout.base_fq, tip)
 }
 
 fn fetch_landing_ref(root: &std::path::Path, remote: &str, branch: &str) -> (i32, String) {
@@ -695,25 +790,22 @@ fn state_in_flight(state: bead::BeadState) -> bool {
 type Commit = (String, String, String);
 
 /// The git reads behind `finishing_refusal`: the fork with the landing ref and the commits above it.
-fn branch_evidence(root: &std::path::Path, landref: &str, tip: &str, stack_tips: &[String]) -> (Option<String>, Option<Vec<Commit>>) {
-    let fork = crate::git_evidence::git_output(root, &["merge-base", landref, tip]).map(|f| f.trim().to_string()).filter(|f| !f.is_empty());
-    let mut args = vec!["log".to_string(), "--no-merges".to_string(), "--format=%H%x1f%s%x1f%B%x1e".to_string(), tip.to_string(), format!("^{landref}")];
-    args.extend(stack_tips.iter().map(|t| format!("^{t}")));
-    let commits = state_store::phases::child("git", || crate::git_evidence::git_in(root)?.args(&args).output())
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|out| {
-            String::from_utf8_lossy(&out.stdout)
-                .split('\x1e')
-                .map(|rec| rec.trim_start_matches('\n'))
-                .filter(|rec| !rec.is_empty())
-                .map(|rec| {
-                    // A record cut short keeps empty fields, so it names nothing and refuses.
-                    let mut f = rec.splitn(3, '\x1f').map(str::to_string);
-                    (f.next().unwrap_or_default(), f.next().unwrap_or_default(), f.next().unwrap_or_default())
-                })
-                .collect()
-        });
+fn branch_evidence(git: &dyn Fn(&[&str]) -> (i32, String), landref: &str, tip: &str, stack_tips: &[String]) -> (Option<String>, Option<Vec<Commit>>) {
+    let fork = Some(git(&["merge-base", landref, tip])).filter(|(code, _)| *code == 0).map(|(_, f)| f.trim().to_string()).filter(|f| !f.is_empty());
+    let excluded: Vec<String> = std::iter::once(landref).chain(stack_tips.iter().map(String::as_str)).map(|t| format!("^{t}")).collect();
+    let mut args = vec!["log", "--no-merges", "--format=%H%x1f%s%x1f%B%x1e", tip];
+    args.extend(excluded.iter().map(String::as_str));
+    let commits = Some(git(&args)).filter(|(code, _)| *code == 0).map(|(_, out)| {
+        out.split('\x1e')
+            .map(|rec| rec.trim_start_matches('\n'))
+            .filter(|rec| !rec.is_empty())
+            .map(|rec| {
+                // A record cut short keeps empty fields, so it names nothing and refuses.
+                let mut f = rec.splitn(3, '\x1f').map(str::to_string);
+                (f.next().unwrap_or_default(), f.next().unwrap_or_default(), f.next().unwrap_or_default())
+            })
+            .collect()
+    });
     (fork, commits)
 }
 
@@ -1810,6 +1902,11 @@ fn base_withdrawn_refusal(bead_id: &str, stale: &[String]) -> String {
     format!("refused: base_withdrawn on {} — the stack {bead_id} recorded names a tip it no longer stands behind; {fix}, or rebase {bead_id} onto the landing ref", stale.join(", "))
 }
 
+/// One deeper than the deepest prerequisite; 0 with none.
+fn depth_over(prereq_depths: impl IntoIterator<Item = u32>) -> u32 {
+    prereq_depths.into_iter().max().map_or(0, |deepest| deepest + 1)
+}
+
 /// The stack a WORKING row has after adopting `sibling` at its current tip, and its depth: the
 /// recorded stack with the sibling's entry set, one deeper than the deepest prerequisite in it.
 /// Refused when the sibling cannot be stacked on or the depth passes `max`.
@@ -1829,14 +1926,14 @@ fn stack_after_adopting(
     };
     let mut stack = row.stack.clone();
     stack.insert(sibling.bead_id.clone(), tip);
-    let mut deepest = 0;
+    let mut depths = Vec::new();
     for id in stack.keys() {
         match if *id == sibling.bead_id { Some(sibling.stack_depth) } else { depth_of(id) } {
-            Some(d) => deepest = deepest.max(d),
+            Some(d) => depths.push(d),
             None => return Err((CANNOT_TELL, format!("cannot tell: work stack-on: the row of {id}, already in the stack, is unreadable"))),
         }
     }
-    let depth = deepest + 1;
+    let depth = depth_over(depths);
     if depth > max {
         return Err((REFUSED, format!("refused: work stack-on: the stack would be {depth} deep and the cap is {max}; wait for {} to land, or finish this item unstacked", sibling.bead_id)));
     }
@@ -3758,6 +3855,178 @@ mod tests {
         }
         assert_eq!(super::stack_evidence("sp-own", &own, &|_| Err("store down".into())).unwrap_err().0, CANNOT_TELL);
         assert_eq!(super::stack_evidence("sp-own", &stacked_row("sp-own", bead::BeadState::Working, "t", 0), &|_| panic!("no stack, no reads")), Ok(vec![]));
+    }
+
+    const SIB_OWN: &str = "sp-own";
+    const SUBMITTED_TIP: &str = "9999999999999999999999999999999999999999";
+
+    /// The submit path over a real control store: `sp-own` is WORKING with `stack`, each sibling
+    /// is where `siblings` put it, and git answers that `tip` holds exactly `held`.
+    struct Stacked {
+        store: crate::control::store::Store<state_store::MemBackend>,
+        git_calls: std::rc::Rc<std::cell::RefCell<Vec<Vec<String>>>>,
+    }
+
+    fn tip_of(n: char) -> String {
+        n.to_string().repeat(40)
+    }
+
+    impl Stacked {
+        fn new(stack: &[(&str, char)], siblings: &[(&str, bead::BeadState, char)]) -> Stacked {
+            use runtime::ports::VirtualClock;
+            use state_store::{Config, Contract, MemBackend, Ports, Request};
+            let store = crate::control::store::Store::new(Contract::open(MemBackend::new(), Ports::virtual_clock(&VirtualClock::new(0)), Config { min_lock_ttl_ms: 1_000 }).unwrap(), 1_000);
+            let world = Stacked { store, git_calls: Default::default() };
+            let create = |id: &str, stack: bead::Stack| {
+                assert!(!world.store.create(id, Some("harness"), None, 100, &Request::new(&format!("c-{id}"), "test", "t")).unwrap());
+                let stack_depth = u32::from(!stack.is_empty());
+                world.apply(id, BeadEventKind::Claim { holder: "dwarf-1".into(), lease_until: crate::db::now_epoch() + 3_600, stack: bead::Stack::new(), stack_depth: 0, stack_max_depth: 4, persona: None, directed: None, account: None });
+                if stack_depth > 0 {
+                    world.apply(id, BeadEventKind::StackOn { stack, stack_depth, stack_max_depth: 4 });
+                }
+            };
+            for (id, _, tip) in siblings {
+                create(id, bead::Stack::new());
+                let recorded = stack.iter().find(|(s, _)| s == id).map_or(*tip, |(_, t)| *t);
+                world.apply(id, BeadEventKind::Submit { tip: tip_of(recorded) });
+            }
+            create(SIB_OWN, stack.iter().map(|(id, tip)| (id.to_string(), tip_of(*tip))).collect());
+            for (id, state, tip) in siblings {
+                if *state == bead::BeadState::Rework {
+                    world.apply(id, BeadEventKind::GateRed { tip: tip_of(*tip), reason: lifecycle::reason::GateRedReason::SuitesFailed, step: None, message: None, deny: None });
+                } else {
+                    world.apply(id, BeadEventKind::Submit { tip: tip_of(*tip) });
+                }
+            }
+            world
+        }
+
+        fn apply(&self, id: &str, kind: BeadEventKind) {
+            let (code, out) = crate::plane::Plane(&self.store).apply(id, "dwarf-1", &kind);
+            assert_eq!(code, 0, "{id}: {out}");
+        }
+
+        fn row(&self, id: &str) -> bead::LifecycleRow {
+            crate::plane::Plane(&self.store).bead(id).unwrap().unwrap()
+        }
+
+        fn submit(&self, held: &[char], ancestry_exit: Option<i32>) -> (i32, String) {
+            self.submit_gated(held, ancestry_exit, None)
+        }
+
+        fn submit_gated(&self, held: &[char], ancestry_exit: Option<i32>, gate: Option<(i32, String)>) -> (i32, String) {
+            let calls = self.git_calls.clone();
+            let held: Vec<String> = held.iter().map(|c| tip_of(*c)).collect();
+            let git = move |a: &[&str]| -> (i32, String) {
+                calls.borrow_mut().push(a.iter().map(|s| s.to_string()).collect());
+                match a {
+                    ["merge-base", "--is-ancestor", recorded, _] => (ancestry_exit.unwrap_or(i32::from(!held.iter().any(|h| h == recorded))), String::new()),
+                    ["merge-base", ..] => (0, "fork\n".into()),
+                    ["log", ..] => (0, format!("{SUBMITTED_TIP}\x1fsp-own: mine\x1fsp-own: mine\x1e")),
+                    _ => (0, format!("{TREE}\n")),
+                }
+            };
+            let plane = crate::plane::Plane(&self.store);
+            let checkout = SubmitCheckout {
+                landref: "local/main".into(),
+                base_fq: "local/main".into(),
+                remote: None,
+                prefix: Ok("sp".into()),
+                git: Box::new(git),
+                fetch: Box::new(no_fetch),
+            };
+            let ports = SubmitPorts {
+                checkout: Some(checkout),
+                read: &|id| plane.bead(id).map_err(|e| format!("{e:?}")),
+                in_flight: &|_| false,
+                known: &mut |ids| Ok(ids.to_vec()),
+                apply: &|kind| plane.apply(SIB_OWN, "dwarf-1", &kind),
+            };
+            submit_tip(ports, &self.row(SIB_OWN), SUBMITTED_TIP, || gate).0
+        }
+
+        fn recorded(&self) -> (bead::BeadState, Vec<(String, String)>, u32) {
+            let row = self.row(SIB_OWN);
+            (row.state, row.stack.into_iter().collect(), row.stack_depth)
+        }
+
+        fn merge_checked(&self) -> bool {
+            self.git_calls.borrow().iter().any(|c| c.iter().any(|w| w == "merge-tree"))
+        }
+    }
+
+    #[test_id(tz0esft)]
+    #[test]
+    fn a_branch_rebased_off_a_sent_back_prerequisite_submits_unstacked() {
+        for (state, tip) in [(bead::BeadState::Rework, 'a'), (bead::BeadState::Submitted, 'b')] {
+            let w = Stacked::new(&[("sp-sib", 'a')], &[("sp-sib", state, tip)]);
+            let (code, text) = w.submit(&[], None);
+            assert_eq!(code, 0, "{state:?}: {text}");
+            assert_eq!(w.recorded(), (bead::BeadState::Submitted, vec![], 0), "{state:?}");
+        }
+    }
+
+    #[test_id(tbls9pu)]
+    #[test]
+    fn a_submit_keeps_only_the_prerequisites_its_branch_holds() {
+        let w = Stacked::new(&[("sp-kept", 'c'), ("sp-sib", 'a')], &[("sp-kept", bead::BeadState::Submitted, 'c'), ("sp-sib", bead::BeadState::Rework, 'a')]);
+        let (code, text) = w.submit(&['c'], None);
+        assert_eq!(code, 0, "{text}");
+        assert_eq!(w.recorded(), (bead::BeadState::Submitted, vec![("sp-kept".to_string(), tip_of('c'))], 1));
+        assert!(!w.merge_checked(), "a stack remains");
+        let log = w.git_calls.borrow().iter().find(|c| c[0] == "log").cloned().unwrap();
+        assert!(log.contains(&format!("^{}", tip_of('c'))) && !log.contains(&format!("^{}", tip_of('a'))), "{log:?}");
+    }
+
+    #[test_id(t5c8izq)]
+    #[test]
+    fn the_recorded_depth_is_one_over_the_deepest_prerequisite_kept() {
+        let mut own = stacked_row(SIB_OWN, bead::BeadState::Working, "t", 3);
+        own.stack = bead::Stack::from([("sp-kept".to_string(), tip_of('c')), ("sp-sib".to_string(), tip_of('a'))]);
+        let read = |id: &str| Ok(Some(stacked_row(id, bead::BeadState::Submitted, "t", 1)));
+        let git = |a: &[&str]| (i32::from(a[2] != tip_of('c')), String::new());
+        let held = held_stack(&own, SUBMITTED_TIP, Some(&git), &read).unwrap();
+        assert_eq!((held.stack.len(), held.stack_depth), (1, 2));
+    }
+
+    #[test_id(ttejc6m)]
+    #[test]
+    fn a_submit_a_later_check_refuses_keeps_the_recorded_stack() {
+        let w = Stacked::new(&[("sp-sib", 'a')], &[("sp-sib", bead::BeadState::Rework, 'a')]);
+        let before = w.row(SIB_OWN);
+        let refusal = (REFUSED, "refused: lint".to_string());
+        assert_eq!(w.submit_gated(&[], None, Some(refusal.clone())), refusal);
+        assert_eq!(w.row(SIB_OWN), before);
+    }
+
+    #[test_id(tdnm8yj)]
+    #[test]
+    fn a_current_prerequisite_the_branch_does_not_hold_is_dropped_and_the_merge_check_runs() {
+        let w = Stacked::new(&[("sp-sib", 'a')], &[("sp-sib", bead::BeadState::Submitted, 'a')]);
+        let (code, text) = w.submit(&[], None);
+        assert_eq!(code, 0, "{text}");
+        assert_eq!(w.recorded(), (bead::BeadState::Submitted, vec![], 0));
+        assert!(w.merge_checked(), "{:?}", w.git_calls.borrow());
+    }
+
+    #[test_id(tvzzdnq)]
+    #[test]
+    fn a_submit_whose_ancestry_cannot_be_read_cannot_tell_and_leaves_the_row() {
+        let w = Stacked::new(&[("sp-sib", 'a')], &[("sp-sib", bead::BeadState::Rework, 'a')]);
+        let before = w.row(SIB_OWN);
+        let (code, text) = w.submit(&[], Some(128));
+        assert_eq!(code, CANNOT_TELL, "{text}");
+        assert!(text.starts_with("cannot tell:") && text.contains("128"), "{text}");
+        assert_eq!(w.row(SIB_OWN), before);
+    }
+
+    #[test_id(t7ppg3a)]
+    #[test]
+    fn a_branch_that_still_holds_a_withdrawn_tip_is_refused_base_withdrawn() {
+        let w = Stacked::new(&[("sp-sib", 'a')], &[("sp-sib", bead::BeadState::Rework, 'a')]);
+        let before = w.row(SIB_OWN);
+        assert_eq!(w.submit(&['a'], None), (REFUSED, base_withdrawn_refusal(SIB_OWN, &["sp-sib".to_string()])));
+        assert_eq!(w.row(SIB_OWN), before);
     }
 
     #[test_id(tlfc4oz)]

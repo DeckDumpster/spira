@@ -22,6 +22,7 @@ pub const HOLD_SECS: u64 = 30;
 pub const BACKOFF_FIRST: Duration = Duration::from_secs(1);
 pub const BACKOFF_CAP: Duration = Duration::from_secs(30);
 const MAX_BODY: usize = 8 << 20;
+const TIMED_OUT: &str = "timed out";
 
 /// The body of a `margin.unreachable` event.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,7 +170,7 @@ async fn exchange(p: &Prepared) -> Result<(u16, String), String> {
             send(p, hyper_util::rt::TokioIo::new(tcp)).await
         }
     };
-    tokio::time::timeout(p.request.timeout, whole).await.unwrap_or_else(|_| Err("timed out".to_string()))
+    tokio::time::timeout(p.request.timeout, whole).await.unwrap_or_else(|_| Err(TIMED_OUT.to_string()))
 }
 
 async fn send<I>(p: &Prepared, io: I) -> Result<(u16, String), String>
@@ -202,12 +203,41 @@ where
     }
 }
 
-async fn fetch(client: &HttpMargin, after: u64, hold: u64) -> Result<Changes, String> {
-    let c = client.clone();
-    let p = on_pool("margin request", Arc::new(move || prepare(&c, after, hold))).await.map_err(|e| e.to_string())??;
-    match exchange(&p).await {
-        Ok((status, body)) => p.request.reply(status, &body),
-        Err(why) => Err(p.request.silent(&why)),
+/// The request last built, kept while the same one is asked again: a hold that ends with no change
+/// is renewed with no read of the token file and no name lookup.
+#[derive(Default)]
+struct Asking(Option<(u64, u64, Arc<Prepared>)>);
+
+impl Asking {
+    /// A failed request is not kept, so the next is built anew. A kept one the reader does not
+    /// admit, or whose connection fails, is built anew at once: a rotated token or a moved address
+    /// is no outage. One that ran out its timeout is not asked again before its backoff.
+    async fn fetch(&mut self, client: &HttpMargin, after: u64, hold: u64) -> Result<Changes, String> {
+        if let Some((_, _, p)) = self.0.as_ref().filter(|(a, h, _)| (*a, *h) == (after, hold)) {
+            let (rebuild, answer) = ask(p).await;
+            if !rebuild {
+                if answer.is_err() {
+                    self.0 = None;
+                }
+                return answer;
+            }
+        }
+        self.0 = None;
+        let c = client.clone();
+        let p = on_pool("margin request", Arc::new(move || prepare(&c, after, hold).map(Arc::new))).await.map_err(|e| e.to_string())??;
+        let (_, answer) = ask(&p).await;
+        if answer.is_ok() {
+            self.0 = Some((after, hold, p));
+        }
+        answer
+    }
+}
+
+/// One exchange: whether a request built anew could fare better, and what this one got.
+async fn ask(p: &Prepared) -> (bool, Result<Changes, String>) {
+    match exchange(p).await {
+        Ok((status, body)) => (matches!(status, 401 | 403), p.request.reply(status, &body)),
+        Err(why) => (why != TIMED_OUT, Err(p.request.silent(&why))),
     }
 }
 
@@ -223,6 +253,7 @@ impl MarginChanged {
             return;
         };
         let mut failing: Option<Duration> = None;
+        let mut asking = Asking::default();
         let mut heard = false;
         let mut stamped = 0u64;
         let mut stamp = move || {
@@ -233,7 +264,7 @@ impl MarginChanged {
             let hold = if heard && failing.is_none() { self.hold_secs } else { 0 };
             let got = tokio::select! {
                 _ = tx.closed() => return,
-                got = fetch(client, after, hold) => got,
+                got = asking.fetch(client, after, hold) => got,
             };
             match got {
                 Ok(answer) => {
@@ -299,12 +330,20 @@ mod tests {
         let seen: Seen = Arc::default();
         let log = seen.clone();
         std::thread::spawn(move || {
+            let mut unanswered = Vec::new();
             for (status, body) in script {
                 let (mut s, _) = l.accept().unwrap();
                 let mut buf = [0u8; 4096];
                 let n = s.read(&mut buf).unwrap();
                 let line = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_string();
                 log.lock().unwrap().push(line);
+                if status == 0 {
+                    continue; // closed with no answer
+                }
+                if status == 1 {
+                    unanswered.push(s);
+                    continue; // held open and never answered
+                }
                 write!(s, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
             loop {
@@ -430,6 +469,82 @@ mod tests {
         assert!(back.kind.body.contains(r#""through":3"#), "{}", back.kind.body);
         let asked: Vec<String> = seen.lock().unwrap().iter().cloned().collect();
         assert!(asked.iter().all(|l| l.contains("after=0")), "{asked:?}");
+    }
+
+    #[test_id(tojf6m1)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_hold_renewed_with_no_change_submits_no_pool_job_and_a_change_submits_one_whose_reads_are_metered() {
+        const QUIET: (u16, &str) = (200, r#"{"last_seq":4,"changes":[]}"#);
+        let dir = testkit::TempDir::new("margin-source-quiet");
+        let mut script = vec![QUIET; 12];
+        script.push((200, r#"{"last_seq":5,"changes":[{"seq":5,"kind":"published","collection_id":"c"}]}"#));
+        script.push(QUIET);
+        let (base, seen) = serve(script);
+        let mut s = source(&base, &dir);
+        s.hold_secs = 7;
+        // One slot, left full by "the feed is up": the source stops at the change until it is taken.
+        let (tx, mut rx) = mpsc::channel(1);
+        tokio::spawn(s.run(tx));
+        let asked = |n: usize| {
+            let seen = seen.clone();
+            async move {
+                while seen.lock().unwrap().len() < n {
+                    tokio::task::yield_now().await;
+                }
+            }
+        };
+        asked(13).await;
+        let renewals = seen.lock().unwrap().iter().filter(|l| l.contains("after=4&wait=7")).count();
+        assert_eq!(renewals, 12, "the matcher saw the renewals it counts jobs over");
+        assert_eq!(runtime::offload::pool_jobs("margin request"), 2, "jobs for the first ask and the first hold, none for 11 renewals");
+        let spent = runtime::offload::pool_spent("margin request").0;
+        rx.recv().await.expect("the feed is up");
+        let change = rx.recv().await.expect("the change");
+        assert!(change.kind.body.contains(r#""through":5"#), "{}", change.kind.body);
+        // The delivery moved `after`, so the next ask is built anew, reading the token file.
+        asked(14).await;
+        assert_eq!(runtime::offload::pool_jobs("margin request"), 3);
+        assert!(runtime::offload::pool_spent("margin request").0 > spent, "the job's read of the token file is on its totals");
+    }
+
+    #[test_id(tl49ptd)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_token_rotated_under_a_held_request_is_read_anew_and_is_no_outage() {
+        const QUIET: (u16, &str) = (200, r#"{"last_seq":4,"changes":[]}"#);
+        let dir = testkit::TempDir::new("margin-source-rotated");
+        let (base, _) = serve(vec![QUIET, QUIET, (401, "old token"), (200, r#"{"last_seq":5,"changes":[{"seq":5,"kind":"published","collection_id":"c"}]}"#)]);
+        let mut rx = start(source(&base, &dir));
+        rx.recv().await.expect("the feed is up");
+        let next = rx.recv().await.unwrap();
+        assert_eq!(next.kind.tag.as_str(), MARGIN_CHANGED, "no unreachable is said");
+        assert!(next.kind.body.contains(r#""through":5"#), "{}", next.kind.body);
+    }
+
+    #[test_id(tmncws5)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_kept_request_that_gets_no_answer_is_built_anew_and_is_no_outage() {
+        const QUIET: (u16, &str) = (200, r#"{"last_seq":4,"changes":[]}"#);
+        let dir = testkit::TempDir::new("margin-source-moved");
+        let (base, _) = serve(vec![QUIET, QUIET, (0, ""), (200, r#"{"last_seq":5,"changes":[{"seq":5,"kind":"published","collection_id":"c"}]}"#)]);
+        let mut rx = start(source(&base, &dir));
+        rx.recv().await.expect("the feed is up");
+        let next = rx.recv().await.unwrap();
+        assert_eq!(next.kind.tag.as_str(), MARGIN_CHANGED, "no unreachable is said");
+    }
+
+    #[test_id(tbpzhbj)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_kept_request_that_runs_out_its_timeout_is_unreachable_without_being_asked_again() {
+        const QUIET: (u16, &str) = (200, r#"{"last_seq":4,"changes":[]}"#);
+        let dir = testkit::TempDir::new("margin-source-hung");
+        let (base, seen) = serve(vec![QUIET, QUIET, (1, ""), (1, "")]);
+        let mut s = source(&base, &dir);
+        s.client.as_mut().unwrap().timeout = Duration::from_millis(100);
+        s.pause = Some(Arc::new(|_| Box::pin(std::future::pending())));
+        let mut rx = start(s);
+        rx.recv().await.expect("the feed is up");
+        assert_eq!(rx.recv().await.unwrap().kind.tag.as_str(), MARGIN_UNREACHABLE);
+        assert_eq!(seen.lock().unwrap().len(), 3, "the hung request is not sent twice");
     }
 
     #[test_id(tqhabfo)]

@@ -102,7 +102,8 @@
 //! | `queue.step.publish_wanted` | — (Emit) | — | `repo/base_sha` | wakes [[publish]] instead of `ops/simple.rs:522` |
 //!
 //! A `queue.local` repo whose standing publish record's check is green also emits `publish_wanted` each tick,
-//! in any batch state, until `publish` settles and deletes the record.
+//! in any batch state, until `publish` settles and deletes the record; a check that turns red or untested
+//! emits it once.
 //!
 //! A closed or merged PR is reconciled whoever owns the batch, and the probe reads the forge no more for
 //! it. A Concierge-claimed batch with a live PR is left alone (`queue::ops::concierge_claimed`); the rest
@@ -482,6 +483,9 @@ pub struct RepoCarry {
     pub alarmed_head: Option<String>,
     /// The check last recorded, so `Waiting` records only on change.
     pub last_check: Check,
+    /// The publish PR and the red or untested check `publish` was last woken for.
+    #[serde(default)]
+    pub publish_told: Option<(u64, Check)>,
     /// The batch this machine is acting on, as `id:version`, and the last one it settled (landed,
     /// reconciled, swept or told): a settled batch the projection still shows is not acted on twice.
     #[serde(default)]
@@ -987,6 +991,11 @@ pub fn decide_with(policy: &Policy, carry: &Carry, snap: &Snapshot, now_ms: u64)
         m.say_batch(repo);
         m.observe(policy, repo, snap.batches_on_store);
         m.rc.held_check = held_batch(repo).map(|(b, check)| (format!("{}:{}", b.id, b.version), check));
+        let publish = repo.publish_rec.as_ref().filter(|_| repo.mode == "queue.local");
+        let concluded = publish.filter(|_| matches!(repo.publish_check, Check::Red | Check::HarnessFault)).map(|rec| (rec.pr, repo.publish_check));
+        // Green is said every tick until publish settles it; any other verdict once.
+        let wanted = publish.filter(|_| repo.publish_check == Check::Green || (concluded.is_some() && concluded != m.rc.publish_told));
+        m.rc.publish_told = concluded;
         let before = next.clone();
         store(&mut next, name, m.rc);
         if !carry.repos.contains_key(name) && !admits(&next) {
@@ -994,7 +1003,7 @@ pub fn decide_with(policy: &Policy, carry: &Carry, snap: &Snapshot, now_ms: u64)
             continue;
         }
         acts.extend(m.acts);
-        if let Some(rec) = repo.publish_rec.as_ref().filter(|_| repo.mode == "queue.local" && repo.publish_check == Check::Green) {
+        if let Some(rec) = wanted {
             let input = serde_json::json!({ "repo": name, "mode": repo.mode }).to_string();
             acts.push(Act::new(PUBLISH_WANTED, format!("{name}/publish/{}/{now_ms}", rec.pr)).with_input(input));
         }

@@ -129,16 +129,6 @@ fn suite(out: &mut String, spec: &Spec, ds: &[MemberDiff]) {
     let naming: Vec<&MemberDiff> = ds.iter().filter(|m| !pathattr::named_among(&spec.suite, &m.paths).is_empty()).collect();
     let title = format!("Members whose diff touches the suite {}", spec.suite);
     paths_rule(out, &title, naming, |p| !pathattr::named_among(&spec.suite, std::slice::from_ref(&p.to_string())).is_empty());
-    let any: Vec<&MemberDiff> = ds.iter().filter(|m| batcher::attrib::touches(&m.paths)).collect();
-    out.push_str(&format!("members with any changed path, the batcher's own touch rule: {}\n", ids(&any)));
-}
-
-fn flip_proof(w: &dyn World, out: &mut String, spec: &Spec) {
-    let Some(dir) = &spec.probes else { return };
-    let path = format!("{dir}/{}", lifecycle::mending::proof_file(spec.pass, &spec.suite));
-    if let Ok(runs) = w.read(&path) {
-        out.push_str(&format!("\n## Flip proof runs of {}, on the round tree\n{runs}", spec.suite));
-    }
 }
 
 fn resolution(w: &dyn World, out: &mut String, spec: &Spec, members: &[Member]) {
@@ -162,21 +152,24 @@ fn resolution(w: &dyn World, out: &mut String, spec: &Spec, members: &[Member]) 
 /// What each attribution rule finds in the failure's output and the members' diffs, recorded on the failure.
 pub fn attribution(w: &dyn World, spec_path: &str) -> Result<String, String> {
     let spec = verbs::load_spec(w, spec_path)?;
-    let members = verbs::members(w, &spec)?;
-    let ds = diffs(&members);
+    let mut out = report(w, &spec, &verbs::members(w, &spec)?);
+    let rec = ProbeRecord { call: "attribution".into(), without: vec![], tests: vec![], answer: out.clone(), failed: vec![], kept: String::new(), ..Default::default() };
+    out.push_str(&verbs::record(w, &spec, rec));
+    Ok(out)
+}
+
+pub(crate) fn report(w: &dyn World, spec: &Spec, members: &[Member]) -> String {
+    let ds = diffs(members);
     let mut out = format!("attribution {} pass {} {}: what each rule finds, as evidence and not a verdict; every match, in round order\n", spec.batch, spec.pass, spec.suite);
     compile(&mut out, &spec.output, &ds);
     paths_rule(&mut out, "Members changing the round image recipe", buildattr::recipe_touchers(&ds), |p| buildattr::RECIPE_PATHS.contains(&p));
     paths_rule(&mut out, "Members changing the code that runs the suites", buildattr::runner_touchers(&ds), |p| buildattr::RUNNER_PATHS.iter().any(|r| p.starts_with(r)));
-    config(w, &mut out, &spec, &members);
-    assertion(&mut out, &spec, &ds, &members);
+    config(w, &mut out, spec, members);
+    assertion(&mut out, spec, &ds, members);
     lint(&mut out, &spec.output, &ds);
-    suite(&mut out, &spec, &ds);
-    resolution(w, &mut out, &spec, &members);
-    flip_proof(w, &mut out, &spec);
-    let rec = ProbeRecord { call: "attribution".into(), without: vec![], tests: vec![], answer: out.clone(), failed: vec![], kept: String::new(), ..Default::default() };
-    out.push_str(&verbs::record(w, &spec, rec));
-    Ok(out)
+    suite(&mut out, spec, &ds);
+    resolution(w, &mut out, spec, members);
+    out
 }
 
 #[cfg(test)]
@@ -242,19 +235,6 @@ mod tests {
         let from = out.find(&format!("## {title}")).unwrap_or_else(|| panic!("no section {title}: {out}"));
         let rest = &out[from..];
         rest[3..].find("\n## ").map_or(rest, |n| &rest[..n + 3])
-    }
-
-    #[test_id(t29t062)]
-    #[test]
-    fn the_flip_proof_runs_the_round_left_for_the_failure_are_listed() {
-        let mut w = Fake::new("test-x.sh", "FAIL", &[("sp-1", &["spira/test-x.sh"], "")]);
-        w.spec = w.spec.replace("\"members\"", "\"probes\":\"/p\",\"members\"");
-        w.proof = Some("without []: green\nwithout [sp-1]: green\n".into());
-        let out = attribution(&w, "spec").unwrap();
-        let s = section(&out, "Flip proof runs of test-x.sh, on the round tree");
-        assert!(s.contains("without [sp-1]: green"), "{out}");
-        let w = Fake::new("test-x.sh", "FAIL", &[("sp-1", &["spira/test-x.sh"], "")]);
-        assert!(!attribution(&w, "spec").unwrap().contains("Flip proof runs"));
     }
 
     #[test_id(tieixvj)]

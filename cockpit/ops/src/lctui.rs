@@ -222,7 +222,7 @@ fn separator(tight: u8) -> &'static str {
     if tight >= 1 { " " } else { " · " }
 }
 
-fn week_clause(v: &View, tight: u8) -> String {
+pub(crate) fn week_clause(v: &View, tight: u8) -> String {
     use crate::health::sections::RATELIM_STALE_SECS;
     let w = &v.week;
     if w.pct.is_none() && w.full == FullAt::Unknown && w.resets_at.is_none() {

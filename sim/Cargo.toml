@@ -31,6 +31,11 @@ path = "tests/git_idle_hel_skip.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "git_idle_hel_opens"
+path = "tests/git_idle_hel_opens.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "git_idle_reaper"
 path = "tests/git_idle_reaper.rs"
 required-features = ["integration"]
@@ -43,6 +48,11 @@ required-features = ["integration"]
 [[test]]
 name = "idle_registry"
 path = "tests/idle_registry.rs"
+required-features = ["integration"]
+
+[[test]]
+name = "working_dwarf"
+path = "tests/working_dwarf.rs"
 required-features = ["integration"]
 
 [[test]]

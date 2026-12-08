@@ -37,7 +37,8 @@ fn spawned(lines: &[&str], i: usize) -> Option<&'static str> {
 
 /// Every unmarked banned spawn in `text`, as `line: program`.
 fn unmarked(text: &str) -> Vec<String> {
-    let lines: Vec<&str> = text.lines().collect();
+    let joined = testkit::rejoined_calls(text);
+    let lines: Vec<&str> = joined.lines().collect();
     (0..lines.len())
         .filter_map(|i| {
             let b = spawned(&lines, i)?;
@@ -100,7 +101,7 @@ fn the_verbs_the_content_door_serves_never_fork_bdq() {
     let bd = std::fs::read_to_string(src).unwrap();
     let real = &bd[bd.find("impl Bd for RealBd").expect("RealBd")..];
     for f in ["label_add", "label_remove", "note", "create_child", "show_json"] {
-        let body = body_of(real, f);
+        let body = testkit::unwrapped_source(body_of(real, f));
         assert!(!body.contains("self.run") && body.contains("self.content("), "RealBd::{f} forks bdq:\n{body}");
     }
 }

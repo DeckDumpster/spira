@@ -211,7 +211,7 @@ fn read_topics(store: &LcClient) -> Result<Vec<TopicRow>, String> {
         if left.is_zero() {
             return Err(format!("`spira-lc topics` was still paging after {READ_DEADLINE:?}"));
         }
-        let out = store.within(left).not_running_wait(Duration::ZERO).call(&argv)?.into_answer()?;
+        let out = store.at_most(left).not_running_wait(Duration::ZERO).call(&argv)?.into_answer()?;
         let page: Page = serde_json::from_str(&out).map_err(|e| format!("`spira-lc topics` answered {:?}: {e}", out.trim()))?;
         rows.extend(page.topics);
         let Some(next) = page.next else { return Ok(rows) };

@@ -105,13 +105,13 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: sentinel_pass::NAME,
-        reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "planning/", "deliveries/", "asks/", "intents/", "knobs/", "telemetry/sections/"], looks: &["events/", "locks/lifecycle/", "facts/", "telemetry/reconciler/"] },
+        reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "planning/", "deliveries/", "asks/", "telemetry/sections/"], looks: &["events/", "locks/lifecycle/", "facts/"] },
         plane: runtime::Plane::Work,
         signal: &[],
         boot: sentinel_pass::SentinelPass::boot,
         cadence_ms: |_| sentinel_pass::CADENCE_MS,
         files: |s| [run_files(s), super::repo_map_files(s), super::release_dirs(s), vec![spira_config::hold_diagnosis::dir(&s.world.run_dir)]].concat(), units: |_| vec![],
-        forge: &[], topics: &[super::ALL_REF_TOPICS],
+        forge: &[], topics: &[super::ALL_REF_TOPICS, spira_pub::topics::DENY_LIST],
         period: None,
         effects: sentinel_pass::EFFECTS,
         runners: &[
@@ -215,7 +215,7 @@ pub static TASKS: &[Task] = &[
         boot: publish::Publish::boot,
         cadence_ms: |_| publish::MIN_GAP_MS,
         files: |s| [run_files(s), super::repo_map_files(s), super::repo_dirs(|r| s.world.queue_dir.join(r))].concat(), units: |_| vec![],
-        forge: &[runtime::ForgeKind::PullRequest], topics: &[super::LAND_REF_TOPICS],
+        forge: &[runtime::ForgeKind::PullRequest, runtime::ForgeKind::Push], topics: &[super::LAND_REF_TOPICS],
         period: None,
         effects: publish::EFFECTS,
         runners: {

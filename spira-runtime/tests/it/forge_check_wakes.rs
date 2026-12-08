@@ -199,7 +199,6 @@ const PERIODS_MS: &[(&str, u64)] = &[
     ("heartbeat", 7_000),
     ("watch.unit_usage", 60_000),
     ("watch.dwarf_usage", 60_000),
-    ("incident.alarms", 60_000),
     ("incident.alarms republish", 300_000),
     ("watch.perf", 300_000),
     ("intake.kit_bump", 600_000),

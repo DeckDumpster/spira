@@ -1094,8 +1094,16 @@ fn publish(
     let stamp = w.clock.stamp();
     let batch_br = format!("spira/queue/{stamp}");
     let rendered = crate::model::render_members(members);
-    // A member that certifies nothing leaves the local gate no verdict to give.
-    let skip_for_provisional = !a.skip_pregate && !provisional.is_empty();
+    // A member that certifies nothing leaves the local gate no verdict to give, and a batch of
+    // lint-certified text leaves it nothing to judge.
+    let by_lint: Vec<&str> = members
+        .iter()
+        .filter(|m| !provisional.contains(&m.id) && super::simple::lint_certified(w, c, path, &m.tip))
+        .map(|m| m.id.as_str())
+        .collect();
+    let skip_pf = !a.skip_pregate && (!provisional.is_empty() || by_lint.len() == members.len());
+    let skip_for_provisional = skip_pf && !provisional.is_empty();
+    let by_lint = by_lint.join(" ");
     let certifies = if provisional.len() == 1 { "certifies" } else { "certify" };
     let provisional = provisional.join(" ");
 
@@ -1135,8 +1143,13 @@ fn publish(
         w.out(
             "queue open-batch: pre-flight gate skipped (--skip-pregate) — CI is the authority",
         );
-    } else if skip_for_provisional {
-        w.out(format!("queue open-batch: pre-flight gate not run — {provisional} {certifies} nothing at their tips; the batch PR's CI is their check"));
+    } else if skip_pf {
+        if skip_for_provisional {
+            w.out(format!("queue open-batch: pre-flight gate not run — {provisional} {certifies} nothing at their tips; the batch PR's CI is their check"));
+        }
+        if !by_lint.is_empty() {
+            w.out(format!("queue open-batch: pre-flight gate not run — {by_lint} certified by lint (text-only); the batch PR's CI is their check"));
+        }
     } else {
         let (mut rc, out) = w
             .lib
@@ -1166,6 +1179,9 @@ fn publish(
             }
             if skip_for_provisional {
                 body.push_str(&format!("Opened without the local pre-flight gate: {provisional} {certifies} nothing at their tips; CI is their check.\n\n"));
+            }
+            if skip_pf && !by_lint.is_empty() {
+                body.push_str(&format!("Opened without the local pre-flight gate: {by_lint} certified by lint (text-only); CI is their check.\n\n"));
             }
             for id in &ids {
                 body.push_str(&format!("- {id} — {}\n", title_line(&titles, id)));

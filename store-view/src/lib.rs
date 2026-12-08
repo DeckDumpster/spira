@@ -223,9 +223,6 @@ const ENDED_BY: &[(u16, &str)] = &[
     (EDGE_TALLY, "edges/"),
     (STAY_TALLY, "stays/"),
     (SECTIONS, "telemetry/sections/"),
-    (SECTIONS, "telemetry/reconciler/"),
-    (SECTIONS, "intents/"),
-    (SECTIONS, "knobs/"),
 ];
 
 /// The reads [`Projection::answer`] holds, with the changes that end each; `None` for any other.
@@ -315,6 +312,9 @@ impl Terminal {
 }
 
 pub type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
+
+/// Longer than any answer that carries only a progress revision.
+const QUIET_MAX: usize = 64;
 
 /// The in-memory views and the watch that keeps them current. A read refuses once the last
 /// confirmation is older than the configured staleness, plus one watch hold ([`WATCH_HOLD_MS`])
@@ -745,6 +745,29 @@ impl Projection {
         ENDED_BY.iter().filter(|(class, _)| classes & class != 0).all(|(_, p)| watched.iter().any(|w| p.starts_with(w)))
     }
 
+    fn progressed(&self, from: u64, p: u64) -> Polled {
+        let mut s = self.lock();
+        s.rev = Some(p.max(from));
+        s.confirmed = Some((self.clock)());
+        s.watched = true;
+        Polled::Quiet { rev: p.max(from) }
+    }
+
+    /// [`apply_watch`](Self::apply_watch) for an answer carrying nothing but progress, which reads
+    /// nothing and may run on a scheduler's loop; `None` for any other answer, with nothing moved.
+    pub fn apply_quiet(&self, answer: &str) -> Option<Polled> {
+        if answer.len() > QUIET_MAX {
+            return None;
+        }
+        let p = json_of(answer, "watch").ok()?["progress_rev"].as_u64()?;
+        let from = {
+            let s = self.lock();
+            s.rev.filter(|_| s.beads.is_some())
+        }?;
+        *self.lost.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        Some(self.progressed(from, p))
+    }
+
     fn apply_once(&self, answer: Option<Result<String, LcError>>) -> Result<Polled, LcError> {
         let Some(answer) = answer else { return self.load_at(true).map(|rev| Polled::Reloaded { rev }) };
         let from = {
@@ -755,11 +778,7 @@ impl Projection {
         let Some(from) = from else { return self.load_at(true).map(|rev| Polled::Reloaded { rev }) };
         let w = json_of(&answer, "watch")?;
         if let Some(p) = w["progress_rev"].as_u64() {
-            let mut s = self.lock();
-            s.rev = Some(p.max(from));
-            s.confirmed = Some((self.clock)());
-            s.watched = true;
-            return Ok(Polled::Quiet { rev: p.max(from) });
+            return Ok(self.progressed(from, p));
         }
         if w.get("too_old").is_some() || w.get("future_rev").is_some() {
             return self.load_at(true).map(|rev| Polled::Reloaded { rev });
@@ -1157,7 +1176,7 @@ mod tests {
         }
     }
 
-    const COCKPIT_PREFIXES: &[&str] = &["asks/", "mendings/", "landed/", "edges/", "stays/", "telemetry/sections/", "telemetry/reconciler/", "intents/", "knobs/"];
+    const COCKPIT_PREFIXES: &[&str] = &["asks/", "mendings/", "landed/", "edges/", "stays/", "telemetry/sections/"];
 
     struct Held {
         store: Arc<Counting>,
@@ -1204,7 +1223,7 @@ mod tests {
         (&["ops-view", "ops_edges"], &["edges/0000000009"]),
         (&["ops-view", "ops_dwell"], &["lifecycle/sp-a", "stays/READY/0000000001", "planning/watermark"]),
         (&["ops-view", "ops_dwell_p95"], &["stays/READY/0000000001"]),
-        (&["section", "snapshot"], &["telemetry/sections/Lifecycle/all", "telemetry/reconciler/pass", "intents/Host/h", "knobs/k"]),
+        (&["section", "snapshot"], &["telemetry/sections/Lifecycle/all"]),
         (&["plan", "repo-labels", "--valid", "a,b"], &["planning/watermark"]),
         (&["claimable"], &["lifecycle/sp-a", "planning/watermark"]),
         (&["content", "state", "sp-a", "rune"], &["planning/watermark"]),

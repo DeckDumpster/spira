@@ -33,7 +33,8 @@ fn banned_on(lines: &[&str], i: usize) -> Option<&'static str> {
 }
 
 fn unmarked(text: &str) -> Vec<(usize, &'static str)> {
-    let lines: Vec<&str> = text.lines().collect();
+    let joined = testkit::rejoined_calls(text);
+    let lines: Vec<&str> = joined.lines().collect();
     (0..lines.len())
         .filter_map(|i| banned_on(&lines, i).map(|b| (i, b)))
         .filter(|(i, _)| !lines[i.saturating_sub(2)..=*i].iter().any(|l| l.contains("FORK-EDGE:")))

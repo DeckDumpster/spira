@@ -56,8 +56,13 @@ impl Git<'_> {
     /// `read`, held under [`spira_config::git_refs::repository_key`] so it starts no git until a
     /// ref or a worktree registration moves. `None` is a read git did not answer, and is not held.
     pub fn held<T: Clone + Send + 'static>(&self, question: &str, read: impl FnOnce() -> Option<T>) -> Option<T> {
-        match spira_config::git_refs::repository_key(self.0) {
-            Some(key) => spira_config::git_refs::held(self.0, question, &key, || read().ok_or_else(String::new)).ok(),
+        self.held_under(spira_config::git_refs::repository_key(self.0).as_deref(), question, read)
+    }
+
+    /// [`Git::held`] under a repository key the caller read once for all its questions.
+    pub fn held_under<T: Clone + Send + 'static>(&self, key: Option<&str>, question: &str, read: impl FnOnce() -> Option<T>) -> Option<T> {
+        match key {
+            Some(key) => spira_config::git_refs::held(self.0, question, key, || read().ok_or_else(String::new)).ok(),
             None => read(),
         }
     }

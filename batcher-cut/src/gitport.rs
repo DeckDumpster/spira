@@ -293,9 +293,13 @@ fn faked(cmd: &impl Argv, stdin: &[u8]) -> Option<(Rc<State>, Answer)> {
     Some((state, answer))
 }
 
+/// An `Err` starting with this is a non-zero exit with the rest on stdout.
+pub const ON_STDOUT: &str = "stdout:";
+
 fn ended(answer: Answer) -> FakeChild {
     match answer {
         Ok(out) => FakeChild::new(Some(0), out, String::new()),
+        Err(out) if out.starts_with(ON_STDOUT) => FakeChild::new(Some(1), out[ON_STDOUT.len()..].to_string(), String::new()),
         Err(err) => FakeChild::new(Some(1), String::new(), err),
     }
 }

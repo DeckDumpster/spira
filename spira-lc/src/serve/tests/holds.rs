@@ -15,11 +15,13 @@ fn a_hold_issued_before_the_socket_exists_is_applied_once_when_it_is_bound() {
     let asked = std::thread::spawn(move || {
         let mut sent = false;
         let argv = ["hold", "sp-a", "wait", "snooze-until:9999999999", "groomer"].map(String::from);
-        crate::client::forward_observed(&at, &argv, None, std::time::Duration::from_secs(60), std::time::Duration::from_secs(60), |attempt| {
-            if !sent && matches!(attempt, Err(spira_store::lc_call::Fail::NotRunning(_))) {
-                sent = true;
-                bound.send(std::os::unix::net::UnixListener::bind(&bind_at).unwrap()).unwrap();
-            }
+        crate::client::configured(&[], || {
+            crate::client::forward_observed(&at, &argv, None, std::time::Duration::from_secs(60), std::time::Duration::from_secs(60), |attempt| {
+                if !sent && matches!(attempt, Err(spira_store::lc_call::Fail::NotRunning(_))) {
+                    sent = true;
+                    bound.send(std::os::unix::net::UnixListener::bind(&bind_at).unwrap()).unwrap();
+                }
+            })
         })
     });
     let listener = bound_rx.recv().unwrap();

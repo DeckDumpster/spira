@@ -63,10 +63,10 @@ the queued modes.
    served by [`sccache-dav`](../../sccache-dav/README.md). For `queue.forge`, [`queue`](../../queue/README.md) opens a
    batch pull request through [`forge`](../../forge/README.md) and the forge's CI runs the corpus.
 
-6. **Attribute.** If the pass is red, the round is not sent back whole. The `batcher` library's attribution
-   loop finds which member owns each red, by the paths the failure names, by the compiler's errors, or by
-   rerunning the suite without each suspect. Each owner is ejected through `queue round eject` and returned
-   to its dwarf; the survivors are judged again on only the suites that were red.
+6. **Judge.** If the pass is red, each red goes to its [`mender`](../../mender/README.md), which alone
+   decides who caused it and asks for any rerun it needs. The batcher does what the mender answers: a
+   returned member is ejected through `queue round eject` and goes back to its dwarf, and the survivors are
+   judged again on only the suites that were red. With no answer the round is held.
 
 7. **Land.** `queue round land` requires a certificate for exactly the head's tree, then fast-forwards the
    local landing ref. Only a certificate written by a green round, or a lint-only one, counts; a gate's
@@ -135,7 +135,7 @@ Within a pass, each suite or step leaves a result whose first word is passing (`
 | Crate | What it is | Document |
 |---|---|---|
 | `queue` | the merge queue: submit, the round verbs, landing, publishing | [README](../../queue/README.md) |
-| `batcher` | pure decisions: round membership and attribution of reds | [README](../../batcher/README.md) |
+| `batcher` | round membership, and what a round does with a mender's answer | [README](../../batcher/README.md) |
 | `batcher-cut` | the round scheduler: cuts, drives and finishes rounds | [README](../../batcher-cut/README.md) |
 | `landing-pass` | the pass that gates handed-on branches and lands `push`, `pr` and `hold` work | [README](../../landing-pass/README.md) |
 | `sift` | the screen applied to certified tips before a round takes them | [README](../../sift/README.md) |

@@ -292,7 +292,8 @@ pub trait World {
     fn emit_op(&self, _op: &spira_otel::ops::Op) {}
     /// `spira-lc certify <bead> <tip> <outcome> <detail> gate` (the machine reads its switch).
     /// Returns spira-lc's stderr when it refused (a tip the row does not hold), else empty.
-    fn lc_certify(&self, bead: &str, tip: &str, outcome: &str, detail: &str, step: &str, message: &str) -> String;
+    #[allow(clippy::too_many_arguments)]
+    fn lc_certify(&self, bead: &str, tip: &str, outcome: &str, detail: &str, step: &str, message: &str, deny: &str) -> String;
     /// Records the red's failing tests and output tail as the bead's `eject-failure` fact, before its certify.
     fn lc_failure(&self, _bead: &str, _tip: &str, _files: &[String], _output: &str) {}
     /// Keeps `files` as one send-back log entry and references it from each bead's facts.

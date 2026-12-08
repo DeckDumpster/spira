@@ -781,9 +781,10 @@ pub(crate) mod observe_store_calls {
     #[derive(Default)]
     pub(crate) struct Fake {
         pub(crate) asked: Mutex<Vec<Vec<String>>>,
-        knobs: Mutex<serde_json::Map<String, Value>>,
         /// The beads `claimable` answers with.
         pub(crate) claimable: Mutex<Vec<Value>>,
+        /// Rows `list --live` answers besides its own two.
+        pub(crate) more_rows: Mutex<Vec<Value>>,
         /// The verb answered with exit 3.
         pub(crate) refused: Mutex<Option<&'static str>>,
     }
@@ -794,13 +795,9 @@ pub(crate) mod observe_store_calls {
             let row = |id: &str, state: &str| json!({ "bead_id": id, "state": state, "version": "1", "holds": "[]", "stack": "{}", "express": "0", "repo": "spira" });
             match words.as_slice() {
                 ["rc", ..] => json!({ "ok": { "items": [], "list_rev": 5 } }).to_string(),
-                ["list", "--live", ..] => json!([row("sp-a", "READY"), row("sp-c", "CERTIFIED")]).to_string(),
+                ["list", "--live", ..] => Value::Array([vec![row("sp-a", "READY"), row("sp-c", "CERTIFIED")], self.more_rows.lock().unwrap().clone()].concat()).to_string(),
                 ["list", ..] => "[]".into(),
-                ["section", "snapshot"] => json!({ "sections": [], "intents": [], "knobs": *self.knobs.lock().unwrap() }).to_string(),
-                ["intent", "knob-init", knob, .., "--json", value] => {
-                    self.knobs.lock().unwrap().insert(knob.to_string(), serde_json::from_str(value).unwrap());
-                    "{}".into()
-                }
+                ["section", "snapshot"] => json!({ "sections": [] }).to_string(),
                 ["claimable"] => json!({ "rev": 5, "cannot_tell": 0, "content_error": null, "beads": *self.claimable.lock().unwrap() }).to_string(),
                 // `sp-a` waits on a bead outside the live set that has no row.
                 ["content", "list", ..] => json!([{ "id": "sp-a", "title": "a", "status": "open", "issue_type": "task", "labels": ["spira", "spira-red-tracker"], "dependencies": [{ "issue_id": "sp-a", "depends_on_id": "sp-gone", "type": "blocks" }] }]).to_string(),
@@ -841,11 +838,8 @@ pub(crate) mod observe_store_calls {
         let run = dir.path().join("run");
         let release = spira_config::process::fixture_release(dir.path(), true);
         std::fs::create_dir_all(release.join("bin")).unwrap();
-        // Named by the passes, never run: the lifecycle route is the socket, and the host
-        // section only resolves its two tools until an intent asks one to act.
-        for tool in ["spira-lc", "spira-config", "target-reap"] {
-            testkit::write_exe(release.join("bin").join(tool), "");
-        }
+        // Named by the passes, never run: the lifecycle route is the socket.
+        testkit::write_exe(release.join("bin").join("spira-lc"), "");
         std::fs::create_dir_all(&run).unwrap();
         // A unit manager listing no unit: without one, strand stops before its ready reads.
         let systemctl = dir.path().join("no-units");
@@ -876,9 +870,9 @@ pub(crate) mod observe_store_calls {
         assert!(out.status.success() && said.contains("1 passed"), "{said}");
     }
 
-    /// The calls of each verb the acceptance names, and each knob write.
+    /// The calls of each verb the acceptance names.
     pub(crate) fn counted(asked: &[Vec<String>]) -> BTreeMap<&'static str, usize> {
-        let mut counts: BTreeMap<&'static str, usize> = ["claimable", "list", "content list", "intent knob-init"].map(|v| (v, 0)).into();
+        let mut counts: BTreeMap<&'static str, usize> = ["claimable", "list", "content list"].map(|v| (v, 0)).into();
         for argv in asked {
             let two = argv.iter().take(2).cloned().collect::<Vec<_>>().join(" ");
             if let Some((_, n)) = counts.iter_mut().find(|(verb, _)| two == **verb || argv[0] == **verb) {
@@ -930,6 +924,53 @@ pub(crate) mod observe_store_calls {
             assert!(counted(&second).values().all(|n| *n == 0), "{:?}: {second:?}", counted(&second));
             assert!(second.is_empty(), "the detectors' reads are held with their inputs unmoved, so the unchanged pass sends nothing: {second:?}");
         });
+    }
+
+    #[test_id(tvr5hc3)]
+    #[test]
+    fn an_observed_hold_whose_review_date_survives_only_on_its_raise_is_not_judged_stalled() {
+        in_own_process(module_path!(), |dir| {
+            let fake = Arc::new(Fake::default());
+            fake.more_rows.lock().unwrap().push(json!({ "bead_id": "sp-held", "state": "REWORK", "version": "1", "holds": "[\"manual\"]", "stack": "{}", "reason": "gate red", "manual_hold": { "at": 1, "detail": "review-by:2999-01-01 the concierge lifts it" } }));
+            let sock = dir.join("lc.sock");
+            serve(&sock, fake);
+            let e = spira_runtime::Effects { world: spira_runtime::world::World { lc_socket: sock, run_dir: dir.join("run"), ..Default::default() }, units: Some(Arc::new(ScriptedUnits::new(Arc::new(runtime::ports::WallClock)))), ..Default::default() };
+            let observed: sp::Snapshot = serde_json::from_str(&sp::observe(&e, "{}").expect("the observe answers")).unwrap();
+            let held: Vec<sp::Row> = observed.rows.iter().flatten().filter(|r| r.id == "sp-held").cloned().collect();
+            assert_eq!(held.len(), 1, "{observed:?}");
+            let plan = sp::Bead { id: "sp-held".into(), labels: vec!["plan".into()], status: "open".into(), ..Default::default() };
+            let snap = sp::Snapshot { beads: Some(vec![plan]), rows: Some(held), plan_ready: Some(0), now_ms: observed.now_ms, ..Default::default() };
+            let (_, acts) = sp::decide(&Default::default(), &snap);
+            assert!(!acts.iter().any(|a| a.effect == sp::REFLECT), "{acts:?}");
+        });
+    }
+
+    #[test_id(t9w6hz3)]
+    #[test]
+    fn an_observe_names_the_rework_red_the_deny_list_has_left_behind_and_the_next_expiry() {
+        in_own_process(module_path!(), |dir| {
+            let tip = "1111111111111111111111111111111111111111";
+            let refs = dir.join("repo/.git/refs/heads/spira");
+            std::fs::create_dir_all(&refs).unwrap();
+            std::fs::write(refs.join("sp-r"), format!("{tip}\n")).unwrap();
+            let registry = Path::new(&std::env::var(spira_config::RELEASE_ENV).unwrap()).join("bin/test-registry");
+            testkit::write_exe(registry, "#!/bin/sh\nprintf 'disabled\\ttest:t0bbbbb\\tsp-other\\t9999999999\\n'\n");
+            let fake = Arc::new(Fake::default());
+            fake.more_rows.lock().unwrap().push(json!({ "bead_id": "sp-r", "state": "REWORK", "version": "1", "holds": "[]", "stack": "{}", "tip": tip, "red_deny": "an-older-list" }));
+            let sock = dir.join("lc.sock");
+            serve(&sock, fake);
+            let e = spira_runtime::Effects { world: spira_runtime::world::World { lc_socket: sock, run_dir: dir.join("run"), ..Default::default() }, units: Some(Arc::new(ScriptedUnits::new(Arc::new(runtime::ports::WallClock)))), ..Default::default() };
+            let input = json!({ "pinned": { "SPIRA_REPO": dir.join("repo") } }).to_string();
+            let snap: sp::Snapshot = serde_json::from_str(&sp::observe(&e, &input).expect("the observe answers")).unwrap();
+            assert_eq!((snap.rejudge, snap.deny_expiry_ms), (vec!["sp-r".to_string()], Some(9_999_999_999_000)));
+        });
+    }
+
+    #[test_id(t3u8tol)]
+    #[test]
+    fn the_pass_is_woken_by_the_deny_list_topic() {
+        let row = spira_runtime::tasks::all().find(|t| t.name == sp::NAME).unwrap();
+        assert!(row.topics.iter().any(|f| spira_pub::topics::filter_selects(f, spira_pub::topics::DENY_LIST)), "{:?}", row.topics);
     }
 
     fn pass_rig(dir: &Path) -> (spira_runtime::Effects, Arc<ScriptedUnits>) {

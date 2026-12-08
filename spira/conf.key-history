@@ -541,8 +541,13 @@ dwarf_warm_base
 dwarf_warm_cap_mib
 max_dwarves
 max_live_dwarves
+runtime_content_close_full_secs
+runtime_content_close_secs
 runtime_heartbeat_url
 runtime_heartbeat_secs
+runtime_heimdall_watch_secs
+runtime_lifecycle_section_secs
+runtime_mail_answers_secs
 runtime_stall_limit
 runtime_round_duty_secs
 runtime_inbox_keeper_secs
@@ -887,3 +892,6 @@ reconciler_cancel_wait_secs
 reconciler_hold_sweep_secs
 hold_diagnosis_deadline_secs
 hold_diagnosis_fallback
+lc_retry_backoff_ms
+lc_retry_backoff_max_ms
+lc_retry_budget_ms

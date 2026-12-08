@@ -14,20 +14,20 @@ body names the failure spec (`spec: <path>`); every verb below takes that path a
 2. `work mender pack <spec>` — the failing suite's output, the environment signatures found in
    it, every member of the round with its changed paths and diff, and the
    whole bead (title included) of each member. It is input, not a verdict: disagree.
-3. Decide by reading code: the failure's output beside the diffs, and by asking the round:
-   - `work mender paths <spec>` — per member, the changed paths the failure's output names. A
-     match that is only the failing test's own file or the panic location is marked as such:
-     that names where the test lives, not who broke it.
+3. Decide by reading code: the failure's output beside the diffs. The pack carries the output of
+   `paths` and `attribution`, as evidence you weigh and never a verdict; you need not call for
+   either. `paths` is, per member, the changed paths the failure's output names. A match that is
+   only the failing test's own file or the panic location is marked as such: that names where the
+   test lives, not who broke it. `attribution` is what each of the batcher's attribution rules
+   finds for this failure: compiler errors with the members touching or providing what each names,
+   the members changing the image recipe or the code that runs the suites, config key changes,
+   added lines equal to a failed assertion's, lint findings with the members holding their paths,
+   members touching the suite, and members that entered at a conflict resolution; every match, in
+   round order. And decide by asking the round:
    - `work mender rerun <spec> --without <id>[,<id>…]` — runs the failing tests on the round's
      tree without those members and the members stacked on them. It answers green, red (with
      the tests that failed) or no verdict (with why, "deadline" if your deadline came first),
      and where the output is kept. A rerun already made in this pass is answered from it.
-   - `work mender attribution <spec>` — what each of the batcher's attribution rules finds for
-     this failure: compiler errors with the members touching or providing what each names, the
-     members changing the image recipe or the code that runs the suites, config key changes,
-     added lines equal to a failed assertion's, lint findings with the members holding their
-     paths, members touching the suite, and members that entered at a conflict resolution. Every
-     match, in round order: evidence you weigh, never a verdict.
    Each call and its answer is recorded on the failure; quote them in your diagnosis. They
    report, they do not decide.
    When you have decided, `work mender triaged <spec>` — this stamps the end of triage, which

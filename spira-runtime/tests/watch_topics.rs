@@ -342,7 +342,7 @@ fn an_unfiled_skuld_request_is_one_retained_value_until_its_drafts_are_filed_or_
 
 fn grants_world(missing: &[&str]) -> String {
     let missing = missing.iter().map(|m| m.to_string()).collect();
-    serde_json::to_string(&grants::Snapshot { checked_at: Some(1), writer: true, missing, error: None }).unwrap()
+    serde_json::to_string(&grants::Snapshot { checked_at: Some(1), writer: true, missing, error: None, activating: false }).unwrap()
 }
 
 #[test_id(tbkxtwu)]
@@ -395,6 +395,7 @@ fn a_new_process_says_each_observes_carried_condition_again() {
     let _env = testkit::env_read();
     let rows = [
         ("brain-dirty", brain_dirty::OBSERVE),
+        (wake_audit::NAME, wake_audit::READS),
         ("writer-grants", grants::OBSERVE),
         ("skuld-drafts", skuld_drafts::OBSERVE),
         ("asks", asks::OBSERVE),

@@ -439,6 +439,8 @@ pub trait Scripts {
     /// `deny_list` is the round's snapshot file, handed to round-vm as `--deny-list`.
     /// `host_only` pins the pass to this host (`--place host`): it never runs on a VM.
     /// `only` is `--only <step>`: set up, then run that one step whole and nothing else.
+    /// `lint_batch` is `--lint-batch`: the unlanded batch `tree` is stacked on, whose members the
+    /// lint is told beside the round's.
     #[allow(clippy::too_many_arguments)]
     fn round_vm(
         &self,
@@ -451,6 +453,7 @@ pub trait Scripts {
         deny_list: Option<&Path>,
         host_only: bool,
         only: Option<&str>,
+        lint_batch: Option<&str>,
     ) -> RunOut;
     /// `test-registry deny-list --at <at>`: the registry's deny-list snapshot, the text a round hands to every pass.
     fn deny_list(&self, at: u64) -> Result<String, String>;

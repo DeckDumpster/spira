@@ -279,19 +279,37 @@ fn p(x: &Path) -> String {
     x.to_string_lossy().into_owned()
 }
 
+impl Real {
+    fn lc_row(&self, id: &str) -> Option<spira_store::lc_state::Row> {
+        match self.claims.borrow().as_ref() {
+            Some(m) => m.get(id).cloned(),
+            None => self.lc().and_then(|c| spira_store::lc_state::row_on(&c, id)).ok().flatten(),
+        }
+    }
+}
+
 impl World for Real {
     fn base(&self, root: &Path) -> Option<Base> {
         // spira_config::repos (sp-o88bx, "wave 4.12") in-process, instead of the
         // spira_landref/spira_landrefs/ref_remote Op::Base bash seam.
         let reg = self.repo_registry();
         let root_s = p(root);
-        let (landref, local) = spira_config::repos::landrefs(&reg, &root_s)?;
-        let landrefs = match &local {
-            Some(l) => vec![landref.clone(), l.clone()],
-            None => vec![landref.clone()],
+        let read = || {
+            let (landref, local) = spira_config::repos::landrefs(&reg, &root_s)?;
+            let landrefs = match &local {
+                Some(l) => vec![landref.clone(), l.clone()],
+                None => vec![landref.clone()],
+            };
+            let remote = spira_config::repos::ref_remote(&landref, Some(&root_s));
+            Some(Base { landref, landrefs, remote })
         };
-        let remote = spira_config::repos::ref_remote(&landref, Some(&root_s));
-        Some(Base { landref, landrefs, remote })
+        // Held while its inputs stand: the declared base, the checkout's config and its refs.
+        let declared = reg.name_at(&root_s).and_then(|n| reg.base(&n));
+        let key = spira_config::git_refs::refs_digest(root).zip(spira_config::git_refs::config_stamp(root)).map(|(refs, config)| format!("{refs:x}|{config}|{declared:?}"));
+        match key {
+            Some(key) => spira_config::git_refs::held(root, "hel base", &key, || read().ok_or_else(String::new)).ok(),
+            None => read(),
+        }
     }
     fn prefetch(&self, ids: &[String]) -> Result<(), String> {
         if !self.status.is_empty() || ids.is_empty() {
@@ -382,11 +400,10 @@ impl World for Real {
         row.is_some_and(|r| r.past_builder())
     }
     fn lc_terminal(&self, id: &str) -> bool {
-        let row = match self.claims.borrow().as_ref() {
-            Some(m) => m.get(id).cloned(),
-            None => self.lc().and_then(|c| spira_store::lc_state::row_on(&c, id)).ok().flatten(),
-        };
-        row.is_some_and(|r| r.terminal())
+        self.lc_row(id).is_some_and(|r| r.terminal())
+    }
+    fn lc_asking(&self, id: &str) -> bool {
+        self.lc_row(id).is_some_and(|r| !r.terminal() && r.held("ask"))
     }
     fn lc_landed(&self, id: &str) -> bool {
         if let Some(m) = self.claims.borrow().as_ref() {

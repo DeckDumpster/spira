@@ -18,7 +18,6 @@ pub struct Opts {
     pub evidence: Option<String>,
     pub reds: Option<PathBuf>,
     pub after_pass: Option<PathBuf>,
-    pub confirmed: bool,
     pub record: Option<PathBuf>,
     pub wt: Option<PathBuf>,
     pub base: Option<String>,
@@ -51,7 +50,6 @@ pub fn parse(argv: &[String]) -> Result<Opts, String> {
             "--evidence" => o.evidence = Some(val()?),
             "--reds" => o.reds = Some(val()?.into()),
             "--after-pass" => o.after_pass = Some(val()?.into()),
-            "--confirmed" => o.confirmed = true,
             "--record" => o.record = Some(val()?.into()),
             "--wt" => o.wt = Some(val()?.into()),
             "--base" => o.base = Some(val()?),
@@ -100,9 +98,8 @@ mod tests {
     #[test_id(ta1cm33)]
     #[test]
     fn an_attribute_argv_reads_back_as_the_flags_it_was_built_from() {
-        let o = parse(&argv(&["attribute", "spira", "--members", "sp-a:t1", "--wt", "w", "--base", "b1", "--batch", "r9", "--confirmed", "--after-pass", "p"])).unwrap();
+        let o = parse(&argv(&["attribute", "spira", "--members", "sp-a:t1", "--wt", "w", "--base", "b1", "--batch", "r9", "--after-pass", "p"])).unwrap();
         assert_eq!((o.cmd.as_str(), o.repo.as_str(), o.members.as_deref(), o.batch.as_deref()), ("attribute", "spira", Some("sp-a:t1"), Some("r9")));
-        assert!(o.confirmed);
         assert_eq!(o.after_pass, Some(PathBuf::from("p")));
     }
 

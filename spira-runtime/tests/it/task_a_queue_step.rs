@@ -758,11 +758,26 @@ fn a_green_standing_publish_record_wakes_publish_once() {
     assert_eq!(wakes(with(green_publish())), 1);
 }
 
-#[test_id(tv5m2ev)]
+#[test_id(ttf2qfg)]
 #[test]
-fn a_publish_record_that_is_not_green_wakes_nothing() {
-    for check in [Check::Pending, Check::None, Check::Red] {
+fn a_publish_record_still_being_checked_wakes_nothing() {
+    for check in [Check::Pending, Check::None] {
         assert_eq!(wakes(with(Repo { publish_check: check, ..green_publish() })), 0, "{check:?}");
+    }
+}
+
+#[test_id(t2hlnr5)]
+#[test]
+fn a_red_or_untested_publish_check_wakes_publish_once_and_again_after_a_rerun() {
+    let seen = |carry: &Carry, check: Check| {
+        let (next, acts) = decide_with(&Policy::default(), carry, &with(Repo { publish_check: check, ..green_publish() }), 5);
+        (next, acts.iter().filter(|a| a.effect == PUBLISH_WANTED).count())
+    };
+    for check in [Check::Red, Check::HarnessFault] {
+        let (told, first) = seen(&Carry::default(), check);
+        let (still, again) = seen(&told, check);
+        let (rerunning, _) = seen(&still, Check::Pending);
+        assert_eq!((first, again, seen(&rerunning, check).1), (1, 0, 1), "{check:?}");
     }
 }
 

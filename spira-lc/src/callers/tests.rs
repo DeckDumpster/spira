@@ -458,6 +458,17 @@ fn a_delivery_exit_on_a_bead_in_a_delivery_round_sends_nothing_and_names_the_rou
     assert!(f.events.is_empty());
 }
 
+#[test_id(tipmj12)]
+#[test]
+fn a_delivery_exit_on_a_bead_holding_an_ask_sends_nothing_and_says_why() {
+    let mut f = Fake::default();
+    f.bead("sp-b", BeadState::Certified).holds.insert(HoldKind::Ask);
+    let a = go(&mut f, "deliver", &["push-delivered", "sp-b", "abc"]);
+    assert_eq!(a.code, NO_ROW, "{a:?}");
+    assert!(a.stdout.contains("holds an ask"), "{}", a.stdout);
+    assert!(f.events.is_empty());
+}
+
 #[test_id(tg7muyf)]
 #[test]
 fn an_infra_verdict_whose_stale_tip_check_cannot_read_is_not_applied() {
@@ -751,6 +762,21 @@ fn a_red_certify_records_the_step_and_message_on_the_gate_red_and_omits_them_whe
     f.bead("sp-q", BeadState::Submitted).tip = Some(tip.into());
     go(&mut f, "certify", &["sp-q", tip, "red", "branch-red", "landing-pass", "", ""]);
     assert_eq!(f.events[0].5, format!(r#"{{"GateRed":{{"tip":"{tip}","reason":"suites-failed"}}}}"#));
+}
+
+#[test_id(ttjtmbr)]
+#[test]
+fn certify_carries_the_deny_list_of_a_red_and_of_a_rejudge_to_the_machine() {
+    let tip = "dddddddddddddddddddddddddddddddddddddddd";
+    let mut f = Fake::default();
+    f.bead("sp-r", BeadState::Submitted).tip = Some(tip.into());
+    go(&mut f, "certify", &["sp-r", tip, "red", "branch-red", "gate", "", "", "d1"]);
+    assert_eq!(f.beads["sp-r"].red_deny.as_deref(), Some("d1"));
+    assert_eq!(go(&mut f, "certify", &["sp-r", tip, "rejudge-red", "branch-red", "landing-pass", "", "", "d2"]).code, APPLIED);
+    assert_eq!((f.beads["sp-r"].state, f.beads["sp-r"].red_deny.as_deref()), (BeadState::Rework, Some("d2")));
+    assert_eq!(go(&mut f, "certify", &["sp-r", tip, "rejudged", "", "landing-pass"]).code, APPLIED);
+    assert_eq!(f.beads["sp-r"].state, BeadState::Submitted);
+    assert_eq!(go(&mut f, "certify", &["sp-r", tip, "rejudged", "", "landing-pass"]).code, REFUSED);
 }
 
 #[test_id(trc7vk3)]

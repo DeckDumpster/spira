@@ -36,7 +36,7 @@ fn lc_word(bd_word: &str) -> String {
 struct FakeBeads {
     rows: RefCell<HashMap<String, BeadRow>>,
     /// Lifecycle state seen by a re-read (`bead_lc_state`), when it differs from the scan.
-    reread: RefCell<HashMap<String, String>>,
+    reread: std::rc::Rc<RefCell<HashMap<String, String>>>,
     fail: Cell<bool>,
     batched: RefCell<HashSet<String>>,
 }
@@ -378,9 +378,14 @@ struct FakeTools {
     forge_calls: RefCell<Vec<String>>,
     cancels: RefCell<Vec<(String, String)>>,
     cancel_rc: Cell<i32>,
+    /// The registry's rows as `(state\ttest\tbead, until)`; a row is denied before its `until`.
+    deny: RefCell<Vec<(String, u64)>>,
     /// The `image_check` answer, and the revs it was asked about.
     image: RefCell<ImageCheck>,
     image_checks: RefCell<Vec<String>>,
+    /// tip → what `lint` answers (default: passed), and the tips it was asked about.
+    lints: RefCell<HashMap<String, (i32, String)>>,
+    lint_calls: RefCell<Vec<String>>,
 }
 
 
@@ -394,6 +399,14 @@ impl FakeTools {
 }
 
 impl Tools for FakeTools {
+    fn deny_list(&self) -> Result<String, String> {
+        let now = self.clock.borrow().as_ref().map_or(0, |c| c.t.get());
+        Ok(self.deny.borrow().iter().filter(|(_, until)| now < *until).map(|(row, until)| format!("{row}\t{until}\n")).collect())
+    }
+    fn lint(&self, tip: &str, _: &Path) -> (i32, String) {
+        self.lint_calls.borrow_mut().push(tip.into());
+        self.lints.borrow().get(tip).cloned().unwrap_or((0, String::new()))
+    }
     fn pressure(&self) -> String {
         self.pressure.borrow().clone()
     }
@@ -505,6 +518,9 @@ struct FakeLc {
     unholds: RefCell<Vec<String>>,
     refuse_unhold: Cell<bool>,
     waiting: RefCell<Vec<(String, String)>>,
+    /// The live lifecycle states a re-read sees, shared with [`FakeBeads`].
+    states: std::rc::Rc<RefCell<HashMap<String, String>>>,
+    rejudge_reds: RefCell<Vec<String>>,
 }
 impl crate::lifecycle::Lc for FakeLc {
     fn waiting(&self) -> Result<Vec<crate::lifecycle::Waiting>, String> {
@@ -516,13 +532,21 @@ impl crate::lifecycle::Lc for FakeLc {
     }
     fn certify(&self, id: &str, tip: &str, outcome: &str, _: &str) -> Result<String, String> {
         self.certified.borrow_mut().push(format!("{id} {tip} {outcome}"));
+        if outcome == "rejudged" {
+            self.states.borrow_mut().insert(id.into(), "SUBMITTED".into());
+        }
         let mismatched = self.held_tip.borrow().as_deref().is_some_and(|h| h != tip);
         if (outcome == "pass" && (self.refuse_pass.get() || mismatched)) || (outcome == "nothing" && (self.refuse_nothing.get() || mismatched)) {
             return Err("spira-lc certify exited 3: refused".into());
         }
         Ok("applied".into())
     }
-    fn certify_red(&self, id: &str, tip: &str, reason: &str, step: &str, message: &str) -> Result<String, String> {
+    fn rejudge_red(&self, id: &str, tip: &str, red: &crate::lifecycle::Red) -> Result<String, String> {
+        self.rejudge_reds.borrow_mut().push(format!("{id} {tip} {} deny={}", red.reason, red.deny));
+        Ok("applied".into())
+    }
+    fn certify_red(&self, id: &str, tip: &str, red: &crate::lifecycle::Red) -> Result<String, String> {
+        let crate::lifecycle::Red { reason, step, message, .. } = red;
         self.reds.borrow_mut().push(format!("{id} {tip} {reason} step={step} message={message}"));
         self.certify(id, tip, "red", reason)
     }
@@ -602,17 +626,19 @@ impl H {
         let tools = FakeTools::default();
         *tools.clock.borrow_mut() = Some(clock.clone());
         let out = Reporter::capture(Some(s.run.join("landing.progress")));
+        let beads = FakeBeads::default();
+        let lc = FakeLc { states: beads.reread.clone(), ..Default::default() };
         H {
             dir,
             s,
             repos,
-            beads: FakeBeads::default(),
+            beads,
             git: FakeGit::default(),
             lib: FakeLib::default(),
             tools,
             procs: FakeProcs::default(),
             clock,
-            lc: FakeLc::default(),
+            lc,
             out,
             refs: spira_pub::refs::RefBus::off(),
         }
@@ -632,6 +658,7 @@ impl H {
             express: labels.contains(&"express"),
             holds: Vec::new(),
             reason: None,
+            red: None,
         };
         self.beads.rows.borrow_mut().insert(id.into(), b.clone());
         b
@@ -2320,6 +2347,12 @@ struct Injecting<'a> {
 }
 
 impl Tools for Injecting<'_> {
+    fn deny_list(&self) -> Result<String, String> {
+        self.t.deny_list()
+    }
+    fn lint(&self, tip: &str, repo: &Path) -> (i32, String) {
+        self.t.lint(tip, repo)
+    }
     fn pressure(&self) -> String {
         self.t.pressure()
     }
@@ -3838,4 +3871,251 @@ fn the_pr_pass_fetches_a_shared_checkout_once_and_asks_about_an_unmoved_branch_o
     h.git.calls.borrow_mut().clear();
     pr_run(&h, &FakePr::default());
     assert_eq!(asked(&h, "content_on_base"), Vec::<String>::new());
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// A gate red is judged again when the deny list in force changes
+// ──────────────────────────────────────────────────────────────────────────────
+
+const D1_ROW: &str = "disabled\ttest:t0aaaaa\tsp-other";
+const D2_ROW: &str = "disabled\ttest:t0bbbbb\tsp-other";
+
+fn judged_under(rows: &[&str]) -> String {
+    let text: String = rows.iter().map(|r| format!("{r}\t9999999999\n")).collect();
+    spira_config::unit_tier::DenyList::parse(&text).unwrap().judged_id("sp-a")
+}
+
+/// `sp-a`, unclaimed in REWORK, with a gate FAIL at `red_tip` judged under D1, its branch at `t1`.
+fn h_red(red_tip: &str) -> H {
+    let h = h_worker(LandMode::Queue);
+    h.git.add("spira/sp-a", "t1");
+    let mut b = h.bead("sp-a", "REWORK", &[]);
+    b.red = Some(crate::model::JudgedRed { tip: red_tip.into(), deny: judged_under(&[D1_ROW]) });
+    h.beads.rows.borrow_mut().insert("sp-a".into(), b);
+    *h.tools.deny.borrow_mut() = vec![(D1_ROW.into(), 9_999_999_999)];
+    h
+}
+
+fn change_the_registry(h: &H) {
+    *h.tools.deny.borrow_mut() = vec![(D2_ROW.into(), 9_999_999_999)];
+}
+
+fn queued(h: &H) -> Vec<(String, String)> {
+    crate::gateq::GateQueue::new(&h.s.run).queued().into_iter().map(|j| (j.branch, j.tip)).collect()
+}
+
+fn verdict_under_d2(h: &H, rc: i32, verdict: &str) {
+    file_verdict(h, "sp-a", "t1", rc, &format!("gate: deny judged {}\ngate: VERDICT={verdict}\n", judged_under(&[D2_ROW])));
+}
+
+fn charged(h: &H) -> bool {
+    h.lib.has("reopen") || h.lib.has("bump_requeue")
+}
+
+#[test_id(tgy3gys)]
+#[test]
+fn a_red_judged_under_a_deny_list_no_longer_in_force_is_gated_again_and_a_pass_certifies_it() {
+    let h = h_red("t1");
+    change_the_registry(&h);
+    h.run();
+    assert_eq!(queued(&h), [("spira/sp-a".to_string(), "t1".to_string())], "{:?}", h.out.lines());
+    assert!(h.lib.find("note sp-a").contains("waiting on a re-judge"), "{:?}", h.lib.calls.borrow());
+    verdict_under_d2(&h, 0, "PASS");
+    h.run();
+    assert_eq!(*h.lc.certified.borrow(), ["sp-a t1 rejudged", "sp-a t1 pass"], "{:?}", h.out.lines());
+    assert!(!charged(&h), "{:?}", h.lib.calls.borrow());
+}
+
+#[test_id(tp8s6hf)]
+#[test]
+fn a_re_judge_that_is_red_again_records_the_new_red_and_charges_nothing() {
+    let h = h_red("t1");
+    change_the_registry(&h);
+    h.run();
+    verdict_under_d2(&h, 1, "FAIL reason=branch-red branch=spira/sp-a repo=spira suite=test-x.sh");
+    h.run();
+    assert_eq!(*h.lc.rejudge_reds.borrow(), [format!("sp-a t1 branch-red deny={}", judged_under(&[D2_ROW]))], "{:?}", h.out.lines());
+    assert!(h.lc.certified.borrow().is_empty(), "stays REWORK: {:?}", h.lc.certified.borrow());
+    assert!(!charged(&h), "{:?}", h.lib.calls.borrow());
+}
+
+#[test_id(tact1o5)]
+#[test]
+fn a_row_reaching_its_until_re_runs_the_gate_with_no_registry_write() {
+    let h = h_red("t1");
+    *h.tools.deny.borrow_mut() = vec![(D1_ROW.into(), 2000)];
+    h.run();
+    assert!(queued(&h).is_empty(), "{:?}", h.out.lines());
+    h.clock.t.set(2000);
+    h.run();
+    assert_eq!(queued(&h), [("spira/sp-a".to_string(), "t1".to_string())], "{:?}", h.out.lines());
+}
+
+#[test_id(twons0p)]
+#[test]
+fn nothing_is_re_run_under_the_same_list_under_a_builder_or_at_a_moved_tip() {
+    let same_list = h_red("t1");
+    same_list.run();
+    let working = h_red("t1");
+    change_the_registry(&working);
+    let mut b = working.beads.rows.borrow()["sp-a"].clone();
+    b.state = "WORKING".into();
+    working.beads.rows.borrow_mut().insert("sp-a".into(), b);
+    working.run();
+    let moved = h_red("t0");
+    change_the_registry(&moved);
+    moved.run();
+    let live = h_red("t1");
+    change_the_registry(&live);
+    live.procs.live.borrow_mut().insert("sp-a".into());
+    live.run();
+    for (why, h) in [("same list", same_list), ("working", working), ("tip moved", moved), ("live holder", live)] {
+        assert!(queued(&h).is_empty() && h.tools.gate_calls.borrow().is_empty(), "{why}: {:?}", h.out.lines());
+        assert!(!h.lib.has("note"), "{why}: {:?}", h.lib.calls.borrow());
+    }
+}
+
+#[test_id(tk7dx5k)]
+#[test]
+fn a_builder_who_claims_while_the_re_judge_runs_has_nothing_recorded_on_the_item() {
+    for (rc, verdict) in [(0, "PASS"), (1, "FAIL reason=branch-red"), (75, "NO_VERDICT reason=deadline")] {
+        let h = h_red("t1");
+        change_the_registry(&h);
+        h.run();
+        verdict_under_d2(&h, rc, verdict);
+        h.beads.reread.borrow_mut().insert("sp-a".into(), "WORKING".into());
+        h.run();
+        assert!(h.lc.certified.borrow().is_empty() && h.lc.rejudge_reds.borrow().is_empty(), "{verdict}: {:?}", h.out.lines());
+        assert!(!charged(&h) && !h.lib.has("noverdict"), "{verdict}: {:?}", h.lib.calls.borrow());
+    }
+}
+
+#[test_id(tk8frzw)]
+#[test]
+fn a_re_judge_with_no_verdict_takes_the_no_verdict_path_and_backs_off() {
+    let h = h_red("t1");
+    change_the_registry(&h);
+    h.run();
+    verdict_under_d2(&h, 75, "NO_VERDICT reason=deadline");
+    h.run();
+    assert!(h.lib.has("noverdict sp-a spira deadline"), "{:?}", h.lib.calls.borrow());
+    assert!(h.lc.rejudge_reds.borrow().is_empty() && queued(&h).is_empty(), "{:?}", h.out.lines());
+}
+
+#[test_id(tzrtsto)]
+#[test]
+fn without_a_gate_worker_the_pass_re_judges_the_red_itself() {
+    let mut h = h_red("t1");
+    h.s.gate_worker = false;
+    change_the_registry(&h);
+    h.run();
+    assert_eq!(h.tools.gate_calls.borrow().len(), 1, "{:?}", h.out.lines());
+    assert_eq!(*h.lc.certified.borrow(), ["sp-a t1 rejudged", "sp-a t1 pass"], "{:?}", h.out.lines());
+}
+
+// ── queue.forge text-only: certified by lint ──
+
+const TEXT_TREE: &str = "4444444444444444444444444444444444444444";
+
+fn forge_text_tip(gate_worker: bool, paths: &[&str]) -> H {
+    let mut h = H::new(LandMode::Queue);
+    h.s.gate_worker = gate_worker;
+    h.s.text_only = vec![".spira/product.md".into()];
+    h.closed("sp-a", "t1");
+    h.git.changed.borrow_mut().insert("t1".into(), paths.iter().map(|p| p.to_string()).collect());
+    h.git.shas.borrow_mut().insert("t1^{tree}".into(), TEXT_TREE.into());
+    let word = spira_config::gate_source::CERTIFIES_NOTHING;
+    h.tools.gates.borrow_mut().insert("spira/sp-a".into(), (75, format!("gate: VERDICT=NO_VERDICT reason={word} branch=b repo=spira suite=- (x)\n")));
+    h
+}
+
+fn tree_cert(h: &H) -> Option<gate::cert::Cert> {
+    let p = gate::cert::path(&h.s.verdicts, "spira", TEXT_TREE).unwrap();
+    gate::cert::certifies(&fs::read_to_string(p).ok()?, "spira", TEXT_TREE)
+}
+
+#[test_id(tbs5sgk)]
+#[test]
+fn under_queue_forge_a_submitted_text_only_tip_is_certified_by_lint_and_never_gated() {
+    let h = forge_text_tip(false, &[".spira/product.md"]);
+    h.run();
+    assert!(h.tools.gate_calls.borrow().is_empty(), "{:?}", h.tools.gate_calls.borrow());
+    assert_eq!(*h.lc.certified.borrow(), ["sp-a t1 pass"]);
+    assert_eq!(tree_cert(&h).map(|c| c.source), Some(gate::cert::Source::LintOnly));
+    assert_eq!(*h.tools.lint_calls.borrow(), ["t1"]);
+}
+
+#[test_id(t9ipxrg)]
+#[test]
+fn under_queue_forge_a_text_only_tip_is_not_queued_for_gate_worker_or_started_beside_others() {
+    let h = forge_text_tip(true, &[".spira/product.md"]);
+    h.run();
+    assert!(crate::gateq::GateQueue::new(&h.s.run).queued().is_empty(), "{:?}", h.out.lines());
+    assert_eq!(*h.lc.certified.borrow(), ["sp-a t1 pass"]);
+
+    let mut h = forge_text_tip(false, &[".spira/product.md"]);
+    h.s.certify_par = 4;
+    h.run();
+    assert!(h.tools.gate_calls.borrow().is_empty(), "{:?}", h.tools.gate_calls.borrow());
+    assert_eq!(*h.lc.certified.borrow(), ["sp-a t1 pass"]);
+}
+
+#[test_id(t7qox75)]
+#[test]
+fn under_queue_forge_a_text_only_tip_whose_lint_is_red_is_reopened_and_not_certified() {
+    let h = forge_text_tip(false, &[".spira/product.md"]);
+    h.tools.lints.borrow_mut().insert("t1".into(), (1, "refused: t1 failed its compile-and-lint check at x.md:1".into()));
+    h.run();
+    assert_eq!(*h.lc.certified.borrow(), ["sp-a t1 red"]);
+    assert!(tree_cert(&h).is_none());
+    assert!(h.tools.gate_calls.borrow().is_empty());
+    assert!(h.lib.has("reopen sp-a"), "{:?}", h.lib.calls.borrow());
+    assert!(h.mailbox().contains("failed the compile-and-lint check"), "{}", h.mailbox());
+    assert!(!spira_config::gate_death::ledger_gate_runs(&h.s.run).exists(), "no gate ran, so none is recorded");
+}
+
+#[test_id(tzspeb2)]
+#[test]
+fn under_queue_forge_a_lint_that_could_not_run_records_nothing_and_waits_out_the_back_off() {
+    let h = forge_text_tip(false, &[".spira/product.md"]);
+    h.tools.lints.borrow_mut().insert("t1".into(), (2, "lint: the check could not run".into()));
+    h.run();
+    h.run();
+    assert!(h.lc.certified.borrow().is_empty(), "{:?}", h.lc.certified.borrow());
+    assert!(h.tools.gate_calls.borrow().is_empty());
+    assert_eq!(h.tools.lint_calls.borrow().len(), 1, "{:?}", h.out.lines());
+}
+
+#[test_id(tzqax9z)]
+#[test]
+fn under_queue_forge_a_tip_with_one_path_off_the_text_list_is_gated() {
+    let h = forge_text_tip(false, &[".spira/product.md", "src/x.rs"]);
+    h.run();
+    assert_eq!(h.tools.gate_calls.borrow().len(), 1);
+    assert_eq!(*h.lc.certified.borrow(), ["sp-a t1 nothing"]);
+}
+
+#[test_id(thnj8wa)]
+#[test]
+fn under_queue_local_the_pass_still_gates_a_text_only_tip() {
+    let mut h = forge_text_tip(false, &[".spira/product.md"]);
+    h.repos = vec![repo_row(&h.dir, "spira", LandMode::QueueLocal)];
+    h.run();
+    assert_eq!(h.tools.gate_calls.borrow().len(), 1, "{:?}", h.out.lines());
+    assert!(h.lc.certified.borrow().is_empty());
+}
+
+#[test_id(toasgfi)]
+#[test]
+fn a_lint_that_keeps_failing_to_run_files_one_incident_and_waits_out_the_window() {
+    let mut h = forge_text_tip(false, &[".spira/product.md"]);
+    h.s.noverdict_max = 2;
+    h.tools.lints.borrow_mut().insert("t1".into(), (2, "lint: the check could not run".into()));
+    for _ in 0..3 {
+        h.run();
+        h.clock.t.set(h.clock.t.get() + h.s.gate_backoff as u64 + 1);
+    }
+    let filed = h.lib.calls.borrow().iter().filter(|c| c.starts_with("incident lint-unrunnable ")).count();
+    assert_eq!(filed, 1, "{:?}", h.lib.calls.borrow());
+    assert_eq!(h.tools.lint_calls.borrow().len(), 2, "{:?}", h.out.lines());
 }

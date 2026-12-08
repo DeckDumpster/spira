@@ -9,7 +9,8 @@ const BANNED: &[&str] = &["spira-lc", "bd", "bdq", "bash", "systemctl", "systemd
 
 /// Every unmarked site in `text`, as `line: text`.
 fn unmarked(text: &str) -> Vec<String> {
-    let lines: Vec<&str> = text.lines().collect();
+    let joined = testkit::rejoined_calls(text);
+    let lines: Vec<&str> = joined.lines().collect();
     let quoted = |s: &str, x: &str| s.contains(&format!("\"{x}\""));
     let mut hits = Vec::new();
     for (i, line) in lines.iter().enumerate() {
@@ -69,6 +70,7 @@ fn a_planted_site_is_caught_and_a_marked_one_is_not() {
 }
 
 fn spawns_bdq(text: &str) -> Vec<String> {
+    let text = testkit::rejoined_calls(text);
     text.lines()
         .enumerate()
         .filter(|(_, l)| {

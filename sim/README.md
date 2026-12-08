@@ -131,7 +131,7 @@ run over the slice's window:
 | pass | `register_pass(f)` | every 60 virtual seconds, one millisecond after the minute; reads the store |
 
 The store is the state-store contract's in-memory backend on the replay's clock, reached only through
-`spira_lc::sections::run`, the same code the `spira-lc` section, intent and lock verbs run. No hook changes the
+`spira_lc::sections::run`, the same code the `spira-lc` section and lock verbs run. No hook changes the
 replayed world: what happens next is what the record says happened.
 
 `replay::lifecycle` is a replay-only publisher of the `Lifecycle/all` section: goodput over the trailing hour

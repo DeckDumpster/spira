@@ -393,7 +393,7 @@ pub static ENTRIES: &[Entry] = &[
     Entry {
         verb: "stack-on",
         group: Group::Submit,
-        does: "Continues your work on top of another unlanded item of the same repository whose tip is fixed: merges its current tip into your own branch and records the stack on your row, so the two land together in one round or the sibling first. If the sibling is later sent back, your item follows it: a submit is refused naming `base_withdrawn`, and a submitted one goes to REWORK.",
+        does: "Continues your work on top of another unlanded item of the same repository whose tip is fixed: merges its current tip into your own branch and records the stack on your row, so the two land together in one round or the sibling first. If the sibling is later sent back, your item follows it: a submit whose branch still holds the withdrawn tip is refused naming `base_withdrawn` (one rebased off it submits without that prerequisite), and a submitted one goes to REWORK.",
         when: "The overlap notice named a sibling that has submitted and your change builds on it, or a sibling you stacked on resubmitted at a new tip (run it again to follow the new tip). Never for an item still being built.",
         args: &["<sibling-id>"],
         checks: &[

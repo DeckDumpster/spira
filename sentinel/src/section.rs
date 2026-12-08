@@ -1,14 +1,11 @@
-//! The `DwarfFleet` section: what the call pass publishes about the dwarves, and the applier
-//! that steps `max_live_dwarves` for the reconciler's intents. The status core is pure; the
-//! store, the config and the step log are ports.
+//! The `DwarfFleet` section: what the call pass publishes about the dwarves. The status core is
+//! pure; the store and the config are ports.
 
 use std::collections::BTreeMap;
 
 use reconciler_engine::lc::Lc;
-use reconciler_engine::lc::knob_key;
 use serde_json::{json, Value};
 use spira_store::lc_state::past_builder;
-use spira_desired_state::intent::{parse_intent, parse_key, Intent};
 use spira_desired_state::section::{parse_rfc3339, parse_section, ConditionStatus, Section};
 use spira_desired_state::sections::dwarf_fleet as fleet;
 use spira_desired_state::store::format_rfc3339;
@@ -200,58 +197,18 @@ pub fn section_body(status: &Value, now: u64) -> Value {
     })
 }
 
-/// What an intent comes to against the ceiling the config holds.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Step {
-    Set(u64),
-    AlreadyApplied,
-    Refuse(String),
-}
-
-/// The compare-and-swap: the ceiling at `to` is a step already taken; at `from` it is taken
-/// now, if `to` stays in 1..=`max`; anywhere else the intent was written against a ceiling
-/// that has since moved.
-pub fn decide(i: &Intent, ceiling: u64, max: u64) -> Step {
-    let (Some(from), Some(to)) = (i.from.as_u64(), i.to.as_u64()) else {
-        return Step::Refuse(format!("{} -> {} is not one whole ceiling to another", i.from, i.to));
-    };
-    let direction_ok = match i.action.as_str() {
-        fleet::RAISE => to == from + 1,
-        fleet::LOWER => to + 1 == from,
-        other => return Step::Refuse(format!("{other:?} is not an action {} declares", fleet::NAME)),
-    };
-    if !direction_ok {
-        return Step::Refuse(format!("{} is one step, not {from} -> {to}", i.action));
-    }
-    if ceiling == to {
-        return Step::AlreadyApplied;
-    }
-    if ceiling != from {
-        return Step::Refuse(format!("stale: the ceiling is {ceiling}, not {from}"));
-    }
-    if to < 1 || to > max {
-        return Step::Refuse(format!("{to} is outside 1..={max} (SPIRA_MAX_DWARVES)"));
-    }
-    Step::Set(to)
-}
-
-/// `max_live_dwarves` and `max_dwarves`, read and written through `spira-config`.
+/// `max_live_dwarves`, read through `spira-config`.
 pub trait Config {
     fn get(&self, key: &str) -> Result<u64, String>;
-    fn set(&self, key: &str, value: u64) -> Result<(), String>;
 }
 
 pub struct Ports<'a> {
     pub lc: &'a dyn Lc,
     pub config: &'a dyn Config,
-    /// One line per step taken, with the measurement that justified it.
-    pub record: &'a dyn Fn(&str),
 }
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Report {
-    /// Each intent key and the word it was acked with.
-    pub acked: Vec<(String, String)>,
     pub published: bool,
 }
 
@@ -264,64 +221,6 @@ fn lc_ok(p: &Ports, what: &str, args: &[String]) -> Result<Value, String> {
         (0, v) => Ok(v),
         (code, v) => Err(format!("{what}: exit {code}: {v}")),
     }
-}
-
-/// Every unacknowledged DwarfFleet step in the snapshot: its key and intent.
-pub fn open_intents(snap: &Value) -> Vec<(String, Intent)> {
-    let items = snap.get("intents").and_then(Value::as_array).cloned().unwrap_or_default();
-    items
-        .iter()
-        .filter_map(|item| {
-            let key = item.get("key")?.as_str()?;
-            let (kind, _, _) = parse_key(key)?;
-            let i = parse_intent(item.get("intent")?).ok()?;
-            (kind == fleet::NAME && i.ack.is_none()).then(|| (key.to_string(), i))
-        })
-        .collect()
-}
-
-fn apply_one(p: &Ports, key: &str, i: &Intent, f: &Fleet) -> Result<String, String> {
-    let ceiling = p.config.get(fleet::CEILING_KEY)?;
-    let max = p.config.get(fleet::CEILING_MAX_KEY)?;
-    let ack = |result: &str, reason: Option<&str>, measurement: Option<&Value>| {
-        let mut a = argv(&["intent", "ack", key, "--actor", fleet::OWNER, "--result", result]);
-        if let Some(r) = reason {
-            a.extend(argv(&["--reason", r]));
-        }
-        if let Some(m) = measurement {
-            a.extend(argv(&["--measurement", &m.to_string()]));
-        }
-        a
-    };
-    let (args, word) = match decide(i, ceiling, max) {
-        Step::AlreadyApplied => (ack("already-applied", None, None), "already-applied"),
-        Step::Refuse(why) => (ack("refused", Some(&why), None), "refused"),
-        Step::Set(to) => {
-            p.config.set(fleet::CEILING_KEY, to)?;
-            let measured = json!({
-                fleet::UTILISATION: f.utilisation_1h,
-                fleet::MINUTES_PER_LANDED: f.minutes_per_landed_24h,
-                fleet::NEVER_SUBMITTED: f.never_submitted_share_24h,
-                "claimable_ready": f.claimable_ready,
-            });
-            (p.record)(&format!("{key} {} {} -> {to}: {measured}", i.action, i.from));
-            (ack("applied", None, Some(&measured)), "applied")
-        }
-    };
-    lc_ok(p, &format!("ack {key}"), &args)?;
-    Ok(word.to_string())
-}
-
-/// Writes each knob whose value in `snap` is not `ceiling`.
-fn sync_knobs(p: &Ports, snap: &Value, ceiling: u64) -> Result<(), String> {
-    for action in [fleet::RAISE, fleet::LOWER] {
-        let knob = knob_key(&format!("{}/{}", fleet::NAME, fleet::SECTION), action);
-        if snap["knobs"][&knob] == json!(ceiling) {
-            continue;
-        }
-        lc_ok(p, &knob, &argv(&["intent", "knob-init", &knob, "--actor", fleet::OWNER, "--overwrite", "--json", &ceiling.to_string()]))?;
-    }
-    Ok(())
 }
 
 fn previous(snap: &Value) -> Option<Section> {
@@ -339,29 +238,21 @@ pub(crate) fn host_shedding(snap: &Value) -> bool {
     })
 }
 
-/// One call pass's turn on the section: apply each open step, then publish what the fleet looks
-/// like now. `Err` when the store cannot be read or written, so the pass reports it.
+/// One call pass's turn on the section: publish what the fleet looks like now. `Err` when the
+/// store cannot be read or written, so the pass reports it.
 pub fn run(p: &Ports, now: u64, runs: &[Run], rows: &[LcRow], live: u64, claimable_ready: u64) -> Result<Report, String> {
     let snap = lc_ok(p, "section snapshot", &argv(&["section", "snapshot"]))?;
-    let reading = |ceiling| Reading { now, runs, rows, live, ceiling, claimable_ready };
-    let mut report = Report::default();
-    let before = measure(&reading(p.config.get(fleet::CEILING_KEY)?));
-    for (key, i) in open_intents(&snap) {
-        let word = apply_one(p, &key, &i, &before)?;
-        report.acked.push((key, word));
-    }
     let ceiling = p.config.get(fleet::CEILING_KEY)?;
-    sync_knobs(p, &snap, ceiling)?;
     let prev = previous(&snap);
-    let (status, unchanged) = status_of(prev.as_ref(), &measure(&reading(ceiling)), host_shedding(&snap), now);
+    let measured = measure(&Reading { now, runs, rows, live, ceiling, claimable_ready });
+    let (status, unchanged) = status_of(prev.as_ref(), &measured, host_shedding(&snap), now);
     if unchanged {
-        return Ok(report);
+        return Ok(Report { published: false });
     }
     let rev = prev.and_then(|s| s.metadata.resource_version).unwrap_or_else(|| "0".into());
     let body = section_body(&status, now).to_string();
     lc_ok(p, "publish DwarfFleet/fleet", &argv(&["section", "publish-status", "--actor", fleet::OWNER, "--expect-rev", &rev, "--json", &body]))?;
-    report.published = true;
-    Ok(report)
+    Ok(Report { published: true })
 }
 
 #[cfg(test)]
@@ -405,21 +296,6 @@ mod tests {
         assert_eq!((runs[0].bead.as_str(), runs[0].start), ("sp-b", NOW - 110));
     }
 
-    #[test_id(tjnqwyj)]
-    #[test]
-    fn the_ceiling_the_config_holds_decides_set_already_applied_or_stale() {
-        let i = parse_intent(&json!({
-            "id": "1", "action": fleet::LOWER, "target": "knobs/DwarfFleet/fleet/max-live-dwarves-lower", "from": 3, "to": 2,
-            "moves": "utilisation_1h", "baseline": 0.1, "expected_effect": 0.1, "horizon": "65m",
-            "addresses": ["HostShedding"], "taken_at": "2026-10-31T19:40:00Z", "by": { "pass": "p", "lock_token": "1.0" },
-        }))
-        .unwrap();
-        assert_eq!(decide(&i, 3, 4), Step::Set(2));
-        assert_eq!(decide(&i, 2, 4), Step::AlreadyApplied);
-        assert!(matches!(decide(&i, 4, 4), Step::Refuse(m) if m.starts_with("stale")));
-        assert!(matches!(decide(&i, 9, 4), Step::Refuse(m) if m.starts_with("stale")), "a moved ceiling is stale before it is out of bounds");
-    }
-
     fn host_section(shedding: bool) -> Value {
         json!({ "section": {
             "apiVersion": "spira/v1", "kind": HOST_KIND,
@@ -461,75 +337,6 @@ mod tests {
         };
         assert!(host_shedding(&json!({ "sections": [published(Some(2))] })), "a shed in force raises what the fleet mirrors");
         assert!(!host_shedding(&json!({ "sections": [published(None)] })));
-    }
-
-    #[test_id(tni1916)]
-    #[test]
-    fn only_unacknowledged_dwarf_fleet_intents_are_open() {
-        let intent = |action: &str, ack: Value| {
-            let mut v = json!({
-                "id": "1", "action": action, "target": "knobs/x/y/z", "from": 3, "to": 4, "moves": "utilisation_1h", "baseline": 0.9,
-                "expected_effect": -0.1, "horizon": "65m", "addresses": [], "taken_at": "2026-10-31T19:40:00Z",
-                "by": { "pass": "p", "lock_token": "1.0" },
-            });
-            if !ack.is_null() {
-                v["ack"] = ack;
-            }
-            v
-        };
-        let acked = json!({ "at": "2026-10-31T19:41:00Z", "result": "applied", "observed_rev": 3 });
-        let snap = json!({ "intents": [
-            { "key": "intents/DwarfFleet/fleet/1", "intent": intent(fleet::RAISE, Value::Null) },
-            { "key": "intents/DwarfFleet/fleet/2", "intent": intent(fleet::RAISE, acked) },
-            { "key": "intents/Alarms/all/3", "intent": intent("retry-delivery", Value::Null) },
-            { "key": "intents/DwarfFleet/fleet/4", "intent": { "id": "4" } },
-            { "key": "not-an-intent-key", "intent": intent(fleet::RAISE, Value::Null) },
-        ]});
-        assert_eq!(open_intents(&snap).iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["intents/DwarfFleet/fleet/1"]);
-    }
-
-    /// The knobs a pass wrote, over a store whose snapshot holds `stored` as (raise, lower) and a
-    /// config whose ceiling is 4.
-    fn knobs_written(stored: (u64, u64)) -> Vec<String> {
-        struct Store(Value, std::cell::RefCell<Vec<String>>);
-        impl Lc for Store {
-            fn call(&self, args: &[String]) -> (i32, Value) {
-                match args[1].as_str() {
-                    "snapshot" => (0, self.0.clone()),
-                    "knob-init" => {
-                        self.1.borrow_mut().push(args[2].clone());
-                        (0, json!({}))
-                    }
-                    _ => (0, json!({})),
-                }
-            }
-        }
-        struct Four;
-        impl Config for Four {
-            fn get(&self, _: &str) -> Result<u64, String> {
-                Ok(4)
-            }
-            fn set(&self, _: &str, _: u64) -> Result<(), String> {
-                Err("no intent is open".into())
-            }
-        }
-        let knob = |action| knob_key(&format!("{}/{}", fleet::NAME, fleet::SECTION), action);
-        let knobs: serde_json::Map<String, Value> = [(knob(fleet::RAISE), json!(stored.0)), (knob(fleet::LOWER), json!(stored.1))].into_iter().collect();
-        let store = Store(json!({ "sections": [], "intents": [], "knobs": knobs }), Default::default());
-        run(&Ports { lc: &store, config: &Four, record: &|_| {} }, NOW, &[], &[], 0, 0).unwrap();
-        store.1.take()
-    }
-
-    #[test_id(ta1a0ml)]
-    #[test]
-    fn knobs_already_at_the_ceiling_are_not_written_again() {
-        assert_eq!(knobs_written((4, 4)), Vec::<String>::new());
-    }
-
-    #[test_id(tzrgwuy)]
-    #[test]
-    fn only_the_knob_that_differs_from_the_ceiling_is_written() {
-        assert_eq!(knobs_written((4, 3)), [knob_key(&format!("{}/{}", fleet::NAME, fleet::SECTION), fleet::LOWER)]);
     }
 
     #[test_id(t08yjmj)]

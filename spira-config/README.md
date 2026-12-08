@@ -125,9 +125,12 @@ different release still loads:
 - A field no registry file declares is ignored with "not known to this release".
 - An enum value this release does not know is set aside; the reader that needs it refuses later.
 
-`validate_strict`, used by the CLI and by `load_strict`, adds three rules: `id_prefix` is set whenever
-`[spira]` sets anything; the roster of personas covers the labels each partitioning persona needs; and every
-rostered persona declares a model.
+`validate_strict`, used by the CLI for a document on standard input, adds three rules: `id_prefix` is set
+whenever `[spira]` sets anything; the roster of personas covers the labels each partitioning persona needs;
+and every rostered persona declares a model. `load_strict` applies the first of them to a file.
+
+The library calls accept a partial document. The `validate` verb does not: it refuses, one line per key, every
+key that resolution would refuse as not declared (`resolve::undeclared_refusals`).
 
 A `[repo.<name>]` table carries `path`, `mode` (how work lands: `push`, `pr`, `hold`, `queue.forge`,
 `queue.local`; the reader `Registry::land` answers `queue` for `queue.forge`), `base`, `format`,

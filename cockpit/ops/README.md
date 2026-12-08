@@ -114,7 +114,8 @@ records and the installed hooks.
 | `<run>/.cockpit-heal-stamp` | `layout ensure` | Empty; its modification time rate-limits rebuild attempts |
 | `<run>/cockpit.moved` | tmux hooks installed by `layout ensure` | Empty; touched whenever the tmux layout changes. Read by `cockpit.ensure` and the `reconciler` crate |
 | `<run>/lcview/ui.json` | `lc-view tui` | The operator's folds, selection and scroll, written by rename |
-| `$XDG_RUNTIME_DIR/spira-cockpit/snapshot.json` | `lcgather::write_document`, called inside the scheduler | The ops document: one JSON `Snapshot` |
+| `$XDG_RUNTIME_DIR/spira-cockpit/snapshot.json` | `lcgather::write_document`, called inside the scheduler | The ops document: one JSON `Snapshot`, its log tails left empty |
+| `$XDG_RUNTIME_DIR/spira-cockpit/tails.json` | `lcgather::write_document` | The log tails of working beads, by bead id; `read_document` puts them in the `Snapshot` |
 
 `reply` and `resolve` own no files; they write comments, mail and lifecycle events through other crates.
 
@@ -189,11 +190,24 @@ The pane gathers nothing. The scheduler runs two groups of reads in its own proc
 `lcgather::Env`: a fast group (lifecycle rows, rounds, asks, live dwarves, VM runs, log tails, configuration)
 and a slow group (the state machine's edges and dwell times, and 24-hour counts). Each group keeps its last
 answer in a `Held`, so a source that fails shows its last good value with the error named.
-`write_document` merges the two and writes `snapshot.json` only when the content differs from the file apart
-from clock fields; otherwise it touches the file, so the file's age is the age of the last pass.
+`write_document` merges the two and writes `snapshot.json` only when what it shows differs from the last
+write apart from clock fields. The log tails go to `tails.json`, so a dwarf's growing log rewrites only that
+small file. The document's age is that of the later write of the two.
 
-`lcpane::run` is the pane's loop. It waits up to one second for input, then repaints when the document's
-inode or length changed, when `secs` have passed, or after a key, click or resize. Each repaint reads the
+A WORKING row's heartbeat (its `lease_until` and `updated_at`) and a probe that reads the same week again (its
+`observed_at`) do not rewrite the document by themselves. It is rewritten when the written lease has under half
+its length left, or the written observation is two thirds of the way to stale; `write_document` returns that
+time and the scheduler runs the tier again by then. So the written lease is never later than the store's, and
+never runs out while the store's is live. A heartbeat never changes the written `updated_at`, so it does not
+reorder RECENT.
+
+A repeated reading means the same percent, reset and seconds-to-full. The written full-at time stays with the
+written observation, so "full in" can read up to about ten minutes low until the next write. A reading with
+new seconds-to-full, which the probe computes for each new observation once it has an estimate, is a change
+and rewrites the document.
+
+`lcpane::run` is the pane's loop. It waits up to one second for input, then repaints when the inode or length
+of either file changed, when `secs` have passed, or after a key, click or resize. Each repaint reads the
 document, ages it against the clock (`aged`), derives a `View` (`lcview::view`: every count, grouping and
 ordering), and lays it out with `lctui::layout`. The loop starts no program, thread or store connection, and
 writes only `ui.json`. A document untouched for more than 300 seconds is flagged in the frame, and more

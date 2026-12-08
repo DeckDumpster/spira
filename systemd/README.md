@@ -23,8 +23,8 @@ nothing enables it; something else starts it when needed.
 |---|---|---|---|---|
 | `spira-runtime.service` | `spira-runtime serve`, the scheduler that hosts the loop's tasks. It sends watchdog pings; 30 seconds without one restarts it. | service (`notify`, always restarted) | enabled | user |
 | `spira-broker.service` | `mosquitto -c <run>/mosquitto.conf`, the message broker on a Unix socket. Every activation restarts it; its retained values persist. | service (`notify`, always restarted) | enabled | user |
-| `lc-serve.service` | `spira-lc serve <runtime-dir>/spira-lc/sock`, the lifecycle store's service as the operator's own user. Runs only when the store path exists. | service (`notify`, restarted on failure) | enabled, unless the system-user variant is installed | user |
-| `spira-lc.service` | `spira-lc serve` as its own Unix user `spira-lc`, with the store credential readable only to that user. | service (`simple`, restarted on failure) | the root installer's `--system-user` phase enables it | system |
+| `lc-serve.service` | `spira-lc serve <runtime-dir>/spira-lc/sock`, the lifecycle store's service as the operator's own user. Runs only when the store path exists. | service (`notify`, restarted on failure with no start limit) | enabled, unless the system-user variant is installed | user |
+| `spira-lc.service` | `spira-lc serve` as its own Unix user `spira-lc`, with the store credential readable only to that user. | service (`simple`, restarted on failure with no start limit) | the root installer's `--system-user` phase enables it | system |
 | `dolt-beads.service` | `dolt sql-server` over the store's data directory. Before start it runs `store-persist restore`; after stop, `store-persist pass --offline`. Refuses a manual stop. | service (`simple`, always restarted) | enabled when a Dolt data directory is configured | user |
 | `dolt-persist.service` | `store-persist run`, which syncs a RAM-backed store into its durable copy on an interval. | service (`simple`, always restarted) | enabled when a durable copy is configured | user |
 | `dolt-store-gc.service` | `spira-lc admin-store-gc`, an online collection of the live store. Up to four hours. | oneshot, on demand | the reconciler, when the store's mount runs short of space | user |
@@ -61,7 +61,8 @@ when the scheduler is wedged or absent.
 - **Placeholders.** `@SPIRA_PROD_ROOT@/bin/<name>` names a binary of the active release and
   `@SPIRA_PROD@/<name>.sh` or `@SPIRA_HOME@/<name>.sh` a script in its `spira/` directory.
 - **Restart limits.** Long-running services carry `StartLimitIntervalSec` and `StartLimitBurst`, so a unit
-  that cannot start ends in the failed state rather than looping.
+  that cannot start ends in the failed state rather than looping. The store servers (`lc-serve.service`,
+  `spira-lc.service`) are the exception: `StartLimitIntervalSec=0`, so they are redriven for as long as they fail.
 - **`[X-Spira]` and `X-Spira-*` lines.** These are read by the harness, not by systemd.
   `Plane=observability` marks a unit that is not part of the work path. `X-Spira-StartWhenChanged=` lists
   source paths whose change makes activation start the unit once. Activation restarts every running

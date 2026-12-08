@@ -119,8 +119,9 @@ pub fn scan(w: &dyn World, repos: &[Repo], state_of: &dyn Fn(&str) -> Option<Str
     for r in repos {
         let Some(root) = r.root.as_deref() else { continue };
         let g = Git(root);
+        let key = spira_config::git_refs::repository_key(root);
         let mine: Vec<(String, PathBuf, Option<String>)> = g
-            .held("worktree list", || g.try_worktrees())
+            .held_under(key.as_deref(), "worktree list", || g.try_worktrees())
             .unwrap_or_default()
             .into_iter()
             .filter(|(path, _)| path.starts_with(&root_dir) && *path != root_dir)
@@ -141,7 +142,7 @@ pub fn scan(w: &dyn World, repos: &[Repo], state_of: &dyn Fn(&str) -> Option<Str
                 TreeScan { id, path, branch, holder, state, merged_into: None, idle_secs }
             })
             .collect();
-        let landrefs = if trees.is_empty() { vec![] } else { merged_reads(w, &g, root, &mut trees) };
+        let landrefs = if trees.is_empty() { vec![] } else { merged_reads(w, &g, root, key.as_deref(), &mut trees) };
         out.push(RepoScan { name: r.name.clone(), root: root.to_path_buf(), landrefs, trees });
     }
     out
@@ -154,12 +155,12 @@ fn undecided(t: &TreeScan) -> bool {
 
 /// Fills `merged_into` of the undecided trees from one merged read per land ref, and answers
 /// the land refs: empty, and no git asked, when nothing is undecided.
-fn merged_reads(w: &dyn World, g: &Git, root: &Path, trees: &mut [TreeScan]) -> Vec<String> {
+fn merged_reads(w: &dyn World, g: &Git, root: &Path, key: Option<&str>, trees: &mut [TreeScan]) -> Vec<String> {
     if !trees.iter().any(undecided) {
         return vec![];
     }
     let landrefs = w.base(root).map(|b| b.landrefs).unwrap_or_default();
-    let merged: Vec<_> = landrefs.iter().map(|lr| (lr, g.held(&format!("merged {lr}"), || g.try_merged_under(lr, "refs/heads")).unwrap_or_default())).collect();
+    let merged: Vec<_> = landrefs.iter().map(|lr| (lr, g.held_under(key, &format!("merged {lr}"), || g.try_merged_under(lr, "refs/heads")).unwrap_or_default())).collect();
     for t in trees.iter_mut().filter(|t| undecided(t)) {
         t.merged_into = t.branch.as_ref().and_then(|b| merged.iter().find(|(_, set)| set.contains(b))).map(|(lr, _)| (*lr).clone());
     }

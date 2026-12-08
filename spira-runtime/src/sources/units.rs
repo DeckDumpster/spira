@@ -32,6 +32,10 @@ impl UnitCompletions for Counted {
         self.0.wake()
     }
 
+    fn settled(&self) -> bool {
+        self.0.settled()
+    }
+
     fn ran(&self) -> runtime::Result<Vec<UnitRan>> {
         self.0.ran()
     }
@@ -110,6 +114,48 @@ mod tests {
         let ran = UnitRan::from_event_kind(&got.kind).unwrap();
         assert_eq!(ran.handle, UnitHandle::of("planted.no_such_task", "r1").unwrap());
         assert_eq!(ran.key_for("planted.no_such_task").as_deref(), Some("r1"));
+    }
+
+    /// A manager with nothing in what it wakes the source for.
+    #[derive(Default)]
+    struct Settled {
+        asked: Arc<tokio::sync::Notify>,
+        drains: std::sync::atomic::AtomicU64,
+        wake: Arc<tokio::sync::Notify>,
+        wire: std::sync::OnceLock<(std::os::unix::net::UnixStream, std::os::unix::net::UnixStream)>,
+    }
+
+    impl UnitCompletions for Settled {
+        fn wake(&self) -> runtime::Result<Option<Wake>> {
+            let (end, _) = self.wire.get_or_init(|| std::os::unix::net::UnixStream::pair().unwrap());
+            Ok(Some(Wake { fd: end.try_clone().unwrap().into(), pending: self.wake.clone() }))
+        }
+        fn settled(&self) -> bool {
+            self.asked.notify_one();
+            true
+        }
+        fn ran(&self) -> runtime::Result<Vec<UnitRan>> {
+            self.drains.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.asked.notify_one();
+            Ok(vec![])
+        }
+    }
+
+    #[test_id(tp39ljk)]
+    #[tokio::test]
+    async fn the_registered_source_submits_no_pool_job_for_a_wake_its_manager_settles() {
+        let units = Arc::new(Settled::default());
+        let (tx, rx) = mpsc::channel(4);
+        let h = tokio::spawn(Box::new(over(units.clone(), Arc::new(VirtualClock::new(0)))).run(tx));
+        units.asked.notified().await;
+        for _ in 0..5 {
+            units.wake.notify_one();
+            units.asked.notified().await;
+        }
+        assert_eq!(units.drains.load(std::sync::atomic::Ordering::SeqCst), 1, "the first drain alone");
+        assert_eq!(runtime::offload::pool_jobs(NAME), 1);
+        h.abort();
+        drop(rx);
     }
 
     struct Counting(&'static str, Arc<std::sync::atomic::AtomicU64>);

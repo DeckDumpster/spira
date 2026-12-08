@@ -349,7 +349,7 @@ bead = "sp-94lbj.2"
 [[use_case]]
 id = "UC-landing-merge-queue-48"
 tier = "T2"
-statement = "Attribution is not fooled by a flake: a suite that is red once and green on a plain rerun ejects nobody, and a suite that stays red ejects the member that broke it."
+statement = "Who caused a red in a round is its mender's to say: a flaky answer ejects nobody, a returned answer ejects the members it names, and with no answer the round is held."
 
 [[use_case]]
 id = "UC-landing-merge-queue-49"

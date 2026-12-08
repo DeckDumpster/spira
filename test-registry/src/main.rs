@@ -39,7 +39,7 @@ fn run(args: &[String]) -> ExitCode {
     let cfg = test_registry::cli::with_run_default(spira_config::process::cfg, || {
         spira_config::resolve::run_dir_for_process().map(|d| d.display().to_string())
     });
-    let out = test_registry::cli::run_seeded(args, now, &cfg, &|p| test_registry::open(p), &test_registry::cli::git_walk, &runtime::ports::os_seed);
+    let out = test_registry::cli::run_seeded(args, now, &cfg, &|p| test_registry::open(p), &test_registry::cli::git_walk, &runtime::ports::os_seed, &spira_pub::report::Bus::Configured);
     if !out.stdout.is_empty() {
         println!("{}", out.stdout.trim_end_matches('\n'));
     }

@@ -56,7 +56,8 @@ pub struct Tree {
     /// and such a rule refuses rather than compare against nothing.
     pub base: Option<String>,
     deny_list: Option<String>,
-    gate_bead: Option<String>,
+    registry_waived: bool,
+    gate_bead: Vec<String>,
     reader: Option<GitReader>,
 }
 
@@ -127,7 +128,8 @@ impl Tree {
             entries,
             base: None,
             deny_list: None,
-            gate_bead: None,
+            registry_waived: false,
+            gate_bead: Vec::new(),
             reader: None,
         }
     }
@@ -144,18 +146,28 @@ impl Tree {
         self
     }
 
+    /// The same tree, whose caller is allowed to hand no deny list ([`args`]).
+    pub fn with_registry_waived(mut self, waived: bool) -> Tree {
+        self.registry_waived = waived;
+        self
+    }
+
+    pub fn registry_waived(&self) -> bool {
+        self.registry_waived
+    }
+
     pub fn deny_list(&self) -> Option<&str> {
         self.deny_list.as_deref()
     }
 
-    /// The same tree, with the item the gate is judging (`--gate-bead`).
-    pub fn with_gate_bead(mut self, id: Option<String>) -> Tree {
-        self.gate_bead = id;
+    /// The same tree, with the items being judged (`--gate-bead`): the gate's one, or a round's members.
+    pub fn with_gate_bead(mut self, ids: impl IntoIterator<Item = String>) -> Tree {
+        self.gate_bead = ids.into_iter().collect();
         self
     }
 
-    pub fn gate_bead(&self) -> Option<&str> {
-        self.gate_bead.as_deref()
+    pub fn is_gate_bead(&self, id: &str) -> bool {
+        self.gate_bead.iter().any(|b| b == id)
     }
 
     /// The same tree, answering git reads from `reader` instead of spawning git.

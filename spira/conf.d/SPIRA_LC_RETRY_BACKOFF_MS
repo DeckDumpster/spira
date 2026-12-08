@@ -1,0 +1,6 @@
+TYPE=u32
+GROUP=lc
+DOC=Milliseconds a store client pauses before it first sends again a call that was cut, dropped or refused; the pause doubles with each attempt.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_LC_RETRY_BACKOFF_MS:=50}"
+SPIRA_CONF_DEFAULT_EOF

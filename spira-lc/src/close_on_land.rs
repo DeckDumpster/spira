@@ -243,8 +243,9 @@ mod tests {
     fn the_retired_landstate_writer_is_not_called() {
         // Guard (sp-2c1n0): the ledger and `landing-pass mark` are deleted; this verb records
         // LANDED through the lifecycle record alone.
-        let src = include_str!("close_on_land.rs");
-        let needle = ["landing-pass", "\"mark\""].join("\", ");
+        let src = testkit::unwrapped_source(include_str!("close_on_land.rs"));
+        let needle = ["landing-pass", "\"mark\""].join("\",");
+        assert!(testkit::unwrapped_source("x(&[\n    \"landing-pass\",\n    \"mark\",\n])").contains(&needle));
         assert!(!src.contains(&needle), "close-on-land shells to the retired landstate writer again");
     }
 }

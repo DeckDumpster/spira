@@ -652,8 +652,8 @@ fn an_eject_red_on_the_release_verify_step_is_accepted_as_a_round_step() {
 #[test_id(t9191gq)]
 #[test]
 fn every_red_name_the_queue_attributes_is_a_listed_round_step() {
-    use crate::ops::round::{BUILD_RED, IMAGE_RED, LINT_RED, PREFLIGHT_RED, UNIT_RED};
-    for n in [BUILD_RED, LINT_RED, UNIT_RED, IMAGE_RED, PREFLIGHT_RED] {
+    use crate::ops::round::{BUILD_RED, LINT_RED, UNIT_RED};
+    for n in [BUILD_RED, LINT_RED, UNIT_RED, "fence-round-image", "fence-round-image-preflight"] {
         assert!(spira_config::round_step::is_step(n), "{n}");
     }
 }
@@ -3427,20 +3427,21 @@ fn an_incomplete_verdict_after_the_pass_is_judged_is_ignored_and_exits_ok() {
     assert_eq!(round_phase(&t), "ATTRIBUTING");
 }
 
-#[test_id(tkfff57)]
+/// A red on the round recipe says nothing about who caused it: whoever changed a recipe input, the
+/// round keeps its members, and a preflight red gets its mender.
+#[test_id(t2f3vqj)]
 #[test]
-fn an_image_red_ejects_the_member_that_moved_the_tag_and_nobody_when_none_did() {
-    let (t, _) = image_red_round(&["tb"]);
-    assert!(t.lib.has("bead_reopen sp-b eject-red"), "{:?}", t.lib.calls.borrow());
-    assert!(!t.lib.has("bead_reopen sp-a"), "{:?}", t.lib.calls.borrow());
-    let calls = t.lib.calls.borrow().clone();
-    assert!(calls.iter().any(|c| c.trim_end() == "bead_reopen sp-b eject-red"), "{calls:?}");
-    assert!(
-        calls.iter().filter(|c| c.starts_with("comment sp-b")).all(|c| !c.contains("held to proving")),
-        "{calls:?}"
-    );
-    let (t, _) = image_red_round(&[]);
-    assert!(!t.lib.has("bead_reopen"), "{:?}", t.lib.calls.borrow());
+fn a_round_recipe_red_ejects_nobody_whoever_changed_the_recipe() {
+    for movers in [&[][..], &["tb"][..], &["ta", "tb"][..]] {
+        for (t, red) in [(preflight_red_round(movers).0, "fence-round-image-preflight"), (image_red_round(movers).0, "fence-round-image")] {
+            assert!(!t.lib.has("bead_reopen"), "{red} {movers:?}: {:?}", t.lib.calls.borrow());
+            let members = kv_of(&t, "round").get("members").cloned().unwrap_or_default();
+            assert!(members.contains("sp-a") && members.contains("sp-b"), "{red} {movers:?}: {members}");
+            let calls = t.lib.calls.borrow();
+            let mender = calls.iter().any(|c| c.starts_with("create_bug") && c.contains(&format!("mend {red} red")));
+            assert_eq!(mender, red.ends_with("preflight"), "an absent image is no mender's to mend; {red} {movers:?}: {calls:?}");
+        }
+    }
 }
 
 #[test_id(t99dlt2)]
@@ -5350,6 +5351,30 @@ fn a_staged_round_whose_pass_was_red_is_not_attested() {
         "{}",
         t.out()
     );
+}
+
+#[test_id(tv72e3f)]
+#[test]
+fn a_promotion_that_is_not_attested_certifies_under_a_fresh_deny_list() {
+    let (t, n, s) = staged_behind_green();
+    *t.scripts.deny_list.borrow_mut() = Some(Ok("# at the staged pass\n".into()));
+    *t.scripts.round_vm_results.borrow_mut() = vec![("test-b.sh".into(), "red 1 2 fp p e 1".into())];
+    assert_eq!(t.run(&["round", "stage-test"]), 1);
+    assert_eq!(t.run(&["round", "land", &n]), 0, "{}", t.err());
+    t.lc.batch_states.borrow_mut().insert(n, ("LANDED".into(), "9".into()));
+    assert_eq!(t.run(&["round", "promote"]), 0, "{}", t.err());
+    t.lc.batch_states.borrow_mut().insert(s.clone(), ("CI_RUNNING".into(), "1".into()));
+    *t.scripts.deny_list.borrow_mut() = Some(Ok("# at certify\n".into()));
+    *t.scripts.round_vm_results.borrow_mut() = vec![("test-b.sh".into(), "ok 3 1 fp p e 0".into())];
+    t.scripts.calls.borrow_mut().clear();
+    assert_eq!(t.run(&["round", "certify", &s]), 0, "{}", t.err());
+    let calls = t.scripts.calls.borrow().clone();
+    let deny = calls
+        .iter()
+        .find(|c| c.starts_with("round-vm "))
+        .and_then(|vm| vm.split_whitespace().find_map(|w| w.strip_prefix("deny-list=")))
+        .expect("certify ran a VM under a deny list");
+    assert_eq!(fs::read_to_string(deny).unwrap(), "# at certify\n");
 }
 
 #[test_id(tg7jszi)]
@@ -8587,54 +8612,6 @@ fn image_red_round(movers: &[&str]) -> (T, String) {
     (t, batch)
 }
 
-#[test_id(tgetr36)]
-#[test]
-fn a_preflight_red_ejects_exactly_the_recipe_changing_member_with_the_fence_evidence() {
-    let (t, _) = preflight_red_round(&["tb"]);
-    assert!(
-        t.lib.has("bead_reopen sp-b eject-red"),
-        "{:?}",
-        t.lib.calls.borrow()
-    );
-    assert!(!t.lib.has("bead_reopen sp-a"), "{:?}", t.lib.calls.borrow());
-    let comment = t
-        .lib
-        .calls
-        .borrow()
-        .iter()
-        .find(|c| c.starts_with("comment sp-b"))
-        .cloned()
-        .unwrap_or_default();
-    assert!(
-        comment.contains("failing setup line: + nix profile install .#round-deps")
-            && comment.contains("flake.nix"),
-        "{comment}"
-    );
-    let members = kv_of(&t, "round")
-        .get("members")
-        .cloned()
-        .unwrap_or_default();
-    assert!(
-        members.contains("sp-a") && !members.contains("sp-b"),
-        "{members}"
-    );
-}
-
-#[test_id(tk09n3z)]
-#[test]
-fn a_preflight_red_with_no_recipe_changing_member_ejects_nobody() {
-    let (t, _) = preflight_red_round(&[]);
-    assert!(!t.lib.has("bead_reopen"), "{:?}", t.lib.calls.borrow());
-    let members = kv_of(&t, "round")
-        .get("members")
-        .cloned()
-        .unwrap_or_default();
-    assert!(
-        members.contains("sp-a") && members.contains("sp-b"),
-        "{members}"
-    );
-}
-
 fn touches(t: &T, tip: &str, file: &str) {
     t.git
         .stats
@@ -10302,18 +10279,6 @@ fn land_driven_again_refuses_when_the_record_is_not_on_the_landing_ref_or_names_
     t.git.ancestor("merged-tb", "local/main");
     let (rc, e) = err_of(&t, || t.run(&["round", "land", "r-other"]));
     assert_eq!(rc, 1, "another batch has no landing record: {e}");
-}
-
-#[test_id(tef6qut)]
-#[test]
-fn a_preflight_red_ejects_every_recipe_changing_member_and_names_them() {
-    let (t, _) = preflight_red_round(&["ta", "tb"]);
-    assert!(
-        t.lib.has("bead_reopen sp-a eject-red") && t.lib.has("bead_reopen sp-b eject-red"),
-        "{:?}",
-        t.lib.calls.borrow()
-    );
-    assert!(t.out().contains("ejected=sp-a,sp-b"), "{}", t.out());
 }
 
 /// sp-822b8l: a refused open names each member it did not admit as a typed stdout record
@@ -12016,26 +11981,6 @@ fn an_integration_rerun_that_is_red_replaces_the_earlier_record_and_makes_the_ro
     assert!(t.out().contains("red=unit-tests"), "{}", t.out());
 }
 
-#[test_id(t45gmo8)]
-#[test]
-fn a_comment_only_containerfile_edit_is_no_recipe_input_touched_and_a_run_edit_is() {
-    const CF: &str = "spira/testenv/Containerfile";
-    let t = round_world();
-    t.git.stat("b0", "ta", &[(CF, 1, 1)]);
-    t.git.stat("b0", "tb", &[(CF, 1, 1)]);
-    t.git.stat("b0", "tc", &[(CF, 1, 1), ("flake.nix", 1, 1)]);
-    for (tip, head) in [("ta", "# new\nFROM x\n"), ("tb", "FROM x\nRUN y\n"), ("tc", "# new\nFROM x\n")] {
-        t.git.files.borrow_mut().insert(format!("b0:{CF}"), "# old\nFROM x\n".into());
-        t.git.files.borrow_mut().insert(format!("{tip}:{CF}"), head.into());
-    }
-    t.with_world(|w| {
-        let touched = |tip: &str| crate::ops::round::recipe_inputs_touched(w, std::path::Path::new("r"), "b0", tip);
-        assert!(touched("ta").is_empty());
-        assert_eq!(touched("tb"), vec![CF.to_string()]);
-        assert_eq!(touched("tc"), vec!["flake.nix".to_string()]);
-    });
-}
-
 const FORCED_FENCES: &str = "step scripts/listed.sh\n";
 
 fn forced_reopen(t: &T, bead: &str) -> String {
@@ -12108,6 +12053,35 @@ fn certify_on_a_tree_with_no_suite_judges_an_integration_red_red_naming_integrat
     assert_eq!(t.run(&["round", "certify", &batch]), 1, "{}{}", t.out(), t.err());
     assert!(t.out().contains("unit-tests-cause=integration-tests: exit status 101"), "{}", t.out());
     assert!(!certified_tree_exists(&t));
+}
+
+#[test_id(t5swmvp)]
+#[test]
+fn a_staged_pass_runs_under_the_registry_snapshot_and_names_the_round_it_is_stacked_on() {
+    let (t, n, s) = staged_behind_green();
+    *t.scripts.deny_list.borrow_mut() = Some(Ok("# the staged snapshot\n".into()));
+    t.scripts.calls.borrow_mut().clear();
+    assert_eq!(t.run(&["round", "stage-test"]), 0, "{}", t.err());
+    let calls = t.scripts.calls.borrow().clone();
+    let vm = calls.iter().find(|c| c.starts_with("round-vm ")).expect("a VM ran");
+    assert!(vm.contains(&format!("round={s}/spira")), "{vm}");
+    assert!(vm.ends_with(&format!(" lint-batch={n}")), "{vm}");
+    let deny = vm.split_whitespace().find_map(|w| w.strip_prefix("deny-list=")).expect("a deny list");
+    assert_eq!(fs::read_to_string(deny).unwrap(), "# the staged snapshot\n");
+}
+
+#[test_id(tu9h086)]
+#[test]
+fn a_staged_pass_takes_no_vm_when_the_deny_list_cannot_be_resolved() {
+    let (t, _n, _s) = staged_behind_green();
+    *t.scripts.deny_list.borrow_mut() = Some(Err("registry unreadable".into()));
+    let before = vm_runs(&t);
+    assert_ne!(t.run(&["round", "stage-test"]), 0);
+    assert_eq!(vm_runs(&t), before);
+    assert!(t.err().contains("registry unreadable") && t.err().contains("queue round stage-test"), "{}", t.err());
+    let rec = kv_of(&t, "round-staged");
+    assert_eq!(rec["phase"], "fault");
+    assert!(!rec.contains_key("tested_tree"), "{rec:?}");
 }
 
 #[test_id(t9f2m8d)]

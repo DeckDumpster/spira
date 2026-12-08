@@ -85,7 +85,7 @@ agent client in its own terminal-multiplexer server, started by `concierge.sh` a
 
 | | Control store | Planning store |
 |---|---|---|
-| Holds | One lifecycle row per bead; delivery, batch, ask and mending rows; gate verdicts and readiness; claim and round locks; the audit log of every transition; conditions, incidents, sections and intents; the scheduler's journal; recorded work requests | Bead content: title, body, labels, priority, dependencies, notes; statute and runbook texts |
+| Holds | One lifecycle row per bead; delivery, batch, ask and mending rows; gate verdicts and readiness; claim and round locks; the audit log of every transition; conditions, incidents and sections; the scheduler's journal; recorded work requests | Bead content: title, body, labels, priority, dependencies, notes; statute and runbook texts |
 | Form | A revisioned key-value store in one SQLite file, written only by compare-and-set transactions | A Dolt SQL server |
 | Opened by | `spira-lc serve` alone; a second opener is refused | The Dolt server; harness code reaches it only through `spira-lc`'s content door |
 | Clients | `spira-store` (the socket client), `store-view` (an in-memory projection kept current by watch), the `spira-lc` program | The same client, through content verbs |
@@ -145,7 +145,8 @@ Notes on the path:
 - Landing a round archives its head under `refs/archive/rounds/<n>` in the repository, which is what
   `queue rollback-local` returns to.
 - Every request to the store server carries a deadline, `spira.lc_request_deadline_ms`. A request that
-  cannot finish inside it answers "cannot tell", which is safe to retry.
+  cannot finish inside it answers "cannot tell", which is safe to retry: the store client sends it again,
+  as it does through a restart, backing off until `spira.lc_retry_budget_ms` is spent.
 
 Read more: [dwarves and work](components/dwarves-and-work.md), [gates and tests](components/gates-and-tests.md),
 [rounds and landing](components/rounds-and-landing.md),

@@ -46,7 +46,7 @@ const ACTS_NOT_RUN: &[(&[&str], &str)] = &[
     (&["heimdall.watch.raise", "heimdall.watch.clear", "heimdall.watch.refresh", "heimdall.watch.fallback", "heimdall.watch.alarms"], "writes the broker alarm table, which the rig does not host"),
     (&["asks.verify.check"], "runs a shell predicate and closes through a composed verb the door does not serve"),
     (&["incident.settle.note", "incident.settle.label", "incident.settle.log"], "closes and notes through bd and verbs the door does not serve"),
-    (&["incident.alarms.page", "incident.alarms.note", "incident.alarms.floor_ask", "incident.alarms.retry", "incident.alarms.attempt"], "pages or mails through hosts the rig does not build"),
+    (&["incident.alarms.page", "incident.alarms.floor_ask", "incident.alarms.attempt"], "pages or mails through hosts the rig does not build"),
     (&["hel.sweep.pr_tip", "hel.sweep.send", "hel.sweep.content_on_base", "hel.sweep.close_on_land", "hel.sweep.archive", "hel.sweep.free_worktree", "hel.sweep.orphan_worktree", "hel.sweep.prune", "hel.reap_terminal.destroy_worktree", "hel.reap_terminal.remove_scratch", "hel.reap_terminal.prune", "hel.reap_stale.destroy_worktree", "hel.reap_stale.prune"], "removes worktrees and prunes checkouts the fixture does not hold"),
     (&["mail.tidy.archive"], "archives mail, and the rig builds no mail environment"),
     (&["duties.mail"], "mails the operator, and the rig builds no mail environment"),

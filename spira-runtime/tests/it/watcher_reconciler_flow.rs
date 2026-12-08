@@ -6,7 +6,7 @@ use spira_runtime::tasks::a::kit;
 use spira_runtime::watchers::reconciler_flow::*;
 
 fn registration() -> runtime::Registration {
-    ReconcilerFlow { interval_ms: 1_800_000, window_hours: 0.5, baseline_hours: 24.0, grace_secs: 1800, unobservable_grace_secs: 3600, rework_window_hours: 6.0, sentinel_timer_secs: 900, shadow_kinds: vec![] }.registration()
+    ReconcilerFlow { look_gap_ms: 300_000, window_hours: 0.5, baseline_hours: 24.0, grace_secs: 1800, unobservable_grace_secs: 3600, rework_window_hours: 6.0, sentinel_timer_secs: 900, shadow_kinds: vec![] }.registration()
 }
 
 fn backlog_grown_at(now: u64) -> FlowSnapshot {
@@ -23,6 +23,7 @@ fn backlog_grown_at(now: u64) -> FlowSnapshot {
         stage: Ok(Stage { dwell: vec![], round_health: (0, 4, 0, 40), rework: (0, 5, 30.0), regression: vec![] }),
         slots: Ok((slots, slots)),
         sentinel: Ok(10),
+        next_change: None,
     }
 }
 
@@ -91,7 +92,7 @@ fn room_under_the_pool_mails_through_handle_and_no_carry_is_unobservable() {
     let world = FlowSnapshot { slots: Ok((slots, slots)), ..backlog_grown_at(1000) };
     let rig = |limit: Option<i64>| {
         let world = world.clone();
-        let mut r = TaskRig::new(1, ReconcilerFlow { grace_secs: 0, ..ReconcilerFlow { interval_ms: 1_800_000, window_hours: 0.5, baseline_hours: 24.0, grace_secs: 0, unobservable_grace_secs: 3600, rework_window_hours: 6.0, sentinel_timer_secs: 900, shadow_kinds: vec![] } }.registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&world).unwrap())).double(MAIL, |m| Ok(m.into())).double(STATUS, |s| Ok(s.into()));
+        let mut r = TaskRig::new(1, ReconcilerFlow { grace_secs: 0, ..ReconcilerFlow { look_gap_ms: 300_000, window_hours: 0.5, baseline_hours: 24.0, grace_secs: 0, unobservable_grace_secs: 3600, rework_window_hours: 6.0, sentinel_timer_secs: 900, shadow_kinds: vec![] } }.registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&world).unwrap())).double(MAIL, |m| Ok(m.into())).double(STATUS, |s| Ok(s.into()));
         if let Some(held) = limit {
             let called = sentinel_call::Carry { task_limit: Some(sentinel::plan::TaskLimit { name: "pool".into(), limit: 6, held, holders: vec![] }), ..Default::default() };
             r.tick(sentinel_call::STREAM, EventKind::new(sentinel_call::STATE, &serde_json::to_string(&called).unwrap())).unwrap();

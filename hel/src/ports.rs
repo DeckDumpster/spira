@@ -94,6 +94,8 @@ pub trait World {
     /// The lifecycle row is terminal (LANDED, SUPERSEDED, DROPPED, DONE): it takes no further
     /// event. An unreadable record or a missing row is not terminal.
     fn lc_terminal(&self, id: &str) -> bool;
+    /// The live row holds an ask, so no landing can be recorded on it yet.
+    fn lc_asking(&self, id: &str) -> bool;
     /// `spira-lc content-on-base <id> <proof> hel`.
     fn content_on_base(&self, id: &str, proof: &str);
     /// The merged PR's head for `br`, if a PR for it is MERGED (`gh pr view`).

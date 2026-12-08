@@ -1,9 +1,10 @@
 //! T1–T6 for `incident.alarms`: the fixtures carry the store's real `section snapshot`
-//! (parsed sections and intents), which is what the crate's alarms pass reads.
+//! (parsed sections), which is what the crate's alarms pass reads.
 
 use std::collections::BTreeMap;
 
 use incident::alarms_pass::{self as ap, AttemptReading};
+use runtime::taskrig::TaskRig;
 use spira_runtime::tasks::b::incident_alarms::{self as task, Carry, Floor, IncidentAlarms as H, Snapshot};
 use spira_runtime::tasks::b::kit::{names, testing as t, Input};
 
@@ -40,17 +41,17 @@ fn lifecycle_below_floor(now_ms: u64) -> serde_json::Value {
     }, "freshness": { "state": "Fresh" } })
 }
 
-/// Nothing to page, no intents, the Alarms section
+/// Nothing to page, the Alarms section
 /// published as this pass would publish it.
 fn idle(now: u64) -> Snapshot {
     Snapshot {
-        section_snapshot: serde_json::json!({ "sections": [alarms_section(now)], "intents": [] }),
+        section_snapshot: serde_json::json!({ "sections": [alarms_section(now)] }),
         ..Snapshot::default()
     }
 }
 
 fn idle_carry() -> Carry {
-    Carry { knob_inited: true, ..Carry::default() }
+    Carry::default()
 }
 
 fn json(s: &Snapshot) -> String {
@@ -59,8 +60,112 @@ fn json(s: &Snapshot) -> String {
 
 #[test_id(t8h78bh)]
 #[test]
-fn t1_registered_boots_and_arms_a_60s_tick() {
-    t::t1_registered_and_boots::<H>(SET, MIN);
+fn t1_registered_boots_with_no_period_and_wakes_on_its_reads_its_file_and_its_republish_deadline() {
+    let (s, row) = registered(std::path::Path::new("run-fixture"));
+    let wake = spira_runtime::wake(row, &s);
+    assert_eq!((wake.period_ms, wake.backstop_ms, wake.min_gap_ms), (None, None, MIN));
+    assert_eq!(wake.reads, ["telemetry/sections/"]);
+    assert_eq!(wake.files, [tsd::family_path(&s.world.run_dir, "alarm-attempt")]);
+    let mut rig = rig_of(&s, row).double(task::OBSERVE, |_| Ok(json(&idle(0))));
+    boot(&mut rig);
+    assert_eq!(rig.engine().next_timer_at().filter(|at| *at <= MIN), Some(MIN), "the engine's sweep");
+    rig.advance(300_000).unwrap();
+    assert_eq!(observed_at(&rig), [0], "nothing is owed before the section's target latency");
+    rig.advance(1_000).unwrap();
+    assert_eq!(observed_at(&rig), [0, 301_000]);
+}
+
+/// The row as the service registers it, its cadence key pinned and its run directory `run`.
+fn registered(run: &std::path::Path) -> (spira_runtime::settings::Settings, &'static spira_runtime::tasks::Task) {
+    let mut s = spira_runtime::settings::fixture();
+    s.task_config.insert(task::CADENCE_KEY.into(), "60".into());
+    s.world.run_dir = run.to_path_buf();
+    (s, spira_runtime::tasks::all().find(|t| t.name == task::NAME).unwrap())
+}
+
+fn rig_of(s: &spira_runtime::settings::Settings, row: &spira_runtime::tasks::Task) -> TaskRig {
+    TaskRig::new(1, spira_runtime::waking(row, s, (row.build)(s))).unwrap().with_sweep()
+}
+
+fn boot(rig: &mut TaskRig) {
+    let (_, stream, kind) = H::boot();
+    rig.tick(stream, kind).unwrap();
+}
+
+fn observed_at(rig: &TaskRig) -> Vec<u64> {
+    rig.requested().iter().filter(|q| q.name == task::OBSERVE).map(|q| q.at).collect()
+}
+
+type Held = std::sync::Arc<std::sync::Mutex<(Option<serde_json::Value>, usize)>>;
+
+/// A snapshot of the Alarms section as the store holds it, plus `also`.
+fn holding(held: &Held, attempts: AttemptReading, also: Vec<serde_json::Value>) -> Result<String, String> {
+    let sections: Vec<serde_json::Value> = held.lock().unwrap().0.iter().map(|s| serde_json::json!({ "section": s, "freshness": { "state": "Fresh" } })).chain(also).collect();
+    serde_json::to_string(&Snapshot { section_snapshot: serde_json::json!({ "sections": sections }), attempts }).map_err(|e| e.to_string())
+}
+
+fn fresh_store() -> Held {
+    std::sync::Arc::new(std::sync::Mutex::new((Some(alarms_section(0)["section"].clone()), 0)))
+}
+
+#[test_id(tkh5zkl)]
+#[test]
+fn an_idle_hour_observes_only_at_the_sections_republish_deadline() {
+    let (s, row) = registered(std::path::Path::new("run-fixture"));
+    let held = fresh_store();
+    let seen = held.clone();
+    let mut rig = rig_of(&s, row).double(task::OBSERVE, move |_| holding(&seen, AttemptReading::default(), vec![])).double(task::PUBLISH, store_that_hears(held.clone()));
+    boot(&mut rig);
+    rig.advance(60 * MIN).unwrap();
+    assert_eq!(observed_at(&rig), (0..12u64).map(|n| n * 301_000).collect::<Vec<_>>());
+    assert_eq!(held.lock().unwrap().1, 11, "each deadline republishes the section");
+}
+
+#[test_id(t242zwj)]
+#[test]
+fn a_failed_attempt_appended_to_the_record_wakes_the_row_and_its_page_decision_runs() {
+    let run = testkit::TempDir::new("incident-alarms-attempt");
+    let (s, row) = registered(run.path());
+    let (held, dir) = (fresh_store(), run.path().to_path_buf());
+    let seen = held.clone();
+    let observe = move |_: &str| {
+        let attempts = tsd::alarm::read(&dir);
+        let raised = if attempts.is_empty() { vec![] } else { vec![wedged(0)] };
+        holding(&seen, AttemptReading::of(&attempts, 0), raised)
+    };
+    let mut rig = rig_of(&s, row).double(task::OBSERVE, observe).double(task::PUBLISH, store_that_hears(held.clone())).double(task::PAGE, |_| Ok("sp-ask".into()));
+    boot(&mut rig);
+    rig.advance(2 * MIN).unwrap();
+    assert_eq!(observed_at(&rig), [0]);
+    let failed = tsd::alarm::Attempt { at: 0, caller: "t".into(), kind: "page".into(), reference: "page:x".into(), outcome: tsd::alarm::Outcome::Failed { reason: "down".into() }, message: None };
+    failed.write(run.path(), "host").unwrap();
+    rig.deliver_files(&[&tsd::family_path(run.path(), "alarm-attempt").display().to_string()]).unwrap();
+    assert_eq!(observed_at(&rig), [0, 2 * MIN]);
+    assert_eq!(rig.requested().iter().filter(|q| q.name == task::PAGE).count(), 1);
+    assert_eq!(held.lock().unwrap().0.as_ref().unwrap()["status"]["undelivered"][0]["reference"], "page:x");
+}
+
+/// Fails call number `n` (from 0) and no other.
+fn fails_once(n: usize) -> impl Fn() -> Result<(), String> + Send + Sync {
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    move || if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == n { Err("store down".into()) } else { Ok(()) }
+}
+
+#[test_id(tes89um)]
+#[test]
+fn a_failed_observe_or_publish_at_the_deadline_is_asked_again_a_cadence_later() {
+    let (s, row) = registered(std::path::Path::new("run-fixture"));
+    let cases = [("the observe", 1, usize::MAX, 1), ("the first publish", usize::MAX, 0, 1), ("a quiet republish", usize::MAX, 1, 2)];
+    for (failing, observe_fails, publish_fails, deadline) in cases {
+        let held = fresh_store();
+        let (seen, hears, observe_gate, publish_gate) = (held.clone(), store_that_hears(held.clone()), fails_once(observe_fails), fails_once(publish_fails));
+        let mut rig = rig_of(&s, row)
+            .double(task::OBSERVE, move |_| observe_gate().and_then(|()| holding(&seen, AttemptReading::default(), vec![])))
+            .double(task::PUBLISH, move |input| publish_gate().and_then(|()| hears(input)));
+        boot(&mut rig);
+        rig.advance(deadline * 301_000 + MIN).unwrap();
+        assert_eq!(held.lock().unwrap().1, deadline as usize, "{failing}: the section is republished a cadence after the failure");
+    }
 }
 
 #[test_id(tg4sor9)]
@@ -99,9 +204,9 @@ fn t4_its_effects_are_runnable_and_the_module_spawns_nothing() {
 
 #[test_id(tqyh2q5)]
 #[test]
-fn t5_a_raised_page_on_raise_condition_pages_once_inside_the_window() {
+fn t5_a_raised_page_on_raise_condition_pages_once_per_raise() {
     let h = t::handler::<H>(SET);
-    let raised = Snapshot { section_snapshot: serde_json::json!({ "sections": [alarms_section(NOW), wedged(NOW)], "intents": [] }), ..idle(NOW) };
+    let raised = Snapshot { section_snapshot: serde_json::json!({ "sections": [alarms_section(NOW), wedged(NOW)] }), ..idle(NOW) };
     let (c, acts) = task::decide(&h.cfg, &idle_carry(), &Input::Observed(raised.clone()), NOW).unwrap();
     assert_eq!(names(&acts), [task::PAGE]);
     assert!(c.pages.iter().any(|p| p.section.contains("Probe")), "{:?}", c.pages);
@@ -112,26 +217,20 @@ fn t5_a_raised_page_on_raise_condition_pages_once_inside_the_window() {
 #[test_id(tb7l4b2)]
 #[test]
 fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
-    let rig = t::rig::<H>(1, SET, &json(&idle(0)));
+    let rig = t::rig::<H>(1, SET, &json(&below_floor(0)));
     let rows = spira_runtime::tasks::a::kit::assert_kept_as_rows(&rig, task::NAME);
-    assert!(rows.iter().any(|k| k == "knob_inited"), "{rows:?}");
-}
-
-#[test_id(txal9op)]
-#[test]
-fn a_boot_repeats_no_knob_init_and_misses_none() {
-    t::assert_boot_matches_an_unstopped_run::<H>(SET, vec![json(&idle(0))], |_| {});
+    assert!(rows.iter().any(|k| k == "pages"), "{rows:?}");
 }
 
 #[test_id(t4160o1)]
 #[test]
-fn a_boot_does_not_page_again_inside_the_page_window() {
-    let paged = json(&Snapshot { section_snapshot: serde_json::json!({ "sections": [alarms_section(0), wedged(0)], "intents": [] }), ..idle(0) });
+fn a_boot_does_not_page_a_raise_again() {
+    let paged = json(&Snapshot { section_snapshot: serde_json::json!({ "sections": [alarms_section(0), wedged(0)] }), ..idle(0) });
     t::assert_boot_matches_an_unstopped_run::<H>(SET, vec![paged.clone(), paged], |_| {});
 }
 
 fn below_floor(now: u64) -> Snapshot {
-    Snapshot { section_snapshot: serde_json::json!({ "sections": [alarms_section(now), lifecycle_below_floor(now)], "intents": [] }), ..idle(now) }
+    Snapshot { section_snapshot: serde_json::json!({ "sections": [alarms_section(now), lifecycle_below_floor(now)] }), ..idle(now) }
 }
 
 #[test_id(tuqufw0)]
@@ -173,7 +272,7 @@ fn decide_asks_a_lost_floor_ask_again_and_still_reads_a_failed_one_as_asked() {
     let floor = |f| Carry { floors: BTreeMap::from([(FLOOR_BINDING.to_string(), f)]), ..idle_carry() };
     let asking = floor(Floor::Asking);
     assert_eq!(task::decide(&h.cfg, &asking, &lost(task::FLOOR_ASK, "in"), NOW).unwrap(), (asking.clone(), asked_again(task::FLOOR_ASK, "in")));
-    for effect in [task::PAGE, task::NOTE, task::RETRY, task::KNOB_INIT, task::PUBLISH, task::ATTEMPT] {
+    for effect in [task::PAGE, task::PUBLISH, task::ATTEMPT] {
         assert_eq!(task::decide(&h.cfg, &asking, &lost(effect, "in"), NOW).unwrap(), (asking.clone(), vec![]), "{effect}");
     }
     let (next, acts) = task::decide(&h.cfg, &asking, &failed(task::FLOOR_ASK, "Lifecycle/all: why"), NOW).unwrap();
@@ -202,10 +301,10 @@ fn an_unchanged_alarms_reading_over_an_hour_commits_nothing() {
     let held = published.clone();
     let observe = move |_: &str| {
         let sections: Vec<serde_json::Value> = held.lock().unwrap().0.iter().map(|s| serde_json::json!({ "section": s, "freshness": { "state": "Fresh" } })).collect();
-        let snap = Snapshot { section_snapshot: serde_json::json!({ "sections": sections, "intents": [] }), ..Snapshot::default() };
+        let snap = Snapshot { section_snapshot: serde_json::json!({ "sections": sections }), ..Snapshot::default() };
         serde_json::to_string(&snap).map_err(|e| e.to_string())
     };
-    let mut rig = runtime::taskrig::TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, observe).double(task::PUBLISH, store_that_hears(published.clone())).double(task::KNOB_INIT, |_| Ok(String::new()));
+    let mut rig = runtime::taskrig::TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, observe).double(task::PUBLISH, store_that_hears(published.clone()));
     let (_, stream, kind) = spira_runtime::tasks::b::kit::boot::<H>();
     rig.tick(stream, kind).unwrap();
     for minute in 1..=75u64 {

@@ -743,16 +743,30 @@ mod pane_read_tests {
             include_str!("probes/unsent.rs"),
         ];
         let bounding = ["--id", "--parent", "--updated-after", "--closed-after", "--created-after"].map(|f| format!("\"{f}\""));
+        // The unit judged is the argument list: the innermost brackets round the flag.
+        fn unmatched(mut bytes: impl Iterator<Item = u8>, nest: &[u8], leave: &[u8]) -> Option<usize> {
+            let mut depth = 0;
+            bytes.position(|b| {
+                let found = leave.contains(&b) && depth == 0;
+                depth += i32::from(nest.contains(&b)) - i32::from(leave.contains(&b));
+                found
+            })
+        }
         let hits = |s: &str| {
-            s.lines()
-                .filter(|l| !l.trim_start().starts_with("//") && l.contains(&["\"-", "-all\""].concat()) && !bounding.iter().any(|b| l.contains(b.as_str()))
-                    && !l.contains("\"--limit\", \"1\""))
+            let code = testkit::unwrapped_source(s);
+            code.match_indices(&["\"-", "-all\""].concat())
+                .filter(|&(at, _)| {
+                    let before = unmatched(code[..at].bytes().rev(), b"])", b"[(");
+                    let after = unmatched(code[at..].bytes(), b"[(", b"])");
+                    let args = &code[before.map_or(0, |n| at - n)..after.map_or(code.len(), |n| at + n)];
+                    !bounding.iter().any(|b| args.contains(b.as_str())) && !args.contains("\"--limit\",\"1\"")
+                })
                 .count()
         };
-        for planted in ["x(&[\"list\", \"--all\", \"--limit\", \"0\"])", "x(&[\"list\", \"--all\", \"--limit\", \"100000\"])"] {
+        for planted in ["x(&[\"list\", \"--all\", \"--limit\", \"0\"])", "x(&[\"list\", \"--all\", \"--limit\", \"100000\"])", "x(&[\n    \"list\",\n    \"--all\",\n]); y(&[\"--id\"])"] {
             assert_eq!(hits(planted), 1, "matcher must see a planted offender: {planted}");
         }
-        assert_eq!(hits("x(&[\"list\", \"--all\", \"--limit\", \"0\", \"--updated-after\", d])"), 0);
+        assert_eq!(hits("x(&[\n    \"--all\",\n    f(a),\n    \"--updated-after\",\n    d,\n])"), 0);
         for p in probes {
             assert_eq!(hits(p), 0);
         }

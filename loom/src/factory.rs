@@ -282,7 +282,7 @@ pub async fn gather(client: LcClient, views: Option<&Projection>, budget: Durati
     let observed = async {
         let cfg = sensing.transitions.clone()?;
         let (lc, run, window, releases, cfg_repo, repo_map) = (
-            client.within(budget),
+            client.at_most(budget),
             std::path::PathBuf::from(run),
             cfg.window_s(),
             cfg.releases.clone(),

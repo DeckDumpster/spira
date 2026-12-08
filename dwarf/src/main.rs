@@ -136,7 +136,7 @@ fn run_fast_tier(args: &[String]) -> i32 {
     let original: BTreeMap<String, String> = std::env::vars().collect();
     let env = Env::new(original.clone(), original);
     let (git, exec) = (RealGit { env: &env }, RealExec { env: &env, timeout: None });
-    match dwarf::fast_tier::red(&git, &exec, Path::new(repo), Path::new(work), branch, base, true) {
+    match dwarf::fast_tier::red(&git, &exec, Path::new(repo), Path::new(work), branch, base, branch.strip_prefix("spira/").unwrap_or_default(), true) {
         Some(red) => {
             println!("{}", red.text);
             if red.harness { 3 } else { 1 }

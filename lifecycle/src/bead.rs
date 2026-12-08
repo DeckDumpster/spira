@@ -236,6 +236,10 @@ pub struct LifecycleRow {
     /// its owner ends it, or the row leaves the claimable and working states.
     #[serde(default)]
     pub takeover: Option<Takeover>,
+    /// The deny list the gate red that sent this row to REWORK at `tip` was judged under. Kept
+    /// through a claim and its release; dropped when the row moves anywhere else.
+    #[serde(default)]
+    pub red_deny: Option<String>,
 }
 
 /// Who reserved the row (`by`) and the session that must end the reservation (`owner`).
@@ -303,6 +307,7 @@ impl LifecycleRow {
             manual_hold: None,
             ask_since: None,
             takeover: None,
+            red_deny: None,
         }
     }
 }
@@ -368,7 +373,14 @@ pub enum BeadEventKind {
     GatePass { tip: String, gate_key: String },
     /// `step` and `message` name where the gate went red (the fence or suite, and its last output
     /// line); absent on a red whose producer saw neither.
-    GateRed { tip: String, reason: GateRedReason, #[serde(default, skip_serializing_if = "Option::is_none")] step: Option<String>, #[serde(default, skip_serializing_if = "Option::is_none")] message: Option<String> },
+    /// `deny` names the deny list the red was judged under; absent on a red no deny list shaped.
+    GateRed { tip: String, reason: GateRedReason, #[serde(default, skip_serializing_if = "Option::is_none")] step: Option<String>, #[serde(default, skip_serializing_if = "Option::is_none")] message: Option<String>, #[serde(default, skip_serializing_if = "Option::is_none")] deny: Option<String> },
+    /// A REWORK row's red tip passed a later gate judged under another deny list: back to
+    /// SUBMITTED at that tip, with the red withdrawn. Legal only while the row records `red_deny`.
+    Rejudged { tip: String },
+    /// A REWORK row's red tip was judged red again; the row stays REWORK and records the new
+    /// red. `deny` must differ from the recorded one: the same inputs are never judged twice.
+    RejudgeRed { tip: String, reason: GateRedReason, #[serde(default, skip_serializing_if = "Option::is_none")] step: Option<String>, #[serde(default, skip_serializing_if = "Option::is_none")] message: Option<String>, #[serde(default, skip_serializing_if = "Option::is_none")] deny: Option<String> },
     GateInfra { tip: String },
     /// The gate at `tip` certifies nothing: no verdict on the tree, recorded as
     /// [`CERTIFIES_NOTHING_MARK`]. The state does not move.
@@ -426,6 +438,10 @@ pub enum BeadEventKind {
     /// carries (the whole stack, replacing any recorded one) and `stack_depth` is the caller's, as
     /// for `Claim`. Refused above `stack_max_depth`, with an empty stack, or naming the row itself.
     StackOn { stack: Stack, stack_depth: u32, stack_max_depth: u32 },
+    /// The branch of a WORKING row no longer carries some of its prerequisites: `stack` is what
+    /// remains. It only removes: every entry is one the row records, at the same
+    /// tip, fewer than it records, and `stack_depth` is 0 exactly when none remain.
+    Unstack { stack: Stack, stack_depth: u32 },
     /// The prerequisite `prereq`, whose `tip` this SUBMITTED or CERTIFIED row's stack names, was
     /// withdrawn: the row goes to REWORK with reason `base_withdrawn: <prereq> <tip>`.
     BaseWithdrawn { prereq: String, tip: String },
@@ -592,6 +608,18 @@ fn base_withdrawn(row: &LifecycleRow, prereq: &str, tip: &str) -> Outcome<Lifecy
 /// Prefix of the reason a stacked row carries once the prerequisite whose tip it names was withdrawn.
 pub const BASE_WITHDRAWN_MARK: &str = "base_withdrawn: ";
 
+fn unstack(row: &LifecycleRow, kind: &BeadEventKind, stack: &Stack, stack_depth: u32) -> Outcome<LifecycleRow> {
+    let only_removes = stack.len() < row.stack.len() && stack.iter().all(|(id, tip)| row.stack.get(id) == Some(tip));
+    if !only_removes || stack.is_empty() != (stack_depth == 0) {
+        return illegal(row, kind);
+    }
+    let mut new = row.clone();
+    new.stack = stack.clone();
+    new.stack_depth = stack_depth;
+    new.version += 1;
+    Outcome::applied(new)
+}
+
 fn depth_exceeded(row: &LifecycleRow, depth: u32, max: u32) -> Outcome<LifecycleRow> {
     Outcome::refuse(row.clone(), Refusal::DepthExceeded { depth, max })
 }
@@ -651,6 +679,15 @@ pub fn apply(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow> {
         out.row.holder = None;
         out.row.persona = None;
         out.row.lease_until = None;
+    }
+    let red_again = matches!(ev.kind, BeadEventKind::GateRed { .. });
+    let moved_off_the_red = match out.row.state {
+        BeadState::Working => false,
+        BeadState::Rework => entered && row.state != BeadState::Working && !red_again,
+        _ => entered,
+    };
+    if out.applied && moved_off_the_red {
+        out.row.red_deny = None;
     }
     if out.applied && row.takeover.is_some() && out.row.takeover == row.takeover {
         let kept = matches!(ev.kind, BeadEventKind::Release | BeadEventKind::HolderDead | BeadEventKind::Takeover { .. });
@@ -989,6 +1026,8 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
         | BeadEventKind::Done { .. }
         | BeadEventKind::GatePass { .. }
         | BeadEventKind::GateRed { .. }
+        | BeadEventKind::Rejudged { .. }
+        | BeadEventKind::RejudgeRed { .. }
         | BeadEventKind::GateInfra { .. }
         | BeadEventKind::GateNothing { .. }
         | BeadEventKind::Deliver
@@ -996,6 +1035,7 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
         | BeadEventKind::Returned { .. }
         | BeadEventKind::Requeued { .. }
         | BeadEventKind::StackOn { .. }
+        | BeadEventKind::Unstack { .. }
         | BeadEventKind::BaseWithdrawn { .. } => primary_transition(row, &ev.kind),
 
         BeadEventKind::Resubmit { tip, break_glass } => {
@@ -1117,7 +1157,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             }
             Release | HolderDead | Submit { .. } | GatePass { .. } | GateRed { .. }
             | GateInfra { .. } | GateNothing { .. } | Deliver | Delivered { .. } | Returned { .. } | Requeued { .. }
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | StackOn { .. } | BaseWithdrawn { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } => illegal(row, kind),
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | StackOn { .. } | Unstack { .. } | BaseWithdrawn { .. } | Absolve { .. } | Reverted { .. } | Rejudged { .. } | RejudgeRed { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } => illegal(row, kind),
         },
 
         BeadState::Open => illegal(row, kind),
@@ -1172,6 +1212,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 Outcome::applied(new)
             }
             Delivered { merge_sha, proof: _ } => landed_under_holder(row, merge_sha),
+            Unstack { stack, stack_depth } => unstack(row, kind, stack, *stack_depth),
             StackOn { stack, stack_depth, stack_max_depth } => {
                 if stack.is_empty() || *stack_depth == 0 || stack.contains_key(&row.bead_id) {
                     return illegal(row, kind);
@@ -1187,7 +1228,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             }
             Claim { .. } | GatePass { .. } | GateRed { .. } | GateInfra { .. } | GateNothing { .. } | Deliver
             | Returned { .. } | Requeued { .. }
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | BaseWithdrawn { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => illegal(row, kind),
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | BaseWithdrawn { .. } | Absolve { .. } | Reverted { .. } | Rejudged { .. } | RejudgeRed { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => illegal(row, kind),
         },
 
         BeadState::Submitted => match kind {
@@ -1230,13 +1271,14 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 new.version += 1;
                 Outcome::applied(new)
             }
-            GateRed { tip, reason, .. } => {
+            GateRed { tip, reason, deny, .. } => {
                 if row.tip.as_deref() != Some(tip.as_str()) {
                     return tip_mismatch(row, tip);
                 }
                 let mut new = row.clone();
                 new.holds.remove(&HoldKind::Wait);
                 new.state = BeadState::Rework;
+                new.red_deny = deny.clone();
                 new.reason = Some(reason.as_str().to_string());
                 if gate_red_bars_tip(*reason) {
                     new.ejected_red_tip = row.tip.clone();
@@ -1291,7 +1333,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             BaseWithdrawn { prereq, tip } => base_withdrawn(row, prereq, tip),
             Claim { .. } | Release | Done { .. } | Delivered { .. }
             | Returned { .. } | Requeued { .. }
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | StackOn { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } => illegal(row, kind),
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | StackOn { .. } | Unstack { .. } | Absolve { .. } | Reverted { .. } | Rejudged { .. } | RejudgeRed { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } => illegal(row, kind),
         },
 
         BeadState::Certified => match kind {
@@ -1317,12 +1359,13 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 new.version += 1;
                 Outcome::applied(new)
             }
-            GateRed { tip, reason, .. } => {
+            GateRed { tip, reason, deny, .. } => {
                 if row.tip.as_deref() != Some(tip.as_str()) {
                     return tip_mismatch(row, tip);
                 }
                 let mut new = row.clone();
                 new.state = BeadState::Rework;
+                new.red_deny = deny.clone();
                 new.gate_key = None;
                 new.reason = Some(reason.as_str().to_string());
                 if gate_red_bars_tip(*reason) {
@@ -1334,7 +1377,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             BaseWithdrawn { prereq, tip } => base_withdrawn(row, prereq, tip),
             Claim { .. } | Release | HolderDead | Done { .. } | GatePass { .. }
             | GateInfra { .. } | GateNothing { .. } | Delivered { .. } | Returned { .. } | Requeued { .. }
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | StackOn { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => {
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | StackOn { .. } | Unstack { .. } | Absolve { .. } | Reverted { .. } | Rejudged { .. } | RejudgeRed { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => {
                 illegal(row, kind)
             }
         },
@@ -1393,7 +1436,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             }
             Claim { .. } | Release | HolderDead | Submit { .. } | Done { .. } | GatePass { .. }
             | GateInfra { .. } | GateNothing { .. } | Deliver
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | StackOn { .. } | BaseWithdrawn { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => illegal(row, kind),
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | StackOn { .. } | Unstack { .. } | BaseWithdrawn { .. } | Absolve { .. } | Reverted { .. } | Rejudged { .. } | RejudgeRed { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => illegal(row, kind),
         },
 
         BeadState::Rework => match kind {
@@ -1432,9 +1475,43 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 Outcome::applied(new)
             }
             Delivered { merge_sha, proof: _ } => landed_under_holder(row, merge_sha),
+            Rejudged { tip } => {
+                if row.tip.as_deref() != Some(tip.as_str()) {
+                    return tip_mismatch(row, tip);
+                }
+                if row.red_deny.is_none() {
+                    return illegal(row, kind);
+                }
+                let mut new = row.clone();
+                new.state = BeadState::Submitted;
+                new.holds.remove(&HoldKind::Wait);
+                new.gate_key = None;
+                new.reason = None;
+                if row.ejected_red_tip.as_deref() == Some(tip.as_str()) {
+                    new.ejected_red_tip = None;
+                }
+                new.version += 1;
+                Outcome::applied(new)
+            }
+            RejudgeRed { tip, reason, deny, .. } => {
+                if row.tip.as_deref() != Some(tip.as_str()) {
+                    return tip_mismatch(row, tip);
+                }
+                if row.red_deny.is_none() || row.red_deny == *deny {
+                    return illegal(row, kind);
+                }
+                let mut new = row.clone();
+                new.reason = Some(reason.as_str().to_string());
+                new.red_deny = deny.clone();
+                if gate_red_bars_tip(*reason) {
+                    new.ejected_red_tip = row.tip.clone();
+                }
+                new.version += 1;
+                Outcome::applied(new)
+            }
             Release | HolderDead | Submit { .. } | Done { .. } | GatePass { .. } | GateRed { .. }
             | GateInfra { .. } | GateNothing { .. } | Deliver | Returned { .. } | Requeued { .. }
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | StackOn { .. } | BaseWithdrawn { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } => illegal(row, kind),
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | StackOn { .. } | Unstack { .. } | BaseWithdrawn { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } => illegal(row, kind),
         },
 
         // Terminal states: every primary event is illegal here, because there is no
@@ -1447,7 +1524,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             Claim { .. } | Release | HolderDead | Submit { .. } | Done { .. } | GatePass { .. }
             | GateRed { .. } | GateInfra { .. } | GateNothing { .. } | Deliver | Delivered { .. } | Returned { .. }
             | Requeued { .. }
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | StackOn { .. } | BaseWithdrawn { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => terminal(row),
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | StackOn { .. } | Unstack { .. } | BaseWithdrawn { .. } | Absolve { .. } | Reverted { .. } | Rejudged { .. } | RejudgeRed { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => terminal(row),
         },
     }
 }
@@ -1568,6 +1645,8 @@ fn kind_name(kind: &BeadEventKind) -> &'static str {
         BeadEventKind::Done { .. } => "Done",
         BeadEventKind::GatePass { .. } => "GatePass",
         BeadEventKind::GateRed { .. } => "GateRed",
+        BeadEventKind::Rejudged { .. } => "Rejudged",
+        BeadEventKind::RejudgeRed { .. } => "RejudgeRed",
         BeadEventKind::GateInfra { .. } => "GateInfra",
         BeadEventKind::GateNothing { .. } => "GateNothing",
         BeadEventKind::Deliver => "Deliver",
@@ -1589,6 +1668,7 @@ fn kind_name(kind: &BeadEventKind) -> &'static str {
         BeadEventKind::Sifted { .. } => "Sifted",
         BeadEventKind::Restack { .. } => "Restack",
         BeadEventKind::StackOn { .. } => "StackOn",
+        BeadEventKind::Unstack { .. } => "Unstack",
         BeadEventKind::BaseWithdrawn { .. } => "BaseWithdrawn",
         BeadEventKind::Absolve { .. } => "Absolve",
         BeadEventKind::Resubmit { .. } => "Resubmit",
@@ -1613,7 +1693,9 @@ fn edge_probes() -> Vec<BeadEventKind> {
         BeadEventKind::Submit { tip: OTHER_TIP.into() },
         BeadEventKind::Done { delivers: "d".into() },
         BeadEventKind::GatePass { tip: TIP.into(), gate_key: "k".into() },
-        BeadEventKind::GateRed { tip: TIP.into(), reason: GateRedReason::SuitesFailed, step: None, message: None },
+        BeadEventKind::GateRed { tip: TIP.into(), reason: GateRedReason::SuitesFailed, step: None, message: None, deny: None },
+        BeadEventKind::Rejudged { tip: TIP.into() },
+        BeadEventKind::RejudgeRed { tip: TIP.into(), reason: GateRedReason::SuitesFailed, step: None, message: None, deny: Some("probe".into()) },
         BeadEventKind::GateInfra { tip: TIP.into() },
         BeadEventKind::GateNothing { tip: TIP.into() },
         BeadEventKind::Deliver,
@@ -1634,6 +1716,7 @@ fn edge_probes() -> Vec<BeadEventKind> {
         BeadEventKind::Sifted { tip: TIP.into() },
         BeadEventKind::Restack { tip: TIP.into(), stack: Stack::from([("sp-base".to_string(), "t0".to_string())]), stack_depth: 1 },
         BeadEventKind::StackOn { stack: Stack::from([("sp-base".to_string(), "t0".to_string())]), stack_depth: 1, stack_max_depth: 4 },
+        BeadEventKind::Unstack { stack: Stack::new(), stack_depth: 0 },
         BeadEventKind::BaseWithdrawn { prereq: "sp-base".into(), tip: "t0".into() },
         BeadEventKind::Absolve { tip: TIP.into(), break_glass: BreakGlass::default() },
         BeadEventKind::Resubmit { tip: TIP.into(), break_glass: BreakGlass { reason: "r".into(), evidence: "e".into(), evidence_tip: TIP.into() } },
@@ -1683,6 +1766,7 @@ pub fn legal_edges() -> Vec<LegalEdge> {
             row.holder = Some("h".into());
             row.lease_until = Some(1);
             row.reason = from_submitted.then(|| FROM_SUBMITTED.to_string());
+            row.red_deny = (state == BeadState::Rework).then(|| "d".to_string());
             for kind in edge_probes() {
                 let ev = BeadEvent { expect: state, version: row.version, kind, actor: "h".into(), at: Some(0) };
                 let out = apply(&row, &ev);
@@ -1724,6 +1808,67 @@ mod tests {
         BeadState::Done,
     ];
 
+    fn red_row(deny: Option<&str>) -> LifecycleRow {
+        let mut r = row(BeadState::Submitted);
+        r.tip = Some(TIP.into());
+        let red = BeadEventKind::GateRed { tip: TIP.into(), reason: GateRedReason::SuitesFailed, step: None, message: None, deny: deny.map(String::from) };
+        apply(&r, &ev(BeadState::Submitted, r.version, red)).row
+    }
+
+    fn send(r: &LifecycleRow, kind: BeadEventKind) -> Outcome<LifecycleRow> {
+        apply(r, &ev(r.state, r.version, kind))
+    }
+
+    fn red_again(deny: &str) -> BeadEventKind {
+        BeadEventKind::RejudgeRed { tip: TIP.into(), reason: GateRedReason::Syntax, step: None, message: None, deny: Some(deny.into()) }
+    }
+
+    fn claim() -> BeadEventKind {
+        BeadEventKind::Claim { holder: "h".into(), lease_until: 1, stack: Stack::new(), stack_depth: 0, stack_max_depth: 4, persona: None, directed: None, account: None }
+    }
+
+    #[test_id(tkuhzjv)]
+    #[test]
+    fn a_rejudged_red_tip_goes_back_to_submitted_with_the_red_withdrawn() {
+        let r = red_row(Some("d1"));
+        assert_eq!((r.state, r.red_deny.as_deref(), r.ejected_red_tip.as_deref()), (BeadState::Rework, Some("d1"), Some(TIP)));
+        let out = send(&r, BeadEventKind::Rejudged { tip: TIP.into() });
+        assert!(out.applied);
+        assert_eq!((out.row.state, out.row.red_deny, out.row.ejected_red_tip, out.row.tip.as_deref()), (BeadState::Submitted, None, None, Some(TIP)));
+    }
+
+    #[test_id(tscenpz)]
+    #[test]
+    fn a_second_red_stays_rework_and_records_the_new_deny_list_but_never_the_same_one() {
+        let r = red_row(Some("d1"));
+        assert!(!send(&r, red_again("d1")).applied, "the same inputs are not judged twice");
+        let out = send(&r, red_again("d2"));
+        assert!(out.applied);
+        assert_eq!((out.row.state, out.row.red_deny.as_deref(), out.row.reason.as_deref()), (BeadState::Rework, Some("d2"), Some("syntax")));
+    }
+
+    #[test_id(tosoxip)]
+    #[test]
+    fn a_rejudge_records_nothing_on_a_claimed_row_another_tip_or_a_red_no_deny_list_shaped() {
+        let claimed = send(&red_row(Some("d1")), claim()).row;
+        let moved = BeadEventKind::Rejudged { tip: OTHER_TIP.into() };
+        for (r, kind) in [(claimed.clone(), BeadEventKind::Rejudged { tip: TIP.into() }), (claimed, red_again("d2")), (red_row(Some("d1")), moved), (red_row(None), BeadEventKind::Rejudged { tip: TIP.into() })] {
+            assert!(!send(&r, kind.clone()).applied, "{:?} {kind:?}", r.state);
+        }
+    }
+
+    #[test_id(t0adjj9)]
+    #[test]
+    fn the_recorded_deny_list_survives_a_released_claim_and_no_other_way_back_to_rework() {
+        let released = send(&send(&red_row(Some("d1")), claim()).row, BeadEventKind::Release).row;
+        assert_eq!(released.red_deny.as_deref(), Some("d1"));
+        let submitted = send(&send(&red_row(Some("d1")), claim()).row, BeadEventKind::Submit { tip: OTHER_TIP.into() }).row;
+        assert_eq!(submitted.red_deny, None);
+        let mut round = red_row(Some("d1"));
+        round.state = BeadState::InDelivery;
+        assert_eq!(send(&round, BeadEventKind::Returned { reason: ReturnedReason::BatchEjectedRed }).row.red_deny, None);
+    }
+
     fn sample_kinds() -> Vec<BeadEventKind> {
         vec![
             BeadEventKind::Phase { phase: DwarfPhase::Session },
@@ -1733,6 +1878,7 @@ mod tests {
             BeadEventKind::Sifted { tip: "1111111111111111111111111111111111111111".into() },
             BeadEventKind::Restack { tip: "1111111111111111111111111111111111111111".into(), stack: Stack::from([("sp-base".to_string(), "t0".to_string())]), stack_depth: 1 },
             BeadEventKind::StackOn { stack: Stack::from([("sp-base".to_string(), "t0".to_string())]), stack_depth: 1, stack_max_depth: 4 },
+            BeadEventKind::Unstack { stack: Stack::new(), stack_depth: 0 },
             BeadEventKind::BaseWithdrawn { prereq: "sp-base".into(), tip: "t0".into() },
             BeadEventKind::Absolve { tip: "1111111111111111111111111111111111111111".into(), break_glass: BreakGlass::default() },
             BeadEventKind::Resubmit { tip: "1111111111111111111111111111111111111111".into(), break_glass: BreakGlass::default() },
@@ -1742,7 +1888,7 @@ mod tests {
             BeadEventKind::Submit { tip: "1111111111111111111111111111111111111111".into() },
             BeadEventKind::Done { delivers: "d".into() },
             BeadEventKind::GatePass { tip: "1111111111111111111111111111111111111111".into(), gate_key: "k".into() },
-            BeadEventKind::GateRed { tip: "1111111111111111111111111111111111111111".into(), reason: GateRedReason::SuitesFailed, step: None, message: None },
+            BeadEventKind::GateRed { tip: "1111111111111111111111111111111111111111".into(), reason: GateRedReason::SuitesFailed, step: None, message: None, deny: None },
             BeadEventKind::GateInfra { tip: "1111111111111111111111111111111111111111".into() },
             BeadEventKind::GateNothing { tip: "1111111111111111111111111111111111111111".into() },
             BeadEventKind::Deliver,
@@ -1844,7 +1990,7 @@ mod tests {
         assert_eq!((r.sessions, r.worked_s), (1, 0), "a renewal is neither an entry nor an exit");
         let r = step(&r, BeadEventKind::Submit { tip: tip.into() }, 17580);
         assert_eq!((r.state, r.sessions, r.worked_s), (BeadState::Submitted, 1, 17580));
-        let r = step(&r, BeadEventKind::GateRed { tip: tip.into(), reason: GateRedReason::SuitesFailed, step: None, message: None }, 17600);
+        let r = step(&r, BeadEventKind::GateRed { tip: tip.into(), reason: GateRedReason::SuitesFailed, step: None, message: None, deny: None }, 17600);
         assert_eq!((r.state, r.worked_s), (BeadState::Rework, 17580), "leaving a state other than WORKING adds nothing");
         let r = step(&r, claim, 18120);
         assert_eq!((r.sessions, r.worked_s), (2, 17580));
@@ -1869,7 +2015,7 @@ mod tests {
     #[test]
     fn a_row_counts_builder_claims_and_keeps_how_each_builder_session_ended() {
         let tip = "1111111111111111111111111111111111111111";
-        let red = |reason, step: Option<&str>| BeadEventKind::GateRed { tip: tip.into(), reason, step: step.map(String::from), message: Some("prose".into()) };
+        let red = |reason, step: Option<&str>| BeadEventKind::GateRed { tip: tip.into(), reason, step: step.map(String::from), message: Some("prose".into()), deny: None };
         let submit = || BeadEventKind::Submit { tip: tip.into() };
         let mut r = LifecycleRow::filed("sp-x");
         r = drive(&r, "dwarf-a", builder_claim(Some("builder"), false));
@@ -2372,6 +2518,32 @@ mod tests {
         }
     }
 
+    #[test_id(tyjsldv)]
+    #[test]
+    fn unstack_only_removes_recorded_prerequisites_and_only_from_a_working_row() {
+        let held = ("sp-a".to_string(), "a1".to_string());
+        let both = Stack::from([held.clone(), ("sp-b".to_string(), "b1".to_string())]);
+        let one = Stack::from([held]);
+        for state in ALL_STATES {
+            let mut r = row(state);
+            r.stack = both.clone();
+            r.stack_depth = 1;
+            let go = |stack: &Stack, stack_depth| apply(&r, &ev(state, 0, BeadEventKind::Unstack { stack: stack.clone(), stack_depth }));
+            if state != BeadState::Working {
+                assert!(!go(&one, 1).applied, "{state:?} must keep its stack");
+                continue;
+            }
+            for (left, depth) in [(&one, 1), (&Stack::new(), 0)] {
+                let out = go(left, depth);
+                assert_eq!((out.applied, out.row.state, &out.row.stack, out.row.stack_depth, out.row.version), (true, state, left, depth, 1));
+            }
+            assert!(!go(&both, 1).applied, "removing nothing is no edge");
+            assert!(!go(&Stack::from([("sp-a".to_string(), "a2".to_string())]), 1).applied, "a tip cannot move");
+            assert!(!go(&Stack::from([("sp-c".to_string(), "c1".to_string())]), 1).applied, "a prerequisite cannot be added");
+            assert!(!go(&one, 0).applied && !go(&Stack::new(), 1).applied, "depth 0 means no stack");
+        }
+    }
+
     #[test_id(t2qclfu)]
     #[test]
     fn a_restack_records_the_edge_and_the_new_tip_on_a_submitted_or_certified_row() {
@@ -2680,7 +2852,7 @@ mod tests {
         assert_eq!(pass.row.state, BeadState::Certified);
         assert!(!pass.row.holds.contains(&HoldKind::Wait));
 
-        let red = go(&held(), BeadEventKind::GateRed { tip: TIP.into(), reason: GateRedReason::SuitesFailed, step: None, message: None });
+        let red = go(&held(), BeadEventKind::GateRed { tip: TIP.into(), reason: GateRedReason::SuitesFailed, step: None, message: None, deny: None });
         assert!(red.applied);
         assert_eq!(red.row.state, BeadState::Rework);
         assert!(!red.row.holds.contains(&HoldKind::Wait));
@@ -3038,8 +3210,8 @@ mod tests {
         let cases = [
             (BeadState::InDelivery, BeadEventKind::Returned { reason: ReturnedReason::BatchEjected }),
             (BeadState::InDelivery, BeadEventKind::Returned { reason: ReturnedReason::BatchEjectedRed }),
-            (BeadState::Submitted, BeadEventKind::GateRed { tip: "1111111111111111111111111111111111111111".into(), reason: GateRedReason::NoRebase, step: None, message: None }),
-            (BeadState::Certified, BeadEventKind::GateRed { tip: "1111111111111111111111111111111111111111".into(), reason: GateRedReason::NoRebase, step: None, message: None }),
+            (BeadState::Submitted, BeadEventKind::GateRed { tip: "1111111111111111111111111111111111111111".into(), reason: GateRedReason::NoRebase, step: None, message: None, deny: None }),
+            (BeadState::Certified, BeadEventKind::GateRed { tip: "1111111111111111111111111111111111111111".into(), reason: GateRedReason::NoRebase, step: None, message: None, deny: None }),
         ];
         for (state, kind) in cases {
             let r = held(state);
@@ -3057,7 +3229,7 @@ mod tests {
             r.tip = Some("1111111111111111111111111111111111111111".into());
             apply(&r, &ev(state, r.version, kind)).row.ejected_red_tip
         };
-        let red = |reason| BeadEventKind::GateRed { tip: "1111111111111111111111111111111111111111".into(), reason, step: None, message: None };
+        let red = |reason| BeadEventKind::GateRed { tip: "1111111111111111111111111111111111111111".into(), reason, step: None, message: None, deny: None };
         for state in [BeadState::Submitted, BeadState::Certified] {
             assert_eq!(go(state, red(GateRedReason::SuitesFailed)).as_deref(), Some("1111111111111111111111111111111111111111"), "{state:?}");
             assert_eq!(go(state, red(GateRedReason::NoRebase)), None, "{state:?}");
@@ -3116,7 +3288,7 @@ mod tests {
     fn a_pr_red_bead_resubmitted_at_the_same_tip_is_refused() {
         let mut r = row(BeadState::Submitted);
         r.tip = Some("1111111111111111111111111111111111111111".into());
-        let red = apply(&r, &ev(BeadState::Submitted, r.version, BeadEventKind::GateRed { tip: "1111111111111111111111111111111111111111".into(), reason: GateRedReason::SuitesFailed, step: None, message: None }));
+        let red = apply(&r, &ev(BeadState::Submitted, r.version, BeadEventKind::GateRed { tip: "1111111111111111111111111111111111111111".into(), reason: GateRedReason::SuitesFailed, step: None, message: None, deny: None }));
         let claimed = apply(&red.row, &ev(BeadState::Rework, red.row.version, BeadEventKind::Claim { holder: "h".into(), lease_until: 9, stack: Stack::new(), stack_depth: 0, stack_max_depth: 4, persona: None, directed: None, account: None }));
         let again = apply(&claimed.row, &ev(BeadState::Working, claimed.row.version, BeadEventKind::Submit { tip: "1111111111111111111111111111111111111111".into() }));
         assert_eq!(again.refusal, Some(Refusal::EjectedRedTip { tip: "1111111111111111111111111111111111111111".into() }));
@@ -3147,7 +3319,7 @@ mod tests {
         for reason in ALL_GATE_RED_REASONS {
             let mut r = row(BeadState::Submitted);
             r.tip = Some("1111111111111111111111111111111111111111".into());
-            let out = apply(&r, &ev(BeadState::Submitted, 0, BeadEventKind::GateRed { tip: "1111111111111111111111111111111111111111".into(), reason, step: None, message: None }));
+            let out = apply(&r, &ev(BeadState::Submitted, 0, BeadEventKind::GateRed { tip: "1111111111111111111111111111111111111111".into(), reason, step: None, message: None, deny: None }));
             assert!(out.applied, "{reason:?} should move SUBMITTED to REWORK");
             assert_eq!(out.row.state, BeadState::Rework);
             assert_eq!(out.row.reason.as_deref(), Some(reason.as_str()));
@@ -3160,11 +3332,11 @@ mod tests {
         let mut r = row(BeadState::Certified);
         r.tip = Some("1111111111111111111111111111111111111111".into());
         r.gate_key = Some("k".into());
-        let red = BeadEventKind::GateRed { tip: "1111111111111111111111111111111111111111".into(), reason: GateRedReason::NoRebase, step: None, message: None };
+        let red = BeadEventKind::GateRed { tip: "1111111111111111111111111111111111111111".into(), reason: GateRedReason::NoRebase, step: None, message: None, deny: None };
         let out = apply(&r, &ev(BeadState::Certified, r.version, red));
         assert!(out.applied);
         assert_eq!((out.row.state, out.row.reason.as_deref(), out.row.gate_key.as_deref()), (BeadState::Rework, Some("no-rebase"), None));
-        let stale = BeadEventKind::GateRed { tip: "0000000000000000000000000000000000000000".into(), reason: GateRedReason::NoRebase, step: None, message: None };
+        let stale = BeadEventKind::GateRed { tip: "0000000000000000000000000000000000000000".into(), reason: GateRedReason::NoRebase, step: None, message: None, deny: None };
         let out = apply(&r, &ev(BeadState::Certified, r.version, stale));
         assert!(matches!(out.refusal, Some(Refusal::TipMismatch { .. })));
     }
@@ -3349,7 +3521,7 @@ mod tests {
     fn stacked_red_row() -> LifecycleRow {
         let claimed = apply(&row(BeadState::Ready), &claim_ev(BeadState::Ready, 0, stack_of("8888888888888888888888888888888888888888"), 1, 4)).row;
         let submitted = apply(&claimed, &ev(BeadState::Working, claimed.version, BeadEventKind::Submit { tip: "1111111111111111111111111111111111111111".into() })).row;
-        let red = apply(&submitted, &ev(BeadState::Submitted, submitted.version, BeadEventKind::GateRed { tip: "1111111111111111111111111111111111111111".into(), reason: GateRedReason::SuitesFailed, step: None, message: None }));
+        let red = apply(&submitted, &ev(BeadState::Submitted, submitted.version, BeadEventKind::GateRed { tip: "1111111111111111111111111111111111111111".into(), reason: GateRedReason::SuitesFailed, step: None, message: None, deny: None }));
         assert!(red.applied);
         red.row
     }
@@ -3522,7 +3694,7 @@ mod tests {
     fn a_red_verdict_at_the_tip_is_recorded_on_an_in_delivery_row_and_marks_it_for_eject() {
         let mut r = claimed_row(BeadState::InDelivery, "sp-a", "1111111111111111111111111111111111111111");
         r.tip = Some("1111111111111111111111111111111111111111".into());
-        let red = BeadEventKind::GateRed { tip: "1111111111111111111111111111111111111111".into(), reason: GateRedReason::SuitesFailed, step: None, message: None };
+        let red = BeadEventKind::GateRed { tip: "1111111111111111111111111111111111111111".into(), reason: GateRedReason::SuitesFailed, step: None, message: None, deny: None };
         let out = apply(&r, &ev(BeadState::InDelivery, r.version, red));
         assert!(out.applied, "{:?}", out.refusal);
         assert_eq!(out.row.state, BeadState::InDelivery);
@@ -3535,7 +3707,7 @@ mod tests {
     fn a_red_verdict_at_a_superseded_tip_changes_nothing_on_an_in_delivery_row() {
         let mut r = claimed_row(BeadState::InDelivery, "sp-a", "2222222222222222222222222222222222222222");
         r.tip = Some("2222222222222222222222222222222222222222".into());
-        let red = BeadEventKind::GateRed { tip: "1111111111111111111111111111111111111111".into(), reason: GateRedReason::SuitesFailed, step: None, message: None };
+        let red = BeadEventKind::GateRed { tip: "1111111111111111111111111111111111111111".into(), reason: GateRedReason::SuitesFailed, step: None, message: None, deny: None };
         let out = apply(&r, &ev(BeadState::InDelivery, r.version, red));
         assert!(!out.applied);
         assert!(matches!(out.refusal, Some(Refusal::TipMismatch { .. })), "{:?}", out.refusal);

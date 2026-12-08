@@ -67,7 +67,7 @@ fn every_handler_shape_asks_again_for_a_publish_lost_with_a_stopping_process() {
     use spira_runtime::tasks::f::intake_gh;
     use spira_runtime::watchers::writer_grants as grants;
 
-    let missing = grants::Snapshot { checked_at: Some(1), writer: true, missing: vec!["beads".into()], error: None };
+    let missing = grants::Snapshot { checked_at: Some(1), writer: true, missing: vec!["beads".into()], error: None, activating: false };
     let core = || grants::WriterGrants { interval_ms: 3_600_000 }.registration();
     a_lost_publish_is_asked_again(core, grants::WriterGrants::boot(), grants::OBSERVE, serde_json::to_string(&missing).unwrap(), 0);
 

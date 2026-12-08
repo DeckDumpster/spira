@@ -8,7 +8,7 @@ fn hold(kind: Kind, since: Option<u64>, detail: Option<&str>) -> Hold {
 }
 
 fn mail(delivered_at: u64) -> AskMail {
-    AskMail { delivered_at, mailbox: "operator".into() }
+    AskMail { delivered_at: Some(delivered_at), mailbox: "operator".into() }
 }
 
 #[test_id(t943dzj)]
@@ -57,6 +57,18 @@ fn a_delivered_ask_is_resurfaced_once_after_24h_and_not_before() {
         Some(Action::ResurfaceAsk { delivered_at: stale.delivered_at, mailbox: "operator".into() })
     );
     assert_eq!(decide(NOW, &h, Some(&stale), Some(NOW - H)), None, "already resurfaced for this delivery");
+}
+
+#[test_id(tntqnhb)]
+#[test]
+fn an_undated_ask_is_resurfaced_at_once_and_once_per_hold() {
+    let undated = AskMail { delivered_at: None, mailbox: "operator".into() };
+    let h = hold(Kind::Ask, Some(NOW - H), Some("q"));
+    let wanted = Some(Action::ResurfaceAsk { delivered_at: None, mailbox: "operator".into() });
+    assert_eq!(decide(NOW, &h, Some(&undated), None), wanted);
+    assert_eq!(decide(NOW, &h, Some(&undated), Some(NOW - H)), None);
+    assert_eq!(decide(NOW, &h, Some(&undated), Some(NOW - 2 * H)), wanted, "a hold placed again is a new one");
+    assert_eq!(decide(NOW, &hold(Kind::Ask, None, None), Some(&undated), Some(NOW)), None);
 }
 
 #[test_id(trnvx1q)]

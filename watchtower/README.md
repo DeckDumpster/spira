@@ -15,15 +15,15 @@ The detectors, by the name the sentinel runs them under (`<name>-check`):
 
 | Detector | Finds | Does |
 |---|---|---|
-| `throttle` | Landing queue depth over its limit | Writes the throttle stamp while the queue drains and lifts it after; a deep queue that is not draining is raised as a stall. |
+| `throttle` | Landing queue depth over its limit | Writes the throttle stamp while the queue drains and lifts it after; a deep queue that is not draining is raised as a stall. Reads refs in the home repository's repo-map checkout, and refuses to run when the map names none. |
 | `czar-outcome` | A Czar trigger bead nobody claimed within `SPIRA_CZAR_UNCLAIMED_MINS`, or one that was handed on while its condition still stands after `SPIRA_CZAR_OUTCOME_MINS` | Raises it, as `incident:czar-unclaimed-<id>` or `incident:czar-not-cleared-<id>`. The Czar closing a trigger shows the Czar ran, not that the condition cleared. |
 | `pr-stall` | A certified pr-mode bead with no pull request | A certified pr-mode bead older than the stall window: raise. |
-| `lock-holders` | A held landing, gate or queue lock whose recorded holder is dead or missing | Raises it, naming the lock and its record. |
+| `lock-holders` | A held landing, gate or queue lock whose recorded holder is dead or missing | Raises it, naming the lock and its record. Reads refs in the home repository's repo-map checkout, and refuses to run when the map names none. |
 | `release-skew` | Running programs from a release other than the active one | Raises it. |
-| `deploy-fault` | A recorded activation fault | Retries the activation at most once per interval; raises it. |
+| `deploy-fault` | A recorded activation fault | Reads the checkout of the repository the marker's directory names from the repo map, never from `$SPIRA_REPO`. Clears a fault the release in force already contains. When it cannot tell (no row, git or `release status` cannot answer), retries nothing and raises it with the reason. Otherwise retries the build or activation at most once per interval, never repeating a failed one until the release binary or the configuration changes; raises it. |
 | `sccache-wedge` | A build cache server that accepts connections and answers nothing | Stops the server and raises it. |
 | `conditions` | Nine standing host conditions (below) | Raises one alarm per standing condition that no open bead holds; when the condition ends, clears the alarm and closes any open bead on its reference. |
-| `dolt-drop` | A burst of dropped store client connections | Raises it. |
+| `dolt-drop` | A burst of dropped store client connections in the last `SPIRA_DOLT_DROP_WINDOW_MINS` minutes, outside every activation the release record shows | Raises it once; clears it when it leaves the window. |
 | `slow-query` | New rows in the store's slow-query log | Raises it. A request that spent most of its time waiting for its work to begin is a pre-work stall (`REQUEST-STALLED`, or named so among the cuts), never query-attributable. |
 | `drift` | Installed files that differ from the active release | Raises it. |
 | `session-leftover` | A podman container, volume or user unit that names the worktree or bead of a session that has ended and whose bead has no live holder | Raises one alarm per object, `incident:session-leftover-<kind>-<object>`, naming the kind, the object, the bead and the session uuid; clears it when the object is gone or the bead has a holder again. Removes and stops nothing. |
@@ -83,6 +83,7 @@ References all begin `incident:`, for example `incident:queue-throttle-stall`,
 | `<run>/ops-sweep-prompt.txt` | The sweep as the Ops persona reads it. |
 | `<run>/queue-throttled`, or the path in `SPIRA_THROTTLE_STAMP` | Present while the landing queue is throttled. |
 | `<queue dir>/<repo>/deploy-fault` | Read, and removed when the fault clears. |
+| `<run>/deploy-fault-retry.<repo>`, `<run>/deploy-fault-blind.<repo>` | The last retry of a standing fault, and why the last pass could not judge it. |
 | `<run>/lapsed/` and `<run>/lapsed.swept` | Leases found lapsed, and the time of the last sweep written. |
 | `<run>/cpu-throttle.state`, `<run>/release-skew.since` | Previous readings the sweep and the skew detector compare against. |
 | `<run>/slow-queries.offset`, `<run>/slow-queries.quiet-since` | The byte offset read in the slow-query log, and since when it has been quiet. |
@@ -141,7 +142,7 @@ What each probe reads:
 | `release-currency` | A unit in `SPIRA_RELEASE_CURRENCY_UNITS` renders a release other than the active one, or renders the active one while its main process runs from another, for the stale period. A process whose executable is byte-identical to the active release's is current. | `SPIRA_RELEASE_STALE_SECS` |
 | `failing-units` | A harness unit has failed a number of consecutive invocations. Its reference, `incident:failed-unit-<unit>`, is the one the sweep uses, so the two raise one alarm. | `SPIRA_FAILED_UNIT_RUNS` |
 | `oom-restarts` | A restarting unit in `SPIRA_OOM_UNITS` was stopped by the out-of-memory killer within the hold period. | `SPIRA_OOM_HOLD_SECS` |
-| `pressure` | The temp filesystem has less free than the floor, or holds more than a share of memory; or the `full avg60` pressure reading for io or memory has been at the line for the sustain period. A temp filesystem smaller than the floor is not reported: no pass could clear it. | `SPIRA_TMPFS_SHED_FREE_MIB`, `SPIRA_TMPFS_HELD_MAX_PCT`, `SPIRA_PSI_FULL_AVG60`, `SPIRA_PSI_SUSTAIN_SECS` |
+| `pressure` | The temp filesystem has less free than the floor, or is a tmpfs holding more than a share of memory; or the `full avg60` pressure reading for io or memory has been at the line for the sustain period. A temp filesystem smaller than the floor is not reported: no pass could clear it. | `SPIRA_TMPFS_SHED_FREE_MIB`, `SPIRA_TMPFS_HELD_MAX_PCT`, `SPIRA_PSI_FULL_AVG60`, `SPIRA_PSI_SUSTAIN_SECS` |
 | `disk-room` | A watched filesystem is under the free floor, or its free space fell without recovery across the fill window by at least what is left. Watched are the filesystems holding root, the run directory, the dwarf build base, the hand-build target roots, the store's data directory and the paths in `SPIRA_DISK_WATCH_PATHS`, one reading per device. | `SPIRA_DISK_FLOOR_PCT`, `SPIRA_DISK_FILL_HOURS` |
 | `cold-overlap` | Two or more cold builds hold the cold-build pool while io pressure is at the line. | `SPIRA_PSI_FULL_AVG60`, `SPIRA_PSI_SUSTAIN_SECS` |
 | `release-store` | The release store holds more trees than pruning keeps plus a slack. | `SPIRA_RELEASES_KEEP`, `SPIRA_RELEASE_STORE_SLACK` |
@@ -177,9 +178,7 @@ declined by `ctrl_gate` before its detector acts.
 
 ### The Host section
 
-`host_section` builds the section from the same readings and publishes it. When the goodput loop writes an
-intent against it, `host_real` applies one of three steps: shed one gate slot, restore one gate slot, or
-reap the oldest tenth of stale build output. It acknowledges the intent as applied or refused.
+`host_section` builds the section from the same readings and publishes it.
 
 ## How it fails
 

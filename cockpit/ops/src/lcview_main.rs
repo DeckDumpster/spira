@@ -108,15 +108,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     fn removed_calls(src: &str) -> Vec<&'static str> {
-        let code: String = src.split("#[cfg(test)]").next().unwrap_or("").lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+        let code = testkit::unwrapped_source(src.split("#[cfg(test)]\nmod ").next().unwrap_or(""));
         let mut found = Vec::new();
         if code.contains("run(\"work\"") {
             found.push("work");
         }
-        if code.contains("lc_json(&[\"list\"])") || code.contains("run(\"spira-lc\", &[\"list\"])") {
+        if code.contains("lc_json(&[\"list\"])") || code.contains("run(\"spira-lc\",&[\"list\"])") {
             found.push("unfiltered spira-lc list");
         }
-        if code.contains("lc_json(&[\"list\", \"--delivery\"])") {
+        if code.contains("lc_json(&[\"list\",\"--delivery\"])") {
             found.push("list --delivery");
         }
         if code.contains("spira-claim") {
@@ -140,7 +140,7 @@ mod tests {
     #[test_id(txi08zu)]
     #[test]
     fn the_scan_sees_a_planted_spawn_a_planted_thread_and_a_planted_store_read() {
-        for planted in ["fn f() { Command::new(\"git\"); }", "fn f() { std::thread::spawn(|| ()); }", "fn f() { store_view::held_read(&[]); }"] {
+        for planted in ["fn f() { Command::new(\"git\"); }", "fn f() { std::thread::spawn(|| ()); }", "fn f() { store_view::held_read(&[]); }", "fn f() { lc_json(&[\n    \"list\",\n    \"--delivery\",\n]); }"] {
             assert_eq!(removed_calls(planted).len(), 1, "{planted}");
         }
         assert!(removed_calls("fn f() {}\n#[cfg(test)]\nmod t { fn g() { Command::new(\"x\"); } }").is_empty());

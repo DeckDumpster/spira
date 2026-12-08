@@ -45,6 +45,8 @@ struct Fake {
     lc_past: BTreeSet<String>,
     /// Beads whose lifecycle row is terminal.
     lc_terminal: BTreeSet<String>,
+    /// Beads whose live row holds an ask.
+    lc_asking: BTreeSet<String>,
     base: Option<Base>,
     base_asked: std::cell::Cell<u32>,
     wts: PathBuf,
@@ -148,6 +150,9 @@ impl World for Fake {
     }
     fn lc_terminal(&self, id: &str) -> bool {
         self.lc_terminal.contains(id)
+    }
+    fn lc_asking(&self, id: &str) -> bool {
+        self.lc_asking.contains(id)
     }
     fn content_on_base(&self, id: &str, proof: &str) {
         self.call(format!("lc {id} {proof}"));
@@ -693,6 +698,24 @@ mod scan {
         let out = f.out.borrow().clone();
         assert!(out.iter().any(|l| l.starts_with("WOULD  sp-term  send branch")), "{out:?}");
         assert!(out.iter().any(|l| l.starts_with("KEEP   sp-live  ")), "{out:?}");
+    }
+
+    #[test_id(togjlv8)]
+    #[test]
+    fn a_branch_whose_row_holds_an_ask_is_kept_by_the_sweep() {
+        let t = testkit::TempDir::new("hel-asking");
+        let root = repo_with_main(&t);
+        branch_with(&root, "spira/sp-a", "sp-a.txt", "x\n", "sp-a: x");
+        commit_file(&root, "sp-a.txt", "x\n", "landed by another route");
+        let beads = [("sp-a".to_string(), serde_json::json!({"id": "sp-a", "labels": []}))].into();
+        let f = Fake { base: Some(base()), beads, wts: t.path().join("wt"), lc_asking: ["sp-a".to_string()].into(), ..Default::default() };
+        let opts = crate::sweep::Opts { dry: false, fetch: false, only: None, scope: Scope::All, budget: None, pace: Default::default() };
+        let mut s = crate::sweep::Sweep { w: &f, opts, submitted_label: "submitted".into(), tally: Default::default(), deadline: None, truncated: false };
+        s.run(&[crate::ports::Repo { name: "spira".into(), root: Some(root), forge_queued: false }]);
+        let out = f.out.borrow().clone();
+        assert!(out.iter().any(|l| l.starts_with("KEEP   sp-a  holding an ask")), "{out:?}");
+        let calls = f.calls.borrow().clone();
+        assert!(!calls.iter().any(|c| c.starts_with("send")), "{calls:?}");
     }
 
     #[test_id(t698spe)]

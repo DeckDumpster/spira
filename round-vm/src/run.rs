@@ -26,7 +26,7 @@ use crate::spool::{linger, stream_into, Server, Spool};
 pub const ON_HOST: &str = "-";
 
 pub const RUN_USAGE: &str =
-    "round-vm run: usage: round-vm run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--base <ref>] [--round-batch <id> [--round-repo <repo>]] [--on-red <command>] [--ci-entry <command> (--ci-image <image> [--ci-workdir <dir>] | --ci-on-host)] [--deny-list <file>] [--only <step>] [--place host]\n  --only <step>: set the VM up, then run that one step whole (a suite file, or `integration-tests`) under the deny list; no lint, fences or other tests\n  --place host: run on this host only, never on a VM; wait for the host slot within the run's wall, then refuse naming the slot holder";
+    "round-vm run: usage: round-vm run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--base <ref>] [--round-batch <id> [--round-repo <repo>]] [--lint-batch <id>] [--on-red <command>] [--ci-entry <command> (--ci-image <image> [--ci-workdir <dir>] | --ci-on-host)] [--deny-list <file>] [--only <step>] [--place host]\n  --only <step>: set the VM up, then run that one step whole (a suite file, or `integration-tests`) under the deny list; no lint, fences or other tests\n  --place host: run on this host only, never on a VM; wait for the host slot within the run's wall, then refuse naming the slot holder";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RunArgs {
@@ -44,6 +44,9 @@ pub struct RunArgs {
     pub base: Option<String>,
     /// The spira-lc batch this pass belongs to: the suites boundary is recorded on it live.
     pub round_batch: Option<String>,
+    /// A batch whose members the lint is also told, and whose pass this run does not record: the
+    /// caller's own batch, or the unlanded one a staged round's tree is stacked on.
+    pub lint_batch: Option<String>,
     pub round_repo: Option<String>,
     /// Words of a command run with each suite's name appended, the moment that suite goes red.
     pub on_red: Option<Vec<String>>,
@@ -87,6 +90,7 @@ pub fn parse_run_args(args: &[String]) -> Result<RunArgs, String> {
             "--no-corpus" => r.no_corpus = true,
             "--base" => r.base = Some(val()?).filter(|v| !v.is_empty()),
             "--round-batch" => r.round_batch = Some(val()?).filter(|v| !v.is_empty()),
+            "--lint-batch" => r.lint_batch = Some(val()?).filter(|v| !v.is_empty()),
             "--round-repo" => r.round_repo = Some(val()?).filter(|v| !v.is_empty()),
             "--on-red" => r.on_red = Some(val()?.split_whitespace().map(String::from).collect()).filter(|v: &Vec<String>| !v.is_empty()),
             "--deny-list" => {
@@ -193,6 +197,8 @@ pub struct BatchJob {
     pub only: String,
     /// The round's batch id, which marks the VM's testenv run as the round's; empty outside one.
     pub round_batch: String,
+    /// The batch's members, each of whose rows the lint excuses; empty reds a lint.
+    pub members: Vec<String>,
     /// Set by the host when the VM showed no sign of the round: `run_batch` stops the batch's ssh.
     pub cancel: Cancel,
 }
@@ -447,7 +453,7 @@ pub const REMOTE_SCRIPT: &str = concat!(r#"set -Eeuo pipefail
 unset SPIRA_HOME
 host_addr="$1" port="$2" suites="$3" maxpar="$4" toolchain="$5" cache_home="$6" registry="$7" setup_alarm="$8" cap="$9" post_guard="${10}" lint="${11}" round_ref="${12}" round_sha="${13}"
 testenv_limits="${15:-}" resume_url="${16:-}" fences="${17:-}" want_tag="${18:-}"
-deny_list="${19:-}" deny_filter_line="${20:-}" only="${23:-}" round_batch="${25:-}"
+deny_list="${19:-}" deny_filter_line="${20:-}" only="${23:-}" round_batch="${25:-}" members="${26:-}"
 rm -rf ~/round-bins ~/round-launcher.env ~/round-setup.log ~/round-script.log ~/round-work/.runtime/spira/batch-results/round-phases
 mkdir -p ~/round-work/.runtime/spira/batch-results
 : > ~/round-runner.out
@@ -1019,7 +1025,7 @@ SPIRA_TOML="$frozen_spec"
 export SPIRA_TOML
 release_red() {
     echo "round-vm: RELEASE-VERIFY: RED at $1 — the head's release cannot be built and verified, so it could not land:" >&2
-    grep -v '^ *$' ~/round-release.err | head -20 >&2
+    awk 'NF && (/is not declared/ || n++ < 20)' ~/round-release.err >&2
     exit 4
 }
 SPIRA_HOME="$HOME/round-work/spira" SPIRA_TOML="$SPIRA_TOML" target/release/spira-config validate > /dev/null 2> ~/round-release.err || release_red "config"
@@ -1041,7 +1047,7 @@ fi
 printf 'export SPIRA_RELEASE=%q\nexport SPIRA_HOME=%q\nexport SPIRA_REPO=%q\nexport SPIRA_TOML=%q\nexport PATH=%q\nexport CARGO_HOME=%q\nexport RUSTC_WRAPPER=%q\nexport SCCACHE_SERVER_PORT=%q\nexport SCCACHE_WEBDAV_ENDPOINT=%q\nexport SCCACHE_WEBDAV_KEY_PREFIX=%q\n' "$SPIRA_RELEASE" "$SPIRA_HOME" "$SPIRA_REPO" "$SPIRA_TOML" "$PATH" "${CARGO_HOME:-}" "${RUSTC_WRAPPER:-}" "${SCCACHE_SERVER_PORT:-4226}" "${SCCACHE_WEBDAV_ENDPOINT:-}" "${SCCACHE_WEBDAV_KEY_PREFIX:-}" > ~/round-launcher.env
 printf '%s' "$deny_list" > ~/round-deny-list
 export SPIRA_TEST_DENY_LIST="$HOME/round-deny-list"
-printf 'export SPIRA_TEST_DENY_LIST=%q\n' "$SPIRA_TEST_DENY_LIST" >> ~/round-launcher.env
+printf 'export SPIRA_TEST_DENY_LIST=%q\nexport SPIRA_ROUND_MEMBERS=%q\n' "$SPIRA_TEST_DENY_LIST" "$members" >> ~/round-launcher.env
 echo "round-vm: launcher: SPIRA_RELEASE=$SPIRA_RELEASE" >&2
 image_absent_red() {
     local res="$HOME/round-work/.runtime/spira/batch-results"
@@ -1124,8 +1130,17 @@ lint_rc=0
 lint_secs=0
 if [ -n "$lint" ]; then
     t_lint=$(date +%s)
-    "$HOME/round-work/target/release/spira-lint" --root "$HOME/round-work" --base origin/base --findings ~/round-lint.findings.jsonl > ~/round-lint.out 2> ~/round-lint.err
-    lint_rc=$?
+    gated=()
+    for member in $members; do gated+=(--gate-bead "$member"); done
+    rm -f ~/round-lint.findings.jsonl
+    if [ "${#gated[@]}" -eq 0 ]; then
+        : > ~/round-lint.out
+        echo "round-vm: LINT: refused: the round's members cannot be read (no batch named, or a named batch's lifecycle record names none), and test-id-row-orphan is not judged without them; spira-lint was not run" > ~/round-lint.err
+        lint_rc=2
+    else
+        "$HOME/round-work/target/release/spira-lint" --root "$HOME/round-work" --base origin/base --deny-list "$HOME/round-deny-list" "${gated[@]}" --findings ~/round-lint.findings.jsonl > ~/round-lint.out 2> ~/round-lint.err
+        lint_rc=$?
+    fi
     lint_secs=$(( $(date +%s) - t_lint ))
     if [ "$lint_rc" -ne 0 ]; then
         cat ~/round-lint.out ~/round-lint.err > ~/round-lint.report
@@ -1534,6 +1549,7 @@ pub(crate) fn remote_args(job: &BatchJob) -> Vec<String> {
     args.push(job.only.clone());
     args.push(job.pids_limit.to_string());
     args.push(job.round_batch.clone());
+    args.push(job.members.join(" "));
     args
 }
 
@@ -2314,10 +2330,13 @@ pub trait Recorder: Sync {
     /// The batch's current pass number and members, for the pass's record; `None` when the
     /// lifecycle machine cannot say.
     fn pass_context(&self, batch: &str) -> Option<(u64, Vec<String>)> {
-        let out = command("timeout").args(["-k", "5", "30", spira_store::lifecycle_row::lc_bin().ok()?.as_str(), "show-batch", batch]).stdin(Stdio::null()).counted().output().ok()?;
-        let v: Value = serde_json::from_slice(&out.stdout).ok()?;
-        let members = v.get("members").and_then(Value::as_array).map(|a| a.iter().filter_map(|m| m.as_str().or_else(|| m.get("bead_id").and_then(Value::as_str)).map(str::to_string)).collect()).unwrap_or_default();
-        Some((v.get("pass")?.as_u64()?, members))
+        let out = command("timeout").args(["-k", "5", "30", spira_store::lifecycle_row::lc_bin().ok()?.as_str(), "list", "--batches", "--batch", batch]).stdin(Stdio::null()).counted().output().ok()?;
+        let rows: Value = serde_json::from_slice(&out.stdout).ok()?;
+        let row = rows.as_array()?.first()?;
+        let ids = |key: &str| -> Option<Vec<String>> { Some(row.get(key)?.as_array()?.iter().filter_map(|m| m.get("bead_id")?.as_str().map(str::to_string)).collect()) };
+        let ejected = ids("ejected").unwrap_or_default();
+        let members = ids("members")?.into_iter().filter(|m| !ejected.contains(m)).collect();
+        Some((row.get("pass")?.as_str()?.parse().ok()?, members))
     }
 
     /// Appends the pass's one record under `<root>/tsd`.
@@ -3024,6 +3043,21 @@ fn lints(args: &RunArgs) -> bool {
     args.base.is_some() && args.ci_entry.is_none() && args.only.is_none()
 }
 
+/// The members of every batch this run lints for; none when it lints for no batch or the
+/// lifecycle machine cannot name any one's, as a partial set would red a member's own rows.
+fn lint_members(env: &RunEnv, args: &RunArgs) -> Vec<String> {
+    if !lints(args) {
+        return Vec::new();
+    }
+    [&args.round_batch, &args.lint_batch]
+        .into_iter()
+        .flatten()
+        .map(|b| env.record.pass_context(b).map(|(_, members)| members).filter(|m| !m.is_empty()))
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default()
+        .concat()
+}
+
 /// True when the head's image is one the template does not hold, so the VM must build it:
 /// the recorded template names another tag, or (no usable record) the `--base` ref's tag
 /// differs from the head's. Only this declaration lets the VM build an image; any other
@@ -3390,6 +3424,7 @@ fn on_vm_run(
         deny_list: args.deny_list.clone().unwrap_or_default(),
         only: args.only.clone().unwrap_or_default(),
         round_batch: args.round_batch.clone().unwrap_or_default(),
+        members: lint_members(env, args),
         cancel: Default::default(),
     };
     if let (Some(dir), None) = (&cfg.resume_credentials, &args.ci_entry) {
@@ -4989,7 +5024,21 @@ mod tests {
             assert!(REMOTE_SCRIPT.contains(&format!("release_red \"{step}\"")), "{step} failure is a named red");
         }
         assert!(REMOTE_SCRIPT.contains("RELEASE-VERIFY: RED at $1"));
-        assert!(REMOTE_SCRIPT.contains("grep -v '^ *$' ~/round-release.err | head -20 >&2\n    exit 4"));
+        assert!(REMOTE_SCRIPT.contains("~/round-release.err >&2\n    exit 4"));
+    }
+
+    #[test_id(tfhywcs)]
+    #[test]
+    fn a_release_red_names_every_undeclared_key_past_its_line_cap() {
+        let d = TempDir::new();
+        let lines: String = (1..=30).map(|i| format!("warning: w{i}\n")).chain((1..=30).map(|i| format!("K{i} is not declared\n"))).collect();
+        std::fs::write(d.path().join("round-release.err"), lines).unwrap();
+        let script = format!("{}\nrelease_red config", script_fn("release_red"));
+        let out = std::process::Command::new("bash").args(["-c", &script]).env_clear().env("HOME", d.path()).env("PATH", system_paths::SYSTEM_PATH_MIN).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(4), "{err}");
+        assert!((1..=30).all(|i| err.contains(&format!("K{i} is not declared"))), "{err}");
+        assert!(err.contains("w20\n") && !err.contains("w21\n"), "other lines stay capped: {err}");
     }
 
     #[test_id(t4544na)]
@@ -5624,6 +5673,7 @@ mod tests {
             ci_workdir: Some("work".into()),
             fences: String::new(), deny_list: String::new(), only: String::new(), pids_limit: 32768,
             round_batch: String::new(),
+            members: Vec::new(),
             cancel: Default::default(),
         }
     }
@@ -5632,7 +5682,7 @@ mod tests {
     #[test]
     fn remote_command_keeps_empty_arguments_in_place() {
         let cmd = remote_command(&sample_job());
-        assert_eq!(cmd, format!("bash -c {} launcher '10.0.0.1' '9430' '' '16' '1.82.0' 'opt/spira/cargo' 'registry.example/spira' '45' '900' '600' '' 'refs/rounds/7-abc' 'abc' 'deploy/ci.sh all' 'testenv_suite_cap = 600\n' '' '' '' '' '' 'registry.example/rust:1' 'work' '' '32768' ''", shell_quote(REMOTE_LAUNCHER)));
+        assert_eq!(cmd, format!("bash -c {} launcher '10.0.0.1' '9430' '' '16' '1.82.0' 'opt/spira/cargo' 'registry.example/spira' '45' '900' '600' '' 'refs/rounds/7-abc' 'abc' 'deploy/ci.sh all' 'testenv_suite_cap = 600\n' '' '' '' '' '' 'registry.example/rust:1' 'work' '' '32768' '' ''", shell_quote(REMOTE_LAUNCHER)));
         assert_eq!(shell_quote("a'b"), "'a'\\''b'");
     }
 
@@ -5710,6 +5760,7 @@ mod tests {
             deny_list: deny_list.into(),
             only: "integration-tests".into(),
             round_batch: "batch-sentinel".into(),
+            members: vec!["sp-a".into(), "sp-b".into()],
             ..sample_job()
         };
         let filter = spira_config::unit_tier::DenyList::parse(deny_list).unwrap().config_filter_line();
@@ -5735,6 +5786,7 @@ mod tests {
             ("deny_filter_line", filter),
             ("only", "integration-tests".into()),
             ("round_batch", "batch-sentinel".into()),
+            ("members", "sp-a sp-b".into()),
         ]);
     }
 
@@ -5826,10 +5878,10 @@ mod tests {
         let deny = spira_config::unit_tier::DenyList::parse(text).unwrap();
         let mut job = BatchJob { deny_list: text.into(), ..sample_job() };
         let cmd = remote_command(&job);
-        let tail = format!("'{}' '{}' 'registry.example/rust:1' 'work' '' '32768' ''", text, deny.config_filter_line());
+        let tail = format!("'{}' '{}' 'registry.example/rust:1' 'work' '' '32768' '' ''", text, deny.config_filter_line());
         assert!(cmd.ends_with(&tail), "{cmd}");
         job.deny_list = String::new();
-        assert!(remote_command(&job).ends_with(" '' '' 'registry.example/rust:1' 'work' '' '32768' ''"));
+        assert!(remote_command(&job).ends_with(" '' '' 'registry.example/rust:1' 'work' '' '32768' '' ''"));
     }
 
     #[test_id(thuax12)]
@@ -5842,7 +5894,7 @@ mod tests {
             assert!(parse_run_args(&args(bad)).unwrap_err().contains("--only"), "{bad:?}");
         }
         let job = BatchJob { only: "integration-tests".into(), ..sample_job() };
-        assert!(remote_command(&job).ends_with(" 'work' 'integration-tests' '32768' ''"));
+        assert!(remote_command(&job).ends_with(" 'work' 'integration-tests' '32768' '' ''"));
         let only = REMOTE_SCRIPT.find("if [ -n \"$only\" ]; then").unwrap();
         let exit = only + REMOTE_SCRIPT[only..].find("exit \"$rc\"\nfi\n").unwrap();
         assert!(REMOTE_SCRIPT[exit..].starts_with("exit \"$rc\"\nfi\nphase unit-tests\n"), "the only step ends the script before the unit tier");
@@ -6084,9 +6136,9 @@ mod tests {
             host_addr: "h".into(), mirror_port: 1, suites: None, maxpar: 1, toolchain: None, cache_home: None,
             testenv_registry: None, resume_url: Some("s3://bkt/pre".into()), setup_alarm_secs: 1, cap_secs: 1,
             testenv_limits: "x".into(), post_guard_secs: 1, lint: false, image_tag: None,
-            ssh_log: PathBuf::from("ssh.log"), round_ref: "r".into(), round_sha: "s".into(), ci_entry: None, ci_image: None, ci_workdir: None, fences: String::new(), deny_list: String::new(), only: String::new(), pids_limit: 1, round_batch: String::new(), cancel: Default::default(),
+            ssh_log: PathBuf::from("ssh.log"), round_ref: "r".into(), round_sha: "s".into(), ci_entry: None, ci_image: None, ci_workdir: None, fences: String::new(), deny_list: String::new(), only: String::new(), pids_limit: 1, round_batch: String::new(), members: Vec::new(), cancel: Default::default(),
         };
-        assert!(remote_command(&job).ends_with("'x' 's3://bkt/pre' '' '' '' '' '' '' '' '1' ''"));
+        assert!(remote_command(&job).ends_with("'x' 's3://bkt/pre' '' '' '' '' '' '' '' '1' '' ''"));
         assert!(!REMOTE_SCRIPT.contains("AWS_SECRET_ACCESS_KEY"), "the script never carries a key");
         let remote = FakeRemote::green();
         push_resume_credentials(&remote, "10.0.0.2", Path::new("creds"));
@@ -6561,6 +6613,10 @@ mod tests {
     }
 
     fn go(fx: &Fixture, remote: &FakeRemote, a: &RunArgs) -> i32 {
+        go_recording(fx, remote, &FakeRecorder::default(), a)
+    }
+
+    fn go_recording(fx: &Fixture, remote: &FakeRemote, record: &FakeRecorder, a: &RunArgs) -> i32 {
         let pool = Pool { state_dir: fx.cfg.state_dir.clone(), retry_interval: Duration::ZERO, max_retries: 1, wait_poll: Duration::ZERO, acquire_deadline: Duration::ZERO };
         let fp = fx.fp.clone();
         let f = move || {
@@ -6574,11 +6630,15 @@ mod tests {
         };
         let alarm = FakeAlarm::default();
         let deps = Deps { factory: &f, alarm: &alarm };
-        run(&RunEnv { cfg: &fx.cfg, pool: &pool, deps: &deps, host: &FakeHost, remote, record: &FakeRecorder::default(), host_plan: None }, a)
+        run(&RunEnv { cfg: &fx.cfg, pool: &pool, deps: &deps, host: &FakeHost, remote, record, host_plan: None }, a)
     }
 
     #[derive(Default)]
     struct FakeRecorder {
+        /// The lifecycle machine cannot say the batch's pass or members.
+        unreadable: bool,
+        /// The one batch it cannot say them for.
+        unreadable_batch: Option<&'static str>,
         calls: Mutex<Vec<String>>,
         bodies: Mutex<Vec<(String, String)>>,
         reasons: Mutex<Vec<String>>,
@@ -6617,8 +6677,10 @@ mod tests {
             self.bodies.lock().unwrap().push((batch.to_string(), body.to_string()));
             Ok(())
         }
-        fn pass_context(&self, _: &str) -> Option<(u64, Vec<String>)> {
-            Some((3, vec!["m1".into(), "m2".into()]))
+        fn pass_context(&self, batch: &str) -> Option<(u64, Vec<String>)> {
+            let members: &[&str] = if batch == "r-parent" { &["p1"] } else { &["m1", "m2"] };
+            let readable = !self.unreadable && self.unreadable_batch != Some(batch);
+            readable.then(|| (3, members.iter().map(|m| m.to_string()).collect()))
         }
         fn pass_record(&self, root: &Path, rec: &tsd::pass::PassRecord) -> Result<(), String> {
             if self.refuse_record {
@@ -6626,6 +6688,90 @@ mod tests {
             }
             rec.write(root, "h", "2026-10-14T00:00:00Z")
         }
+    }
+
+    /// Runs a round, then the lint section of its [`REMOTE_SCRIPT`] under the arguments that
+    /// round sent, with a spira-lint that records its argv. Returns the home, the argv it was
+    /// called with, and the step's exit code and report.
+    fn lint_step(record: FakeRecorder, round: impl Fn(RunArgs) -> RunArgs) -> (TempDir, Option<String>, String) {
+        let fx = fixture();
+        let remote = FakeRemote::green();
+        let a = round(RunArgs { base: Some("main".into()), ..round_args(&fx) });
+        go_recording(&fx, &remote, &record, &a);
+        let launched = format!("{} launcher ", shell_quote(REMOTE_LAUNCHER));
+        let sent = remote.jobs.lock().unwrap().iter().find_map(|c| c.split_once(&launched).map(|(_, args)| args.to_string())).expect("a batch was sent");
+        let reads = REMOTE_SCRIPT.find("\nhost_addr=\"$1\"").unwrap();
+        let reads = &REMOTE_SCRIPT[reads..reads + REMOTE_SCRIPT[reads..].find("\nrm -rf ~/round-bins").unwrap()];
+        let from = REMOTE_SCRIPT.find("\nphase lint\n").unwrap();
+        let step = &REMOTE_SCRIPT[from..from + REMOTE_SCRIPT[from..].find("\n# THE TREE'S FENCES").unwrap()];
+        let home = TempDir::new();
+        let release = home.path().join("round-work/target/release");
+        fs::create_dir_all(&release).unwrap();
+        testkit::write_exe(release.join("spira-lint"), "#!/bin/sh\nprintf '%s ' \"$@\" > \"$HOME/argv\"\n");
+        let script = format!("set -uo pipefail\nset -- {sent}\nphase() {{ :; }}\nphase_failed() {{ :; }}\n{reads}\n{step}\necho \"lint_rc=$lint_rc\"\n[ \"$lint_rc\" = 0 ] || cat ~/round-lint.report");
+        let out = std::process::Command::new("bash").args(["-c", &script]).env_clear().env("HOME", home.path()).env("PATH", std::env::var("PATH").unwrap()).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let argv = fs::read_to_string(home.path().join("argv")).ok();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        (home, argv, said)
+    }
+
+    #[test_id(tuc61hk)]
+    #[test]
+    fn the_rounds_lint_is_handed_the_rounds_deny_list_and_every_member() {
+        let (home, argv, said) = lint_step(FakeRecorder::default(), |a| a);
+        let argv = argv.expect("spira-lint ran");
+        let deny = format!(" --deny-list {}/round-deny-list ", home.path().display());
+        assert!(argv.contains(&deny), "{argv}");
+        assert!(argv.contains(" --gate-bead m1 ") && argv.contains(" --gate-bead m2 "), "{argv}");
+        assert!(said.contains("lint_rc=0"), "{said}");
+    }
+
+    #[test_id(t4tsd1r)]
+    #[test]
+    fn a_round_whose_members_cannot_be_read_is_a_lint_red_naming_them_and_runs_no_spira_lint() {
+        let unreadable = lint_step(FakeRecorder { unreadable: true, ..Default::default() }, |a| a);
+        let no_batch = lint_step(FakeRecorder::default(), |a| RunArgs { round_batch: None, ..a });
+        for (_home, argv, said) in [unreadable, no_batch] {
+            assert_eq!(argv, None, "spira-lint must not judge without the members: {said}");
+            assert!(!said.contains("lint_rc=0") && said.contains("members"), "{said}");
+        }
+    }
+
+    #[test_id(tkbqrd5)]
+    #[test]
+    fn a_stacked_rounds_lint_is_told_the_members_of_both_batches() {
+        let stacked = |a| RunArgs { lint_batch: Some("r-parent".into()), ..a };
+        let (_home, argv, said) = lint_step(FakeRecorder::default(), stacked);
+        let argv = argv.expect("spira-lint ran");
+        for m in ["m1", "m2", "p1"] {
+            assert!(argv.contains(&format!(" --gate-bead {m} ")), "{argv}");
+        }
+        assert!(said.contains("lint_rc=0"), "{said}");
+    }
+
+    #[test_id(tdxz9zn)]
+    #[test]
+    fn a_stacked_rounds_lint_judges_no_partial_member_set() {
+        let stacked = |a| RunArgs { lint_batch: Some("r-parent".into()), ..a };
+        for gone in ["r-parent", "r-1"] {
+            let (_home, argv, said) = lint_step(FakeRecorder { unreadable_batch: Some(gone), ..Default::default() }, stacked);
+            assert_eq!(argv, None, "{gone}: {said}");
+            assert!(!said.contains("lint_rc=0") && said.contains("members"), "{said}");
+        }
+    }
+
+    #[test_id(tsc6ivj)]
+    #[test]
+    fn a_batchs_pass_and_members_are_read_from_its_lifecycle_row_without_the_ejected() {
+        let d = TempDir::new();
+        let lc = d.path().join("spira-lc");
+        testkit::write_exe(&lc, r#"#!/bin/sh
+[ "$*" = "list --batches --batch r-1" ] || { echo '{"batch_id":"r-1","pass":2}'; exit 0; }
+echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp-b"},{"bead_id":"sp-c"}],"ejected":[{"bead_id":"sp-b"}]}]'
+"#);
+        let _env = testkit::env(&[(spira_store::lifecycle_row::LC_BIN_ENV, Some(lc.to_str().unwrap()))]);
+        assert_eq!(QueueRecorder.pass_context("r-1"), Some((2, vec!["sp-a".to_string(), "sp-c".to_string()])));
     }
 
     /// A round pass whose pulled results hold two unit tests and no `batch.meta`, as a red unit tier leaves them.
@@ -7629,7 +7775,7 @@ mod tests {
         let remote = FakeRemote::green();
         go(&fx, &remote, &foreign_args(&fx));
         let jobs = remote.jobs.lock().unwrap();
-        assert!(jobs.iter().any(|j| j.starts_with("bash -c ") && j.ends_with(" '12345' 'r-1'")), "{jobs:?}");
+        assert!(jobs.iter().any(|j| j.starts_with("bash -c ") && j.ends_with(" '12345' 'r-1' ''")), "{jobs:?}");
     }
 
     /// Records, while the batch runs, whether a gate could take the cache's shared lock.

@@ -4,6 +4,10 @@
 
 use std::path::Path;
 
+#[path = "../../testkit/src/source_text.rs"]
+#[allow(dead_code)]
+pub mod source_text;
+
 const SPAWNS: [&str; 3] = ["Command::new(", "bounded(", "bounded_for("];
 const EXTERNAL: [&str; 5] = ["\"git\"", "\"gh\"", "\"aws\"", "\"podman\"", "\"ssh\""];
 const MARKS: [&str; 2] = ["FORK-EDGE:", "EXTERNAL:"];
@@ -50,6 +54,8 @@ fn test_lines(lines: &[&str]) -> Vec<bool> {
 pub fn offenders(src: &str) -> Vec<(usize, String)> {
     let lines: Vec<&str> = src.lines().collect();
     let skip = test_lines(&lines);
+    let joined = source_text::rejoined_calls(src);
+    let lines: Vec<&str> = joined.lines().collect();
     let mut out = Vec::new();
     for (i, l) in lines.iter().enumerate() {
         if skip[i] {

@@ -252,35 +252,6 @@ fn a_top_level_directory_that_is_not_a_crate_does_not_stand_for_its_crate() {
     ));
 }
 
-#[test_id(tm1zacq)]
-#[test]
-fn attribute_named_leaves_a_crate_only_or_own_glob_red_ambiguous_where_attribute_ejects() {
-    let members = vec![m("sp-a", &["spira-runtime/src/a.rs", "ext/x.conf"])];
-    for (evidence, own) in [
-        ("panicked at spira-runtime/src/wiki_git.rs:1:1", &[][..]),
-        ("nothing named here", &["ext/*.conf"][..]),
-    ] {
-        let reds = [red("unit-tests", evidence, own)];
-        assert!(
-            matches!(attribute(&reds, &members), Verdict::Eject(_)),
-            "{evidence}"
-        );
-        assert!(
-            matches!(attribute_named(&reds, &members), Verdict::Ambiguous(_)),
-            "{evidence}"
-        );
-    }
-    let named = [red(
-        "unit-tests",
-        "panicked at spira-runtime/src/a.rs:1:1",
-        &[],
-    )];
-    assert!(matches!(
-        attribute_named(&named, &members),
-        Verdict::Eject(_)
-    ));
-}
-
 #[test_id(tmuig7r)]
 #[test]
 fn a_crate_relative_token_names_no_members_file() {

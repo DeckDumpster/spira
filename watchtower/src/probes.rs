@@ -455,7 +455,7 @@ pub fn pressure_with(cfg: &Cfg, now: i64, io: &mut crate::io_writers::Carry, usa
         readable = true;
         let total = crate::disk_mem::mem_total_mb(Path::new(&cfg.meminfo_path));
         let held = u.size_mib - u.avail_mib;
-        if let Some(total) = total.filter(|t| held > t * cfg.tmp_held_max_pct / 100) {
+        if let Some(total) = total.filter(|t| u.tmpfs && held > t * cfg.tmp_held_max_pct / 100) {
             let classes = group_tmp(&scan_tmp(&cfg.tmp_path, wall_now()), alive);
             standing.push(cond(
                 "tmp-held",
@@ -1239,7 +1239,11 @@ mod tests {
     }
 
     fn usage_held(held_mib: i64) -> impl Fn(&str) -> Option<crate::fsstat::Usage> {
-        move |_| Some(crate::fsstat::Usage { avail_mib: 4096 - held_mib, size_mib: 4096, used_pct: 0 })
+        usage_on(true, held_mib)
+    }
+
+    fn usage_on(tmpfs: bool, held_mib: i64) -> impl Fn(&str) -> Option<crate::fsstat::Usage> {
+        move |_| Some(crate::fsstat::Usage { avail_mib: 4096 - held_mib, size_mib: 4096, used_pct: 0, tmpfs })
     }
 
     fn tmp_cfg(d: &Path) -> Cfg {
@@ -1519,6 +1523,16 @@ mod tests {
         let s = standing(pressure_with(&c, 0, &mut Default::default(), &usage_held(250), &none));
         assert!(s[0].body.contains("- repo-check:") && s[0].body.contains("0 live / 1 dead"), "{}", s[0].body);
         assert!(s[0].title.starts_with("TMPFS HOLDS RAM:") && s[0].title.contains("250 MiB, 25% of 1000 MiB"), "{}", s[0].title);
+    }
+
+    #[test_id(tw9d8ty)]
+    #[test]
+    fn space_used_on_a_filesystem_that_is_not_a_tmpfs_is_not_held_memory() {
+        let d = testkit::TempDir::new("wt-tmp-held-disk");
+        let c = tmp_cfg(&d);
+        let at = |mib| keys(pressure_with(&c, 0, &mut Default::default(), &usage_on(false, mib), &|_| false));
+        assert!(at(3000).is_empty());
+        assert_eq!(at(4000), vec!["tmp-free"], "low space still stands on disk");
     }
 
     #[test_id(tuf3tsz)]

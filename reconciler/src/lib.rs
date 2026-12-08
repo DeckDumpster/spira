@@ -64,6 +64,7 @@ pub struct Seams {
     pub store_gc_unit: String,
     pub lint: String,
     pub guard: String,
+    pub test_registry: String,
     pub release: String,
 }
 
@@ -105,6 +106,7 @@ impl Seams {
             store_gc_unit: name("dolt-store-gc.service")?,
             lint: name("spira-lint")?,
             guard: name("lifecycle-guard")?,
+            test_registry: name("test-registry")?,
             release: name("release")?,
         })
     }
@@ -1114,7 +1116,8 @@ fn observe_units(cfg: &Config) -> Vec<Check> {
         }
 
         // A daemon row: several *.service rows were found
-        // disabled, not merely stopped. An inactive-but-wanted-active daemon is restarted; an
+        // disabled, not merely stopped. An inactive-but-wanted-active daemon is started, never
+        // restarted: it may be mid-job, and a restart would run that job's start a second time; an
         // active-but-not-enabled one wanted enabled is enabled WITHOUT --now, so a unit
         // already running is never bounced just to satisfy its enablement bit. Wanting a
         // daemon down is not a shape this bead's remedy list covers, so it always escalates.
@@ -1130,7 +1133,7 @@ fn observe_units(cfg: &Config) -> Vec<Check> {
         let remedy = if want_active && !is_active {
             Remedy::Command {
                 program: cfg.seams.systemctl.clone(),
-                args: vec!["--user".into(), "restart".into(), unit.to_string()],
+                args: vec!["--user".into(), "start".into(), unit.to_string()],
             }
         } else if want_enabled && !is_enabled {
             Remedy::Command {
@@ -1969,8 +1972,9 @@ struct Fence {
 }
 
 fn base_fences(cfg: &Config, tree: &str, sha: &str) -> Vec<Fence> {
+    let deny_list = paths::main_health_deny_list(&cfg.spira_run).to_string_lossy().into_owned();
     vec![
-        Fence { class: "lint", program: cfg.seams.lint.clone(), args: vec!["--root".into(), tree.into(), "--base".into(), sha.into()] },
+        Fence { class: "lint", program: cfg.seams.lint.clone(), args: vec!["--root".into(), tree.into(), "--base".into(), sha.into(), "--deny-list".into(), deny_list] },
         Fence { class: "lifecycle-guard", program: cfg.seams.guard.clone(), args: vec!["--gate".into(), tree.into()] },
     ]
 }
@@ -1979,8 +1983,33 @@ fn fence_judge(program: &str) -> Result<String, String> {
     fs::canonicalize(program).map(|p| p.to_string_lossy().into_owned()).map_err(|e| format!("cannot resolve the fence program {program}: {e}"))
 }
 
-fn cached_verdict(entry: &serde_json::Value, class: &str, sha: &str, judge: &str) -> Option<RawStatus> {
-    if entry.get("sha")?.as_str()? != sha || entry.get("judge")?.as_str()? != judge {
+/// Writes the registry's deny list as of now where the lint fence reads it, and returns its rows:
+/// the lint verdict depends on them, so a cached one stands only while they are unchanged.
+fn snapshot_deny_list(cfg: &Config) -> Result<String, String> {
+    let program = &cfg.seams.test_registry;
+    let at = cfg.now_secs.to_string();
+    let said = |why: String| format!("no deny list for lint: {program} deny-list --at {at}: {why}");
+    let out = spira_config::bounded::bounded(program).args(["deny-list", "--at", &at]).stdin(Stdio::null()).output().map_err(|e| said(e.to_string()))?;
+    if !out.status.success() {
+        let code = out.status.code().map_or("killed by a signal".to_string(), |c| format!("exit {c}"));
+        return Err(said(format!("{code}: {}", String::from_utf8_lossy(&out.stderr).trim())));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let path = paths::main_health_deny_list(&cfg.spira_run);
+    fs::write(&path, text.as_bytes()).map_err(|e| said(format!("cannot write {}: {e}", path.display())))?;
+    // The first line is the header, which names the instant asked about.
+    Ok(text.split_once('\n').map_or("", |(_, rows)| rows).to_string())
+}
+
+/// What a fence's verdict was reached with, beside the sha: the program, and the registry rows lint read.
+struct Judge {
+    program: String,
+    rows: String,
+}
+
+fn cached_verdict(entry: &serde_json::Value, class: &str, sha: &str, judge: &Judge) -> Option<RawStatus> {
+    let rows = entry.get("rows").and_then(|r| r.as_str()).unwrap_or_default();
+    if entry.get("sha")?.as_str()? != sha || entry.get("judge")?.as_str()? != judge.program || rows != judge.rows {
         return None;
     }
     match entry.get("observed").and_then(|o| o.as_str()) {
@@ -2054,7 +2083,12 @@ fn observe_main_health(cfg: &Config) -> Vec<Check> {
     let lint_is_pending = pending_check.is_some();
     let judged = move |f: &Fence| !(lint_is_pending && f.class == "lint");
     let fences: Vec<Fence> = base_fences(cfg, "", &sha).into_iter().filter(judged).collect();
-    let judges: std::collections::HashMap<&'static str, Result<String, String>> = fences.iter().map(|f| (f.class, fence_judge(&f.program))).collect();
+    let judge_of = |f: &Fence| -> Result<Judge, String> {
+        let program = fence_judge(&f.program)?;
+        let rows = if f.class == "lint" { snapshot_deny_list(cfg)? } else { String::new() };
+        Ok(Judge { program, rows })
+    };
+    let judges: std::collections::HashMap<&'static str, Result<Judge, String>> = fences.iter().map(|f| (f.class, judge_of(f))).collect();
     let cached = |cache: &serde_json::Map<String, serde_json::Value>, class: &str| -> Option<RawStatus> {
         let judge = judges.get(class)?.as_ref().ok()?;
         cached_verdict(cache.get(class)?, class, &sha, judge)
@@ -2076,7 +2110,7 @@ fn observe_main_health(cfg: &Config) -> Vec<Check> {
     let mut checks: Vec<Check> = pending_check.into_iter().collect();
     for fence in base_fences(cfg, &tree_str, &sha).into_iter().filter(judged) {
         let judge = match &judges[fence.class] {
-            Ok(j) => j.clone(),
+            Ok(j) => j,
             Err(reason) => {
                 cache.remove(fence.class);
                 checks.push(Check { key: format!("main-health:{}", fence.class), raw: RawStatus::Unobservable { reason: reason.clone() }, remedy: Remedy::Escalate });
@@ -2089,7 +2123,7 @@ fn observe_main_health(cfg: &Config) -> Vec<Check> {
         }
         let started = std::time::Instant::now();
         // batch-job: a fence over a whole checkout runs to SPIRA_MAIN_HEALTH_FENCE_DEADLINE_SECS (a hang guard), not the 5 s call deadline
-        let out = spira_config::bounded::bounded_for(&judge, &cfg.fence_deadline_secs.to_string())
+        let out = spira_config::bounded::bounded_for(&judge.program, &cfg.fence_deadline_secs.to_string())
             .args(&fence.args)
             .current_dir(&tree)
             .stdin(Stdio::null())
@@ -2097,7 +2131,7 @@ fn observe_main_health(cfg: &Config) -> Vec<Check> {
         let elapsed = started.elapsed().as_secs_f64();
         let log = paths::main_health_log(&cfg.spira_run, fence.class);
         let raw = match &out {
-            Err(e) => RawStatus::Unobservable { reason: format!("{}: {}", judge, e) },
+            Err(e) => RawStatus::Unobservable { reason: format!("{}: {}", judge.program, e) },
             Ok(o) if o.status.success() => RawStatus::Satisfied,
             Ok(o) => {
                 let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
@@ -2105,7 +2139,7 @@ fn observe_main_health(cfg: &Config) -> Vec<Check> {
                 match o.status.code() {
                     Some(1) => RawStatus::Gap {
                         desired: format!("{} passes on {}", fence.class, MAIN_REF),
-                        observed: format!("{} red at {} by {} (output in {})", fence.class, sha, judge, log.display()),
+                        observed: format!("{} red at {} by {} (output in {})", fence.class, sha, judge.program, log.display()),
                         since_hint: None,
                     },
                     Some(124) => RawStatus::Unobservable {
@@ -2129,10 +2163,10 @@ fn observe_main_health(cfg: &Config) -> Vec<Check> {
         };
         match &raw {
             RawStatus::Satisfied => {
-                cache.insert(fence.class.to_string(), serde_json::json!({ "sha": sha, "judge": judge }));
+                cache.insert(fence.class.to_string(), serde_json::json!({ "sha": sha, "judge": judge.program, "rows": judge.rows }));
             }
             RawStatus::Gap { observed, .. } => {
-                cache.insert(fence.class.to_string(), serde_json::json!({ "sha": sha, "judge": judge, "observed": observed }));
+                cache.insert(fence.class.to_string(), serde_json::json!({ "sha": sha, "judge": judge.program, "rows": judge.rows, "observed": observed }));
             }
             _ => {
                 cache.remove(fence.class);
@@ -2479,6 +2513,10 @@ mod tests {
         d.path().join("releases/current/bin/spira-lint").to_string_lossy().into_owned()
     }
 
+    fn judged_by(program: &str) -> Judge {
+        Judge { program: program.into(), rows: String::new() }
+    }
+
     #[test_id(ta01vrt)]
     #[test]
     fn a_red_from_one_build_is_rejudged_once_another_build_is_live() {
@@ -2486,26 +2524,26 @@ mod tests {
         point_current(&d, "A");
         let judge_a = fence_judge(&current_lint(&d)).unwrap();
         let entry = serde_json::json!({"sha": "S", "judge": judge_a, "observed": "lint red at S"});
-        assert!(matches!(cached_verdict(&entry, "lint", "S", &judge_a), Some(RawStatus::Gap { .. })));
+        assert!(matches!(cached_verdict(&entry, "lint", "S", &judged_by(&judge_a)), Some(RawStatus::Gap { .. })));
         point_current(&d, "B");
         let judge_b = fence_judge(&current_lint(&d)).unwrap();
         assert_ne!(judge_a, judge_b);
-        assert!(cached_verdict(&entry, "lint", "S", &judge_b).is_none());
+        assert!(cached_verdict(&entry, "lint", "S", &judged_by(&judge_b)).is_none());
     }
 
     #[test_id(tl8ffgb)]
     #[test]
     fn a_green_is_a_hit_for_the_same_sha_and_judge_only() {
         let entry = serde_json::json!({"sha": "S", "judge": "j"});
-        assert!(matches!(cached_verdict(&entry, "lint", "S", "j"), Some(RawStatus::Satisfied)));
-        assert!(cached_verdict(&entry, "lint", "T", "j").is_none());
+        assert!(matches!(cached_verdict(&entry, "lint", "S", &judged_by("j")), Some(RawStatus::Satisfied)));
+        assert!(cached_verdict(&entry, "lint", "T", &judged_by("j")).is_none());
     }
 
     #[test_id(tecuaed)]
     #[test]
     fn an_entry_without_a_judge_is_a_miss() {
         let entry = serde_json::json!({"sha": "S"});
-        assert!(cached_verdict(&entry, "lint", "S", "j").is_none());
+        assert!(cached_verdict(&entry, "lint", "S", &judged_by("j")).is_none());
     }
 
     #[test_id(tricx5k)]
@@ -3395,6 +3433,67 @@ mod tests {
         }
     }
 
+    /// A main-health pass over stubs: `registry` is the body of the test-registry stub, and the lint stub exits `lint_exit`.
+    fn main_health_stubs(name: &str, registry: &str, lint_exit: u8) -> (testkit::TempDir, Config, PathBuf) {
+        let dir = scratch_dir(name);
+        let (mut cfg, log) = tripwired(&dir, None);
+        let stub = |program: &str, then: &str| testkit::write_exe(dir.join("bin").join(program), &format!("#!/bin/sh\necho \"{program} $*\" >> {}\n{then}\n", log.display()));
+        stub("test-registry", registry);
+        stub("spira-lint", &format!("exit {lint_exit}"));
+        let map = dir.join("repos");
+        fs::write(&map, format!("spira | {} | queue | local/main | | \n", dir.join("repo").display())).unwrap();
+        cfg.repo_map = Some(map);
+        (dir, cfg, log)
+    }
+
+    fn main_health_raw(cfg: &Config, class: &str) -> RawStatus {
+        let key = format!("main-health:{class}");
+        observe_main_health(cfg).into_iter().find(|c| c.key == key).unwrap_or_else(|| panic!("no {key}")).raw
+    }
+
+    #[test_id(t0mmpdi)]
+    #[test]
+    fn the_main_health_lint_fence_is_handed_the_registry_as_of_now() {
+        let rows = "disabled\ttest:t0aaaaa\tsp-1\t9";
+        let (dir, mut cfg, log) = main_health_stubs("main-health-deny", &format!("printf '# header\\n{}\\n'", rows.replace('\t', "\\t")), 0);
+        cfg.now_secs = 4242;
+        assert_eq!(main_health_raw(&cfg, "lint"), RawStatus::Satisfied);
+        let ran = launches(&log);
+        assert!(ran.contains("test-registry deny-list --at 4242"), "{ran}");
+        let lint = ran.lines().find(|l| l.starts_with("spira-lint ")).unwrap_or_else(|| panic!("{ran}"));
+        let handed = lint.split_whitespace().skip_while(|w| *w != "--deny-list").nth(1).unwrap_or_else(|| panic!("{lint}"));
+        assert!(Path::new(handed).starts_with(dir.path()), "{lint}");
+        assert_eq!(fs::read_to_string(handed).unwrap(), format!("# header\n{rows}\n"));
+    }
+
+    #[test_id(tor1wti)]
+    #[test]
+    fn a_registry_that_does_not_answer_leaves_lint_unobservable_naming_it() {
+        let (_dir, cfg, log) = main_health_stubs("main-health-no-registry", "echo registry-locked >&2; exit 3", 0);
+        let lint = main_health_raw(&cfg, "lint");
+        assert!(matches!(&lint, RawStatus::Unobservable { reason } if reason.contains("test-registry deny-list") && reason.contains("registry-locked")), "{lint:?}");
+        assert_eq!(launched(&log, "spira-lint"), 0, "{}", launches(&log));
+        assert_eq!(main_health_raw(&cfg, "lifecycle-guard"), RawStatus::Satisfied);
+    }
+
+    #[test_id(tdkpblb)]
+    #[test]
+    fn a_cached_lint_verdict_stands_only_while_the_registry_rows_are_the_same() {
+        let (dir, mut cfg, log) = main_health_stubs("main-health-registry-moves", "", 1);
+        let rows = dir.join("rows");
+        let registry = format!("#!/bin/sh\necho \"# at=$3\"\ncat {}\n", rows.display());
+        testkit::write_exe(dir.join("bin/test-registry"), &registry);
+        fs::write(&rows, "disabled\ttest:t0aaaaa\tsp-1\t-\n").unwrap();
+        assert!(matches!(main_health_raw(&cfg, "lint"), RawStatus::Gap { .. }));
+        cfg.now_secs += 60;
+        assert!(matches!(main_health_raw(&cfg, "lint"), RawStatus::Gap { .. }));
+        assert_eq!(launched(&log, "spira-lint"), 1, "a later snapshot of the same rows is no news: {}", launches(&log));
+        fs::write(&rows, "").unwrap();
+        main_health_raw(&cfg, "lint");
+        assert_eq!(launched(&log, "spira-lint"), 2, "a cleared row is judged again at the same sha: {}", launches(&log));
+        assert_eq!(launched(&log, "lifecycle-guard"), 1, "the guard reads no registry: {}", launches(&log));
+    }
+
     #[test_id(t3g4pnt)]
     #[test]
     fn a_ref_the_files_do_not_spell_out_is_still_resolved_once_per_state_of_the_refs() {
@@ -3600,14 +3699,14 @@ mod tests {
 
     #[test_id(thn9jsr)]
     #[test]
-    fn an_activating_unit_no_activation_waits_on_still_gets_the_restart_remedy() {
+    fn an_activating_unit_no_activation_waits_on_still_gets_the_start_remedy() {
         for answer in [Ok(None), Ok(Some(Activation { sha: "17965beb22".into(), units: vec!["other.service".into()] }))] {
             let mut cfg = test_config();
             cfg.host = Some(Arc::new(Starting { answer, asked: std::sync::Mutex::new(0) }));
             let checks = observe_units(&cfg);
             let check = checks.iter().find(|c| c.key == format!("units-daemon:{STARTING_UNIT}")).unwrap();
             assert!(matches!(check.raw, RawStatus::Gap { .. }), "{check:?}");
-            assert!(matches!(&check.remedy, Remedy::Command { args, .. } if args == &["--user", "restart", STARTING_UNIT]), "{check:?}");
+            assert!(matches!(&check.remedy, Remedy::Command { args, .. } if args == &["--user", "start", STARTING_UNIT]), "{check:?}");
         }
     }
 
@@ -3793,7 +3892,7 @@ mod lane_tests {
         let mut edits = spira_config::process::fixture_world_env(d.path(), &run, &["spira", "other"]);
         let release = d.path().join("release");
         std::fs::create_dir_all(release.join("bin")).unwrap();
-        for tool in ["forge", "units-install", "spira-config", "spira-claim", "strand", "queue-helpers", "queue", "spira-lc", "bead", "target-reap", "rebuild", "layout", "spira-lint", "lifecycle-guard", "release"] {
+        for tool in ["forge", "units-install", "spira-config", "spira-claim", "strand", "queue-helpers", "queue", "spira-lc", "bead", "target-reap", "rebuild", "layout", "spira-lint", "lifecycle-guard", "test-registry", "release"] {
             testkit::write_exe(release.join("bin").join(tool), "#!/bin/sh\n");
         }
         edits.retain(|(k, _)| *k != "SPIRA_RELEASE");

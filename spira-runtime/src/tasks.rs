@@ -307,6 +307,11 @@ fn bead_sweep_files(s: &Settings) -> Vec<std::path::PathBuf> {
     files
 }
 
+/// The store server's socket, made anew by its restart, and the release's activation lock, closed when an activation ends.
+fn writer_grants_files(s: &Settings) -> Vec<std::path::PathBuf> {
+    vec![s.lc_socket.clone(), s.world.run_dir.join("release").join(release::waiting::RECORD)]
+}
+
 /// The files an override pass depends on: the declared specs and each config layer.
 fn overrides_files(s: &Settings) -> Vec<std::path::PathBuf> {
     let layers = spira_config::process::spec().unwrap_or_default();
@@ -343,11 +348,14 @@ pub static CORE: &[Task] = &[
         e.watch_track(&s.input);
         e.world.brain_dirty_snapshot()
     })], keys: &[&["SPIRA_RUNTIME_BRAIN_DIRTY_SECS", "SPIRA_BRAIN_DIRTY_AGE"]], build: |s| s.brain_dirty.clone().registration() },
-    Task { name: writer_grants::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: writer_grants::WriterGrants::boot, cadence_ms: |s| s.writer_grants.interval_ms, files: |s| vec![s.lc_socket.clone()], units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[writer_grants::OBSERVE, WATCH_PUBLISH], runners: &[(writer_grants::OBSERVE, |e, _, s| {
+    Task { name: writer_grants::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: writer_grants::WriterGrants::boot, cadence_ms: |s| s.writer_grants.interval_ms, files: writer_grants_files, units: |_| vec![], forge: &[], topics: &[spira_pub::topics::WRITER_GRANTS], period: None, effects: &[writer_grants::OBSERVE, WATCH_PUBLISH], runners: &[(writer_grants::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.writer_grants_snapshot()
     })], keys: &[&["SPIRA_RUNTIME_WRITER_GRANTS_SECS"]], build: |s| s.writer_grants.clone().registration() },
-    Task { name: wake_audit::NAME, reads: Reads::Only(&["task-reads/"]), plane: runtime::Plane::Work, signal: &[], boot: wake_audit::WakeAudit::boot, cadence_ms: |s| s.sweep_secs * 1000, files: |_| vec![], units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[wake_audit::READS, WATCH_PUBLISH], runners: &[(wake_audit::READS, |e, _, _| e.world.task_reads_undeclared())], keys: &[&["SPIRA_RUNTIME_SWEEP_SECS"]], build: |s| wake_audit::WakeAudit { interval_ms: s.sweep_secs * 1000 }.registration() },
+    Task { name: wake_audit::NAME, reads: Reads::Only(&["task-reads/"]), plane: runtime::Plane::Work, signal: &[], boot: wake_audit::WakeAudit::boot, cadence_ms: |s| s.sweep_secs * 1000, files: |_| vec![], units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[wake_audit::READS, WATCH_PUBLISH], runners: &[(wake_audit::READS, |e, _, s| {
+        e.watch_track(&s.input);
+        e.world.task_reads_undeclared()
+    })], keys: &[&["SPIRA_RUNTIME_SWEEP_SECS"]], build: |s| wake_audit::WakeAudit { interval_ms: s.sweep_secs * 1000 }.registration() },
     Task { name: supersede_duty::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "readiness/"], looks: &["locks/lifecycle/", "planning/"] }, plane: runtime::Plane::Work, signal: &[], boot: supersede_duty::SupersedeDuty::boot, cadence_ms: |s| s.supersede_duty.interval_ms, files: |_| vec![], units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[supersede_duty::OBSERVE, supersede_duty::ACT, WATCH_PUBLISH], runners: &[(supersede_duty::OBSERVE, |e, _, s| {
         let asked: supersede_duty::Asked = serde_json::from_str(&s.input).unwrap_or_default();
         e.watch_track(&asked.watch);
@@ -378,7 +386,7 @@ pub static CORE: &[Task] = &[
     Task { name: standing::hold_sweep::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "planning/"], looks: &["locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: standing::hold_sweep::HoldSweep::boot, cadence_ms: |_| 0, files: |s| vec![spira_config::hold_diagnosis::dir(&s.world.run_dir)], units: |_| vec![], forge: &[], topics: &[SPIRA_BRANCH_TOPICS], period: None, effects: &[standing::hold_sweep::OBSERVE, standing::hold_sweep::RECORD], runners: &[(standing::hold_sweep::OBSERVE, |e, _, s| e.hold_sweep_observe(&s.input)), (standing::hold_sweep::RECORD, |e, _, s| e.hold_sweep_record(&s.input))], keys: &[&["SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS], build: |s| standing::hold_sweep::HoldSweep { values: s.reconciler.values.clone() }.registration() },
     Task { name: standing::suspension_reminders::NAME, reads: Reads::Only(&["lifecycle/"]), plane: runtime::Plane::Work, signal: &[], boot: standing::suspension_reminders::SuspensionReminders::boot, cadence_ms: |_| 0, files: |s| s.reconciler.values.get("SPIRA_CTRL").map(std::path::PathBuf::from).into_iter().collect(), units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[standing::suspension_reminders::OBSERVE, standing::suspension_reminders::MAIL], runners: &[(standing::suspension_reminders::OBSERVE, |e, _, s| e.suspension_reminders_observe(&s.input)), (standing::suspension_reminders::MAIL, |e, k, s| e.suspension_reminder_mail(k, &s.input))], keys: &[&["SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS], build: |s| standing::suspension_reminders::SuspensionReminders { values: s.reconciler.values.clone() }.registration() },
     // Wakes on its store prefixes and file, and on the deadlines each look arms; each look appends one backlog sample to the baseline.
-    Task { name: reconciler_flow::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "planning/"], looks: &["readiness/", "locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: reconciler_flow::ReconcilerFlow::boot, cadence_ms: |s| s.reconciler_flow.interval_ms, files: |s| vec![s.world.run_dir.join("tsd/.bead-stage-checkpoint-lifecycle.json")], units: |_| vec![], forge: &[], topics: &[], period: Some(Period::new(Duty::Backstop, "finds a velocity, dwell or backlog gap that only time creates and a store write never reports", |s| s.reconciler_backstop_secs * 1000)), effects: &[reconciler_flow::OBSERVE, reconciler_flow::STATUS, reconciler_flow::MAIL], runners: &[(reconciler_flow::OBSERVE, |e, _, s| e.world.flow_snapshot(&s.input)), (reconciler_flow::STATUS, |e, _, s| e.world.flow_status(&s.input)), (reconciler_flow::MAIL, |e, _, s| e.concierge_note(&s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_FLOW_SECS", "SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS", "SPIRA_FLOW_WINDOW_HOURS", "SPIRA_FLOW_BASELINE_HOURS", "SPIRA_FLOW_GRACE_SECS", "SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS", "SPIRA_FLOW_REWORK_WINDOW_HOURS", "SPIRA_FLOW_SENTINEL_PERIOD_SECS", "SPIRA_RECONCILER_SHADOW_KINDS"]], build: |s| s.reconciler_flow.clone().registration() },
+    Task { name: reconciler_flow::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "planning/"], looks: &["readiness/", "locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: reconciler_flow::ReconcilerFlow::boot, cadence_ms: |s| s.reconciler_flow.look_gap_ms, files: |s| vec![s.world.run_dir.join("tsd/.bead-stage-checkpoint-lifecycle.json"), tsd::family_path(&s.world.run_dir, "slots"), s.world.run_dir.join("world.halted")], units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[reconciler_flow::OBSERVE, reconciler_flow::STATUS, reconciler_flow::MAIL], runners: &[(reconciler_flow::OBSERVE, |e, _, s| e.world.flow_snapshot(&s.input)), (reconciler_flow::STATUS, |e, _, s| e.world.flow_status(&s.input)), (reconciler_flow::MAIL, |e, _, s| e.concierge_note(&s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS", "SPIRA_FLOW_WINDOW_HOURS", "SPIRA_FLOW_BASELINE_HOURS", "SPIRA_FLOW_GRACE_SECS", "SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS", "SPIRA_FLOW_REWORK_WINDOW_HOURS", "SPIRA_FLOW_SENTINEL_PERIOD_SECS", "SPIRA_RECONCILER_SHADOW_KINDS"]], build: |s| s.reconciler_flow.clone().registration() },
 ];
 
 /// Every family's slice, in boot order. A new family file under `tasks/` joins here.
@@ -485,8 +493,6 @@ pub const SIGNAL_SAFE: &[(&str, &str)] = &[
     (e::incident_probe::SEND, "mails the probe through the mail store (bdq); refuses any other mailbox"),
     (b::incident_alarms::PAGE, "pages: mail send of an operator ask, the maildir fallback when it fails"),
     (b::incident_alarms::FLOOR_ASK, "pages the floor ask through the same delivery"),
-    (b::incident_alarms::NOTE, "adds a note to the ask an earlier page opened (mail)"),
-    (b::incident_alarms::RETRY, "re-sends one undelivered page through the same delivery"),
     (e::inbox_notify::ASK, "mails the operator a question (watchd send)"),
     (e::inbox_notify::CONCIERGE_NOTE, "mails the Concierge a note (watchd send)"),
     (deploy_verdict::OPERATOR_NOTE, "mails the operator a note (mail send)"),
@@ -854,22 +860,20 @@ mod tests {
     }
 
     fn backstop_violations<'a>(rows: impl Iterator<Item = &'a Task>) -> Vec<String> {
-        const HOLDERS: [&str; 2] = [reconciler::NAME, reconciler_flow::NAME];
+        const HOLDERS: [&str; 1] = [reconciler::NAME];
         rows.filter(|t| t.period.is_some_and(|p| p.duty == Duty::Backstop) != HOLDERS.contains(&t.name)).map(|t| format!("{}: {}", t.name, if HOLDERS.contains(&t.name) { "no backstop duty" } else { "a backstop duty it may not hold" })).collect()
     }
 
     #[test_id(tufb38m)]
     #[test]
-    fn only_the_reconciler_rows_hold_the_backstop_duty_and_a_planted_third_is_refused() {
+    fn only_the_engines_row_holds_the_backstop_duty_and_a_planted_second_is_refused() {
         let s = crate::settings::fixture();
         assert_eq!(backstop_violations(all()), Vec::<String>::new());
-        for name in [reconciler::NAME, reconciler_flow::NAME] {
-            let row = all().find(|t| t.name == name).unwrap();
-            assert_eq!(row.period.map(|p| (p.duty, (p.every)(&s))), Some((Duty::Backstop, s.reconciler_backstop_secs * 1000)), "{name}");
-        }
+        let engine = all().find(|t| t.name == reconciler::NAME).unwrap();
+        assert_eq!(engine.period.map(|p| (p.duty, (p.every)(&s))), Some((Duty::Backstop, s.reconciler_backstop_secs * 1000)));
         let base = all().find(|t| t.name == heartbeat::NAME).expect("heartbeat is a row");
         let planted = Task { period: Some(Period::new(Duty::Backstop, "a second row wanting the duty", |_| 1)), ..*base };
-        assert_eq!(backstop_violations([&planted].into_iter()), [format!("{}: a backstop duty it may not hold", base.name)], "the check must see a third holder");
+        assert_eq!(backstop_violations([&planted].into_iter()), [format!("{}: a backstop duty it may not hold", base.name)], "the check must see a second holder");
         let stripped = Task { period: None, ..*all().find(|t| t.name == reconciler::NAME).unwrap() };
         assert_eq!(backstop_violations([&stripped].into_iter()), [format!("{}: no backstop duty", reconciler::NAME)]);
     }
@@ -886,7 +890,7 @@ mod tests {
         let shared: Vec<_> = owners.iter().filter(|(_, o)| o.len() > 1).collect();
         assert!(shared.is_empty(), "an effect with two actuators: {shared:?}");
         let holders: Vec<&str> = all().filter(|t| t.period.is_some_and(|p| p.duty == Duty::Backstop)).map(|t| t.name).collect();
-        assert_eq!(holders, [reconciler::NAME, reconciler_flow::NAME], "the engine's row, and the flow monitor until it is a row");
+        assert_eq!(holders, [reconciler::NAME], "only the engine's row");
         let named: Vec<&str> = all().flat_map(|t| t.effects.iter().copied()).filter(|e| e.starts_with("reconcil")).collect();
         assert_eq!(named, [reconciler_rows::PASS], "only the engine's row acts under the reconciler's name");
     }
@@ -1102,7 +1106,7 @@ mod tests {
         pin("readiness-dependents", &["lifecycle/"], &["planning/", "readiness/"]);
         pin("supersede-duty", &["lifecycle/", "readiness/"], &["locks/lifecycle/", "planning/"]);
         pin("reconciler", &["lifecycle/", "readiness/", "batches/", "planning/", "gates/", "deliveries/"], &["locks/lifecycle/", "history/"]);
-        pin("incident.alarms", &["telemetry/sections/", "intents/"], &[]);
+        pin("incident.alarms", &["telemetry/sections/"], &[]);
         pin("incident.settle", &["lifecycle/", "planning/", "incidents/", "readiness/", "deliveries/"], &["locks/lifecycle/"]);
         pin("content.close", &["lifecycle/", "planning/", "asks/"], &[]);
         pin("lifecycle.section", &["lifecycle/"], &["telemetry/sections/"]);
@@ -1244,6 +1248,30 @@ mod tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
+    #[test_id(tpvqg8u)]
+    #[tokio::test]
+    async fn a_write_in_the_run_directory_wakes_hel_sweep_only_when_it_is_a_holder_record() {
+        let (s, _tree) = settings_over_a_tree();
+        let run = s.world.run_dir.clone();
+        std::fs::create_dir_all(&run).unwrap();
+        let declared = c::hel_sweep::files(&s);
+        let mut watch = crate::sources::watch::platform().unwrap();
+        watch.add_all(&run).unwrap();
+        // Written before the source starts, so all four are in its first batch.
+        for name in ["cockpit.env", "dwarf-builder-x.lease", "hold-x.pid"] {
+            std::fs::write(run.join(name), "1").unwrap();
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let watched = declared.clone();
+        let running = tokio::spawn(async move { crate::sources::files::run(&watched, watch, tx).await });
+        let heard = runtime::FileChanged::parse(&rx.recv().await.expect("one file.changed").kind.body).unwrap();
+        running.abort();
+        assert_eq!(heard.paths, [run.join("hold-x.pid").to_string_lossy().into_owned()]);
+        for (name, wakes) in [("cockpit.env", 0), ("dwarf-builder-x.lease", 0), ("hold-x.pid", 1), ("hold-x.unit", 1), ("dwarf-builder-x.pid", 1)] {
+            assert_eq!(observes_after_a_file_change(c::hel_sweep::NAME, &s, &run.join(name)), wakes, "{name}");
+        }
+    }
+
     fn landing_rig(merged: std::sync::Arc<std::sync::atomic::AtomicBool>, reads: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> (runtime::taskrig::TaskRig, &'static Task) {
         use a::landing::{Branch, BeadRow, PrState, Repo, Snapshot};
         use std::sync::atomic::Ordering;
@@ -1337,7 +1365,7 @@ mod tests {
             let r = row(name);
             assert_eq!((r.prefixes(), r.looks()), (wakes, looks), "{name}");
         };
-        pin(g::cockpit_tier_60s::NAME, &["lifecycle/", "readiness/", "batches/", "planning/", "asks/", "edges/", "stays/", "telemetry/sections/", "telemetry/reconciler/", "intents/", "knobs/", "deliveries/"], &["locks/lifecycle/"]);
+        pin(g::cockpit_tier_60s::NAME, &["lifecycle/", "readiness/", "batches/", "planning/", "asks/", "edges/", "stays/", "telemetry/sections/", "deliveries/"], &["locks/lifecycle/"]);
         pin(f::intake_gh_closeout::NAME, &["gh-closeout/"], &["deliveries/", "lifecycle/", "locks/lifecycle/", "readiness/"]);
         pin(skuld_drafts::NAME, &["lifecycle/", "planning/"], &["locks/lifecycle/"]);
     }
@@ -1351,7 +1379,7 @@ mod tests {
         let tier5 = row(g::cockpit_tier_5s::NAME);
         assert_eq!((tier5.prefixes(), tier5.looks()), (&["lifecycle/", "readiness/", "batches/", "planning/", "conditions/", "asks/", "mendings/", "landed/", "deliveries/"][..], &["locks/lifecycle/"][..]));
         let tier60 = row(g::cockpit_tier_60s::NAME);
-        assert_eq!((tier60.prefixes(), tier60.looks()), (&["lifecycle/", "readiness/", "batches/", "planning/", "asks/", "edges/", "stays/", "telemetry/sections/", "telemetry/reconciler/", "intents/", "knobs/", "deliveries/"][..], &["locks/lifecycle/"][..]));
+        assert_eq!((tier60.prefixes(), tier60.looks()), (&["lifecycle/", "readiness/", "batches/", "planning/", "asks/", "edges/", "stays/", "telemetry/sections/", "deliveries/"][..], &["locks/lifecycle/"][..]));
     }
 
     #[test_id(ttk52oy)]
@@ -1367,18 +1395,18 @@ mod tests {
     #[test]
     fn a_lifecycle_readiness_planning_or_delivery_change_wakes_the_sentinel_pass_which_keeps_no_period() {
         let row = all().find(|t| t.name == a::sentinel_pass::NAME).unwrap();
-        assert_eq!(row.reads.prefixes(), ["lifecycle/", "readiness/", "planning/", "deliveries/", "asks/", "intents/", "knobs/", "telemetry/sections/"]);
-        assert_eq!(row.reads.looks(), ["events/", "locks/lifecycle/", "facts/", "telemetry/reconciler/"]);
+        assert_eq!(row.reads.prefixes(), ["lifecycle/", "readiness/", "planning/", "deliveries/", "asks/", "telemetry/sections/"]);
+        assert_eq!(row.reads.looks(), ["events/", "locks/lifecycle/", "facts/"]);
         let wake = crate::registrations(&crate::settings::fixture()).into_iter().find(|r| r.name == a::sentinel_pass::NAME).unwrap().wake.expect("woken by its reads");
         assert_eq!(wake.period_ms, None, "it runs on what it declared and on a due it arms, never on a period");
     }
 
     #[test_id(tnac1pr)]
     #[test]
-    fn an_intent_change_reaches_the_sentinel_pass_wake_and_an_events_change_does_not() {
+    fn a_section_change_reaches_the_sentinel_pass_wake_and_an_events_change_does_not() {
         let wake = crate::registrations(&crate::settings::fixture()).into_iter().find(|r| r.name == a::sentinel_pass::NAME).unwrap().wake.expect("woken by its reads");
         let reaches = |key: &str| wake.reads.iter().any(|p| key.starts_with(*p));
-        assert!(reaches("intents/Round/a/1"));
+        assert!(reaches("telemetry/sections/Round/a"));
         assert!(!reaches("events/00000000000000000001"));
         assert!(!reaches("facts/sp-x/r1/0000"));
     }
@@ -1408,6 +1436,26 @@ mod tests {
         assert_eq!(wake(view::NAME).expect("every row has a wake").period_ms, None);
         assert_eq!(wake(heartbeat::NAME).expect("every row has a wake").period_ms, Some(cadence(heartbeat::NAME)));
         assert!(regs.iter().all(|r| r.wake.is_some()), "a row without a wake keeps its own timer unseen by the engine");
+    }
+
+    #[test_id(tzeu8r1)]
+    #[test]
+    fn the_writer_grants_row_wakes_when_an_activation_ends_and_when_the_store_server_retakes_its_verdict() {
+        let s = crate::settings::fixture();
+        let wake = crate::registrations(&s).into_iter().find(|r| r.name == writer_grants::NAME).unwrap().wake.unwrap();
+        assert!(wake.files.contains(&s.world.run_dir.join("release/activating")), "{:?}", wake.files);
+        assert_eq!(wake.topics, ["serve/writer-grants"]);
+    }
+
+    #[test_id(tjcbvgc)]
+    #[test]
+    fn the_flow_monitor_wakes_on_the_slot_samples_and_the_halt_flag_it_reads() {
+        let s = crate::settings::fixture();
+        let wake = crate::registrations(&s).into_iter().find(|r| r.name == reconciler_flow::NAME).unwrap().wake.unwrap();
+        for file in [tsd::family_path(&s.world.run_dir, "slots"), s.world.run_dir.join("world.halted")] {
+            assert!(wake.files.contains(&file), "{} is read and not watched: {:?}", file.display(), wake.files);
+        }
+        assert_eq!((wake.period_ms, wake.backstop_ms), (None, None));
     }
 
     #[test_id(trbl2p7)]
@@ -1516,6 +1564,7 @@ mod tests {
             e if e == skuld_drafts::OBSERVE => r#"{"through":1,"requests":[]}"#.into(),
             e if e == f::intake_gh_closeout::OBSERVE => r#"{"halted":false,"pending":{"Ok":0},"rev":""}"#.into(),
             e if e == claim_count::OBSERVE => r#"{"rows":[]}"#.into(),
+            e if e == reconciler_flow::OBSERVE => serde_json::to_string(&reconciler_flow::FlowSnapshot::halted(1)).unwrap(),
             e if e == wake_audit::READS => "[]".into(),
             e if e == reconciler_rows::PASS => serde_json::to_string(&crate::row_host::PassOut::default()).unwrap(),
             e if e == standing::hold_sweep::OBSERVE || e == standing::suspension_reminders::OBSERVE => serde_json::to_string(&::reconciler::Observation::default()).unwrap(),

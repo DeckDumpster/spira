@@ -191,6 +191,7 @@ pub fn parse_context(answer: &str, home: &Path) -> Result<(Settings, Vec<RepoRow
         rebase_decompose_files: num("rebase_decompose_files", 4).max(1) as u32,
         rebase_generated_files: g("rebase_generated_files"),
         repo_map_ok: g("repo_map_ok") == "1",
+        text_only: crate::text_only::parse_allow(&spira_config::process::cfg("SPIRA_QUEUE_TEXT_ONLY")?),
     };
     Ok((s, repos))
 }
@@ -248,7 +249,8 @@ impl<'a> RealLib<'a> {
         match self.lc().and_then(|c| content_on_base_on(&c, id, proof, "landing-pass")) {
             Ok(LandedRecord::Recorded) => true,
             Ok(LandedRecord::Nothing { state }) => {
-                self.seam.out.log(&format!("landing-pass: {id}: already {state} — no ContentOnBase sent"));
+                let why = if spira_store::lc_state::is_terminal(&state) { format!("already {state}") } else { format!("{state} and holding an ask") };
+                self.seam.out.log(&format!("landing-pass: {id}: {why} — no ContentOnBase sent"));
                 false
             }
             Err(e) => {
@@ -664,6 +666,7 @@ impl RealBeads {
             r.express = lc.get(&r.id).is_some_and(|x| x.express);
             r.holds = lc.get(&r.id).map(|x| x.holds.clone()).unwrap_or_default();
             r.reason = lc.get(&r.id).and_then(|x| x.reason.clone());
+            r.red = lc.get(&r.id).and_then(|x| Some(crate::model::JudgedRed { tip: x.tip.clone()?, deny: x.red_deny.clone()? }));
         }
         Ok(())
     }
@@ -978,7 +981,7 @@ impl Git for RealGit {
     }
     fn changed_paths(&self, repo: &Path, from: &str, to: &str) -> Option<Vec<String>> {
         let mut c = git(repo);
-        c.args(["diff", "--name-only", from, to]);
+        c.args(["diff", "--name-only", "--no-renames", from, to]);
         git_out(c).map(|s| s.lines().map(str::to_string).collect())
     }
     fn log_subjects(&self, repo: &Path, range: &str, paths: &[&str]) -> Option<String> {
@@ -1229,6 +1232,18 @@ impl RealTools {
     }
 }
 
+/// `testenv lint [--verify] <tip> <repo>`, as both the pass and `queue` run it.
+pub fn lint_command(tip: &str, repo: &Path, verify: bool) -> Result<std::process::Command, String> {
+    // FORK-EDGE: machine leg testenv (lint)
+    let mut c = std::process::Command::new(spira_config::release_env::tool("testenv")?);
+    c.arg("lint");
+    if verify {
+        c.arg("--verify");
+    }
+    c.arg(tip).arg(repo);
+    Ok(c)
+}
+
 pub fn executable(p: &Path) -> bool {
     fs::metadata(p).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
 }
@@ -1243,6 +1258,9 @@ impl RealTools {
 }
 
 impl Tools for RealTools {
+    fn deny_list(&self) -> Result<String, String> {
+        spira_config::unit_tier::registry_deny_list(unix_now())
+    }
     fn pressure(&self) -> String {
         pressure_in(Path::new(system_paths::PROC_PRESSURE))
     }
@@ -1264,6 +1282,15 @@ impl Tools for RealTools {
             Ok(o) if o.status.code() == Some(0) => parse_image_check(&String::from_utf8_lossy(&o.stdout)),
             Ok(o) => ImageCheck::Unreadable(String::from_utf8_lossy(&o.stderr).trim().to_string()),
             Err(e) => ImageCheck::Unreadable(format!("cannot run round-vm: {e}")),
+        }
+    }
+    fn lint(&self, tip: &str, repo: &Path) -> (i32, String) {
+        match lint_command(tip, repo, false) {
+            Ok(mut c) => {
+                self.with_env(&mut c);
+                combined(c)
+            }
+            Err(e) => (2, e),
         }
     }
     fn gate(&self, branch: &str, repo: &str, lock_wait: &str, bead: &str) -> (i32, String) {
@@ -1593,6 +1620,18 @@ mod store_tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].state, "SUBMITTED");
         assert_eq!(*s.seen.lock().unwrap(), vec!["content show sp-a --json", "show sp-a"]);
+    }
+
+    #[test_id(t7rep2w)]
+    #[test]
+    fn the_stores_tip_and_deny_list_of_a_red_are_the_beads_red() {
+        let (_, c) = store(|a| match a.join(" ").as_str() {
+            "content show sp-a --json" => (0, "[{\"id\":\"sp-a\",\"title\":\"t\",\"status\":\"open\",\"labels\":[]}]".into()),
+            "show sp-a" => (0, "{\"bead\":{\"bead_id\":\"sp-a\",\"state\":\"REWORK\",\"tip\":\"t1\",\"red_deny\":\"d1\"}}".into()),
+            _ => (1, String::new()),
+        });
+        let rows = beads(&c).show(&["sp-a".into()]).unwrap();
+        assert_eq!(rows[0].red, Some(crate::model::JudgedRed { tip: "t1".into(), deny: "d1".into() }));
     }
 
     #[test_id(tys9soo)]
@@ -1965,5 +2004,29 @@ mod arm_answer_tests {
         assert_eq!(arm_answer(0, b""), Ok(()));
         assert_eq!(arm_answer(3, "unprotected: main requires no status check — run forge branch-protect deck main <check>, naming a check its CI reports\n".as_bytes()), Err("unprotected: main requires no status check — run forge branch-protect deck main <check>, naming a check its CI reports".into()));
         assert_eq!(arm_answer(1, b""), Err(String::new()));
+    }
+}
+
+#[cfg(test)]
+mod context_tests {
+    use super::*;
+
+    #[test_id(tpp9ap3)]
+    #[test]
+    fn the_pass_reads_the_declared_text_only_paths() {
+        let home = spira_config::resolve::locate_home_for_process().unwrap();
+        let dir = testkit::TempDir::new("landing-pass-text-only");
+        let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_QUEUE_TEXT_ONLY", "notes/ X.txt")]);
+        let release = dir.path().join("release");
+        fs::create_dir_all(release.join("bin")).unwrap();
+        testkit::write_exe(release.join("bin/queue"), "#!/bin/sh\n");
+        let _g = testkit::env(&[
+            ("SPIRA_HOME", home.to_str()),
+            ("SPIRA_TOML", toml.to_str()),
+            ("SPIRA_RELEASE", release.to_str()),
+            ("SPIRA_LC_BIN", release.join("bin/queue").to_str()),
+        ]);
+        let (s, _) = parse_context("run=/nonexistent\0", &home).unwrap();
+        assert_eq!(s.text_only, ["notes/", "X.txt"]);
     }
 }

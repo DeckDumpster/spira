@@ -140,21 +140,12 @@ impl ProbeRequest {
     }
 }
 
-/// The file in a round's probe directory that holds the flip proof's runs of `suite` in `pass`.
-pub fn proof_file(pass: u32, suite: &str) -> String {
-    let suite: String = suite.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
-    format!("{pass}-{suite}.proof")
-}
-
-/// The maker a [`ProbeRecord`] names for a probe of the batcher's own search.
-pub const BATCHER: &str = "batcher";
-
 /// One call a mender made to learn who a failure belongs to, and what it was answered.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProbeRecord {
     /// `paths`, `attribution` or `rerun`.
     pub call: String,
-    /// Who ran it: [`BATCHER`] for a probe of the batcher's own search, empty for a mender's call.
+    /// Who ran it, when the batcher did; empty for a mender's call.
     #[serde(default)]
     pub by: String,
     /// Who made the probe this call took its answer from, when it ran nothing.

@@ -131,13 +131,14 @@ pub fn wait<M: Menders>(m: &mut M, deadline_s: i64) -> Result<Vec<Failure>, Stri
         .collect())
 }
 
-/// What the settled row of `red` says: the members it returned, else why it named none.
-pub fn says_of(failures: Vec<Failure>, red: &str) -> Result<batcher::drive::MenderSays, String> {
-    let f = failures.into_iter().find(|f| f.suite == red).ok_or_else(|| format!("no mender outcome of {red}"))?;
-    Ok(match (f.outcome, f.members.is_empty()) {
-        (Outcome::Returned, false) => batcher::drive::MenderSays::Returned { members: f.members, diagnosis: f.diagnosis },
-        (outcome, _) => batcher::drive::MenderSays::Silent { why: format!("its mender said {outcome:?}: {}", f.diagnosis) },
-    })
+/// Waits on the row of `red` and answers what its mender said; a row still live past its
+/// deadline said nothing.
+pub fn answer<M: Menders>(m: &mut M, red: &str, deadline_s: i64) -> Result<Failure, String> {
+    let failures = wait(m, deadline_s)?;
+    if let Some(r) = m.rows()?.iter().find(|r| r.suite == red && live(r)) {
+        return Err(format!("no mender outcome of {red} by the last deadline ({})", r.state));
+    }
+    failures.into_iter().find(|f| f.suite == red).ok_or_else(|| format!("no mender row of {red}"))
 }
 
 /// Holds the round's first pass on its pass-0 merge rows: `None` when the cut left no member to
@@ -208,19 +209,6 @@ pub fn returns_by_pass(rows: Vec<Row>) -> Vec<(u32, Failure)> {
 
 pub fn returns(rows: Vec<Row>) -> Vec<Failure> {
     returns_by_pass(rows).into_iter().map(|(_, f)| f).collect()
-}
-
-/// Fills a failure's members from the attribution's owners only when its row named none.
-pub fn with_owners(failures: Vec<Failure>, owners: &BTreeMap<String, Vec<String>>) -> Vec<Failure> {
-    failures
-        .into_iter()
-        .map(|mut f| {
-            if f.members.is_empty() {
-                f.members = owners.iter().filter(|(_, s)| s.contains(&f.suite)).map(|(id, _)| id.clone()).collect();
-            }
-            f
-        })
-        .collect()
 }
 
 /// The batch's mending rows of every pass.
@@ -579,39 +567,14 @@ mod tests {
         assert_eq!(got[0].members, ["sp-b"]);
     }
 
-    #[test_id(toyrasd)]
+
+    #[test_id(tc2hp00)]
     #[test]
-    fn a_returned_row_names_its_members_and_the_owners_fill_only_a_row_that_named_none() {
-        let json = r#"[{"pass":2,"suite":"s","state":"RETURNED","deadline":9,"diagnosis":"x","returned":["sp-b"]}]"#;
-        let rows = parse_rows(json).unwrap();
-        let mut f = fake(vec![(0, rows)]);
-        let out = wait(&mut f, 300).unwrap();
-        assert_eq!(out[0].members, ["sp-b"]);
-        let owners = BTreeMap::from([("sp-a".to_string(), vec!["s".to_string()])]);
-        assert_eq!(with_owners(out, &owners)[0].members, ["sp-b"]);
-        let mut f = fake(vec![(0, vec![row("s", "RETURNED", None)])]);
-        let unnamed = wait(&mut f, 300).unwrap();
-        assert!(unnamed[0].members.is_empty());
-        assert_eq!(with_owners(unnamed, &owners)[0].members, ["sp-a"]);
+    fn a_row_still_live_past_its_deadline_is_no_answer_and_a_settled_one_is_what_it_said() {
+        let mut silent = fake(vec![(0, vec![row("unit-tests", "WAITING", None)])]);
+        assert!(answer(&mut silent, "unit-tests", 60).unwrap_err().contains("no mender outcome"));
+        let returned = Row { returned: vec!["m2".into()], ..row("unit-tests", "RETURNED", None) };
+        assert_eq!(answer(&mut fake(vec![(0, vec![returned])]), "unit-tests", 60).unwrap().members, ["m2"]);
     }
 
-    #[test_id(taygcwf)]
-    #[test]
-    fn only_a_return_naming_members_is_a_verdict_and_every_other_outcome_is_silence() {
-        let f = |suite: &str, outcome, members: &[&str]| Failure {
-            suite: suite.into(),
-            outcome,
-            diagnosis: "why".into(),
-            members: members.iter().map(|m| m.to_string()).collect(),
-        };
-        let says = |fs| says_of(fs, "workspace-build");
-        assert_eq!(
-            says(vec![f("workspace-build", Outcome::Returned, &["m2"])]),
-            Ok(batcher::drive::MenderSays::Returned { members: vec!["m2".into()], diagnosis: "why".into() })
-        );
-        for silent in [f("workspace-build", Outcome::Unsure, &["m2"]), f("workspace-build", Outcome::Returned, &[])] {
-            assert!(matches!(says(vec![silent]), Ok(batcher::drive::MenderSays::Silent { .. })));
-        }
-        assert!(says(vec![f("spira-lint", Outcome::Returned, &["m2"])]).is_err());
-    }
 }

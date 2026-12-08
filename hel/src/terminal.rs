@@ -139,6 +139,8 @@ pub fn names(w: &dyn World) -> Result<Vec<String>, String> {
 pub fn scan(w: &dyn World, states: &HashMap<String, String>) -> Result<Vec<EntryScan>, String> {
     let root = w.worktrees();
     let run = root.parent().map(Path::to_path_buf).unwrap_or_default();
+    // One read of each repository's key, shared by every worktree of it.
+    let mut keys: HashMap<PathBuf, Option<String>> = HashMap::new();
     Ok(names(w)?
         .into_iter()
         .map(|name| {
@@ -158,9 +160,10 @@ pub fn scan(w: &dyn World, states: &HashMap<String, String>) -> Result<Vec<Entry
             }
             let age = age_of(&path);
             let g = Git(&path);
-            let repo = if is_dir && is_git { g.held("repository", || repo_of(&path)) } else { None };
+            let key = if is_dir && is_git { keys.entry(spira_config::git_refs::owning_checkout(&path)).or_insert_with_key(|c| spira_config::git_refs::repository_key(c)).clone() } else { None };
+            let repo = if is_dir && is_git { g.held_under(key.as_deref(), "repository", || repo_of(&path)) } else { None };
             let uns = match &repo {
-                Some(r) => w.base(r).map_or(Unsaved::Unknown, |b| g.held(&format!("unsaved {}", b.landrefs.join(" ")), || Some(unsaved(&path, &b.landrefs)).filter(|u| *u != Unsaved::Unknown)).unwrap_or(Unsaved::Unknown)),
+                Some(r) => w.base(r).map_or(Unsaved::Unknown, |b| g.held_under(key.as_deref(), &format!("unsaved {}", b.landrefs.join(" ")), || Some(unsaved(&path, &b.landrefs)).filter(|u| *u != Unsaved::Unknown)).unwrap_or(Unsaved::Unknown)),
                 None => Unsaved::Unknown,
             };
             let unsaved = if is_git { uns } else { Unsaved::No };

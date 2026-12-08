@@ -478,6 +478,7 @@ name = "dwarf"
 version = "1.0.0"
 dependencies = [
  "bead",
+ "gate",
  "libc",
  "lifecycle",
  "ports",
@@ -1067,6 +1068,7 @@ name = "landing-pass"
 version = "2.0.0"
 dependencies = [
  "bead",
+ "gate",
  "hel",
  "incident",
  "libc",
@@ -2810,6 +2812,7 @@ dependencies = [
  "spira-config",
  "spira-lint",
  "spira-otel",
+ "spira-pub",
  "spira-test-id",
  "testkit",
 ]

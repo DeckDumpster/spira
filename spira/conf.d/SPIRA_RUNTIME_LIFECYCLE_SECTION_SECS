@@ -5,5 +5,5 @@ SCHEMA=REQUIRED: Seconds between the lifecycle.section task's ticks in spira-run
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
     # The task contract's pin (wiki/projects/spira/designs/tasks/): spira-config init has no
     # answer to invent for a typed key, so a fresh install could not configure without it.
-    : "${SPIRA_RUNTIME_RECONCILE_SECTION_SECS:=60}"
+    : "${SPIRA_RUNTIME_LIFECYCLE_SECTION_SECS:=60}"
 SPIRA_CONF_DEFAULT_EOF

@@ -14,7 +14,7 @@ name = "dwarf"
 path = "src/main.rs"
 
 [features]
-integration = ["ports/integration", "lifecycle/integration", "bead/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "strand/integration", "testkit/integration", "system-paths/integration", "spira-claim/integration", "spira-test-id/integration", "spira-pub/integration"]
+integration = ["ports/integration", "lifecycle/integration", "bead/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "strand/integration", "testkit/integration", "system-paths/integration", "spira-claim/integration", "spira-test-id/integration", "spira-pub/integration", "gate/integration"]
 [dependencies]
 ports = { path = "../ports" }
 bead = { path = "../bead" }
@@ -37,6 +37,7 @@ spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
 lifecycle = { path = "../lifecycle" }
 spira-claim = { path = "../spira-claim" }
+gate = { path = "../gate" }
 
 [[test]]
 name = "session_publish"

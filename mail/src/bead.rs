@@ -753,7 +753,7 @@ mod after_create_not_discarded {
         let sources = [("content", include_str!("../../spira-lc/src/content.rs"))];
         for (name, src) in sources {
             assert!(src.contains("lifecycle_row::created_ids"), "{name}: positive control: caller not found");
-            for line in src.lines() {
+            for line in testkit::rejoined_calls(src).lines() {
                 let l = line.trim_start();
                 if l.starts_with("let _ =") && (l.contains("created_ids") || l.contains("create-bead")) {
                     panic!("{name}: discards the create's lifecycle write: {l}");

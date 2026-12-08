@@ -88,55 +88,6 @@ fn two_clean_merged_removed_lines_are_a_delta_that_does_not_parse_and_one_alone_
     assert!(!parses("HEAD"), "git merged both lines without a conflict, and the result is not TOML");
 }
 
-#[test_id(twj1x9f)]
-#[test]
-fn two_merged_fragments_are_a_delta_that_parses_with_both_retirements() {
-    let _env = testkit::env_read();
-    let root = testkit::TempDir::new("config-delta-fragments");
-    let d = root.path();
-    let (_, tips) = fragment_branches(d, &[("a", "spira.x"), ("b", "spira.y")]);
-    let repo = repo(d);
-    testkit::git(d, &["checkout", "-q", "a"]);
-    testkit::git(d, &["merge", "-q", "--no-edit", &tips[1]]);
-    let text = io::config_delta_at(&repo, "HEAD").unwrap().unwrap();
-    assert!(spira_config::delta_added(&text).is_ok() && text.contains("spira.x") && text.contains("spira.y"), "{text}");
-    assert!(io::config_delta_at(&repo, &tips[0]).unwrap().unwrap().contains("spira.x"));
-}
-
-#[test_id(tp3axt3)]
-#[test]
-fn two_members_whose_clean_merge_duplicates_the_removed_key_fail_the_delta_together_and_pass_it_alone() {
-    let _env = testkit::env_read();
-    let d = testkit::TempDir::new("vm-config-applies");
-    let env = lifecycle_tests_env(d.path());
-    let repo = repo(&d.path().join("repo"));
-    let (base, a, b) = removed_line_branches(&repo.path);
-    let (ma, mb) = (member("sp-a", &a), member("sp-b", &b));
-    let mut run = VmRunner::new(&env, &repo, &repo.path, &base, "r1", BTreeMap::new()).unwrap();
-    run.set_members(&[ma.clone(), mb.clone()]);
-    assert_eq!(run.config_applies(std::slice::from_ref(&ma)), Some(true));
-    assert_eq!(run.config_applies(std::slice::from_ref(&mb)), Some(true));
-    assert_eq!(run.config_applies(&[ma, mb]), Some(false));
-}
-
-#[test_id(tbxq0w1)]
-#[test]
-fn two_members_that_each_retire_a_key_in_their_own_fragment_pass_the_delta_together() {
-    let _env = testkit::env_read();
-    let d = testkit::TempDir::new("vm-config-fragments");
-    let env = lifecycle_tests_env(d.path());
-    let repo = repo(&d.path().join("repo"));
-    let (base, tips) = fragment_branches(&repo.path, &[("sp-a", "spira.x"), ("sp-b", "spira.y")]);
-    let (ma, mb) = (member("sp-a", &tips[0]), member("sp-b", &tips[1]));
-    let mut run = VmRunner::new(&env, &repo, &repo.path, &base, "r1", BTreeMap::new()).unwrap();
-    run.set_members(&[ma.clone(), mb.clone()]);
-    assert_eq!(run.config_applies(&[ma, mb]), Some(true));
-    testkit::git(&repo.path, &["checkout", "-q", "-b", "merged", &tips[0]]);
-    testkit::git(&repo.path, &["merge", "-q", "--no-edit", &tips[1]]);
-    let merged = io::config_delta_at(&repo, "merged").unwrap().unwrap();
-    assert!(merged.contains("spira.x") && merged.contains("spira.y"), "{merged}");
-}
-
 /// A probe tree is built as the round tree is, fold included: a red that reads the fold cannot
 /// rerun green on a tree without it.
 #[test_id(tut8cm9)]
@@ -150,7 +101,7 @@ fn a_probe_tree_of_the_full_membership_folds_the_fragments_as_the_round_tree_doe
     let (ma, mb) = (member("sp-a", &tips[0]), member("sp-b", &tips[1]));
     let mut run = VmRunner::new(&env, &repo, &repo.path, &base, "r1", BTreeMap::new()).unwrap();
     run.set_members(&[ma.clone(), mb.clone()]);
-    assert_eq!(run.config_applies(&[ma, mb]), Some(true));
+    run.filter_green_in("fence-none", &[], &[ma, mb]);
     let probe = "spira/batcher-attr/alpha-r1-b1";
     let fragments = testkit::git(&repo.path, &["ls-tree", "--name-only", &tips[0], &format!("{CONFIG_DELTA_DIR}/")]);
     assert!(!fragments.is_empty(), "positive control: a member's tip carries its fragment");
@@ -175,32 +126,11 @@ fn a_probe_tree_of_the_full_membership_carries_the_integration_fix_as_the_round_
     let ma = member("sp-a", &tip);
     let mut run = VmRunner::new(&env, &repo, &repo.path, &base, "r1", BTreeMap::new()).unwrap();
     run.set_members(std::slice::from_ref(&ma));
-    assert_eq!(run.config_applies(&[ma]), Some(true));
+    run.filter_green_in("fence-none", &[], &[ma]);
     let mode = |rev: &str| testkit::git(&repo.path, &["ls-tree", rev, "spira/new.sh"]);
     assert!(mode(&tip).starts_with("100644"), "positive control: the member adds its script unexecutable: {}", mode(&tip));
     let probe = mode("spira/batcher-attr/alpha-r1-b1");
     assert!(probe.starts_with("100755"), "the probe tree's new script is made executable: {probe}");
-}
-
-#[test_id(tg3tlix)]
-#[test]
-fn last_touching_names_the_newest_commit_on_the_paths_and_nothing_for_none() {
-    let _env = testkit::env_read();
-    let t = testkit::TempDir::new("batcher-cut-last-touching");
-    let d = t.path();
-    init(d);
-    fs::create_dir_all(d.join("a/tests")).unwrap();
-    fs::write(d.join("a/lib.rs"), "1").unwrap();
-    commit(d, "touch a");
-    fs::write(d.join("test-x.sh"), "1").unwrap();
-    commit(d, "touch x");
-    let repo = repo(d);
-    let got = io::last_touching(&repo, "HEAD", &["a".to_string()]).unwrap();
-    assert!(got.ends_with(" touch a"), "{got}");
-    let got = io::last_touching(&repo, "HEAD", &[":(glob)**/test-x.sh".to_string()]).unwrap();
-    assert!(got.ends_with(" touch x"), "{got}");
-    assert_eq!(io::last_touching(&repo, "HEAD", &["nope".to_string()]), None);
-    assert_eq!(io::last_touching(&repo, "HEAD", &[]), None);
 }
 
 #[test_id(t88iwrx)]

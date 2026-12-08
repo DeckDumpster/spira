@@ -279,6 +279,7 @@ mod tests {
             express: false,
             holds: Vec::new(),
             reason: None,
+            red: None,
         }
     }
 

@@ -22,10 +22,6 @@ path = "desired-state/src/distance.rs"
 functions = ["lex", "parse", "Parser::expr", "Parser::term", "Parser::factor", "Expr::eval"]
 
 [[scope]]
-path = "desired-state/src/intent.rs"
-functions = ["admit_put", "parse_key", "parse_intent"]
-
-[[scope]]
 path = "desired-state/src/resource.rs"
 functions = ["check_resource"]
 

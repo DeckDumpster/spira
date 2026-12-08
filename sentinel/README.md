@@ -65,7 +65,7 @@ could not be read is unknown, never zero, and no check fires on it.
 | Consistency (`checks::inconsistent`) | A WORKING row with no holder, or a row in OPEN, READY, REWORK or a terminal state with a holder still set. SUBMITTED, CERTIFIED and IN_DELIVERY keep the holder on purpose. Reported only. |
 | Queue waiters (`checks::decide`) | A ready bead with a `blocks` edge onto a CERTIFIED or IN_DELIVERY bead is marked as waiting; the mark is removed when that no longer holds, and from any marked bead absent from the ready set. |
 | Stale ask holds (`pass_checks::stale_ask_holds`) | An ask hold to withdraw: one placed for a repository missing from the map, once the repository resolves; a `rapid-recur:` hold older than the grace; any other ask hold older than the grace with no open ask left (no ask label, no open ask tagged `work-bead:<id>`, no open ask among its dependencies). |
-| Starvation (`pass_checks::starvation`) | Held READY rows number at least three and more than 25 percent of all READY rows. |
+| Starvation (`pass_checks::starvation`) | Held READY rows number at least three and more than 25 percent of all READY rows. The task leaves out rows under a manual hold inside its review-by time. |
 | Doomed stacks (`pass_checks::doomed`) | A WORKING row stacked on a prerequisite's current tip while that prerequisite is known red. |
 | Stale stack conflicts (`pass_checks::stale_conflicts`) | A READY or REWORK bead depending on a CERTIFIED or IN_DELIVERY prerequisite whose conflict marker is old enough and still names that prerequisite's tip. |
 | Blocked recomputation (`pass_checks::should_recompute`) | The plan is starved: zero ready, nothing in progress, work still open. |
@@ -83,7 +83,7 @@ cleared.
 **Reflection.** Reflection is the fallback for a stall no deterministic check explains.
 `pass_checks::should_judge` says yes only when the plan has zero ready beads, none in progress, some open,
 and nothing moved in the graph this pass, and at most once per cooldown period; an unknown ready count is
-never judged. It keys on movement in the graph, not on whether the pass wrote anything, so a futile write
+never judged. The task does not count as open a bead under a manual hold inside its review-by time. It keys on movement in the graph, not on whether the pass wrote anything, so a futile write
 cannot mute it. `reflect::run` then builds a prompt from the content of up to 25 open plan beads and the
 live held rows (at most 40) and runs the judgement model with a deny-list of tools and a 600-second cap.
 A line beginning `ESCALATE:` becomes a question to the operator, with the proposed check as its default.
@@ -91,8 +91,7 @@ A line beginning `CHECK:` is appended to the ledger `SPIRA_REFLECT_LEDGER`; one 
 `SPIRA_REFLECT_RECUR_HITS` times within `SPIRA_REFLECT_RECUR_DAYS` files a single bead, at most
 `SPIRA_REFLECT_RECUR_WEEKLY_CAP` per week.
 
-**Fleet section.** `section` publishes how many dwarves are live against the ceiling and applies
-reconciler intents that step `max_live_dwarves` up or down, one step at a time, with a keep-alive of 300
+**Fleet section.** `section` publishes how many dwarves are live against the ceiling, with a keep-alive of 300
 seconds so an unchanged section is still refreshed.
 
 ## How it fails

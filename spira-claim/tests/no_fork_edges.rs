@@ -12,7 +12,8 @@ const BANNED_HOLDERS: &[&str] = &[".lc)", ".lc_bin)", "lc)", "lc_bin)", "systemc
 
 /// Every `file:line` in `src` that forks a banned program without a `FORK-EDGE` mark.
 fn unmarked(file: &str, src: &str) -> Vec<String> {
-    let lines: Vec<&str> = src.lines().collect();
+    let joined = testkit::rejoined_calls(src);
+    let lines: Vec<&str> = joined.lines().collect();
     let mut bad = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         let Some(at) = line.find("Command::new(") else { continue };

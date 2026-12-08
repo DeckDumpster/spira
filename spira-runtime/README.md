@@ -233,7 +233,7 @@ from the snapshot and its saved state and requests `watch.publish`.
 | `asks` | `planning/`, `lifecycle/`, cadence | an open question the store already settles | `watch/asks/<ask>-<hash>` |
 | `design-asks` | same | a design document in draft or review that no open question names | `watch/design-asks/all` |
 | `brain-dirty` | cadence | a wiki path uncommitted past `SPIRA_BRAIN_DIRTY_AGE` | `watch/brain-dirty/all` |
-| `writer-grants` | cadence | the store's content writer lacks a grant, or grants are unreadable | `watch/writer-grants/all` |
+| `writer-grants` | store socket, activation lock, `serve/writer-grants` | the store's content writer lacks a grant, or grants are unreadable with no activation under way | `watch/writer-grants/all` |
 | `wake-audit` | cadence | folds the engine's missed wake-ups: one report per cause | `watch/wake-audit/event` |
 | `duties` | `lifecycle/`, `duties/` | marks a WAITING `item-state` duty DUE when its item reaches the state, and any open duty overdue at its deadline | `duty/<owner>/<id>` |
 | `supersede-duty` | `lifecycle/`, `readiness/` | adjudicates each supersede request: supersedes the bead when its successor landed, else lifts the hold | `watch/supersede-duty/<id>` |
@@ -249,7 +249,7 @@ from the snapshot and its saved state and requests `watch.publish`.
 | `reconciler` | declared prefixes, files and units; backstop | the row engine: one step per duty | none; store rows and incidents |
 | `hold-sweep` | `lifecycle/`, `readiness/`, `planning/`, branch refs, verdict files | lifts, nudges and files for held beads | none; store rows |
 | `suspension-reminders` | `lifecycle/`, the control file | one reminder per due suspension | none; mail |
-| `flow.watch` | `lifecycle/`, `planning/`, cadence | the flow pass: backlog trend, velocity, dwell, round health; one mail per confirmed gap | none; mail and `reconciler-status` rows |
+| `flow.watch` | `lifecycle/`, `planning/`, its files, its own deadlines | the flow pass: backlog trend, velocity, dwell, round health; one mail per confirmed gap | none; mail and `reconciler-status` rows |
 
 A condition keeps its `since` while it holds and its text while the line is unchanged. A row's conditions
 are bounded to 16 KiB; lines are cut at 1 KiB and those past the bound are counted as "and N more". A

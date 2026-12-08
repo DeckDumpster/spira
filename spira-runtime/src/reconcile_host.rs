@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use reconciler::{Host, Mail, Ref};
-use runtime::socket::lc_call;
+use crate::world::lc_call;
 use spira_config::git_refs::{branch_tips, read_ref_in};
 use spira_config::repos::Registry;
 use spira_config::runes;

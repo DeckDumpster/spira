@@ -1,10 +1,11 @@
 //! `test-id-row-orphan` — a tip does not remove the last `#[test_id(<id>)]` an active registry
 //! `test:<id>` row names. The rows come from the file the caller
 //! hands spira-lint with `--deny-list` (the gate's `SPIRA_TEST_DENY_LIST`), carried on the `Tree`.
-//! The gated item, which may delete its own disabled test, comes the same way from `--gate-bead`.
+//! Each gated item, which may delete its own disabled test, comes the same way from a `--gate-bead`.
 //!
 //! The checked count is registries read, not rows: a registry with no `test:` row is a check
-//! that ran. No configured path reads nothing and counts 0, which the gate treats as silent.
+//! that ran. A tree handed no deny list is refused, unless its caller waived the registry, and
+//! then 0 is counted.
 
 use std::collections::BTreeSet;
 use std::sync::Mutex;
@@ -30,7 +31,9 @@ struct Read {
 impl TestIdRowOrphan {
     fn deny_list(tree: &Tree) -> Result<(String, DenyList), LintError> {
         let Some(path) = tree.deny_list().map(str::to_string) else {
-            return Ok((String::new(), DenyList::default()));
+            return Err(LintError::Refused(format!(
+                "no deny list to check against — pass --deny-list <file> ({DENY_LIST_ENV}, from `test-registry deny-list`)"
+            )));
         };
         let text = std::fs::read_to_string(&path).map_err(|e| LintError::Refused(format!("{DENY_LIST_ENV} {path}: {e}")))?;
         let list = DenyList::parse(&text).map_err(|e| LintError::Refused(format!("{DENY_LIST_ENV} {path}: {e}")))?;
@@ -48,15 +51,17 @@ impl Rule for TestIdRowOrphan {
     }
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
+        if tree.deny_list().is_none() && tree.registry_waived() {
+            *self.read.lock().unwrap() = None;
+            return Ok(Vec::new());
+        }
         let (deny_path, list) = Self::deny_list(tree)?;
         let rows = list.test_rows();
-        let read = (!deny_path.is_empty()).then(|| Read { path: deny_path.clone(), rows: list.len(), test_rows: rows.len() });
-        *self.read.lock().unwrap() = read;
+        *self.read.lock().unwrap() = Some(Read { path: deny_path.clone(), rows: list.len(), test_rows: rows.len() });
         if rows.is_empty() {
             return Ok(Vec::new());
         }
         let base = tree.base_commit()?;
-        let own_bead = tree.gate_bead();
         let mut carried = BTreeSet::new();
         for e in crate::scope(tree, self)? {
             if let Some(src) = tree.content(e) {
@@ -65,7 +70,7 @@ impl Rule for TestIdRowOrphan {
         }
         let mut out = Vec::new();
         for (state, id, bead) in rows {
-            if carried.contains(id) || own_bead == Some(bead) {
+            if carried.contains(id) || tree.is_gate_bead(bead) {
                 continue;
             }
             let path = self.file_at(tree, &base, id).unwrap_or_else(|| deny_path.clone());
@@ -90,7 +95,7 @@ test: its landing clears the row."
     fn checked(&self) -> Option<(usize, String)> {
         Some(match &*self.read.lock().unwrap() {
             Some(r) => (1, format!("registry ({}: {} rows, {} test rows)", r.path, r.rows, r.test_rows)),
-            None => (0, "registry (none configured)".into()),
+            None => (0, "registry (none read)".into()),
         })
     }
 }
@@ -169,6 +174,31 @@ mod tests {
         assert!(r.check(&own).unwrap().is_empty());
     }
 
+    #[test_id(tb6ah3i)]
+    #[test]
+    fn each_gated_item_may_delete_its_own_disabled_test_and_no_other() {
+        let t = TempDir::new("tidorphan-several");
+        t.write("deny", "disabled\ttest:t0aaaaa\tsp-a\t-\ndisabled\ttest:t0bbbbb\tsp-b\t-\ndisabled\ttest:t0ccccc\tsp-c\t-\n");
+        let argv = ["--gate-bead", "sp-a", "--gate-bead", "sp-b"].map(String::from);
+        let Ok(crate::args::Parsed::Run(a)) = crate::args::parse_args(argv.into_iter(), None) else { panic!() };
+        let base = "#[test_id(t0aaaaa)]\n#[test_id(t0bbbbb)]\n#[test_id(t0ccccc)]\n";
+        let got = TestIdRowOrphan::default().check(&tree(&t, "fn a() {}\n", Some(base)).with_gate_bead(a.gate_bead)).unwrap();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].message.starts_with("test:t0ccccc is disabled on sp-c "), "{got:?}");
+    }
+
+    #[test_id(thstu9t)]
+    #[test]
+    fn a_merged_tree_excuses_a_stacked_parent_members_deleted_test_and_no_outsiders() {
+        let t = TempDir::new("tidorphan-stacked");
+        t.write("deny", "disabled\ttest:t0aaaaa\tsp-parent\t-\ndisabled\ttest:t0bbbbb\tsp-outsider\t-\n");
+        let merged = tree(&t, "fn a() {}\n", Some("#[test_id(t0aaaaa)]\n#[test_id(t0bbbbb)]\n"))
+            .with_gate_bead(["sp-staged".to_string(), "sp-parent".to_string()]);
+        let got = TestIdRowOrphan::default().check(&merged).unwrap();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].message.starts_with("test:t0bbbbb is disabled on sp-outsider "), "{got:?}");
+    }
+
     #[test_id(tbdekdl)]
     #[test]
     fn another_gated_item_may_not_delete_the_rows_test() {
@@ -209,10 +239,13 @@ mod tests {
 
     #[test_id(t2lo8we)]
     #[test]
-    fn no_configured_path_reads_no_registry_and_checks_zero() {
+    fn no_configured_path_is_refused_naming_the_missing_input_and_reads_no_registry() {
         let t = TempDir::new("tidorphan-none");
         let r = TestIdRowOrphan::default();
-        assert!(r.check(&tree(&t, "fn a() {}\n", None)).unwrap().is_empty());
+        match r.check(&tree(&t, WITH_ID, Some(WITH_ID))) {
+            Err(LintError::Refused(m)) => assert!(m.contains("--deny-list"), "{m}"),
+            other => panic!("{:?}", other.map(|v| v.len())),
+        }
         assert_eq!(r.checked().unwrap().0, 0);
     }
 
@@ -240,11 +273,21 @@ mod tests {
 
     #[test_id(t3cbq2a)]
     #[test]
-    fn a_tree_handed_no_deny_file_reports_none_configured() {
+    fn a_tree_handed_no_deny_file_is_refused_and_reports_none_read() {
         let t = TempDir::new("tidorphan-unhanded");
         let r = TestIdRowOrphan::default();
-        r.check(&tree(&t, "fn a() {}\n", None)).unwrap();
-        assert_eq!(r.checked().unwrap(), (0, "registry (none configured)".to_string()));
+        assert!(matches!(r.check(&tree(&t, "fn a() {}\n", None)), Err(LintError::Refused(_))));
+        assert_eq!(r.checked().unwrap(), (0, "registry (none read)".to_string()));
+    }
+
+    #[test_id(t2bm14f)]
+    #[test]
+    fn a_waived_registry_judges_nothing_and_counts_zero() {
+        let t = TempDir::new("tidorphan-waived");
+        let r = TestIdRowOrphan::default();
+        let tr = tree(&t, "fn a() {}\n", None).with_registry_waived(true);
+        assert!(r.check(&tr).unwrap().is_empty());
+        assert_eq!(r.checked().unwrap().0, 0);
     }
 
     #[test_id(tbdv8ky)]
