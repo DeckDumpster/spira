@@ -18,8 +18,6 @@ pub struct Row {
     pub diagnosis: String,
     /// The round members a return sends back; none for a deadline expiry.
     pub returned: Vec<String>,
-    /// The mend waits on an open ask; no deadline binds the wait while this holds.
-    pub ask_open: bool,
     pub picked_at: Option<i64>,
     /// RETURNED by the deadline, not by anyone's verdict.
     pub expired: bool,
@@ -29,9 +27,8 @@ pub trait Menders {
     fn now(&self) -> i64;
     fn sleep(&mut self, secs: i64);
     fn rows(&mut self) -> Result<Vec<Row>, String>;
-    /// Applies the machine's expiry to every overdue MENDING row, and gives a row whose awaited
-    /// ask has closed a fresh `deadline_s` to record its mend.
-    fn sweep(&mut self, deadline_s: i64) -> Result<(), String>;
+    /// Applies the machine's expiry to every overdue MENDING row.
+    fn sweep(&mut self) -> Result<(), String>;
 }
 
 /// Every row of the listing, each carrying the pass it belongs to.
@@ -59,7 +56,6 @@ pub fn parse_rows(json: &str) -> Result<Vec<Row>, String> {
                             .collect()
                     })
                     .unwrap_or_default(),
-                ask_open: r.get("ask_open").and_then(Value::as_bool).unwrap_or(false),
                 picked_at: r.get("picked_at").and_then(Value::as_i64),
                 expired: r.get("expired").and_then(Value::as_bool).unwrap_or(false),
             })
@@ -100,10 +96,6 @@ fn cap(rows: &[Row], now: i64, deadline_s: i64) -> i64 {
         .unwrap_or(now)
 }
 
-fn asks(rows: &[Row]) -> bool {
-    rows.iter().any(|r| live(r) && r.ask_open)
-}
-
 fn past_deadline(why: String) -> String {
     format!("no mender outcome by the last deadline: {why}")
 }
@@ -130,41 +122,26 @@ fn settled_rows<M: Menders>(m: &mut M, deadline_s: i64) -> Result<Vec<Row>, Stri
     let began = m.now();
     let mut rows = retried(m, deadline_s, M::rows)?;
     let mut ceiling = cap(&rows, began, deadline_s);
-    if asks(&rows) {
-        ceiling = ceiling.max(m.now() + deadline_s);
-    }
-    let mut cut = false;
     while rows.iter().any(live) {
         let now = m.now();
-        let asked = asks(&rows);
-        // A stale ask holds nothing open: only a read that shows it does.
-        if now >= ceiling && (cut || !asked) {
-            let swept = m.sweep(deadline_s);
+        if now >= ceiling {
+            let swept = m.sweep();
             rows = m.rows().map_err(past_deadline)?;
             if rows.iter().any(live) {
                 swept.map_err(past_deadline)?;
             }
             break;
         }
-        let read = if asked {
-            m.sleep(POLL_SECS);
-            m.sweep(deadline_s).and_then(|()| m.rows())
-        } else {
-            m.sleep(POLL_SECS.min(ceiling - now));
-            m.rows()
-        };
-        cut = read.is_err();
-        let Ok(read) = read else { continue };
+        m.sleep(POLL_SECS.min(ceiling - now));
+        let Ok(read) = m.rows() else { continue };
         rows = read;
-        ceiling = ceiling.max(if asked || asks(&rows) {
-            m.now() + deadline_s
-        } else {
+        ceiling = ceiling.max(
             rows.iter()
                 .filter(|r| r.state == "MENDING")
                 .filter_map(|r| r.deadline)
                 .max()
-                .unwrap_or(ceiling)
-        });
+                .unwrap_or(ceiling),
+        );
     }
     Ok(rows)
 }
@@ -365,19 +342,8 @@ impl Menders for LcMenders<'_> {
             .filter(|r| r.pass == pass)
             .collect())
     }
-    fn sweep(&mut self, deadline_s: i64) -> Result<(), String> {
-        crate::io::lcq(
-            self.env,
-            &[
-                "mending",
-                "sweep",
-                "--actor",
-                "batcher",
-                "--deadline-secs",
-                &deadline_s.to_string(),
-            ],
-        )
-        .map(|_| ())
+    fn sweep(&mut self) -> Result<(), String> {
+        crate::io::lcq(self.env, &["mending", "sweep", "--actor", "batcher"]).map(|_| ())
     }
 }
 
@@ -391,8 +357,8 @@ impl<M: Menders> Menders for &mut M {
     fn rows(&mut self) -> Result<Vec<Row>, String> {
         (**self).rows()
     }
-    fn sweep(&mut self, deadline_s: i64) -> Result<(), String> {
-        (**self).sweep(deadline_s)
+    fn sweep(&mut self) -> Result<(), String> {
+        (**self).sweep()
     }
 }
 
@@ -417,8 +383,8 @@ impl<M: Menders> Menders for OneSuite<'_, M> {
             .filter(|r| r.suite == self.suite)
             .collect())
     }
-    fn sweep(&mut self, deadline_s: i64) -> Result<(), String> {
-        self.inner.sweep(deadline_s)
+    fn sweep(&mut self) -> Result<(), String> {
+        self.inner.sweep()
     }
 }
 
@@ -456,7 +422,6 @@ mod tests {
             deadline,
             diagnosis: "d".into(),
             returned: vec![],
-            ask_open: false,
             picked_at: None,
             expired: false,
         }
@@ -522,7 +487,7 @@ mod tests {
                 .map(|(_, r)| r.clone())
                 .unwrap_or_default())
         }
-        fn sweep(&mut self, _deadline_s: i64) -> Result<(), String> {
+        fn sweep(&mut self) -> Result<(), String> {
             self.swept += 1;
             if !self.stuck {
                 for (_, rows) in self.script.iter_mut() {
@@ -788,23 +753,6 @@ mod tests {
         assert!(f.t <= 1400);
     }
 
-    #[test_id(tydfjq1)]
-    #[test]
-    fn a_mend_waiting_on_an_open_ask_is_not_returned_at_its_deadline() {
-        let waiting = Row {
-            ask_open: true,
-            ..row("a", "MENDING", Some(1300))
-        };
-        let mut f = fake(vec![
-            (0, vec![waiting]),
-            (2000, vec![row("a", "MENDED", Some(2300))]),
-        ]);
-        f.stuck = true;
-        let out = wait(&mut f, 300).unwrap();
-        assert!(f.t >= 2000, "returned at {}", f.t);
-        assert_eq!(out[0].outcome, Outcome::Mended);
-    }
-
     #[test_id(t2bg5u0)]
     #[test]
     fn the_listing_keeps_every_pass_and_names_each_rows_pass() {
@@ -825,7 +773,6 @@ mod tests {
                 deadline: Some(9),
                 diagnosis: "x".into(),
                 returned: vec![],
-                ask_open: false,
                 picked_at: None,
                 expired: false,
             }
@@ -919,8 +866,8 @@ mod tests {
             }
             self.inner.rows()
         }
-        fn sweep(&mut self, deadline_s: i64) -> Result<(), String> {
-            self.inner.sweep(deadline_s)
+        fn sweep(&mut self) -> Result<(), String> {
+            self.inner.sweep()
         }
     }
 
@@ -958,17 +905,12 @@ mod tests {
     #[test_id(tad4bq9)]
     #[test]
     fn reads_cut_to_the_end_are_no_answer_only_past_the_deadline_and_name_the_error() {
-        let asked = Row {
-            ask_open: true,
-            ..row("a", "MENDING", Some(1300))
-        };
         for (reads, script) in [
             (0..u32::MAX, vec![]),
             (
                 1..u32::MAX,
                 vec![(0, vec![row("a", "MENDING", Some(1300))])],
             ),
-            (1..u32::MAX, vec![(0, vec![asked])]),
         ] {
             let mut m = cut(reads, script);
             let why = answer(&mut m, "a", 300).unwrap_err();
@@ -978,31 +920,6 @@ mod tests {
                 "gave up at {}",
                 m.inner.t
             );
-        }
-    }
-
-    #[test_id(tbe4jsr)]
-    #[test]
-    fn a_cut_read_just_after_an_ask_is_seen_does_not_end_the_wait() {
-        let asked = |deadline| Row {
-            ask_open: true,
-            ..row("a", "MENDING", Some(deadline))
-        };
-        let mended = (1008, vec![row("a", "MENDED", None)]);
-        for (reads, script) in [
-            (
-                2..3,
-                vec![
-                    (0, vec![row("a", "MENDING", Some(1004))]),
-                    (1002, vec![asked(1004)]),
-                    mended.clone(),
-                ],
-            ),
-            (1..2, vec![(0, vec![asked(900)]), mended.clone()]),
-        ] {
-            let mut m = cut(reads, script);
-            m.inner.stuck = true;
-            assert_eq!(answer(&mut m, "a", 300).unwrap().outcome, Outcome::Mended);
         }
     }
 

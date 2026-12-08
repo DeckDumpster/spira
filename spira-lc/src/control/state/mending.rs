@@ -20,7 +20,7 @@ pub const VERBS: &[&str] = &["mending"];
 
 type Reply = Result<String, (i32, String)>;
 
-const USAGE: &str = "usage: spira-lc mending pickup <batch> --pass N --suite S --deadline-secs D --actor A | event <batch> --pass N --suite S --kind <json> --actor A | mend <batch> --pass N --suite S --members bead:from:to,... --facts <json> --fences <json> --actor A | carry <batch> --pass N --suite S --members bead:from:to,... --actor A | resolved <batch> --bead B --from F --to T --actor A | hold <batch> --bead B --actor A | tips --batch B --beads a,b | sweep --actor A [--deadline-secs D] | close-ended --actor A [--batch B] | list [--batch B] [--live]";
+const USAGE: &str = "usage: spira-lc mending pickup <batch> --pass N --suite S --deadline-secs D --actor A | event <batch> --pass N --suite S --kind <json> --actor A | mend <batch> --pass N --suite S --members bead:from:to,... --facts <json> --fences <json> --actor A | carry <batch> --pass N --suite S --members bead:from:to,... --actor A | resolved <batch> --bead B --from F --to T --actor A | hold <batch> --bead B --actor A | tips --batch B --beads a,b | sweep --actor A | close-ended --actor A [--batch B] | list [--batch B] [--live]";
 
 pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
     let m = Mender {
@@ -186,14 +186,11 @@ impl<B: Backend> Mender<'_, B> {
         })?;
         if matches!(
             kind,
-            MendingEventKind::Pickup { .. }
-                | MendingEventKind::Expire { .. }
-                | MendingEventKind::Resume { .. }
+            MendingEventKind::Pickup { .. } | MendingEventKind::Expire { .. }
         ) {
             return Err((
                 REFUSED,
-                "mending event: pickup, resume and expire are the machine's own, not a mender's"
-                    .into(),
+                "mending event: pickup and expire are the machine's own, not a mender's".into(),
             ));
         }
         if matches!(kind, MendingEventKind::Mended { .. }) {
@@ -203,14 +200,6 @@ impl<B: Backend> Mender<'_, B> {
             ));
         }
         self.apply(&row, kind, &actor)
-    }
-
-    fn ask_open(&self, ask: &str) -> Result<bool, (i32, String)> {
-        Ok(self
-            .store
-            .ask(ask)
-            .map_err(cannot)?
-            .is_some_and(|a| !a.row.state.is_terminal()))
     }
 
     fn rows(
@@ -235,21 +224,6 @@ impl<B: Backend> Mender<'_, B> {
 
     fn sweep(&self, args: &[String]) -> Reply {
         let actor = actor(args, "mending sweep")?;
-        if let Some(deadline_s) = flag(args, "--deadline-secs").and_then(|d| d.parse::<u64>().ok())
-        {
-            let waiting = self
-                .rows(|r| r.row.state == MendingState::Mending && r.row.awaiting_ask.is_some())?;
-            for row in waiting {
-                let ask = row.awaiting_ask.clone().unwrap_or_default();
-                if !self.ask_open(&ask)? {
-                    let kind = MendingEventKind::Resume {
-                        at: self.now,
-                        deadline_s,
-                    };
-                    let _ = self.apply(&row, kind, &actor);
-                }
-            }
-        }
         let now = self.now;
         let overdue = self.rows(|r| r.row.overdue(now))?;
         let expired = overdue
@@ -339,11 +313,6 @@ impl<B: Backend> Mender<'_, B> {
             let mut v = serde_json::to_value(&r.row).unwrap_or(Value::Null);
             v["state"] = Value::from(r.row.state.as_str());
             v["failed_at"] = Value::from(r.failed_at);
-            let waiting = match &r.row.awaiting_ask {
-                Some(a) => self.ask_open(a)?,
-                None => false,
-            };
-            v["ask_open"] = Value::from(waiting);
             out.push(v);
         }
         Ok(Value::Array(out).to_string())
@@ -465,14 +434,6 @@ impl<B: Backend> Mender<'_, B> {
                 }
             }
         }
-        if let Some(ask) = facts.ask.as_deref().filter(|a| !a.is_empty()) {
-            if self.store.ask(ask).map_err(cannot)?.is_none() {
-                let missing = Refusal::MendRefused {
-                    reasons: vec![format!("ask {ask} does not exist")],
-                };
-                return Err(self.refuse_logged(&row, missing, &actor));
-            }
-        }
         let reasons = match mending::assess(&facts, &fences) {
             Ok(reasons) => reasons,
             Err(refusal) => return Err(self.refuse_logged(&row, refusal, &actor)),
@@ -483,7 +444,6 @@ impl<B: Backend> Mender<'_, B> {
             .record_mend(
                 &row,
                 &members,
-                facts.ask.as_deref(),
                 &facts.checked,
                 facts
                     .hand

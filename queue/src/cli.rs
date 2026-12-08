@@ -272,7 +272,7 @@ pub enum Round {
         repo: Option<String>,
         suite: String,
     },
-    /// A mender's outcome for one failure (`mended|return|environment|flaky|unsure`), `triage-ended`, or `await-ask`.
+    /// A mender's outcome for one failure (`mended|return|environment|flaky|unsure`), or `triage-ended`.
     Mend {
         outcome: String,
         batch: String,
@@ -280,7 +280,6 @@ pub enum Round {
         repo: Option<String>,
         tips: String,
         checked: String,
-        ask: Option<String>,
         reason: Text,
         by: String,
         evidence: Text,
@@ -324,7 +323,7 @@ pub enum Round {
     },
 }
 
-pub const USAGE: &str = "usage: queue submit <branch> [<repo>] | queue protect [<repo>] | queue stats | queue backfill-carriers [--apply] | queue flush [<repo>] | queue step <repo> | queue step --all | queue verdict <repo> | queue eject <id> [--reason <text>] [--harness-fault] [--dry-run] [<repo>] | queue abandon [<repo>] --reason <text> [--dry-run] | queue batch open [--repo <repo>] [--members <id[@tip]>,...] [--head <sha> --body-file <path|->] [--name <id> [--lease-token <t>]] [--owner <who>] [--skip-pregate] [--dry-run] [--replace --reason <why>] (alias: open-batch [<repo>]) | queue batch sweep --repo <repo> | queue batch show --repo <repo> [--ended <n>] | queue claim [<repo>] --reason <text> [--force] | queue release [<repo>] | queue resubmit <id> [<repo>] --tip <40-hex> --by concierge --reason <why> | queue rework <id> [<repo>] --by <concierge|operator> --reason <evidence> | queue absolve <id> [<repo>] --by <concierge|operator> --reason <why> --evidence <checks> --evidence-tip <tip> | queue settle-landed <id> [<repo>] --by <actor> --evidence-tip <sha> | queue forced-suites <id> [<repo>] [--clear --by <concierge|operator> --reason <why>] | queue regate --bead <id> [--repo <repo>] --by <batcher|concierge|operator> --reason <why> | queue land-local [<repo>] --head <sha> --members <id:tip[,id:tip...]> | queue hand-land <id> [<repo>] --tip <40-hex> --by <actor> --reason <why> --evidence <checks> --evidence-tip <tip> [--evidence-full-suite] --round <wait|subvert> [--worktree <dir>] [--dry-run] | queue revert <id> [<repo>] --by <batcher|concierge|operator> --reason <evidence> --round <wait|subvert> [--tip <40-hex>] [--dry-run] | queue publish [<repo>] | queue publish-settle [<repo>] | queue to-forge [<repo>] | queue to-local [<repo>] | queue mode-switch <repo> <queue.forge|queue.local> | queue rollback-local [<repo>] | queue rebase-waiting [<repo>] | queue round open [<repo>] --by <actor> --members <id[:tip],...> [--name <n>] [--worktree <dir>] | queue round certify <batch> [<repo>] --by <actor> [--attest <head> --ran <n>] [--rehead <head>] [--place host] [--lease-token <t>] | queue round eject <batch> <id> [<repo>] --by <actor> --reason <text> [--suites <csv>] [--red] [--harness-fault] [--no-rebuild] [--with <id>[,<id>...]] [--lease-token <t>] | queue round land <batch> [<repo>] --by <actor> [--lease-token <t>] | queue round abandon <batch> [<repo>] --by <actor> --reason <text> [--cause <word>] [--lease-token <t>] | queue round sweep-locks [--repo <repo> | --all] | queue round pass-start <batch> [<repo>] [--resume] | queue round suites-started <batch> [<repo>] | queue round failed <batch> [<repo>] --suite <name> | queue round mended <batch> <failure> [<repo>] --tips <id:tip,...> --checked <crate:x|suite:y,...> [--ask <id>] [--reason <text>] [--by <concierge|operator> --evidence <checks> --evidence-tip <tip>] | queue round return <batch> <failure> [<repo>] --members <id,...> --reason <text> | queue round environment|flaky|unsure <batch> <failure> [<repo>] --reason <text> | queue round triage-ended <batch> <failure> [<repo>] | queue round await-ask <batch> <failure> [<repo>] --ask <id> | queue round pass-verdict <batch> [<repo>] --verdict <green|red|incomplete> [--red-suites <csv>] [--suites-s <n>] [--build-s <n>] [--reason <text>] | queue round stop [<repo>] --by <owner> --reason <text> --until <condition> | queue round start [<repo>] --by <owner> --reason <text> | queue round status [<repo>] (round=open|none and rounds=<n>, 0 when none, say whether a round is in progress; phase= is the head round's batch state, which reads opened before the first certify and again between an eject and the re-certify) | queue round stage [<repo>] --by <actor> --members <id[:tip],...> [--name <n>] [--worktree <dir>] | queue round stage-test [<repo>] --by <actor> | queue round promote [<repo>] --by <actor> | queue round discard [<repo>] --by <actor> --reason <text>";
+pub const USAGE: &str = "usage: queue submit <branch> [<repo>] | queue protect [<repo>] | queue stats | queue backfill-carriers [--apply] | queue flush [<repo>] | queue step <repo> | queue step --all | queue verdict <repo> | queue eject <id> [--reason <text>] [--harness-fault] [--dry-run] [<repo>] | queue abandon [<repo>] --reason <text> [--dry-run] | queue batch open [--repo <repo>] [--members <id[@tip]>,...] [--head <sha> --body-file <path|->] [--name <id> [--lease-token <t>]] [--owner <who>] [--skip-pregate] [--dry-run] [--replace --reason <why>] (alias: open-batch [<repo>]) | queue batch sweep --repo <repo> | queue batch show --repo <repo> [--ended <n>] | queue claim [<repo>] --reason <text> [--force] | queue release [<repo>] | queue resubmit <id> [<repo>] --tip <40-hex> --by concierge --reason <why> | queue rework <id> [<repo>] --by <concierge|operator> --reason <evidence> | queue absolve <id> [<repo>] --by <concierge|operator> --reason <why> --evidence <checks> --evidence-tip <tip> | queue settle-landed <id> [<repo>] --by <actor> --evidence-tip <sha> | queue forced-suites <id> [<repo>] [--clear --by <concierge|operator> --reason <why>] | queue regate --bead <id> [--repo <repo>] --by <batcher|concierge|operator> --reason <why> | queue land-local [<repo>] --head <sha> --members <id:tip[,id:tip...]> | queue hand-land <id> [<repo>] --tip <40-hex> --by <actor> --reason <why> --evidence <checks> --evidence-tip <tip> [--evidence-full-suite] --round <wait|subvert> [--worktree <dir>] [--dry-run] | queue revert <id> [<repo>] --by <batcher|concierge|operator> --reason <evidence> --round <wait|subvert> [--tip <40-hex>] [--dry-run] | queue publish [<repo>] | queue publish-settle [<repo>] | queue to-forge [<repo>] | queue to-local [<repo>] | queue mode-switch <repo> <queue.forge|queue.local> | queue rollback-local [<repo>] | queue rebase-waiting [<repo>] | queue round open [<repo>] --by <actor> --members <id[:tip],...> [--name <n>] [--worktree <dir>] | queue round certify <batch> [<repo>] --by <actor> [--attest <head> --ran <n>] [--rehead <head>] [--place host] [--lease-token <t>] | queue round eject <batch> <id> [<repo>] --by <actor> --reason <text> [--suites <csv>] [--red] [--harness-fault] [--no-rebuild] [--with <id>[,<id>...]] [--lease-token <t>] | queue round land <batch> [<repo>] --by <actor> [--lease-token <t>] | queue round abandon <batch> [<repo>] --by <actor> --reason <text> [--cause <word>] [--lease-token <t>] | queue round sweep-locks [--repo <repo> | --all] | queue round pass-start <batch> [<repo>] [--resume] | queue round suites-started <batch> [<repo>] | queue round failed <batch> [<repo>] --suite <name> | queue round mended <batch> <failure> [<repo>] --tips <id:tip,...> --checked <crate:x|suite:y,...> [--reason <text>] [--by <concierge|operator> --evidence <checks> --evidence-tip <tip>] | queue round return <batch> <failure> [<repo>] --members <id,...> --reason <text> | queue round environment|flaky|unsure <batch> <failure> [<repo>] --reason <text> | queue round triage-ended <batch> <failure> [<repo>] | queue round pass-verdict <batch> [<repo>] --verdict <green|red|incomplete> [--red-suites <csv>] [--suites-s <n>] [--build-s <n>] [--reason <text>] | queue round stop [<repo>] --by <owner> --reason <text> --until <condition> | queue round start [<repo>] --by <owner> --reason <text> | queue round status [<repo>] (round=open|none and rounds=<n>, 0 when none, say whether a round is in progress; phase= is the head round's batch state, which reads opened before the first certify and again between an eject and the re-certify) | queue round stage [<repo>] --by <actor> --members <id[:tip],...> [--name <n>] [--worktree <dir>] | queue round stage-test [<repo>] --by <actor> | queue round promote [<repo>] --by <actor> | queue round discard [<repo>] --by <actor> --reason <text>";
 
 /// A usage error: the message queue.sh printed (without trailing newline) and exit 2.
 #[derive(Debug, PartialEq, Eq)]
@@ -512,7 +511,7 @@ fn parse_round(args: &[String]) -> Result<Round, Usage> {
     let (mut verdict, mut red_suites, mut suites_s, mut build_s) =
         (String::new(), String::new(), None, None);
     let mut suite = None;
-    let (mut tips, mut checked, mut ask) = (String::new(), String::new(), None);
+    let (mut tips, mut checked) = (String::new(), String::new());
     let (mut by, mut evidence, mut evidence_tip) = (String::new(), Text::None, String::new());
     let mut until = String::new();
     let (mut cause, mut repo_opt, mut all) = (None, None, false);
@@ -541,7 +540,6 @@ fn parse_round(args: &[String]) -> Result<Round, Usage> {
             Tok::Opt("suite", v) => suite = Some(w.value(v)),
             Tok::Opt("tips", v) => tips = w.value(v),
             Tok::Opt("checked", v) => checked = w.value(v),
-            Tok::Opt("ask", v) => ask = Some(w.value(v)),
             Tok::Opt("by", v)
                 if matches!(verb.as_str(), "mended" | "stop" | "start")
                     || ACTED_VERBS.contains(&verb.as_str()) =>
@@ -652,7 +650,7 @@ fn parse_round(args: &[String]) -> Result<Round, Usage> {
             repo: pos.next(),
             suite: need("--suite", suite)?,
         }),
-        "mended" | "return" | "environment" | "flaky" | "unsure" | "triage-ended" | "await-ask" => {
+        "mended" | "return" | "environment" | "flaky" | "unsure" | "triage-ended" => {
             Ok(Round::Mend {
                 outcome: verb.clone(),
                 batch: need("batch id", pos.next())?,
@@ -660,7 +658,6 @@ fn parse_round(args: &[String]) -> Result<Round, Usage> {
                 repo: pos.next(),
                 tips,
                 checked,
-                ask,
                 reason,
                 by,
                 evidence,
@@ -1378,6 +1375,14 @@ mod tests {
         );
     }
 
+    #[test_id(tsfc3t0)]
+    #[test]
+    fn the_round_takes_no_ask_wait_by_verb_or_by_flag() {
+        assert!(p(&["round", "await-ask", "b1", "test-x.sh"]).is_err());
+        assert!(p(&["round", "mended", "b1", "test-x.sh", "--ask=a1"]).is_err());
+        assert!(p(&["round", "mended", "b1", "test-x.sh"]).is_ok());
+    }
+
     #[test_id(tne5xi3)]
     #[test]
     fn round_verbs_parse_their_positionals_and_options() {
@@ -1427,11 +1432,10 @@ mod tests {
             "sp-a:t2",
             "--checked",
             "crate:queue",
-            "--ask=a1",
         ])
         .unwrap();
         assert!(
-            matches!(c, Cmd::Round(Round::Mend { ref outcome, ref suite, ref tips, ref ask, .. }) if outcome == "mended" && suite == "test-x.sh" && tips == "sp-a:t2" && ask.as_deref() == Some("a1"))
+            matches!(c, Cmd::Round(Round::Mend { ref outcome, ref suite, ref tips, .. }) if outcome == "mended" && suite == "test-x.sh" && tips == "sp-a:t2")
         );
         assert!(
             p(&["round", "flaky", "b1"]).is_err(),

@@ -46,7 +46,6 @@ pub struct Answer<'a> {
     pub kind: Kind,
     pub diagnosis: &'a str,
     pub checks: Option<&'a str>,
-    pub ask: Option<&'a str>,
     /// The members a return sends back, and the members of the round it may name.
     pub members: &'a [&'a str],
     pub round: &'a [&'a str],
@@ -65,7 +64,7 @@ pub fn validate(a: &Answer) -> Result<String, String> {
         Kind::Return => match a.members.iter().find(|m| !a.round.contains(m)) {
             _ if a.members.is_empty() => Err(format!("return: name the member(s) it sends back with --member <bead>; the spec's members: {}", a.round.join(", "))),
             Some(m) => Err(format!("return: {m} is not a member of the round; the spec's members: {}", a.round.join(", "))),
-            None if a.checks.is_some() || a.ask.is_some() => Err("--checks and --ask belong to mended alone".into()),
+            None if a.checks.is_some() => Err("--checks belongs to mended alone".into()),
             None => Ok(d.to_string()),
         },
         _ if !a.members.is_empty() => Err("--member belongs to return alone".into()),
@@ -73,7 +72,7 @@ pub fn validate(a: &Answer) -> Result<String, String> {
             None => Err("mended: --checks must say what ran (the pack's check for each touched crate, the suites naming touched non-Rust files) and that it passed; a failing check is a return".into()),
             Some(c) => Ok(format!("{d}\nchecks: {c}")),
         },
-        _ if a.checks.is_some() || a.ask.is_some() => Err("--checks and --ask belong to mended alone".into()),
+        _ if a.checks.is_some() => Err("--checks belongs to mended alone".into()),
         _ => Ok(d.to_string()),
     }
 }
@@ -101,7 +100,6 @@ mod tests {
             kind,
             diagnosis,
             checks,
-            ask: None,
             members: if kind == Kind::Return { &["sp-a"] } else { &[] },
             round: &["sp-a", "sp-b"],
         }
@@ -171,23 +169,6 @@ mod tests {
         }
     }
 
-    #[test_id(t44cm5g)]
-    #[test]
-    fn an_ask_on_any_outcome_but_a_mend_is_refused() {
-        let with_ask = |kind| {
-            validate(&Answer {
-                kind,
-                diagnosis: "bad at x/y.rs:9",
-                checks: None,
-                ask: Some("a1"),
-                members: &["sp-a"],
-                round: &["sp-a"],
-            })
-        };
-        assert!(with_ask(Kind::Return).is_err());
-        assert!(with_ask(Kind::Flaky).is_err());
-    }
-
     #[test_id(t8j31c2)]
     #[test]
     fn a_return_names_a_member_of_the_round_or_is_refused_naming_the_round() {
@@ -196,7 +177,6 @@ mod tests {
                 kind: Kind::Return,
                 diagnosis: "bad at x/y.rs:9",
                 checks: None,
-                ask: None,
                 members,
                 round: &["sp-a", "sp-b"],
             })
@@ -214,7 +194,6 @@ mod tests {
             kind: Kind::Flaky,
             diagnosis: "ok",
             checks: None,
-            ask: None,
             members: &["sp-a"],
             round: &["sp-a"],
         });

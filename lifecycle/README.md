@@ -118,9 +118,10 @@ actor and a quote of the words that closed it.
 
 A mending row exists per batch, pass and suite, keyed `batch#pass#suite`. It is `WAITING` until a mender picks
 it up with a deadline, then `MENDING` until it settles as `MENDED`, `ENVIRONMENT`, `FLAKY`, `UNSURE` or
-`RETURNED`. `assess` decides whether a proposed hand fix may be applied: it lists the checks that must have run
-and escalates (requires an ask) when the fix touches fence code, changes a test's expectation or edits a file
-outside the members' diffs. One bead may be mended at most `MEND_CAP_PER_BEAD` (2) times.
+`RETURNED`. Past its deadline a `MENDING` row takes only `Expire`. `Await` and `Resume` are decoded from
+history and never applied. `assess` decides whether a mend is taken: it refuses one whose required checks are
+not recorded green, and names what is reported when the fix touches fence code, changes a test's expectation
+or edits a file outside the members' diffs. One bead may be mended at most `MEND_CAP_PER_BEAD` (2) times.
 
 ### Provenance
 

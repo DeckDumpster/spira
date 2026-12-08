@@ -68,7 +68,6 @@ fn needs_ask(
         member_files,
         required_checks: vec![],
         checked: vec![],
-        ask: None,
         hand: None,
     };
     Ok(escalations(&facts, &fences))
