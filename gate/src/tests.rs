@@ -103,6 +103,8 @@ struct Fake {
     judge_calls_on_flip: RefCell<Vec<Side>>,
     /// The rerun calls the judge makes when asked.
     judge_calls: RefCell<Vec<Side>>,
+    /// What a judge session takes beyond the reruns it asks for.
+    judge_thinks: Cell<u64>,
     lc_denies: RefCell<Vec<String>>,
     /// (repo, test, title, body) of each fix bead filed for a flip the gate proved.
     fix_beads: RefCell<Vec<(String, String, String, String)>>,
@@ -377,6 +379,7 @@ impl Fake {
             flip_judge_for: RefCell::new(Vec::new()),
             judge_calls_on_flip: RefCell::new(Vec::new()),
             judge_calls: RefCell::new(Vec::new()),
+            judge_thinks: Cell::new(0),
             prior_since: RefCell::new(Vec::new()),
             gate_starts: RefCell::new(Vec::new()),
             build_dir_fact: RefCell::new(None),
@@ -904,12 +907,14 @@ impl World for Fake {
             .iter()
             .map(|o| (o.bead.clone(), o.digest.clone(), o.paths.clone()))
             .collect();
+        self.clock.set(self.clock.get() + self.judge_thinks.get());
         self.judge_asks
             .borrow_mut()
             .push((ask.bead.into(), others, ask.deadline_secs, reruns));
         self.judge.borrow().clone()
     }
     fn judge_flip(&self, ask: &FlipAsk) -> Result<FlipJudged, String> {
+        self.clock.set(self.clock.get() + self.judge_thinks.get());
         let reruns = self
             .judge_calls_on_flip
             .borrow()
@@ -5021,6 +5026,31 @@ fn a_judges_rerun_of_a_tests_target_builds_only_that_target() {
     }
 }
 
+#[test_id(tz400tw)]
+#[test]
+fn a_judges_rerun_of_a_bin_test_builds_only_that_binary() {
+    let (_, judges) = judge_rerun_cmds(
+        &INTEGRATION_RED.replace("spira-runtime::it", "spira-runtime::bin/tool"),
+        &INTEGRATION_GREEN.replace("spira-runtime::it", "spira-runtime::bin/tool"),
+    );
+    for c in judges {
+        assert!(
+            c.ends_with(" -p spira-runtime --bin tool -E 'test(=t::t0aaaaa)'"),
+            "{c}"
+        );
+    }
+}
+
+#[test_id(tzce08l)]
+#[test]
+fn a_judges_rerun_of_a_libtest_red_is_the_gates_own_rerun() {
+    let (gates, judges) = judge_rerun_cmds(
+        RERUN_LIBTEST_RED,
+        "test x::t0aaaaa ... ok\ntest result: ok. 1 passed",
+    );
+    assert_eq!(judges, [gates.clone(), gates]);
+}
+
 #[test_id(t4lbrcu)]
 #[test]
 fn a_gate_that_asks_the_judge_logs_the_sessions_and_its_reruns_seconds() {
@@ -5029,23 +5059,26 @@ fn a_gate_that_asks_the_judge_logs_the_sessions_and_its_reruns_seconds() {
         let list = m.split(" phases=").nth(1).expect(&m);
         let list = list.split(' ').next().unwrap_or_default();
         list.split(',')
-            .filter_map(|p| p.split_once(':'))
-            .map(|(n, _)| n.to_string())
-            .filter(|n| n.starts_with("judge"))
+            .filter(|p| p.starts_with("judge"))
+            .map(String::from)
             .collect()
     };
     let flip = rerun_fake(RERUN_RED, Some(RERUN_GREEN));
     *flip.judge_calls_on_flip.borrow_mut() = vec![Side::Base];
+    flip.judge_thinks.set(100);
     flip.run();
-    assert_eq!(phases(&flip), ["judge", "judge-rerun"]);
+    assert_eq!(phases(&flip), ["judge:107", "judge-rerun:7"]);
+    // test, test-rerun and the judge's one rerun, and none of its thinking
+    assert!(meter(&flip).contains(" test_clock=21s"), "{}", meter(&flip));
 
     let shared = flip_fake(Ok(vec![
         other_red("sp-x", "t1", "a.rs"),
         other_red("sp-y", "t2", "b.rs"),
     ]));
+    shared.judge_thinks.set(100);
     shared.run();
     assert_eq!(shared.judge_asks.borrow().len(), 1);
-    assert_eq!(phases(&shared), ["judge", "judge-rerun"]);
+    assert_eq!(phases(&shared), ["judge:100", "judge-rerun:0"]);
 
     let unasked = rerun_fake(RERUN_RED, Some(RERUN_RED));
     unasked.run();
