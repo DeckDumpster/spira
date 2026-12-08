@@ -1964,24 +1964,34 @@ mod tests {
 
     #[test_id(t5yq3eh)]
     #[test]
-    fn a_refused_mend_holds_the_round_as_refused_and_its_text_names_no_incident() {
+    fn a_return_no_mender_made_holds_the_round_as_what_it_was_and_its_text_names_no_incident() {
+        let capped = "mend cap: 3 mends\nan old diagnosis\nits second line";
+        let closed = format!("half done\n{}", lifecycle::mending::BATCH_CLOSED);
         let cases = [
             (
+                Lapse::Refused,
                 "fix no longer applies",
-                "mend refused: fix no longer applies,",
+                "mend refused: fix no longer applies,".to_string(),
             ),
             (
-                "half done\nfix no longer applies",
-                "mend refused: fix no longer applies; partial diagnosis: half done,",
+                Lapse::Refused,
+                capped,
+                format!("mend refused (partial diagnosis and reason): {capped},"),
+            ),
+            (
+                Lapse::BatchClosed,
+                closed.as_str(),
+                "the batch closed before its mender answered; partial diagnosis: half done,"
+                    .to_string(),
             ),
         ];
-        for (diagnosis, told) in cases {
+        for (lapse, diagnosis, told) in cases {
             let mut f = Fake::of(vec![red(&["test-a.sh", "test-b.sh"])]);
-            let mut ops = Ops::saying("test-a.sh", lapsed(Lapse::Refused, diagnosis));
+            let mut ops = Ops::saying("test-a.sh", lapsed(lapse, diagnosis));
             ops.says
                 .insert("test-b.sh", said(Outcome::Unsure, &[], "cannot say"));
             let why = held_why(run(&mut f, &mut ops, three()));
-            assert!(why.contains(told), "{why}");
+            assert!(why.contains(&told), "{why}");
             assert!(!why.contains("said Returned"), "{why}");
             assert_eq!(
                 ops.incidents,

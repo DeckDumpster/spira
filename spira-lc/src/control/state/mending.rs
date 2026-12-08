@@ -298,7 +298,7 @@ impl<B: Backend> Mender<'_, B> {
                 let reread = self.store.mending(&row.batch_id, row.pass, &row.suite);
                 row = reread.map_err(cannot)?.map_or(row, |r| r.row);
             }
-            let why = "the batch closed; the failure ended with it";
+            let why = lifecycle::mending::BATCH_CLOSED;
             let diagnosis = row
                 .diagnosis
                 .as_ref()

@@ -3254,6 +3254,63 @@ mod tests {
         assert!(!env.queue_dir.join("fx/integration-hold").exists());
     }
 
+    #[test_id(t0jptnp)]
+    #[test]
+    fn an_incidents_detail_is_said_in_its_body_and_not_in_its_title() {
+        let conf_dir = testkit::TempDir::new("batcher-cut-detail-conf");
+        let conf = spira_config::process::fixture_toml(conf_dir.path(), &[]);
+        let _conf = testkit::env(&[("SPIRA_TOML", conf.to_str())]);
+        let d = testkit::TempDir::new("batcher-cut-detail");
+        let filed = std::sync::Arc::new(std::sync::Mutex::new((String::new(), String::new())));
+        let seen = filed.clone();
+        let _port = Fake::install(move |c| {
+            Some(Ok(if c.program == "incident.sh" {
+                let body = std::fs::read_to_string(&c.args[2]).unwrap();
+                *seen.lock().unwrap() = (c.args[1].clone(), body);
+                "{\"id\":\"sp-inc\"}\n".into()
+            } else {
+                String::new()
+            }))
+        });
+        let env = io::lifecycle_tests_env(d.path());
+        let repo = Repo {
+            name: "fx".into(),
+            path: d.join("repo"),
+            base: "main".into(),
+            forge: PathBuf::new(),
+            land: Land::Local,
+        };
+        let o = parse(&["batcher", "attribute", "fx"].map(String::from)).unwrap();
+        let mut edge = LiveEdge {
+            o: &o,
+            env_: &env,
+            repo: &repo,
+            wt: d.path(),
+            start_sha: "base".into(),
+            round_branch: "b".into(),
+            round: "1".into(),
+            given: vec![],
+        };
+        let deny = vm::DenySnapshot {
+            text: String::new(),
+            at: 0,
+            lifted: vec![],
+            claimed: vec![],
+        };
+        let (_, mut ops) =
+            judge::Edge::open(&mut edge, &[], BTreeMap::new(), &deny, Default::default()).unwrap();
+        drive::RoundOps::incident(
+            &mut ops,
+            "unattributed",
+            &["unit-tests".to_string()],
+            "mender expired at noon",
+        );
+        let (title, body) = filed.lock().unwrap().clone();
+        assert!(title.contains("on unit-tests"), "{title}");
+        assert!(!title.contains("mender expired"), "{title}");
+        assert!(body.contains("mender expired at noon"), "{body}");
+    }
+
     #[test_id(t1jlj1p)]
     #[test]
     fn an_unjudged_cut_abandons_its_round_and_owes_a_recut_not_a_pause() {

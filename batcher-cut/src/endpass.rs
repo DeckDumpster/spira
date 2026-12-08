@@ -169,8 +169,8 @@ fn settled_rows<M: Menders>(m: &mut M, deadline_s: i64) -> Result<Vec<Row>, Stri
     Ok(rows)
 }
 
-/// `queue round return` refuses to name nobody, so a RETURNED row that names nobody is the
-/// machine's expiry or a mend it would not take.
+/// `queue round return` refuses to name nobody, so a RETURNED row that names nobody was not a
+/// mender's verdict.
 fn lapse(r: &Row) -> Option<Lapse> {
     (r.state == "RETURNED" && r.returned.is_empty()).then(|| match r.expired {
         true => Lapse::Expired {
@@ -179,6 +179,7 @@ fn lapse(r: &Row) -> Option<Lapse> {
                 .and_then(|d| u64::try_from(d).ok())
                 .map_or_else(|| "an unrecorded deadline".into(), crate::io::utc_stamp),
         },
+        false if r.diagnosis.ends_with(lifecycle::mending::BATCH_CLOSED) => Lapse::BatchClosed,
         false => Lapse::Refused,
     })
 }
@@ -491,6 +492,29 @@ mod tests {
         listed["state"] = "RETURNED".into();
         let read = parse_rows(&Value::Array(vec![listed]).to_string()).unwrap();
         assert_eq!((read[0].picked_at, read[0].expired), (Some(1000), true));
+    }
+
+    #[test_id(tteg7sk)]
+    #[test]
+    fn a_return_that_names_nobody_is_read_as_what_made_it() {
+        let read = |diagnosis: &str, expired| {
+            let row = Row {
+                diagnosis: diagnosis.into(),
+                expired,
+                ..row("a", "RETURNED", Some(1300))
+            };
+            failure(row).lapse
+        };
+        let closed = format!("half\n{}", lifecycle::mending::BATCH_CLOSED);
+        assert_eq!(
+            read("half", true),
+            Some(Lapse::Expired {
+                deadline: "19700101T002140Z".into()
+            })
+        );
+        assert_eq!(read(&closed, false), Some(Lapse::BatchClosed));
+        assert_eq!(read("fix no longer applies", false), Some(Lapse::Refused));
+        assert_eq!(failure(returned_on(1, "a", "sp-a")).lapse, None);
     }
 
     #[test_id(t5ykr5v)]

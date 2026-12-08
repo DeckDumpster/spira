@@ -29,26 +29,28 @@ pub struct Failure {
 pub enum Lapse {
     Expired { deadline: String },
     Refused,
+    BatchClosed,
 }
 
 impl Failure {
     /// A lapsed row's account of itself; its diagnosis is never worded as a verdict.
     pub fn lapsed(&self) -> Option<String> {
         let said = self.diagnosis.trim();
+        let partial = |what: String, text: &str| match text.trim() {
+            "" => what,
+            text => format!("{what}; partial diagnosis: {text}"),
+        };
         Some(match self.lapse.as_ref()? {
-            Lapse::Expired { deadline } if said.is_empty() => {
-                format!("mender expired at {deadline}")
+            Lapse::Expired { deadline } => partial(format!("mender expired at {deadline}"), said),
+            Lapse::BatchClosed => partial(
+                "the batch closed before its mender answered".into(),
+                said.strip_suffix(BATCH_CLOSED).unwrap_or(said),
+            ),
+            // A refusal may follow earlier diagnoses, with nothing to tell where it starts.
+            Lapse::Refused if said.contains('\n') => {
+                format!("mend refused (partial diagnosis and reason): {said}")
             }
-            Lapse::Expired { deadline } => {
-                format!("mender expired at {deadline}; partial diagnosis: {said}")
-            }
-            // A refusal is appended on its own line to whatever diagnosis the row held.
-            Lapse::Refused => match said.rsplit_once('\n') {
-                Some((partial, why)) => {
-                    format!("mend refused: {why}; partial diagnosis: {partial}")
-                }
-                None => format!("mend refused: {said}"),
-            },
+            Lapse::Refused => format!("mend refused: {said}"),
         })
     }
 }
@@ -83,6 +85,7 @@ pub struct Decision {
     pub unattributed: Vec<String>,
 }
 
+use lifecycle::mending::BATCH_CLOSED;
 pub use lifecycle::mending::{merge_member, merge_suite};
 
 /// A merge row settles its member alone and means nothing as environment, flaky or unsure: any
