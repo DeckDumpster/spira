@@ -229,6 +229,11 @@ path = "tests/watch_topics.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "queue_notify_note"
+path = "tests/queue_notify_note.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "sweep_reclaim_runners"
 path = "tests/sweep_reclaim_runners.rs"
 required-features = ["integration"]
