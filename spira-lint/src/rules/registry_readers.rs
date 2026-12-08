@@ -28,7 +28,8 @@ const HOME_DOOR: &str = "locate_home_for_process";
 const HOME_PATHS: [&str; 2] = ["\"conf.d", "\"config-delta"];
 const DELTA_LOAD: &str = concat!("config_delta::", "load(");
 
-/// The 1-based line of the file's first registry read: a statement of its comment-stripped text
+/// The 1-based line of the file's first registry read: a door chain that ends in the registry or
+/// delta ([`super::cross_crate_reads::reads`]), or a statement of its comment-stripped text
 /// that names both the door and the path, however many lines rustfmt gives it.
 fn first_read(src: &[u8]) -> Option<usize> {
     let cl = classify(src);
@@ -57,6 +58,13 @@ fn first_read(src: &[u8]) -> Option<usize> {
         at = to + 1;
     }
     None
+}
+
+fn first_chain_read(path: &str, dir: &str, src: &[u8]) -> Option<usize> {
+    super::cross_crate_reads::reads(path, dir, src)
+        .into_iter()
+        .find(|(_, read)| REGISTRY_PATHS.iter().any(|p| read.starts_with(p)))
+        .map(|(line, _)| line)
 }
 
 fn package_name(tree: &Tree, dir: &str) -> Result<String, LintError> {
@@ -134,7 +142,10 @@ impl Rule for RegistryReaders {
                 continue;
             };
             counted.insert(dir.clone());
-            let Some(line) = tree.content(e).and_then(first_read) else {
+            let Some(line) = tree
+                .content(e)
+                .and_then(|src| first_read(src).or_else(|| first_chain_read(&e.path, dir, src)))
+            else {
                 continue;
             };
             let name = package_name(tree, dir)?;
@@ -298,6 +309,18 @@ mod tests {
             .any(|x| x.starts_with("planted-crate reads")));
         let other = workspace(&t, &[("planted", &door.replace("conf.d", "deps.toml"))]);
         assert!(!messages(&other).iter().any(|x| x.contains("planted-crate")));
+    }
+
+    #[test_id(t41jf95)]
+    #[test]
+    fn a_registry_read_through_a_bound_checkout_root_is_a_read() {
+        let t = TempDir::new("rr-chain");
+        let src = "fn f() { let ws = checkout_root_for_process().unwrap(); \
+                   Registry::from_dirs(&ws.join(\"spira\")); }\n";
+        let tree = workspace(&t, &[("planted", src)]);
+        assert!(messages(&tree)
+            .iter()
+            .any(|x| x.starts_with("planted-crate reads")));
     }
 
     #[test_id(te3fjln)]

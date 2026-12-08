@@ -189,7 +189,7 @@ fn path_readers(path: &str, members: &[Member]) -> Vec<String> {
 }
 
 /// Readers of `path` land in `touched` (and get their dependents) — except a registry file's
-/// registry readers, which are added after the expansion.
+/// registry readers and the readers only through their tests, which are added after the expansion.
 fn add_readers(
     path: &str,
     class: &Class,
@@ -197,8 +197,11 @@ fn add_readers(
     touched: &mut BTreeSet<String>,
     after: &mut BTreeSet<String>,
 ) {
+    let expanding = spira_config::readers::expanding_readers_of(path);
     for r in path_readers(path, members) {
-        if matches!(class, Class::Registry) && REGISTRY_READERS.contains(&r.as_str()) {
+        if !expanding.contains(&r.as_str())
+            || (matches!(class, Class::Registry) && REGISTRY_READERS.contains(&r.as_str()))
+        {
             after.insert(r);
         } else {
             touched.insert(r);
@@ -1449,12 +1452,14 @@ mod tests {
                 Unit {
                     touched: vec![
                         "gate".into(),
+                        "landing-pass".into(),
                         "queue".into(),
                         "release".into(),
                         "spira-config".into(),
                     ],
                     crates: vec![
                         "gate".into(),
+                        "landing-pass".into(),
                         "queue".into(),
                         "release".into(),
                         "spira-config".into(),
@@ -1469,12 +1474,14 @@ mod tests {
                 Unit {
                     touched: vec![
                         "gate".into(),
+                        "landing-pass".into(),
                         "queue".into(),
                         "release".into(),
                         "spira-config".into(),
                     ],
                     crates: vec![
                         "gate".into(),
+                        "landing-pass".into(),
                         "queue".into(),
                         "release".into(),
                         "spira-config".into(),
@@ -1489,12 +1496,14 @@ mod tests {
                 Unit {
                     touched: vec![
                         "gate".into(),
+                        "landing-pass".into(),
                         "queue".into(),
                         "release".into(),
                         "spira-config".into(),
                     ],
                     crates: vec![
                         "gate".into(),
+                        "landing-pass".into(),
                         "queue".into(),
                         "release".into(),
                         "spira-config".into(),
@@ -1517,12 +1526,19 @@ mod tests {
         for mode in [GateMode::Unit, GateMode::Fences] {
             assert_eq!(
                 crates(&unit(mode, &["spira/conf.d/X"])),
-                v(&["gate", "queue", "release", "spira-config"]),
+                v(&["gate", "landing-pass", "queue", "release", "spira-config"]),
                 "{mode:?}"
             );
             assert_eq!(
                 crates(&unit(mode, &["spira/conf.d/X", "dwarf/src/x.rs"])),
-                v(&["dwarf", "gate", "queue", "release", "spira-config"]),
+                v(&[
+                    "dwarf",
+                    "gate",
+                    "landing-pass",
+                    "queue",
+                    "release",
+                    "spira-config"
+                ]),
                 "{mode:?}"
             );
         }

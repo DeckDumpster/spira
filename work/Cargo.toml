@@ -93,3 +93,8 @@ required-features = ["integration"]
 name = "checks_reuse"
 path = "tests/checks_reuse.rs"
 required-features = ["integration"]
+
+[[test]]
+name = "cross_crate_selection"
+path = "tests/cross_crate_selection.rs"
+required-features = ["integration"]
