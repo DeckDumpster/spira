@@ -179,6 +179,7 @@ rest are passing events. The main families:
 | `session/<bead>/...` | `dwarf` | a session started, is ageing, ended |
 | `gate/<repo>/<bead>`, `round/<repo>/<batch>` | `gate`, `queue` | judgement in progress and its result |
 | `pr/<repo>/<n>`, `issue/<repo>/<n>` | scheduler tasks | forge state |
+| `ref/<repo>/<refname>` | `queue`, the scheduler's queue step and publish, `landing-pass` | a git ref moved |
 | `watch/<task>/<subject>` | scheduler watch tasks | a standing condition |
 | `alarm/<key>` | `heimdall`, `incident`, `strand`, `watchdog` | a standing alarm |
 | `mail/<mailbox>/<id>` | the scheduler's mail task | unread mail |

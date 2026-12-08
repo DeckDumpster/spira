@@ -5867,9 +5867,16 @@ pub mod edge {
         batcher_cut::find_repo(env, &leg.repo)
     }
 
-    pub fn fetch(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn fetch(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
-        io::fetch_base(&repo_of(&env, &leg)?)?;
+        let repo = repo_of(&env, &leg)?;
+        crate::tasks::a::queue_step::edge::fetching(
+            &e.refs,
+            &repo.name,
+            &repo.path,
+            &repo.base,
+            || io::fetch_base(&repo),
+        )?;
         Ok("{}".into())
     }
 

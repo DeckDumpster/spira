@@ -954,6 +954,7 @@ pub struct World<'a> {
     pub env: &'a dyn Env,
     pub io: &'a dyn Emit,
     pub rounds: &'a crate::round_bus::RoundBus,
+    pub refs: &'a spira_pub::refs::RefBus,
 }
 
 impl World<'_> {

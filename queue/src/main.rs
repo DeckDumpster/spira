@@ -66,6 +66,7 @@ fn main() -> ExitCode {
         StdEmit::new(),
     );
     let rounds = queue::round_bus::RoundBus::configured();
+    let refs = spira_pub::refs::RefBus::configured("queue-refs");
     let w = World {
         git: &git,
         bd: &bd,
@@ -78,6 +79,7 @@ fn main() -> ExitCode {
         env: &env,
         io: &io,
         rounds: &rounds,
+        refs: &refs,
     };
     let rc = queue::telemetry::run(
         &queue::telemetry::sink(),

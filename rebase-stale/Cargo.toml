@@ -11,13 +11,14 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["hel/integration", "lifecycle/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "spira-test-id/integration"]
+integration = ["hel/integration", "lifecycle/integration", "ports/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "spira-test-id/integration"]
 [dependencies]
 system-paths = { path = "../system-paths" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 libc = "0.2"
 spira-config = { path = "../spira-config" }
+spira-pub = { path = "../spira-pub" }
 spira-store = { path = "../spira-store" }
 spira-otel = { path = "../spira-otel" }
 hel = { path = "../hel" }
@@ -26,3 +27,4 @@ lifecycle = { path = "../lifecycle" }
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
+ports = { path = "../ports" }

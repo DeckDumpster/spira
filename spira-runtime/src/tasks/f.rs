@@ -191,7 +191,7 @@ pub static TASKS: &[Task] = &[
         files: trigger_groom::files,
         units: |_| vec![],
         forge: &[],
-        topics: &[],
+        topics: &[super::LAND_REF_TOPICS],
         period: None,
         effects: trigger_groom::EFFECTS,
         runners: &[
@@ -243,7 +243,7 @@ pub static TASKS: &[Task] = &[
         files: trigger_mimir::files,
         units: |_| vec![],
         forge: &[],
-        topics: &[],
+        topics: &[super::LAND_REF_TOPICS],
         period: None,
         effects: trigger_mimir::EFFECTS,
         runners: &[
@@ -299,11 +299,11 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: intake_kit_bump::IntakeKitBump::boot,
         cadence_ms: |s| cadence(s, intake_kit_bump::CADENCE_KEY),
-        files: super::land_ref_files,
+        files: super::repo_map_files,
         units: |_| vec![],
         // remote poll: the crates index is read over HTTP
         forge: &[],
-        topics: &[],
+        topics: &[super::LAND_REF_TOPICS],
         period: Some(Period::new(
             Duty::Poll,
             "the crates index is read over HTTP",

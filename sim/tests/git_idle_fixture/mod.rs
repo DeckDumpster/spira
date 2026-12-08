@@ -43,6 +43,8 @@ pub struct Fixture {
     pub checkout_rows: Arc<Mutex<Vec<(String, String)>>>,
     pub labelled: Arc<Mutex<Option<(String, String)>>>,
     pub cockpit_input: &'static str,
+    /// `ref/` messages said since the last mark, delivered at the next.
+    pub said: Mutex<Vec<(String, String)>>,
 }
 
 pub fn real_git() -> PathBuf {
@@ -552,6 +554,7 @@ pub fn fixture(edit_env: EnvEdit) -> Fixture {
         proc_root,
         release,
         projects,
+        said: Mutex::default(),
     }
 }
 
@@ -822,6 +825,19 @@ pub fn run_hours_waking(
     for t in until {
         sim.run_until(*t);
         between(*t, sim.workflow_commits());
+        for (n, (topic, payload)) in std::mem::take(&mut *f.said.lock().unwrap())
+            .into_iter()
+            .enumerate()
+        {
+            let said = runtime::TopicChanged { topic, payload }.kind();
+            sim.submit(
+                *t,
+                &format!("ref-{t}-{n}"),
+                runtime::event::TOPIC_STREAM,
+                said.tag.as_str(),
+                &said.body,
+            );
+        }
     }
 }
 
@@ -924,6 +940,22 @@ pub fn last_output(f: &Fixture, name: &str) -> String {
 }
 
 impl Fixture {
+    /// What the component that moved `refname` publishes; the `git` a test runs stands in for it.
+    pub fn say_moved(&self, repo: &str, dir: &Path, refname: &str) {
+        let o = Command::new(real_git())
+            .arg("-C")
+            .arg(dir)
+            .args(["rev-parse", "--verify", refname])
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{refname} is not in {}", dir.display());
+        let new = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        self.said.lock().unwrap().push((
+            spira_pub::refs::topic(repo, refname),
+            spira_pub::refs::payload(repo, refname, None, &new).to_string(),
+        ));
+    }
+
     pub fn podman(&self) -> PathBuf {
         self.dir_path().join("bin/podman")
     }

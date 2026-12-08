@@ -42,11 +42,7 @@ fn service_in(broker: &Broker, world: World) -> Arc<Effects> {
         world: World { run_dir, ..world },
         ..Default::default()
     };
-    let options = Options::new(
-        broker.socket(),
-        Arc::new(VirtualClock::new(0)),
-        Box::new(SeededRng::new(1)),
-    );
+    let options = options(broker.socket());
     assert!(fx
         .watch_topics
         .set(Some(WatchTopics::new(
@@ -54,6 +50,16 @@ fn service_in(broker: &Broker, world: World) -> Arc<Effects> {
         )))
         .is_ok());
     Arc::new(fx)
+}
+
+fn options(socket: &std::path::Path) -> Options {
+    let mut options = Options::new(
+        socket,
+        Arc::new(VirtualClock::new(0)),
+        Box::new(SeededRng::new(1)),
+    );
+    options.connect_deadline = FAILSAFE;
+    options
 }
 
 fn flush(fx: &Effects) {
@@ -1260,15 +1266,7 @@ fn a_supersede_duty_clear_lost_with_a_stopping_runtime_is_asked_for_again() {
 fn a_clear_the_broker_could_not_take_is_sent_once_it_can_be_reached() {
     let _env = testkit::env_read();
     let broker = Broker::up();
-    let direct = Publisher::with(
-        "before",
-        Options::new(
-            broker.socket(),
-            Arc::new(VirtualClock::new(0)),
-            Box::new(SeededRng::new(2)),
-        ),
-    )
-    .unwrap();
+    let direct = Publisher::with("before", options(broker.socket())).unwrap();
     direct
         .publish(
             spira_pub::Class::State,
@@ -1280,17 +1278,7 @@ fn a_clear_the_broker_could_not_take_is_sent_once_it_can_be_reached() {
 
     let dir = testkit::TempDir::new("watch-unreached");
     let path = dir.join("s");
-    let topics = WatchTopics::new(
-        Publisher::with(
-            "spira-runtime",
-            Options::new(
-                &path,
-                Arc::new(VirtualClock::new(0)),
-                Box::new(SeededRng::new(1)),
-            ),
-        )
-        .unwrap(),
-    );
+    let topics = WatchTopics::new(Publisher::with("spira-runtime", options(&path)).unwrap());
     topics
         .publish(&json!({"prefix": "watch/claim-count", "set": {}, "clear": ["sp-a"]}).to_string())
         .unwrap();
@@ -1372,17 +1360,7 @@ fn a_publish_with_no_broker_configured_says_so_and_is_no_failure() {
 }
 
 fn publisher_on(broker: &Broker) -> WatchTopics {
-    WatchTopics::new(
-        Publisher::with(
-            "spira-runtime",
-            Options::new(
-                broker.socket(),
-                Arc::new(VirtualClock::new(0)),
-                Box::new(SeededRng::new(1)),
-            ),
-        )
-        .unwrap(),
-    )
+    WatchTopics::new(Publisher::with("spira-runtime", options(broker.socket())).unwrap())
 }
 
 /// An observe asked before a clear can be run after it.

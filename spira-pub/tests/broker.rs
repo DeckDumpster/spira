@@ -4,8 +4,7 @@
 extern crate spira_test_id;
 
 use std::io::{BufRead, BufReader, Write};
-use std::net::Shutdown;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -14,7 +13,7 @@ use std::time::Duration;
 use ports::{SeededRng, VirtualClock};
 use serde_json::{json, Value};
 use spira_pub::{Class, Options, PubError, Publisher, Retained, CONNECT_DEADLINE};
-use testkit::broker::{Broker, Delivered, Subscriber};
+use testkit::broker::{slow_path, Broker, Delivered, Subscriber};
 
 /// Bounds each wait on the broker or a child so a broken one fails the test instead of hanging.
 const FAILSAFE: Duration = Duration::from_secs(30);
@@ -56,6 +55,8 @@ fn options(socket: &Path, log: &Logged) -> Options {
         Arc::new(VirtualClock::new(NOW_MS)),
         Box::new(SeededRng::new(1)),
     );
+    // The connect ends on the broker's answer or refusal; the failsafe only bounds a hang.
+    o.connect_deadline = FAILSAFE;
     let lines = log.0.clone();
     o.log = Arc::new(move |line| lines.lock().unwrap().push(line.to_string()));
     o
@@ -345,29 +346,23 @@ fn with_the_broker_stopped_publish_fails_is_logged_and_the_caller_carries_on() {
     );
 }
 
-/// A path to `broker` on which each connection is carried only after `delay`.
-fn slow_path(broker: &Path, socket: &Path, delay: Duration) {
-    let listener = UnixListener::bind(socket).unwrap();
-    let broker = broker.to_path_buf();
-    std::thread::spawn(move || {
-        for client in listener.incoming().map_while(Result::ok) {
-            let broker = broker.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(delay); // clock-safe: the lateness under test, set against a real socket deadline; each outcome is then waited on by signal
-                let server = UnixStream::connect(&broker).unwrap();
-                let (mut up_from, mut up_to) =
-                    (client.try_clone().unwrap(), server.try_clone().unwrap());
-                // A client that gave up while the connection waited ends either copy with an error.
-                std::thread::spawn(move || {
-                    let _ = std::io::copy(&mut up_from, &mut up_to);
-                    let _ = up_to.shutdown(Shutdown::Write);
-                });
-                let (mut down_from, mut down_to) = (server, client);
-                let _ = std::io::copy(&mut down_from, &mut down_to);
-                let _ = down_to.shutdown(Shutdown::Write);
-            });
-        }
-    });
+#[test_id(tv3gkmp)]
+#[test]
+fn the_shared_publisher_waits_for_a_broker_that_answers_the_connect_late() {
+    let broker = Broker::up();
+    let dir = testkit::TempDir::new("late");
+    let socket = dir.join("s");
+    slow_path(broker.socket(), &socket, Duration::from_millis(1_300));
+    let p = publisher("t", &socket);
+
+    p.publish(Class::State, "host/pressure", &json!({"cpu": 1}))
+        .unwrap();
+    p.flush(FAILSAFE).unwrap();
+
+    assert_eq!(
+        retained(broker.socket(), "host/pressure"),
+        json!({"cpu": 1})
+    );
 }
 
 #[test_id(temu6zz)]
@@ -384,12 +379,16 @@ fn a_broker_slower_than_the_default_deadline_times_out_by_default_and_delivers_w
     );
     let mut watching = Subscriber::to_v5(broker.socket(), &["host/pressure"]);
 
-    let sent = publisher("t", &socket).publish(Class::State, "host/pressure", &json!({"cpu": 0}));
+    let mut impatient = options(&socket, &Logged::default());
+    impatient.connect_deadline = CONNECT_DEADLINE;
+    let sent = Publisher::with("t", impatient).unwrap().publish(
+        Class::State,
+        "host/pressure",
+        &json!({"cpu": 0}),
+    );
     assert!(matches!(sent, Err(PubError::Timeout)), "{sent:?}");
 
-    let mut patient = options(&socket, &Logged::default());
-    patient.connect_deadline = FAILSAFE;
-    let p = Publisher::with("t", patient).unwrap();
+    let p = publisher("t", &socket);
     p.resident();
     p.publish(Class::State, "host/pressure", &json!({"cpu": 1}))
         .unwrap();
@@ -412,7 +411,11 @@ fn a_broker_that_never_answers_the_connect_fails_the_publish() {
     let socket = dir.join("s");
     let _mute = UnixListener::bind(&socket).unwrap();
 
-    let sent = publisher("t", &socket).publish(Class::State, "release/active", &json!({}));
+    let mut o = options(&socket, &Logged::default());
+    o.connect_deadline = CONNECT_DEADLINE;
+    let sent = Publisher::with("t", o)
+        .unwrap()
+        .publish(Class::State, "release/active", &json!({}));
 
     assert!(
         matches!(sent, Err(PubError::Timeout | PubError::Unreachable { .. })),

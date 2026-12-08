@@ -848,6 +848,7 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
         wiki: &wiki,
         identity_projects: &projects,
         work: run.join("sift"),
+        refs: &e.refs,
     };
     let mut snap = Snapshot::default();
     let mut failed = vec![];
@@ -877,7 +878,7 @@ fn write_of(input: &str, what: &str) -> Result<Write, String> {
 }
 
 /// `sift.fetch_base`: the repository's base remote, fetched so the next probe judges against it.
-pub fn fetch_base(input: &str) -> Result<String, String> {
+pub fn fetch_base(refs: &spira_pub::refs::RefBus, input: &str) -> Result<String, String> {
     let reg = registry(&BTreeMap::new())?;
     let local = sifts::screened_repos(&reg)
         .into_iter()
@@ -889,7 +890,7 @@ pub fn fetch_base(input: &str) -> Result<String, String> {
             "{FETCH_BASE}: {input} lands on a local ref and has no remote"
         ));
     }
-    sifts::fetch_repo_base(&reg, input, local).map(|()| format!("fetched {input}"))
+    sifts::fetch_repo_base(refs, &reg, input, local).map(|()| format!("fetched {input}"))
 }
 
 pub fn note(e: &Effects, spec: &EffectSpec) -> Result<String, String> {

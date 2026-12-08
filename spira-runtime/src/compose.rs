@@ -103,6 +103,7 @@ pub fn compose(settings: &Settings, edges: Edges) -> Hosted {
         heartbeat_url: settings.heartbeat_url.clone(),
         dial: edges.dial.clone(),
         broker: edges.bus,
+        refs: refs(edges.dial.clone()),
         pr_topics: crate::pr_topics::PrPublishers::dialing(edges.dial),
         world: settings.world.clone(),
         forge: settings.forge.clone(),
@@ -274,6 +275,7 @@ pub fn components() -> Vec<Component> {
     vec![
         component("engine sink", crate::sink::declared()),
         component("reconciler rows (row host)", crate::row_host::declared()),
+        component("ref topic publisher", refs_declared()),
         component("pr topic publishers", crate::pr_topics::declared()),
         component(
             "issue topic publisher",
@@ -335,6 +337,28 @@ pub fn components() -> Vec<Component> {
         component("status board", vec![]),
         component("vm pool", vec![]),
     ]
+}
+
+fn refs(dial: Dial) -> spira_pub::refs::RefBus {
+    spira_pub::refs::RefBus::with(move || dial.publisher("ref-moves"))
+}
+
+/// A ref this process moved reaches the broker.
+fn refs_declared() -> Vec<Declared> {
+    let drive = |hosted: &Hosted, _: &Drive| {
+        hosted
+            .effects
+            .refs
+            .moved("probe", "refs/heads/probe", None, "probe");
+        Ok(())
+    };
+    vec![Declared {
+        delivers: Delivery::Topic {
+            family: "ref/+/#",
+            sample: "ref/probe/refs/heads/probe",
+        },
+        drive,
+    }]
 }
 
 /// The engine's turns mark each handler call at the marker the composition was given.

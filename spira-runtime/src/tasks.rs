@@ -147,25 +147,66 @@ impl Task {
     }
 }
 
-/// The repository map file and, for every registered repository, the paths that move when its
-/// land ref moves. The registry is read when the row is built, so a repository added later is
-/// watched from the next restart.
-pub fn land_ref_files(s: &Settings) -> Vec<std::path::PathBuf> {
-    ref_files(s, spira_config::repos::landref)
+/// A row topic standing for each registered repository's land ref: [`topic_filters`] spells it out.
+pub const LAND_REF_TOPICS: &str = "ref/@land";
+/// As [`LAND_REF_TOPICS`], for the remote-tracking ref each repository's landings are published to.
+pub const PUBLISH_REF_TOPICS: &str = "ref/@publish";
+/// Every `spira/` branch of any repository.
+pub const SPIRA_BRANCH_TOPICS: &str = "ref/+/refs/heads/spira/#";
+/// Every ref of any repository.
+pub const ALL_REF_TOPICS: &str = "ref/#";
+
+/// The repository map, which decides whose refs a row reads.
+pub fn repo_map_files(s: &Settings) -> Vec<std::path::PathBuf> {
+    vec![s.world.repo_map.clone()]
 }
 
-fn ref_files(
-    s: &Settings,
-    refname: fn(&spira_config::repos::Registry, &str) -> Option<String>,
-) -> Vec<std::path::PathBuf> {
-    let Ok(home) = spira_config::resolve::locate_home_for_process() else {
-        return vec![s.world.repo_map.clone()];
+/// The MQTT filters row `t` subscribes to. The registry is read when the row is built, so a
+/// repository added later is heard from the next restart.
+pub fn topic_filters(t: &Task) -> Vec<String> {
+    let reg = t
+        .topics
+        .iter()
+        .any(|f| [LAND_REF_TOPICS, PUBLISH_REF_TOPICS].contains(f))
+        .then(registry)
+        .flatten();
+    filters_in(t.topics, reg.as_ref())
+}
+
+fn filters_in(declared: &[&str], reg: Option<&spira_config::repos::Registry>) -> Vec<String> {
+    let each =
+        |refname: fn(&spira_config::repos::Registry, &str) -> Option<String>| -> Vec<String> {
+            let Some(reg) = reg else { return vec![] };
+            reg.all()
+                .iter()
+                .filter_map(|name| Some((name, refname(reg, name)?)))
+                .flat_map(|(name, r)| ref_topics(name, &r))
+                .collect::<Vec<_>>()
+        };
+    declared
+        .iter()
+        .flat_map(|f| match *f {
+            LAND_REF_TOPICS => each(spira_config::repos::landref),
+            PUBLISH_REF_TOPICS => each(publish_ref),
+            other => vec![other.to_string()],
+        })
+        .collect()
+}
+
+/// A name outside `refs/` is a branch or a remote-tracking ref, so both topics are heard.
+fn ref_topics(repo: &str, refname: &str) -> Vec<String> {
+    let spellings = if refname.starts_with("refs/") {
+        vec![refname.to_string()]
+    } else {
+        vec![
+            format!("refs/heads/{refname}"),
+            format!("refs/remotes/{refname}"),
+        ]
     };
-    ref_files_in(
-        &s.world.repo_map,
-        &spira_config::repos::Registry::from_env(std::env::vars().collect(), &home),
-        refname,
-    )
+    spellings
+        .iter()
+        .map(|r| spira_pub::refs::topic(repo, r))
+        .collect()
 }
 
 /// Each registered repository's `<common>/worktrees`: an entry made or removed there is a tree made or gone.
@@ -202,48 +243,11 @@ fn registry() -> Option<spira_config::repos::Registry> {
     ))
 }
 
-/// One path per registered repository, `dir` of its name. Read when the row is built, like [`land_ref_files`].
+/// One path per registered repository, `dir` of its name. Read when the row is built, like [`topic_filters`].
 pub fn repo_dirs(dir: impl Fn(&str) -> std::path::PathBuf) -> Vec<std::path::PathBuf> {
     registry()
         .map(|reg| reg.all().iter().map(|n| dir(n)).collect())
         .unwrap_or_default()
-}
-
-/// The directories that move when a `spira/` branch of any registered repository does.
-pub fn spira_branch_files(_: &Settings) -> Vec<std::path::PathBuf> {
-    let Some(reg) = registry() else { return vec![] };
-    let mut files: Vec<std::path::PathBuf> = vec![];
-    for name in reg.all() {
-        let Some(root) = reg.root(&name) else {
-            continue;
-        };
-        for path in spira_config::git_refs::ref_watch_paths(
-            std::path::Path::new(&root),
-            "refs/heads/spira/x",
-        ) {
-            if !files.contains(&path) {
-                files.push(path);
-            }
-        }
-    }
-    files
-}
-
-/// The repository map and every directory a ref of any registered repository can be written under, tags and `HEAD` included, and the `spira/` branch directory even before a branch makes it.
-pub fn all_ref_files(s: &Settings) -> Vec<std::path::PathBuf> {
-    let mut files = vec![s.world.repo_map.clone()];
-    for root in repo_roots() {
-        let spira = spira_config::git_refs::ref_watch_paths(&root, "refs/heads/spira/x");
-        for path in spira_config::git_refs::all_ref_watch_paths(&root)
-            .into_iter()
-            .chain(spira)
-        {
-            if !files.contains(&path) {
-                files.push(path);
-            }
-        }
-    }
-    files
 }
 
 fn repo_roots() -> Vec<std::path::PathBuf> {
@@ -308,36 +312,16 @@ pub fn dirs_to_depth(root: &std::path::Path, depth: usize) -> Vec<std::path::Pat
     out
 }
 
-fn ref_files_in(
-    map: &std::path::Path,
-    reg: &spira_config::repos::Registry,
-    refname: fn(&spira_config::repos::Registry, &str) -> Option<String>,
-) -> Vec<std::path::PathBuf> {
-    let mut files = vec![map.to_path_buf()];
-    for name in reg.all() {
-        let (Some(root), Some(refname)) = (reg.root(&name), refname(reg, &name)) else {
-            continue;
-        };
-        for path in spira_config::git_refs::ref_watch_paths(std::path::Path::new(&root), &refname) {
-            if !files.contains(&path) {
-                files.push(path);
-            }
-        }
-    }
-    files
-}
-
 /// The remote-tracking ref a repository's landings are published to, as `remote/branch`.
 fn publish_ref(reg: &spira_config::repos::Registry, name: &str) -> Option<String> {
     spira_config::repos::publish_forge(reg, name, &std::collections::BTreeMap::new())
         .map(|(remote, branch)| format!("{remote}/{branch}"))
 }
 
-/// The refs its groups read (the land refs and the `spira/` branches), the suspension declarations, and the directory a diagnosing agent's verdict lands in.
+/// The repository map, the suspension declarations, and the directory a diagnosing agent's verdict lands in.
 fn reconciler_files(s: &Settings) -> Vec<std::path::PathBuf> {
-    let mut files = land_ref_files(s);
     let verdicts = spira_config::hold_diagnosis::dir(&s.world.run_dir);
-    for path in spira_branch_files(s)
+    repo_map_files(s)
         .into_iter()
         .chain(
             s.reconciler
@@ -346,12 +330,7 @@ fn reconciler_files(s: &Settings) -> Vec<std::path::PathBuf> {
                 .map(std::path::PathBuf::from),
         )
         .chain([verdicts])
-    {
-        if !files.contains(&path) {
-            files.push(path);
-        }
-    }
-    files
+        .collect()
 }
 
 /// Every directory under `root`, `root` first, outside any `.git`; empty when `root` is not a directory.
@@ -424,17 +403,6 @@ fn bead_sweep_files(s: &Settings) -> Vec<std::path::PathBuf> {
             .into_iter()
             .map(|d| d.join("integrations")),
     );
-    files
-}
-
-/// The land refs, and for each repository the remote-tracking ref its landings are published to.
-fn publish_backlog_files(s: &Settings) -> Vec<std::path::PathBuf> {
-    let mut files = land_ref_files(s);
-    for path in ref_files(s, publish_ref) {
-        if !files.contains(&path) {
-            files.push(path);
-        }
-    }
     files
 }
 
@@ -525,17 +493,17 @@ pub static CORE: &[Task] = &[
         e.watch_track(&s.input);
         e.world.sweep_snapshot()
     }), (bead_sweep::REPAIR, |e, _, s| e.world.sweep_repair(&s.input))], keys: &[&["SPIRA_RUNTIME_BEAD_SWEEP_SECS", "SPIRA_BEAD_SWEEP_HOLD_MIN", "SPIRA_BEAD_SWEEP_REWORK_MIN", "SPIRA_BEAD_SWEEP_CERT_MIN", "SPIRA_BEAD_SWEEP_WAIT_MIN", "SPIRA_BEAD_SWEEP_BATCH_MIN", "SPIRA_SCOPED_STOP_REVIEW_SECS"]], build: |s| s.bead_sweep.clone().registration() },
-    Task { name: publish_backlog::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: publish_backlog::PublishBacklog::boot, cadence_ms: |s| s.publish_backlog.interval_ms, files: publish_backlog_files, units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[publish_backlog::OBSERVE, WATCH_PUBLISH], runners: &[(publish_backlog::OBSERVE, |e, _, s| {
+    Task { name: publish_backlog::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: publish_backlog::PublishBacklog::boot, cadence_ms: |s| s.publish_backlog.interval_ms, files: repo_map_files, units: |_| vec![], forge: &[], topics: &[LAND_REF_TOPICS, PUBLISH_REF_TOPICS], period: None, effects: &[publish_backlog::OBSERVE, WATCH_PUBLISH], runners: &[(publish_backlog::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
-        e.world.publish_backlog_snapshot()
+        e.world.publish_backlog_snapshot(&e.refs)
     })], keys: &[&["SPIRA_RUNTIME_PUBLISH_BACKLOG_SECS", "SPIRA_RUNTIME_PUBLISH_BACKLOG_RECHECK_SECS", "SPIRA_LOCAL_BACKLOG_COUNT", "SPIRA_LOCAL_BACKLOG_AGE"]], build: |s| s.publish_backlog.clone().registration() },
     Task { name: overrides::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: overrides::Overrides::boot, cadence_ms: |s| s.overrides.interval_ms, files: overrides_files, units: |_| vec![a::sentinel_pass::LANDING_UNIT.to_string()], forge: &[], topics: &[], period: None, effects: &[overrides::APPLY, WATCH_PUBLISH], runners: &[(overrides::APPLY, |e, _, s| e.world.overrides_apply(&s.input, &e.overrides_held))], keys: &[&["SPIRA_RUNTIME_OVERRIDES_SECS", "SPIRA_OVERRIDES"]], build: |s| s.overrides.clone().registration() },
     Task { name: readiness_dependents::NAME, reads: Reads::Looks { wakes: &["lifecycle/"], looks: &["planning/", "readiness/"] }, plane: runtime::Plane::Work, signal: &[], boot: readiness_dependents::ReadinessDependents::boot, cadence_ms: |s| s.readiness_dependents.interval_ms, files: |_| vec![], units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[readiness_dependents::LOOK, readiness_dependents::RUN], runners: &[(readiness_dependents::LOOK, |e, _, s| e.world.readiness_look(&s.input)), (readiness_dependents::RUN, |e, _, s| e.world.readiness_dependents(&s.input))], keys: &[&["SPIRA_RUNTIME_READINESS_DEPENDENTS_SECS"]], build: |s| s.readiness_dependents.clone().registration() },
     // Period: the hunk session list is an HTTP answer from the daemon, with no event of its own.
     Task { name: view::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: view::View::boot, cadence_ms: |s| s.view.interval_ms, files: view_files, units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[view::OBSERVE, view::FLIP, view::FORGET], runners: &[(view::OBSERVE, |e, _, s| e.world.view_snapshot(&s.input)), (view::FLIP, |e, _, s| e.world.view_flip(&s.input)), (view::FORGET, |e, _, s| e.world.view_forget(&s.input))], keys: &[&["SPIRA_RUNTIME_VIEW_SECS", "SPIRA_VIEW"]], build: |s| s.view.clone().registration() },
-    Task { name: reconciler::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "batches/", "planning/", "gates/", "deliveries/"], looks: &["locks/lifecycle/", "history/"] }, plane: runtime::Plane::Work, signal: &[], boot: reconciler::Reconciler::boot, cadence_ms: |_| 0, files: |s| reconciler_files(s).into_iter().chain(crate::row_host::files(s)).collect(), units: |_| vec!["*".to_string()], forge: &[runtime::ForgeKind::JobQueued, runtime::ForgeKind::JobLeftQueue], topics: &[], period: Some(Period::new(Duty::Backstop, "finds what a lost or unpublished event hid, including free disk and untagged images, which no event reports", |s| s.reconciler_backstop_secs * 1000)), effects: &[reconciler_rows::PASS], runners: &[(reconciler_rows::PASS, |e, _, s| e.reconciler_rows_pass(&s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS", "SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS, ::reconciler_engine::table::EngineConfig::KEYS], build: |s| reconciler_rows::hosting(s) },
-    Task { name: standing::hold_sweep::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "planning/"], looks: &["locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: standing::hold_sweep::HoldSweep::boot, cadence_ms: |_| 0, files: |s| spira_branch_files(s).into_iter().chain([spira_config::hold_diagnosis::dir(&s.world.run_dir)]).collect(), units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[standing::hold_sweep::OBSERVE, standing::hold_sweep::RECORD], runners: &[(standing::hold_sweep::OBSERVE, |e, _, s| e.hold_sweep_observe(&s.input)), (standing::hold_sweep::RECORD, |e, _, s| e.hold_sweep_record(&s.input))], keys: &[&["SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS], build: |s| standing::hold_sweep::HoldSweep { values: s.reconciler.values.clone() }.registration() },
-    Task { name: standing::suspension_reminders::NAME, reads: Reads::Only(&["lifecycle/"]), plane: runtime::Plane::Work, signal: &[], boot: standing::suspension_reminders::SuspensionReminders::boot, cadence_ms: |_| 0, files: |s| s.reconciler.values.get("SPIRA_CTRL").map(std::path::PathBuf::from).into_iter().collect(), units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[standing::suspension_reminders::OBSERVE, standing::suspension_reminders::MAIL], runners: &[(standing::suspension_reminders::OBSERVE, |e, _, s| e.suspension_reminders_observe(&s.input)), (standing::suspension_reminders::MAIL, |e, k, s| e.suspension_reminder_mail(k, &s.input))], keys: &[&["SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS], build: |s| standing::suspension_reminders::SuspensionReminders { values: s.reconciler.values.clone() }.registration() },
+    Task { name: reconciler::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "batches/", "planning/", "gates/", "deliveries/"], looks: &["locks/lifecycle/", "history/"] }, plane: runtime::Plane::Work, signal: &[], boot: reconciler::Reconciler::boot, cadence_ms: |_| 0, files: |s| reconciler_files(s).into_iter().chain(crate::row_host::files(s)).collect(), units: |_| vec!["*".to_string()], forge: &[runtime::ForgeKind::JobQueued, runtime::ForgeKind::JobLeftQueue], topics: &[LAND_REF_TOPICS, SPIRA_BRANCH_TOPICS], period: Some(Period::new(Duty::Backstop, "finds what a lost or unpublished event hid, including free disk and untagged images, which no event reports", |s| s.reconciler_backstop_secs * 1000)), effects: &[reconciler_rows::PASS], runners: &[(reconciler_rows::PASS, |e, _, s| e.reconciler_rows_pass(&s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS", "SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS, ::reconciler_engine::table::EngineConfig::KEYS], build: |s| reconciler_rows::hosting(s) },
+    Task { name: standing::hold_sweep::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "planning/"], looks: &["locks/lifecycle/", "history/", "deliveries/", "asks/"] }, plane: runtime::Plane::Work, signal: &[], boot: standing::hold_sweep::HoldSweep::boot, cadence_ms: |_| 0, files: |s| vec![spira_config::hold_diagnosis::dir(&s.world.run_dir)], units: |_| vec![], forge: &[], topics: &[SPIRA_BRANCH_TOPICS], period: None, effects: &[standing::hold_sweep::OBSERVE, standing::hold_sweep::RECORD], runners: &[(standing::hold_sweep::OBSERVE, |e, _, s| e.hold_sweep_observe(&s.input)), (standing::hold_sweep::RECORD, |e, _, s| e.hold_sweep_record(&s.input))], keys: &[&["SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS], build: |s| standing::hold_sweep::HoldSweep { values: s.reconciler.values.clone() }.registration() },
+    Task { name: standing::suspension_reminders::NAME, reads: Reads::Looks { wakes: &["lifecycle/"], looks: &["deliveries/", "readiness/", "locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: standing::suspension_reminders::SuspensionReminders::boot, cadence_ms: |_| 0, files: |s| s.reconciler.values.get("SPIRA_CTRL").map(std::path::PathBuf::from).into_iter().collect(), units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[standing::suspension_reminders::OBSERVE, standing::suspension_reminders::MAIL], runners: &[(standing::suspension_reminders::OBSERVE, |e, _, s| e.suspension_reminders_observe(&s.input)), (standing::suspension_reminders::MAIL, |e, k, s| e.suspension_reminder_mail(k, &s.input))], keys: &[&["SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS], build: |s| standing::suspension_reminders::SuspensionReminders { values: s.reconciler.values.clone() }.registration() },
     // Wakes on its store prefixes and file, and on the deadlines each look arms; each look appends one backlog sample to the baseline.
     Task { name: reconciler_flow::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "planning/"], looks: &["readiness/", "locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: reconciler_flow::ReconcilerFlow::boot, cadence_ms: |s| s.reconciler_flow.look_gap_ms, files: |s| vec![s.world.run_dir.join("tsd/.bead-stage-checkpoint-lifecycle.json"), tsd::family_path(&s.world.run_dir, "slots"), s.world.run_dir.join("world.halted")], units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[reconciler_flow::OBSERVE, reconciler_flow::STATUS, reconciler_flow::MAIL], runners: &[(reconciler_flow::OBSERVE, |e, _, s| e.world.flow_snapshot(&s.input)), (reconciler_flow::STATUS, |e, _, s| e.world.flow_status(&s.input)), (reconciler_flow::MAIL, |e, _, s| e.concierge_note(&s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS", "SPIRA_FLOW_WINDOW_HOURS", "SPIRA_FLOW_BASELINE_HOURS", "SPIRA_FLOW_GRACE_SECS", "SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS", "SPIRA_FLOW_REWORK_WINDOW_HOURS", "SPIRA_FLOW_SENTINEL_PERIOD_SECS", "SPIRA_RECONCILER_SHADOW_KINDS"]], build: |s| s.reconciler_flow.clone().registration() },
 ];
@@ -586,9 +554,7 @@ pub fn declared_topics() -> Vec<String> {
 }
 
 pub fn topics_of<'a>(rows: impl Iterator<Item = &'a Task>) -> Vec<String> {
-    let mut all: Vec<String> = rows
-        .flat_map(|t| t.topics.iter().map(|f| f.to_string()))
-        .collect();
+    let mut all: Vec<String> = rows.flat_map(topic_filters).collect();
     all.sort_unstable();
     all.dedup();
     all
@@ -838,11 +804,19 @@ mod tests {
         out
     }
 
-    #[test_id(ttj4h25)]
+    /// Whether watching `path` watches refs: it is under a `refs/` directory of a git dir, is a
+    /// `packed-refs`, or is a git dir, whose entries `packed-refs` is one of.
+    fn watches_refs(path: &std::path::Path) -> bool {
+        let text = path.to_string_lossy();
+        text.contains("/.git/refs") || text.ends_with("/packed-refs") || text.ends_with("/.git")
+        // not a path: fragments of one
+    }
+
+    #[test_id(t7f5awu)]
     #[test]
-    fn the_land_ref_files_are_the_map_and_each_registered_repos_ref_directories() {
-        let dir = testkit::TempDir::new("land-ref-files");
-        let repo = dir.path().join("r");
+    fn no_registered_rows_files_watch_a_ref_directory_or_packed_refs() {
+        let (s, tree) = settings_over_a_tree();
+        let repo = tree.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         for args in [
             vec!["init", "-q", "-b", "main"],
@@ -857,6 +831,8 @@ mod tests {
                 "-m",
                 "x",
             ],
+            vec!["branch", "spira/sp-x"],
+            vec!["pack-refs", "--all"],
         ] {
             assert!(std::process::Command::new("git")
                 .arg("-C")
@@ -866,33 +842,80 @@ mod tests {
                 .unwrap()
                 .success());
         }
-        let map = dir.path().join("repos.map");
-        let text = format!("planted|{}\n", repo.display());
-        std::fs::write(&map, &text).unwrap();
-        let env = [("SPIRA_REPO".to_string(), String::new())]
+        let map = tree.path().join("repos.map");
+        std::fs::write(&map, format!("planted|{}|push|main||\n", repo.display())).unwrap();
+        let toml = spira_config::process::fixture_toml(
+            tree.path(),
+            &[
+                ("SPIRA_REPO_MAP", map.to_str().unwrap()),
+                ("SPIRA_HOME_REPO", "planted"),
+            ],
+        );
+        let _env = testkit::env(&[
+            ("SPIRA_REPO_MAP", map.to_str()),
+            ("SPIRA_TOML", toml.to_str()),
+            ("SPIRA_REPO", Some("")),
+            ("SPIRA_HOME_REPO", Some("planted")),
+        ]);
+        for planted in [".git", ".git/refs/heads", ".git/packed-refs"] {
+            assert!(
+                watches_refs(&repo.join(planted)),
+                "positive control: {planted}"
+            );
+        }
+        assert!(!watches_refs(&repo.join(".git/HEAD")));
+        let rows: Vec<&Task> = all().collect();
+        assert!(
+            !rows.is_empty()
+                && topic_filters(rows.iter().find(|t| t.name == a::queue_step::NAME).unwrap())
+                    .contains(&"ref/planted/refs/heads/main".to_string()),
+            "the planted repository is registered"
+        );
+        let offenders: Vec<String> = rows
+            .iter()
+            .flat_map(|t| {
+                (t.files)(&s)
+                    .into_iter()
+                    .filter(|p| watches_refs(p))
+                    .map(move |p| format!("{}: {}", t.name, p.display()))
+            })
+            .collect();
+        assert!(offenders.is_empty(), "{}", offenders.join("\n"));
+    }
+
+    #[test_id(t8gculx)]
+    #[test]
+    fn a_ref_topic_placeholder_spells_each_repositorys_ref_and_a_static_filter_stands() {
+        let env = [("SPIRA_REPO", ""), ("SPIRA_HOME_REPO", "planted")]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
             .into_iter()
             .collect();
-        let reg = spira_config::repos::Registry::new(Some(&text), &env, dir.path());
-        let got = ref_files_in(&map, &reg, spira_config::repos::landref);
-        assert_eq!(got[0], map);
-        assert!(
-            got.contains(&repo.join(".git/refs/heads")) && got.contains(&repo.join(".git")),
-            "{got:?}"
+        let dir = testkit::TempDir::new("ref-filters");
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        let map = format!("planted|{}|queue.local|trunk||\n", dir.path().display());
+        let reg = spira_config::repos::Registry::new(Some(&map), &env, dir.path())
+            .with_git("true".into());
+        let heard = filters_in(
+            &[ALL_REF_TOPICS, SPIRA_BRANCH_TOPICS, LAND_REF_TOPICS],
+            Some(&reg),
         );
-        assert!(
-            ref_files_in(
-                &map,
-                &spira_config::repos::Registry::new(None, &env, dir.path()),
-                spira_config::repos::landref
-            )
-            .len()
-                == 1,
-            "no registry, no repositories: only the map"
+        assert_eq!(
+            heard,
+            [
+                ALL_REF_TOPICS,
+                SPIRA_BRANCH_TOPICS,
+                "ref/planted/refs/heads/trunk",
+                "ref/planted/refs/remotes/trunk"
+            ]
         );
-        let tracking = ref_files_in(&map, &reg, |_, _| Some("origin/main".into()));
-        assert!(
-            tracking.contains(&repo.join(".git/refs/remotes/origin")),
-            "{tracking:?}"
+        assert_eq!(
+            filters_in(&[LAND_REF_TOPICS], None),
+            Vec::<String>::new(),
+            "no registry, no land ref topic"
+        );
+        assert_eq!(
+            ref_topics("r", "refs/heads/main"),
+            ["ref/r/refs/heads/main"]
         );
     }
 
@@ -2162,7 +2185,7 @@ mod tests {
         let roots = repo_roots();
         assert!(
             !roots.is_empty(),
-            "no registered repository: the ref rows below would prove nothing"
+            "no registered repository: the object rows below would prove nothing"
         );
         let mut table: Vec<(&str, std::path::PathBuf)> = vec![
             (a::sentinel_call::NAME, run.join("holds/standing/h1/record")),
@@ -2197,48 +2220,7 @@ mod tests {
             (a::sentinel_pass::NAME, releases.join("current")),
         ];
         for root in &roots {
-            let (gitdir, common) = spira_config::git_refs::git_dirs(root).unwrap();
-            let branch = common.join("refs/heads/some-branch");
-            for name in [
-                a::batcher_forge::NAME,
-                a::sentinel_pass::NAME,
-                a::gate_worker::NAME,
-                d::watch_runtime::NAME,
-                d::watch_tower::NAME,
-                d::watch_skew::NAME,
-            ] {
-                table.push((name, branch.clone()));
-            }
-            let reg = registry().unwrap();
-            let land = spira_config::git_refs::ref_watch_paths(
-                root,
-                &spira_config::repos::landref(&reg, "planted").unwrap(),
-            )[0]
-            .join("tip");
-            for name in [
-                a::queue_step::NAME,
-                a::batcher_local::NAME,
-                a::batcher_forge::NAME,
-                a::landing::NAME,
-                c::hel_sweep::NAME,
-                d::watch_tower::NAME,
-                d::watch_runtime::NAME,
-            ] {
-                table.push((name, land.clone()));
-            }
-            for name in [
-                a::batcher_local::NAME,
-                a::landing::NAME,
-                c::hel_sweep::NAME,
-                standing::hold_sweep::NAME,
-            ] {
-                table.push((name, common.join("refs/heads/spira/sp-x")));
-            }
-            table.push((
-                d::watch_skew::NAME,
-                common.join("refs/tags/spira-release-x"),
-            ));
-            table.push((d::watch_skew::NAME, gitdir.join("HEAD")));
+            let (_, common) = spira_config::git_refs::git_dirs(root).unwrap();
             table.push((c::sweep_reclaim::NAME, common.join("objects/pack/x.pack")));
             table.push((c::sweep_reclaim::NAME, common.join("objects/ab")));
         }

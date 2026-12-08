@@ -55,7 +55,7 @@ fn gate_worker_files(s: &Settings) -> Vec<PathBuf> {
         spira_config::admission::Pool::Gate.dir(&s.world.run_dir),
     ];
     files.push(s.world.run_dir.join("rounds"));
-    files.extend(super::all_ref_files(s));
+    files.push(s.world.repo_map.clone());
     for n in 0..slots {
         files.push(gate.join("legs").join(n.to_string()));
     }
@@ -176,7 +176,7 @@ pub static TASKS: &[Task] = &[
         files: |s| {
             [
                 run_files(s),
-                super::all_ref_files(s),
+                super::repo_map_files(s),
                 super::release_dirs(s),
                 vec![spira_config::hold_diagnosis::dir(&s.world.run_dir)],
             ]
@@ -184,7 +184,7 @@ pub static TASKS: &[Task] = &[
         },
         units: |_| vec![],
         forge: &[],
-        topics: &[spira_pub::topics::DENY_LIST],
+        topics: &[super::ALL_REF_TOPICS, spira_pub::topics::DENY_LIST],
         period: None,
         effects: sentinel_pass::EFFECTS,
         runners: &[
@@ -263,8 +263,7 @@ pub static TASKS: &[Task] = &[
         cadence_ms: |_| sift::CADENCE_MS,
         files: |s| {
             [
-                super::land_ref_files(s),
-                super::spira_branch_files(s),
+                super::repo_map_files(s),
                 vec![s.world.wiki.clone()],
                 identity_files(s),
             ]
@@ -272,12 +271,14 @@ pub static TASKS: &[Task] = &[
         },
         units: |_| vec![],
         forge: &[],
-        topics: &[],
+        topics: &[super::LAND_REF_TOPICS, super::SPIRA_BRANCH_TOPICS],
         period: None,
         effects: sift::EFFECTS,
         runners: &[
             (sift::OBSERVE, |e, _, s| sift::observe(e, &s.input)),
-            (sift::FETCH_BASE, |_, _, s| sift::fetch_base(&s.input)),
+            (sift::FETCH_BASE, |e, _, s| {
+                sift::fetch_base(&e.refs, &s.input)
+            }),
             (sift::NOTE, |e, _, s| sift::note(e, s)),
             (sift::SEND_BACK, |e, _, s| sift::send_back(e, s)),
             (sift::RECORD_PASS, |e, _, s| sift::record_pass(e, s)),
@@ -304,8 +305,7 @@ pub static TASKS: &[Task] = &[
         cadence_ms: |_| batcher_local::CADENCE_MS,
         files: |s| {
             [
-                super::land_ref_files(s),
-                super::spira_branch_files(s),
+                super::repo_map_files(s),
                 run_files(s),
                 super::repo_dirs(|r| s.world.run_dir.join("rounds-pace").join(r)),
                 super::repo_dirs(|r| s.world.queue_dir.join(r)),
@@ -318,7 +318,11 @@ pub static TASKS: &[Task] = &[
         },
         units: |_| vec![],
         forge: &[],
-        topics: &[spira_pub::topics::GATE_JOBS],
+        topics: &[
+            spira_pub::topics::GATE_JOBS,
+            super::LAND_REF_TOPICS,
+            super::SPIRA_BRANCH_TOPICS,
+        ],
         period: None,
         effects: batcher_local::EFFECTS,
         runners: {
@@ -375,10 +379,10 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: batcher_forge::BatcherForge::boot,
         cadence_ms: |_| batcher_forge::CADENCE_MS,
-        files: super::all_ref_files,
+        files: super::repo_map_files,
         units: |_| vec![],
         forge: &[runtime::ForgeKind::PullRequest],
-        topics: &[],
+        topics: &[super::ALL_REF_TOPICS],
         period: None,
         effects: batcher_forge::EFFECTS,
         runners: {
@@ -409,14 +413,14 @@ pub static TASKS: &[Task] = &[
         files: |s| {
             [
                 run_files(s),
-                super::land_ref_files(s),
+                super::repo_map_files(s),
                 super::repo_dirs(|r| s.world.queue_dir.join(r)),
             ]
             .concat()
         },
         units: |_| vec![],
         forge: &[runtime::ForgeKind::Check, runtime::ForgeKind::PullRequest],
-        topics: &[],
+        topics: &[super::LAND_REF_TOPICS],
         period: None,
         effects: queue_step::EFFECTS,
         runners: {
@@ -452,14 +456,14 @@ pub static TASKS: &[Task] = &[
         files: |s| {
             [
                 run_files(s),
-                super::land_ref_files(s),
+                super::repo_map_files(s),
                 super::repo_dirs(|r| s.world.queue_dir.join(r)),
             ]
             .concat()
         },
         units: |_| vec![],
         forge: &[runtime::ForgeKind::PullRequest, runtime::ForgeKind::Push],
-        topics: &[],
+        topics: &[super::LAND_REF_TOPICS],
         period: None,
         effects: publish::EFFECTS,
         runners: {
@@ -523,7 +527,7 @@ pub static TASKS: &[Task] = &[
         files: gate_worker_files,
         units: |_| vec![],
         forge: &[],
-        topics: &[spira_pub::topics::GATE_JOBS],
+        topics: &[spira_pub::topics::GATE_JOBS, super::ALL_REF_TOPICS],
         period: None,
         effects: gate_worker::EFFECTS,
         runners: {
@@ -543,22 +547,25 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: landing::NAME,
-        reads: Reads::Only(&["lifecycle/", "planning/"]),
+        reads: Reads::Looks {
+            wakes: &["lifecycle/", "planning/"],
+            looks: &["deliveries/", "readiness/", "locks/lifecycle/"],
+        },
         plane: runtime::Plane::Work,
         signal: &[],
         boot: landing::Landing::boot,
         cadence_ms: |_| landing::CADENCE_MS,
-        files: super::all_ref_files,
+        files: super::repo_map_files,
         units: |_| vec![],
         forge: &[runtime::ForgeKind::PullRequest],
-        topics: &[],
+        topics: &[super::ALL_REF_TOPICS],
         period: None,
         effects: landing::EFFECTS,
         runners: {
             use landing::*;
             &[
                 (OBSERVE, |e, _, _| observe(e)),
-                (FETCH, |_, _, s| fetch(&s.input)),
+                (FETCH, |e, _, s| fetch(&e.refs, &s.input)),
                 (DELIVER_PR_MERGED, |_, _, s| deliver_pr_merged(&s.input)),
                 (DELIVER_BY_CONTENT, |_, _, s| deliver_by_content(&s.input)),
                 (REOPEN, |_, _, s| reopen(&s.input)),
@@ -566,9 +573,9 @@ pub static TASKS: &[Task] = &[
                 (NOTE, |_, _, s| note(&s.input)),
                 (BUMP_REQUEUE, |_, _, s| bump_requeue(&s.input)),
                 (ASK, |e, _, s| ask(e, &s.input)),
-                (REBASE, |_, _, s| rebase_branch(&s.input)),
+                (REBASE, |e, _, s| rebase_branch(&e.refs, &s.input)),
                 (CONFINE, |_, _, s| confine(&s.input)),
-                (FORCE_PUSH, |_, _, s| force_push(&s.input)),
+                (FORCE_PUSH, |e, _, s| force_push(&e.refs, &s.input)),
                 (PR_CREATE, |_, _, s| pr_create(&s.input)),
                 (PR_AUTOMERGE, |_, _, s| pr_automerge(&s.input)),
             ]

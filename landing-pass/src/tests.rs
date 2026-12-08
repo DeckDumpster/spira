@@ -77,6 +77,10 @@ struct FakeGit {
     content: RefCell<HashSet<String>>,
     ancestors: RefCell<HashSet<(String, String)>>,
     shas: RefCell<HashMap<String, String>>,
+    /// What the next fetch brings in.
+    arrives: RefCell<Option<(String, String)>>,
+    /// A ref's next answers, popped from the end.
+    successive: RefCell<std::collections::BTreeMap<String, Vec<String>>>,
     head: Cell<u32>,
     tree: Cell<bool>,
     /// The base commit the landing tree was last checked out at.
@@ -126,6 +130,9 @@ impl Git for FakeGit {
     }
     fn rev_parse(&self, _: &Path, rev: &str) -> Option<String> {
         self.rec(format!("rev_parse {rev}"));
+        if let Some(next) = self.successive.borrow_mut().get_mut(rev) {
+            return next.pop();
+        }
         if let Some((_, t)) = self.refs.borrow().iter().find(|(b, _)| b == rev) {
             return Some(t.clone());
         }
@@ -151,6 +158,9 @@ impl Git for FakeGit {
     }
     fn fetch(&self, _: &Path, remote: &str) {
         self.rec(format!("fetch {remote}"));
+        if let Some((refname, sha)) = self.arrives.borrow().clone() {
+            self.shas.borrow_mut().insert(refname, sha);
+        }
     }
     fn tree_ok(&self, _: &Path) -> bool {
         self.tree.get()
@@ -715,6 +725,7 @@ struct H {
     out: Reporter,
     /// What the gate queue said, in order.
     said: std::sync::Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>,
+    refs: spira_pub::refs::RefBus,
 }
 
 fn repo_row(dir: &Path, name: &str, mode: LandMode) -> RepoRow {
@@ -776,6 +787,7 @@ impl H {
             lc,
             out,
             said: Default::default(),
+            refs: spira_pub::refs::RefBus::off(),
         }
     }
     fn bead(&self, id: &str, status: &str, labels: &[&str]) -> BeadRow {
@@ -827,6 +839,7 @@ impl H {
             lc_state: std::cell::OnceCell::new(),
             out: &self.out,
             gate_say: self.gate_say(),
+            refs: &self.refs,
             files: Files::new(&self.s.run),
             start: 1000,
             pid: 4242,
@@ -2692,6 +2705,119 @@ fn a_push_landing_makes_no_closeout_call_and_the_pass_scans_no_github_issues() {
     );
 }
 
+#[cfg(feature = "integration")]
+#[test_id(t7eeooj)]
+#[test]
+fn a_push_landing_publishes_the_base_refs_old_and_new_commit_retained() {
+    let broker = testkit::broker::Broker::up();
+    let mut h = H::new(LandMode::Push);
+    h.refs = refs_on(broker.socket());
+    h.git.tree.set(true);
+    h.git
+        .shas
+        .borrow_mut()
+        .insert("refs/remotes/origin/main".into(), "base0".into());
+    h.closed("sp-a", "t1");
+    h.run();
+    assert!(
+        h.lib.has("close_on_land sp-a"),
+        "the bead did land: {:?}",
+        h.lib.calls.borrow()
+    );
+    h.refs = spira_pub::refs::RefBus::off();
+    assert_eq!(
+        retained_base(&broker),
+        [
+            serde_json::json!({"repo": "spira", "ref": "refs/remotes/origin/main", "old": "base0", "new": "head1"})
+        ]
+    );
+}
+
+#[cfg(feature = "integration")]
+#[test_id(tm98v4x)]
+#[test]
+fn a_fetch_that_brings_a_forge_merge_publishes_the_base_ref_retained() {
+    let broker = testkit::broker::Broker::up();
+    let mut h = H::new(LandMode::Push);
+    h.refs = refs_on(broker.socket());
+    h.git.tree.set(true);
+    h.git
+        .shas
+        .borrow_mut()
+        .insert("refs/remotes/origin/main".into(), "base0".into());
+    *h.git.arrives.borrow_mut() = Some(("refs/remotes/origin/main".into(), "merged1".into()));
+    h.closed("sp-a", "t1");
+    h.lib.rebase_fail.borrow_mut().insert(
+        "spira/sp-a".into(),
+        Rebase {
+            ok: false,
+            failure: "conflict".into(),
+            conflicts: "f".into(),
+            ..Default::default()
+        },
+    );
+    h.run();
+    h.refs = spira_pub::refs::RefBus::off();
+    assert_eq!(
+        retained_base(&broker),
+        [
+            serde_json::json!({"repo": "spira", "ref": "refs/remotes/origin/main", "old": "base0", "new": "merged1"})
+        ]
+    );
+}
+
+#[cfg(feature = "integration")]
+pub(crate) fn refs_on(socket: &Path) -> spira_pub::refs::RefBus {
+    let socket = socket.to_path_buf();
+    spira_pub::refs::RefBus::with(move || {
+        let mut options = spira_pub::Options::new(
+            &socket,
+            std::sync::Arc::new(ports::VirtualClock::new(0)),
+            Box::new(ports::SeededRng::new(1)),
+        );
+        options.connect_deadline = std::time::Duration::from_secs(3600);
+        spira_pub::Publisher::with("landing-refs", options)
+    })
+}
+
+#[cfg(feature = "integration")]
+fn retained_base(broker: &testkit::broker::Broker) -> Vec<serde_json::Value> {
+    broker
+        .retained("ref/spira/refs/remotes/origin/main")
+        .iter()
+        .map(|(_, p)| serde_json::from_str(p).unwrap())
+        .collect()
+}
+
+#[cfg(feature = "integration")]
+#[test_id(tkb8iqb)]
+#[test]
+fn a_rebase_that_moves_the_branch_publishes_it_retained() {
+    let broker = testkit::broker::Broker::up();
+    let mut h = H::new(LandMode::Push);
+    h.refs = refs_on(broker.socket());
+    h.git.tree.set(true);
+    h.closed("sp-a", "t1");
+    // Popped from the end: where the branch stood before the rebase, then after.
+    h.git.successive.borrow_mut().insert(
+        "refs/heads/spira/sp-a".into(),
+        vec!["t2".into(), "t1".into()],
+    );
+    h.run();
+    h.refs = spira_pub::refs::RefBus::off();
+    let held: Vec<serde_json::Value> = broker
+        .retained("ref/spira/refs/heads/spira/sp-a")
+        .iter()
+        .map(|(_, p)| serde_json::from_str(p).unwrap())
+        .collect();
+    assert_eq!(
+        held,
+        [
+            serde_json::json!({"repo": "spira", "ref": "refs/heads/spira/sp-a", "old": "t1", "new": "t2"})
+        ]
+    );
+}
+
 #[test_id(tlzvycg)]
 #[test]
 fn escalation_at_the_threshold_still_reopens_and_asks() {
@@ -3114,6 +3240,7 @@ fn the_pr_pass_hands_done_branches_to_pr_branch_and_proves_content_landings() {
         tools: &tools,
         files: &files,
         out: &h.out,
+        refs: &h.refs,
         loud: Default::default(),
     };
     let (seen, acted) = p.run();
@@ -3155,6 +3282,7 @@ fn the_pr_pass_records_a_merged_pr_whose_bead_never_left_the_builder() {
         tools: &tools,
         files: &files,
         out: &h.out,
+        refs: &h.refs,
         loud: Default::default(),
     };
     p.run();
@@ -3191,6 +3319,7 @@ fn the_forge_switch_holds_the_pr_walk_and_the_local_switch_does_not() {
             tools: &tools,
             files: &files,
             out: &h.out,
+            refs: &h.refs,
             loud: Default::default(),
         }
         .run()
@@ -3612,6 +3741,7 @@ fn pr_run(h: &H, tools: &FakePr) -> Vec<String> {
         tools,
         files: &files,
         out: &h.out,
+        refs: &h.refs,
         loud: Default::default(),
     };
     p.run();

@@ -235,14 +235,14 @@ pub fn decide(snap: &Snapshot, config: &BTreeMap<String, String>) -> Decision {
     })
 }
 
-/// The files a pass is decided from: the halt, both epoch files and every land ref.
+/// The files a pass is decided from: the halt, both epoch files and the repository map.
 pub fn files(s: &crate::Settings) -> Vec<std::path::PathBuf> {
     let mut files = vec![
         s.world.run_dir.join("world.halted"),
         s.world.run_dir.join("mimir.lastpass"),
         s.world.run_dir.join("mimir.watermark"),
     ];
-    files.extend(crate::tasks::land_ref_files(s));
+    files.extend(crate::tasks::repo_map_files(s));
     files
 }
 

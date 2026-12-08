@@ -1,0 +1,107 @@
+//! The retained `ref/<repo>/<refname>` topic: where a ref of a registered repository stands, said
+//! by the component that moved it. `<refname>` is the full one (`refs/heads/local/main`), so a
+//! branch and a remote-tracking ref of one name are two topics.
+
+use std::sync::{Arc, OnceLock};
+
+use serde_json::{json, Value};
+
+use crate::{segment, Class, PubError, Publisher};
+
+/// The topic of `refname` in `repo`. A level a broker would read as a wildcard has it replaced.
+pub fn topic(repo: &str, refname: &str) -> String {
+    format!("ref/{}/{}", segment(repo), refname.replace(['+', '#'], "-"))
+}
+
+/// `old` is null for a ref that did not exist, or whose commit the mover could not read.
+pub fn payload(repo: &str, refname: &str, old: Option<&str>, new: &str) -> Value {
+    json!({"repo": repo, "ref": refname, "old": old, "new": new})
+}
+
+type Make = Arc<dyn Fn() -> Result<Publisher, PubError> + Send + Sync>;
+
+/// One process's ref publisher, made at its first move. A publish that fails is logged by the
+/// publisher and changes nothing about the move.
+#[derive(Default)]
+pub struct RefBus {
+    make: Option<Make>,
+    publisher: OnceLock<Option<Publisher>>,
+}
+
+impl RefBus {
+    /// On the broker the configuration names, as the publisher `name`.
+    pub fn configured(name: &'static str) -> RefBus {
+        RefBus::with(move || Publisher::new(name))
+    }
+
+    /// On the publisher `make` builds.
+    pub fn with(make: impl Fn() -> Result<Publisher, PubError> + Send + Sync + 'static) -> RefBus {
+        RefBus {
+            make: Some(Arc::new(make)),
+            publisher: OnceLock::new(),
+        }
+    }
+
+    /// Publishes nothing.
+    pub fn off() -> RefBus {
+        RefBus::default()
+    }
+
+    /// `act`, which may move `refname` (a fetch, a push, a rebase): `tip` reads it either side and a
+    /// moved one is said, whatever `act` answered.
+    pub fn around<T>(
+        &self,
+        repo: &str,
+        refname: &str,
+        tip: impl Fn() -> Option<String>,
+        act: impl FnOnce() -> T,
+    ) -> T {
+        if self.make.is_none() {
+            return act();
+        }
+        let old = tip();
+        let out = act();
+        if let Some(new) = tip() {
+            self.moved(repo, refname, old.as_deref(), &new);
+        }
+        out
+    }
+
+    /// Says `refname` of `repo` stands at `new`. A move to where it already stood says nothing.
+    pub fn moved(&self, repo: &str, refname: &str, old: Option<&str>, new: &str) {
+        let Some(make) = self
+            .make
+            .as_ref()
+            .filter(|_| old != Some(new) && !new.is_empty())
+        else {
+            return;
+        };
+        let publisher = self.publisher.get_or_init(|| {
+            make()
+                .map_err(|e| eprintln!("no ref move is published: {e}"))
+                .ok()
+        });
+        if let Some(p) = publisher {
+            let _ = p.publish(
+                Class::State,
+                &topic(repo, refname),
+                &payload(repo, refname, old, new),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(tcazsmf)]
+    #[test]
+    fn a_ref_topic_keeps_the_refnames_levels_and_never_reads_as_a_filter() {
+        assert_eq!(
+            topic("a/b", "refs/heads/local/main"),
+            "ref/a-b/refs/heads/local/main"
+        );
+        assert_eq!(topic("r", "refs/heads/x+y#z"), "ref/r/refs/heads/x-y-z");
+    }
+}

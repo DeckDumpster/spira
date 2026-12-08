@@ -93,7 +93,7 @@ pub fn wake(t: &tasks::Task, s: &Settings) -> runtime::Wake {
         ignored,
         units: (t.units)(s),
         forge: t.forge.to_vec(),
-        topics: t.topics.iter().map(|f| f.to_string()).collect(),
+        topics: tasks::topic_filters(t),
         min_gap_ms: (t.cadence_ms)(s),
         period_ms: t
             .period
@@ -391,6 +391,8 @@ pub struct Effects {
     pub overrides_held: wiki_git::Held,
     /// Where the gate worker's moves of the gate queue are said, built at its first use.
     pub gate_say: OnceLock<landing_pass::gateq::Say>,
+    /// The publisher of `ref/<repo>/<refname>` for the refs this process moves.
+    pub refs: spira_pub::refs::RefBus,
     /// The publishers of `pr/<repo>/<n>`, one per task that reads a pull request.
     pub pr_topics: pr_topics::PrPublishers,
     /// What publish last read from each repo's forge.

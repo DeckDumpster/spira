@@ -50,6 +50,7 @@ pub struct Pass<'a> {
     pub out: &'a Reporter,
     /// Where the gate queue's moves are said.
     pub gate_say: crate::gateq::Say,
+    pub refs: &'a spira_pub::refs::RefBus,
     pub files: Files,
     pub start: u64,
     pub pid: u32,
@@ -427,7 +428,14 @@ impl<'a> Pass<'a> {
     fn fetch_once(&self, repo: &RepoRow) {
         if let Some(rem) = &repo.base_remote {
             if self.fetched.borrow_mut().insert(repo.path.clone()) {
-                self.git.fetch(&repo.path, rem);
+                crate::ref_moves::fetching(
+                    self.git,
+                    self.refs,
+                    &repo.name,
+                    &repo.path,
+                    rem,
+                    &repo.base_branch,
+                );
             }
         }
     }
@@ -2159,7 +2167,9 @@ impl<'a> Pass<'a> {
                 ));
                 continue;
             }
-            let rb = self.lib.rebase(br, &w.base_fq, &repo.path, name);
+            let rb = crate::ref_moves::rewriting(self.git, self.refs, name, &repo.path, br, || {
+                self.lib.rebase(br, &w.base_fq, &repo.path, name)
+            });
             if rb.ok {
                 self.swept.set(self.swept.get() + 1);
                 self.log(&format!(

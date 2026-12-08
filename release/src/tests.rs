@@ -1078,10 +1078,10 @@ fn a_box_without_the_broker_unit_gets_no_broker_config_from_activation() {
 #[cfg(feature = "integration")]
 fn publisher_to(socket: &Path) -> Result<spira_pub::Publisher, spira_pub::PubError> {
     let clock = std::sync::Arc::new(runtime::ports::VirtualClock::new(0));
-    spira_pub::Publisher::with(
-        "release",
-        spira_pub::Options::new(socket, clock, Box::new(runtime::ports::SeededRng::new(1))),
-    )
+    let mut options =
+        spira_pub::Options::new(socket, clock, Box::new(runtime::ports::SeededRng::new(1)));
+    options.connect_deadline = Duration::from_secs(30);
+    spira_pub::Publisher::with("release", options)
 }
 
 /// [`rollback_with`] publishing to the broker at `socket`.

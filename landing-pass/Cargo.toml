@@ -25,7 +25,7 @@ path = "tests/landing_tree.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["bead/integration", "lifecycle/integration", "hel/integration", "gate/integration", "incident/integration", "mail/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "spira-pub/integration"]
+integration = ["bead/integration", "lifecycle/integration", "hel/integration", "gate/integration", "incident/integration", "mail/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "spira-pub/integration", "ports/integration"]
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -40,10 +40,11 @@ gate = { path = "../gate" }
 tsd = { path = "../tsd" }
 mail = { path = "../mail" }
 incident = { path = "../incident" }
-spira-pub = { path = "../spira-pub" }
 system-paths = { path = "../system-paths" }
+spira-pub = { path = "../spira-pub" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
 bead = { path = "../bead" }
+ports = { path = "../ports" }

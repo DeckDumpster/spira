@@ -65,7 +65,7 @@ pub static TASKS: &[Task] = &[
         files: |s| cockpit::tier_files(cockpit_tier_5s::PROBES, s),
         units: |_| vec![cockpit::ANY_UNIT.to_string()],
         forge: &[],
-        topics: &[],
+        topics: &[super::ALL_REF_TOPICS],
         period: None,
         effects: cockpit_tier_5s::EFFECTS,
         runners: &[
@@ -130,7 +130,7 @@ pub static TASKS: &[Task] = &[
         files: |s| cockpit::tier_files(cockpit_tier_600s::PROBES, s),
         units: |_| vec![cockpit::ANY_UNIT.to_string()],
         forge: &[],
-        topics: &[],
+        topics: &[super::ALL_REF_TOPICS],
         period: None,
         effects: cockpit_tier_600s::EFFECTS,
         runners: &[

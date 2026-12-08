@@ -54,7 +54,7 @@ pub static TASKS: &[Task] = &[
         files: skew_files,
         units: |_| vec![],
         forge: &[],
-        topics: &[],
+        topics: &[super::ALL_REF_TOPICS],
         period: None,
         effects: watch_skew::EFFECTS,
         runners: &[
@@ -192,10 +192,10 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: watch_runtime::WatchRuntime::boot,
         cadence_ms: |_| watch_runtime::CADENCE_MS,
-        files: super::all_ref_files,
+        files: super::repo_map_files,
         units: |_| vec![],
         forge: &[],
-        topics: &[],
+        topics: &[super::ALL_REF_TOPICS],
         period: None,
         effects: watch_runtime::EFFECTS,
         runners: &[
@@ -228,7 +228,7 @@ pub static TASKS: &[Task] = &[
         files: tower_files,
         units: |_| vec![],
         forge: &[],
-        topics: &[spira_pub::topics::GATE_JOBS],
+        topics: &[spira_pub::topics::GATE_JOBS, super::ALL_REF_TOPICS],
         period: None,
         effects: watch_tower::EFFECTS,
         runners: &[
@@ -257,7 +257,7 @@ fn skew_files(s: &Settings) -> Vec<PathBuf> {
         .into_iter()
         .flat_map(|d| [d.join(".tags"), d])
         .collect();
-    files.extend(super::all_ref_files(s));
+    files.extend(super::repo_map_files(s));
     files
 }
 
@@ -282,7 +282,7 @@ fn tower_files(s: &Settings) -> Vec<PathBuf> {
     .map(|f| run.join(f))
     .collect();
     files.push(s.world.cockpit_view_dir.clone());
-    files.extend(super::all_ref_files(s));
+    files.extend(super::repo_map_files(s));
     files.retain(|f| !f.as_os_str().is_empty());
     files
 }

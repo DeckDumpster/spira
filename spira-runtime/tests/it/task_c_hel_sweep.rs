@@ -1225,6 +1225,7 @@ impl Forge {
             &task::observe(
                 &self.real,
                 &self.lc,
+                &spira_pub::refs::RefBus::off(),
                 &self.pinned(),
                 "spira",
                 Some(store_rev),

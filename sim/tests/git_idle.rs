@@ -113,6 +113,7 @@ fn an_idle_hour_after_warm_up_logs_zero_git_and_a_moved_ref_wakes_only_its_own_r
             make_ready(&f, "sp-zzzzzz");
             commit(&f.local, "sp-cccccc landed", LANDED_S + 10);
             git(&f.local, &["branch", "-f", "local/main"], 1);
+            f.say_moved("spira", &f.local, "refs/heads/local/main");
             rewrite(&f.registry, "rows 22");
         }
         t if t == m(3) => {
@@ -126,6 +127,7 @@ fn an_idle_hour_after_warm_up_logs_zero_git_and_a_moved_ref_wakes_only_its_own_r
             stale_target(&f, "sp-aaaaaa");
             reads_at_registry = counts(&f);
             git(&f.pr, &["branch", "spira/sp-x"], 1);
+            f.say_moved("prrepo", &f.pr, "refs/heads/spira/sp-x");
         }
         _ => {}
         }
@@ -360,6 +362,7 @@ fn an_idle_hour_of_the_cockpit_unsent_probe_starts_no_bash_and_reads_a_moved_ref
                         (reads(&f), started(&f, "bash"), fragment(&f));
                     commit(&f.local, "sp-landed landed", LANDED_S + 10);
                     git(&f.local, &["branch", "-f", "local/main"], 1);
+                    f.say_moved("spira", &f.local, "refs/heads/local/main");
                 }
             },
         );
