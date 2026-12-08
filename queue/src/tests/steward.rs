@@ -163,7 +163,13 @@ fn push_mode_does_not_land_a_selected_tip_until_the_steward_says_fits_at_it() {
 
     verdict(&t, "sp-a", "t1 fits");
     assert_eq!(push_submit(&t), 0, "{}", t.err());
+    assert!(!t.lib.has("push "), "the base moved past the tip");
+    assert!(!t.lib.has("rebase "), "{:?}", t.lib.calls.borrow());
+
+    t.git.ancestor("origin/main", "t1");
+    assert_eq!(push_submit(&t), 0, "{}", t.err());
     assert!(t.lib.has("push origin spira/sp-a:main"));
+    assert!(!t.lib.has("rebase "), "{:?}", t.lib.calls.borrow());
 }
 
 #[test_id(t3rd0o6)]

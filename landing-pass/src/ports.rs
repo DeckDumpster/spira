@@ -81,6 +81,8 @@ pub trait Git {
     fn merge_base(&self, repo: &Path, a: &str, b: &str) -> Option<String>;
     /// `git diff --name-only <from> <to>`; None when git cannot tell.
     fn changed_paths(&self, repo: &Path, from: &str, to: &str) -> Option<Vec<String>>;
+    /// The product brief in `rev`'s tree; `Ok(None)` when it holds none, `Err` when git cannot say.
+    fn brief_at(&self, repo: &Path, rev: &str) -> Result<Option<String>, String>;
     /// `git log --format=%s <range> [-- <paths…>]`.
     fn log_subjects(&self, repo: &Path, range: &str, paths: &[&str]) -> Option<String>;
     /// `git log -1 --format=%B <sha>^{commit}` — the full commit message body.

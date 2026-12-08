@@ -2167,6 +2167,9 @@ impl<'a> Pass<'a> {
                 ));
                 continue;
             }
+            if crate::steward::selected(self.git, &repo.path, &w.base_fq, &tip) {
+                continue;
+            }
             let rb = crate::ref_moves::rewriting(self.git, self.refs, name, &repo.path, br, || {
                 self.lib.rebase(br, &w.base_fq, &repo.path, name)
             });

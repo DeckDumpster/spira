@@ -10,6 +10,7 @@ use crate::cli::Text;
 use crate::model::LandMode;
 use crate::ports::{ref_branch, Emit};
 use crate::records;
+use spira_config::change_pass::Passed;
 use spira_config::fact_kind;
 
 /// conf.sh's spira_gate_outcome.
@@ -150,35 +151,37 @@ pub fn submit(w: &World, branch: &str, repo: Option<&str>) -> i32 {
                 let refname = format!("refs/remotes/{r}/{base_branch}");
                 let _ = super::saying(w, &name, &path, &refname, || w.git.fetch(&path, r, ""));
             }
-            let rebased = super::saying(w, &name, &path, &format!("refs/heads/{branch}"), || {
-                w.lib.rebase(branch, &base, &path, &name)
-            });
-            if let Err(why) = rebased {
-                let why = if why.is_empty() {
-                    "conflict".to_string()
-                } else {
-                    why
-                };
-                w.err(format!(
-                    "queue submit: {branch} does not rebase onto {base} ({why})"
-                ));
-                return FAIL;
-            }
-            let gated = tip;
-            tip = w.git.rev_parse(&path, branch).unwrap_or_default();
-            if let Err(why) = super::steward::admit(w, &c, &path, &id, &tip, None) {
-                // Held: the row waits at the tip the steward is asked about.
-                let waits = if tip == gated {
-                    lc_certify(w, &id, &tip)
-                } else {
-                    w.lc.submit_only(&id, &tip, &super::actor(w)).map_err(|(rc, e)| {
-                        w.err(format!(
-                            "queue submit: spira-lc submit refused for {id} (rc={rc}): {e}"
-                        ));
-                    })
-                };
-                w.out(format!("queue submit: {why}"));
-                return if waits.is_ok() { OK } else { FAIL };
+            let judged = match super::steward::admit(w, &c, &path, &id, &tip, None) {
+                Ok(passed) => passed == Passed::Fits,
+                Err(why) => return waits_for_steward(w, &id, &tip, &why),
+            };
+            // A rebase makes a tip the steward has not read; the landing pass merges that one.
+            if judged {
+                if !w.git.is_ancestor(&path, &base, &tip) {
+                    let why = format!("{id}: {base} moved past {tip}, which the steward read; the landing pass merges it as it is");
+                    return waits_for_steward(w, &id, &tip, &why);
+                }
+            } else {
+                let rebased =
+                    super::saying(w, &name, &path, &format!("refs/heads/{branch}"), || {
+                        w.lib.rebase(branch, &base, &path, &name)
+                    });
+                if let Err(why) = rebased {
+                    let why = if why.is_empty() {
+                        "conflict".to_string()
+                    } else {
+                        why
+                    };
+                    w.err(format!(
+                        "queue submit: {branch} does not rebase onto {base} ({why})"
+                    ));
+                    return FAIL;
+                }
+                tip = w.git.rev_parse(&path, branch).unwrap_or_default();
+                // The rebased tip is the one that lands, so a skipped pass is recorded at it.
+                if let Err(why) = super::steward::admit(w, &c, &path, &id, &tip, None) {
+                    return waits_for_steward(w, &id, &tip, &why);
+                }
             }
             let r = remote.unwrap_or_else(|| "origin".into());
             if !super::push(w, &name, &path, &r, &format!("{branch}:{base_branch}")) {
@@ -217,6 +220,15 @@ pub fn submit(w: &World, branch: &str, repo: Option<&str>) -> i32 {
     OK
 }
 
+/// A gated `push` tip that does not land here: certified at `tip`, and said why.
+fn waits_for_steward(w: &World, id: &str, tip: &str, why: &str) -> i32 {
+    if lc_certify(w, id, tip).is_err() {
+        return FAIL;
+    }
+    w.out(format!("queue submit: {why}"));
+    OK
+}
+
 /// The tip's repository-declared compile-and-lint check, refused with its first error before a
 /// bead is certified or re-tipped; with `verify`, only a pass already on record is accepted.
 pub fn lint_passed(w: &World, verb: &str, path: &std::path::Path, tip: &str, verify: bool) -> bool {
@@ -249,13 +261,7 @@ pub fn diff_is_text_only(
 /// Whether `tip` lands by lint: its whole diff is declared text and it fast-forwards from
 /// `base`. A text-only tip that has fallen behind goes the gate-and-round way, which rebases it;
 /// so does one the product brief selects, where the steward's verdict admits it.
-pub fn lands_by_lint(
-    w: &World,
-    c: &Ctx,
-    path: &std::path::Path,
-    base: &str,
-    tip: &str,
-) -> bool {
+pub fn lands_by_lint(w: &World, c: &Ctx, path: &std::path::Path, base: &str, tip: &str) -> bool {
     text_only_fast_forward(w, &c.s, path, base, tip)
         && !super::steward::selected(w, c, path, tip)
         && super::land::lent_bins(w, &c.s, &c.r.name, path, tip).is_ok()

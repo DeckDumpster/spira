@@ -24,6 +24,7 @@ mod ref_moves;
 pub mod report;
 pub mod seam;
 pub mod signals;
+pub mod steward;
 pub mod stops;
 pub mod telemetry;
 pub mod text_only;

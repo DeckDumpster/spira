@@ -2433,7 +2433,7 @@ fn open_with_steps(
                         }
                         None => match super::steward::admit(w, &c, &path, &m.id, &tip, None) {
                             Err(why) => skips.push(skip(&m.id, "steward", why)),
-                            Ok(()) => {
+                            Ok(_) => {
                                 if r.state == "SUBMITTED" {
                                     provisional.push(m.id.clone());
                                 }

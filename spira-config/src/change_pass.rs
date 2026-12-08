@@ -185,6 +185,44 @@ pub fn admit(
     })
 }
 
+/// How a tip passed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Passed {
+    Unselected,
+    /// The steward read this tip: land it as it is, since any new tip is unread.
+    Fits,
+    /// Express or break-glass: never held, read after it lands.
+    Skipped,
+}
+
+/// What a landing path does about `admission`: whether the item passes, and the fact it records,
+/// once a tip, for the scheduler's steward-change task. `bypass` is asked only of a held tip.
+pub fn settle<'a>(
+    id: &str,
+    tip: &str,
+    from: &str,
+    admission: Admission,
+    bypass: impl FnOnce() -> Option<&'a str>,
+) -> (Result<Passed, String>, Option<(FactKind, String)>) {
+    let (selection, facts) = match admission {
+        Admission::Unselected => return (Ok(Passed::Unselected), None),
+        Admission::Fits => return (Ok(Passed::Fits), None),
+        Admission::Held { selection, facts } => (selection, facts),
+    };
+    let (passed, kind, why) = match bypass() {
+        Some(why) => (Ok(Passed::Skipped), fact_kind::STEWARD_SKIPPED, why),
+        None => (
+            Err(held_line(id, tip, &selection)),
+            fact_kind::STEWARD_WANTED,
+            "",
+        ),
+    };
+    let record = at(&facts, kind, tip)
+        .is_none()
+        .then(|| (kind, format!("{tip} {from} {why}").trim_end().to_string()));
+    (passed, record)
+}
+
 /// The line a landing path says of a held item, with its exit.
 pub fn held_line(id: &str, tip: &str, selection: &Selection) -> String {
     format!(
