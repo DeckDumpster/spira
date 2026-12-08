@@ -91,7 +91,7 @@ fn bead_repo(repo_arg: Option<&str>, seam: &LibSeam) -> Option<(String, PathBuf)
 
 /// `recut-onto <branch> <onto> <repo> <name>` — lib.sh `recut_onto`'s shim target. Always
 /// prints exactly 2 lines (applied count, conflicts — the latter is one of lib.sh's own
-/// sentinel words, `no-base`/`no-branch`/`no-worktree`/`no-merge-base`/`no-checkout`, on an
+/// sentinel words, `no-base`/`no-branch`/`no-worktree`/`no-merge-base`, on an
 /// early refusal). Exit 0 ok, 1 refused/conflict (still may have applied some commits), 2 usage.
 fn cmd_recut_onto(args: Vec<String>) -> ExitCode {
     if args.len() != 4 {

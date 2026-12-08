@@ -28,7 +28,7 @@ The program is `rebase-stale`.
 
 `rebase-branch` exits 0, 1 or 2 and on failure prints three lines: the failure, the conflicting files and
 the reason for a refusal. `recut-onto` prints the count of commits applied and the conflicts, or one of the
-words `no-base`, `no-branch`, `no-worktree`, `no-merge-base`, `no-checkout`.
+words `no-base`, `no-branch`, `no-worktree`, `no-merge-base`.
 
 Config keys: `SPIRA_RUN`, `SPIRA_REBASE_STALE_LOG`, `SPIRA_REAPLOG`, `SPIRA_GIT_NAME`, `SPIRA_GIT_EMAIL`.
 From the environment: `SPIRA_HOME` and `SPIRA_FORMAT_TIMEOUT` (300 seconds by default).
@@ -37,8 +37,9 @@ From the environment: `SPIRA_HOME` and `SPIRA_FORMAT_TIMEOUT` (300 seconds by de
 
 | Path | What it is |
 |---|---|
-| `<run>/rebase-stale.<tag>.lock` | one rebase per branch at a time |
+| `<run>/rebase-stale.<tag>.lock` | one run of the main form per repository at a time |
 | `<run>/worktree/.rebase-stale.<tag>` | the scratch worktree for the main form |
+| `<run>/rebase.<repo>.lock` | one `rebase-branch` or `recut-onto` per repository at a time |
 | `<run>/worktree/.rebase.<repo>` | the scratch worktree for `rebase-branch` and `recut-onto` |
 | `<run>/rebase-stale.target` | the build target for files that are regenerated |
 | the log named by `SPIRA_REBASE_STALE_LOG` | one line per run with its outcome |
@@ -86,7 +87,11 @@ The main form never creates a worktree named after a bead, never removes a workt
 `spira/<id>`. All of its work happens on a detached head in the scratch worktree, and the branch then moves
 by a compare-and-swap `git update-ref` from the old tip to the new one. So no second worktree ever holds a
 bead's branch, and a branch that moved during the rebase is left alone. The holder is classified a second
-time immediately before the ref moves. `rebase-branch` and `recut-onto` are different: a leftover worktree
+time immediately before the ref moves.
+
+Each scratch worktree is rebuilt from nothing by the run that holds its lock, so a git lock file or a
+half-finished rebase left by a run that died does not outlive it. When the rebuild itself fails, git's own
+message is in the log line's `reason=` and on stderr. `rebase-branch` and `recut-onto` are different: a leftover worktree
 on the branch is salvaged through `hel` and then hard-reset.
 
 The rebase runs in the scratch worktree with `merge.conflictStyle=merge`. At each stop every unmerged path

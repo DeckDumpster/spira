@@ -12,16 +12,17 @@
 //! `.rebase.<repo-basename>`, because a leftover tree from before this port must still be
 //! found at the same path.
 //!
-//! Any worktree pruning or pre-destruction salvage in this path goes through `hel`'s
-//! destruction chokepoint (wave 4.20, sp-9envm) in-process — never a raw `git worktree
-//! remove` or `git branch -D` (there is none of either here: `rebase_branch` only adds a
-//! scratch worktree and moves a branch ref by ordinary update, and the one leftover
-//! worktree it ever touches is `reset --hard`, never removed).
+//! Pre-destruction salvage in this path goes through `hel`'s destruction chokepoint in-process.
+//! Only the private scratch tree is ever removed; a leftover worktree on the branch is
+//! `reset --hard`, never removed.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::git::Git;
+use crate::engine::{lock, Lock};
+use crate::git::{fresh_scratch, Git};
+
+const LOCK_WAIT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug)]
 pub struct BranchConfig {
@@ -102,33 +103,14 @@ fn scratch_path(run: &Path, repo: &Path) -> PathBuf {
         .join(format!(".rebase.{}", basename(repo)))
 }
 
-/// `[ ! -e "$scratch/.git" ] && { mkdir -p …; spira_prune_worktrees …; git worktree add … }`.
-/// The prune's own result is ignored, exactly as the bash `>/dev/null 2>&1` did — a prune
-/// that refuses (sp-9envm's own "a live directory is still prunable" case) just means the
-/// `worktree add` right after it is attempted against a repo that was not pruned, same as
-/// before this port.
-fn ensure_scratch(
-    cfg: &BranchConfig,
-    repo_git: &Git,
-    repo: &Path,
-    scratch: &Path,
-    onto: &str,
-) -> bool {
-    if scratch.join(".git").exists() {
-        return true;
-    }
-    if let Some(d) = scratch.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    let _ = hel::reap::prune_worktrees(&cfg.reaplog, repo);
-    repo_git.ok([
-        "worktree",
-        "add",
-        "-q",
-        "--detach",
-        &scratch.display().to_string(),
-        onto,
-    ])
+/// This family's scratch tree, rebuilt at `onto`, and the lock that makes it this run's alone.
+fn take_scratch(cfg: &BranchConfig, repo: &Git, onto: &str) -> Option<(Lock, Git)> {
+    let held = cfg.run.join(format!("rebase.{}.lock", basename(&repo.dir)));
+    let scratch = scratch_path(&cfg.run, &repo.dir);
+    lock(&held, LOCK_WAIT)
+        .and_then(|l| Ok((l, fresh_scratch(repo, &scratch, onto)?)))
+        .map_err(|e| eprintln!("rebase-stale: {e}"))
+        .ok()
 }
 
 /// lib.sh `rebase_branch <branch> <onto> <repo> <name>`. The caller must already have
@@ -154,15 +136,18 @@ pub fn rebase_branch(
         return RebaseResult::ok();
     }
 
+    // A dead run can leave the branch checked out in the scratch tree itself.
     let scratch = scratch_path(&cfg.run, repo);
-    let (wt, is_scratch) = match crate::git::worktree_of(&repo_git, br) {
+    let holder = crate::git::worktree_of(&repo_git, br)
+        .filter(|wt| wt.file_name() != scratch.file_name());
+    let mut _lock = None;
+    let (wt, is_scratch) = match holder {
         Some(wt) => (wt, false),
         None => {
-            if !ensure_scratch(cfg, &repo_git, repo, &scratch, onto) {
+            let Some((held, scratch_git)) = take_scratch(cfg, &repo_git, onto) else {
                 return RebaseResult::fail(RebaseFailure::NoWorktree);
-            }
-            let scratch_git = Git::new(&scratch, &cfg.git_name, &cfg.git_email);
-            let _ = scratch_git.ok(["checkout", "-q", "--detach"]);
+            };
+            _lock = Some(held);
             if !scratch_git.ok(["checkout", "-q", "-B", br, &format!("refs/heads/{br}")]) {
                 return RebaseResult::fail(
                     if repo_git.ok(["show-ref", "--verify", "-q", &format!("refs/heads/{br}")]) {
@@ -172,7 +157,7 @@ pub fn rebase_branch(
                     },
                 );
             }
-            (scratch.clone(), true)
+            (scratch, true)
         }
     };
 
@@ -302,15 +287,7 @@ pub fn recut_onto(
     _name: &str,
 ) -> RecutResult {
     let repo_git = Git::new(repo, &cfg.git_name, &cfg.git_email);
-    let scratch = scratch_path(&cfg.run, repo);
 
-    if !ensure_scratch(cfg, &repo_git, repo, &scratch, onto) {
-        return RecutResult {
-            ok: false,
-            applied: 0,
-            conflicts: "no-worktree".into(),
-        };
-    }
     if repo_git.rev(onto).is_none() {
         return RecutResult {
             ok: false,
@@ -340,14 +317,13 @@ pub fn recut_onto(
         };
     };
 
-    let scratch_git = Git::new(&scratch, &cfg.git_name, &cfg.git_email);
-    if !scratch_git.ok(["checkout", "-q", "--detach", onto]) {
+    let Some((_lock, scratch_git)) = take_scratch(cfg, &repo_git, onto) else {
         return RecutResult {
             ok: false,
             applied: 0,
-            conflicts: "no-checkout".into(),
+            conflicts: "no-worktree".into(),
         };
-    }
+    };
 
     let commits: Vec<String> = repo_git
         .out(["rev-list", "--reverse", &format!("{old_base}..{br}")])
@@ -386,5 +362,69 @@ pub fn recut_onto(
         ok,
         applied,
         conflicts,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `member` behind `main` by one commit, and the scratch tree an earlier run created, with
+    /// the `index.lock` it died holding.
+    fn behind_with_a_locked_scratch(tmp: &testkit::TempDir) -> (Git, BranchConfig) {
+        let dir = tmp.path().join("repo");
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = Git::new(&dir, "t", "t@example.invalid");
+        let commit = |file: &str| {
+            std::fs::write(dir.join(file), file).unwrap();
+            assert!(g.run(["add", file]).ok);
+            assert!(g.run(["commit", "-q", "-m", file]).ok);
+        };
+        assert!(g.run(["init", "-q", "-b", "main"]).ok);
+        commit("base");
+        assert!(g.run(["checkout", "-q", "-b", "member"]).ok);
+        commit("theirs");
+        assert!(g.run(["checkout", "-q", "main"]).ok);
+        commit("ours");
+        let cfg = BranchConfig {
+            run: tmp.path().join("run"),
+            reaplog: tmp.path().join("run/reap.log"),
+            git_name: "t".into(),
+            git_email: "t@example.invalid".into(),
+            format_timeout: Duration::from_secs(1),
+        };
+        let scratch = scratch_path(&cfg.run, &dir);
+        std::fs::create_dir_all(scratch.parent().unwrap()).unwrap();
+        let path = scratch.to_str().unwrap();
+        assert!(g.run(["worktree", "add", "-q", "--detach", path, "main"]).ok);
+        let index = Git::new(&scratch, "t", "t@example.invalid")
+            .git_path("index")
+            .unwrap();
+        std::fs::write(index.with_extension("lock"), "").unwrap();
+        (g, cfg)
+    }
+
+    #[test_id(tlmgnk9)]
+    #[test]
+    fn rebase_branch_is_not_stopped_by_a_lock_a_dead_run_left_in_its_scratch() {
+        let tmp = testkit::TempDir::new("rebase-branch-locked");
+        let (g, cfg) = behind_with_a_locked_scratch(&tmp);
+
+        let r = rebase_branch(&cfg, &g.dir, "member", "main", "repo", "");
+
+        assert_eq!(r, RebaseResult::ok());
+        assert!(g.is_ancestor("main", "member"));
+    }
+
+    #[test_id(t8mgiqs)]
+    #[test]
+    fn recut_onto_is_not_stopped_by_a_lock_a_dead_run_left_in_its_scratch() {
+        let tmp = testkit::TempDir::new("recut-locked");
+        let (g, cfg) = behind_with_a_locked_scratch(&tmp);
+
+        let r = recut_onto(&cfg, &g.dir, "member", "main", "repo");
+
+        assert_eq!((r.ok, r.applied), (true, 1), "{r:?}");
+        assert!(g.is_ancestor("main", "member"));
     }
 }
