@@ -45,7 +45,11 @@ fn the_cut_leaves_a_selected_tip_until_the_steward_says_fits_at_it() {
     assert_eq!(recorded(&t, "sp-a", "steward-wanted"), ["ta local/main"]);
 
     assert_ne!(cut(&t), 0);
-    assert_eq!(recorded(&t, "sp-a", "steward-wanted").len(), 1, "once a tip");
+    assert_eq!(
+        recorded(&t, "sp-a", "steward-wanted").len(),
+        1,
+        "once a tip"
+    );
 
     verdict(&t, "sp-a", "ta fits");
     assert_eq!(cut(&t), 0, "{}", t.err());
@@ -79,8 +83,9 @@ fn a_tip_that_touches_nothing_listed_or_has_no_brief_is_cut_as_before() {
 #[test]
 fn a_brief_git_cannot_read_admits_nothing() {
     let t = round_world();
-    t.git.cannot_say.borrow_mut().insert("read_at");
+    t.git.cannot_say.borrow_mut().insert("brief");
     assert_ne!(cut(&t), 0);
+    assert!(t.out().contains("kind=steward"), "{}{}", t.out(), t.err());
     assert!(!t.lc.has("cut "));
 }
 

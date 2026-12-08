@@ -62,7 +62,7 @@ struct FGit {
     stats: RefCell<BTreeMap<(String, String), Vec<(String, u32, u32)>>>,
     /// "rev:path" -> contents, for `path_exists` and `file_at`.
     files: RefCell<BTreeMap<String, String>>,
-    /// The checked reads ("read_at", "ancestry") git cannot answer.
+    /// The checked reads ("read_at", "brief", "ancestry") git cannot answer.
     cannot_say: RefCell<BTreeSet<&'static str>>,
     /// needle -> files that hold it at any rev; "rev:needle" -> files that hold it at that rev.
     greps: RefCell<BTreeMap<String, Vec<String>>>,
@@ -181,7 +181,9 @@ impl Git for FGit {
         self.files.borrow().get(&format!("{rev}:{path}")).cloned()
     }
     fn read_at(&self, repo: &Path, rev: &str, path: &str) -> Result<Option<String>, String> {
-        if self.cannot_say.borrow().contains("read_at") {
+        if self.cannot_say.borrow().contains("read_at")
+            || (path == spira_config::BRIEF_PATH && self.cannot_say.borrow().contains("brief"))
+        {
             return Err("git cannot read".into());
         }
         Ok(self.file_at(repo, rev, path))
