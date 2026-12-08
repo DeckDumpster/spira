@@ -81,6 +81,10 @@ pub const TASK_EFFECTS: &[(&str, &[&str])] = &[
     ("writer-grants", &["writer-grants.observe", "watch.publish"]),
     ("skuld-drafts", &["skuld-drafts.observe", "watch.publish"]),
     (
+        "steward-change",
+        &["steward-change.observe", "steward-change.act", "watch.publish"],
+    ),
+    (
         "supersede-duty",
         &[
             "supersede-duty.observe",

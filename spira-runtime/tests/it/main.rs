@@ -161,6 +161,7 @@ mod watcher_publish_backlog;
 mod watcher_readiness_dependents;
 mod watcher_reconciler;
 mod watcher_reconciler_flow;
+mod watcher_steward_change;
 mod watcher_supersede_duty;
 mod watcher_writer_grants;
 mod wiki_read_locks;
