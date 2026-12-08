@@ -1,15 +1,18 @@
 #[macro_use]
 extern crate spira_test_id;
 use spira_config::build::{find_on, server_unit_args, Store, Wrapper};
-use std::io::Read;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::{Child, Command};
 
 /// Past any runner's slow timeout, so load never reaches it; it ends a hang where there is none.
 const HUNG_SECS: i32 = 600;
+
+/// sccache's `Response::Compile(CompileResponse::CompileStarted)`: two zero variant tags.
+const COMPILE_STARTED: [u8; 8] = [0; 8];
 
 /// Blocks until `event` is readable or `child` exits, and says whether the event came.
 fn woken_before_exit(event: &impl AsRawFd, child: &Child) -> bool {
@@ -66,30 +69,31 @@ fn serving(mut server: Command, dir: &Path, port: &str) -> Child {
     child
 }
 
-/// An inotify watch readable once anything is created in `dir`.
-fn creations_in(dir: &Path) -> OwnedFd {
-    let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).unwrap();
-    // SAFETY: inotify_init1 returns a new fd, owned here alone; `path` outlives the call.
-    unsafe {
-        let fd = libc::inotify_init1(libc::IN_CLOEXEC);
-        assert!(
-            fd >= 0,
-            "inotify_init1: {}",
-            std::io::Error::last_os_error()
-        );
-        let fd = OwnedFd::from_raw_fd(fd);
-        let watch = libc::inotify_add_watch(
-            fd.as_raw_fd(),
-            path.as_ptr(),
-            libc::IN_CREATE | libc::IN_MOVED_TO,
-        );
-        assert!(
-            watch >= 0,
-            "inotify_add_watch: {}",
-            std::io::Error::last_os_error()
-        );
-        fd
+/// One length-prefixed sccache message, or `None` if `child` exits or `from` closes first.
+fn frame(from: &mut TcpStream, child: &Child) -> Option<Vec<u8>> {
+    if !woken_before_exit(from, child) {
+        return None;
     }
+    let mut message = vec![0; 4];
+    from.read_exact(&mut message).ok()?;
+    let len = u32::from_be_bytes(message[..4].try_into().unwrap()) as usize;
+    message.resize(4 + len, 0);
+    from.read_exact(&mut message[4..]).ok()?;
+    Some(message)
+}
+
+/// Relays `client`'s compile request from `relay` to the server on `port`, and the server's first
+/// reply back. Nothing after that reply is passed on, so the compile cannot finish remotely.
+fn first_reply(relay: &TcpListener, port: &str, client: &Child) -> Option<(TcpStream, Vec<u8>)> {
+    if !woken_before_exit(relay, client) {
+        return None;
+    }
+    let mut down = relay.accept().unwrap().0;
+    let mut up = TcpStream::connect(("127.0.0.1", port.parse::<u16>().unwrap())).unwrap();
+    up.write_all(&frame(&mut down, client)?).unwrap();
+    let reply = frame(&mut up, client)?;
+    down.write_all(&reply).unwrap();
+    Some((down, reply[4..].to_vec()))
 }
 
 #[test_id(tmeglch)]
@@ -221,19 +225,21 @@ fn a_compile_under_way_when_the_server_is_killed_still_exits_zero() {
         .collect();
     std::fs::write(&src, body).unwrap();
     std::fs::create_dir_all(t.path().join("out")).unwrap();
+    let relay = TcpListener::bind("127.0.0.1:0").unwrap();
+    let relay_port = relay.local_addr().unwrap().port().to_string();
     let mut client = Command::new("timeout");
     client
         .arg(HUNG_SECS.to_string())
         .arg(sc)
         .arg("rustc")
         .envs(base.iter().cloned())
+        .env("SCCACHE_SERVER_PORT", &relay_port)
         .envs(
             Wrapper::Sccache(sccache.clone())
                 .env(None)
                 .into_iter()
                 .filter(|(k, _)| k != "RUSTC_WRAPPER"),
         );
-    let reached = creations_in(&server_tmp);
     let client = client
         .current_dir(t.path())
         .args([
@@ -252,14 +258,27 @@ fn a_compile_under_way_when_the_server_is_killed_still_exits_zero() {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let under_way = woken_before_exit(&reached, &client);
+    let started = first_reply(&relay, &port, &client);
     child.kill().unwrap();
     let _ = child.wait();
+    // The client's connection closes only once the server is dead: that is the loss it sees.
+    let first = started.map(|(_connection, message)| message);
     let o = client.wait_with_output().unwrap();
     let _ = Command::new(sc)
         .arg("--stop-server")
         .envs(base.iter().cloned())
         .output();
-    assert!(under_way, "the compile never reached the server");
-    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(
+        first.as_deref(),
+        Some(&COMPILE_STARTED[..]),
+        "the compile never started on the server: {stderr}"
+    );
+    assert!(o.status.success(), "{stderr}");
+    let library = t.path().join("out/libbig.rlib");
+    assert!(
+        std::fs::metadata(&library).is_ok_and(|m| m.len() > 0),
+        "the client exited zero but wrote no library at {}",
+        library.display()
+    );
 }
