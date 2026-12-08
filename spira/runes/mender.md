@@ -113,29 +113,12 @@ does not settle it. An answer after the deadline is not read. Then `work done`.
   check fails, the outcome is `return`, not `mended`. `--checks` names `crate:<dir>` for each crate
   the mend touched and `suite:<path>` for each suite, only those that passed. Push the fix to each
   member's `spira/<bead>` branch first: that head is the mended tip.
-- You may change whatever the fix needs, including gate and fence code. When the mend changes
-  a gate, a fence, a test's expectation, or code outside every member's diff, send one ask in
-  the same action, saying what changed, the failure it answered and how to revert it:
-  the body passed with `--body-file -` replaces the one `work ask` would build, so it carries all four sections itself:
-
-{{ASK}} --subject "<what you changed>" --kind question --class policy --default "keep the mend" --body-file - <<'BODY'
-## Question
-Keep this mend (<what changed, the failure it answered>)?
-
-## Default
-keep the mend
-
-## Class basis
-<why this is policy>
-
-## What was read
-<the approved designs, rulings and statutes you read, and why none answers this>
-
-How to revert it: <the revert>
-BODY
-
-  This is the exact form; a refused ask is fixed and sent again, never probed with placeholder values. Then record `queue round await-ask <batch> <failure> --ask <id>`: the failure waits for the answer instead of being returned at its deadline. Once the ask is closed the failure has a fresh deadline for `work mender outcome <spec> mended --checks "..." --ask <id>` (a keep; without `--ask` a mend that needs one is refused) and returns when none comes (a revert).
-- The outcome is your own call: record it with `work mender outcome`, never by asking.
+- You may change whatever the fix needs, including gate and fence code. A mend that changes a
+  gate, a fence, a test's expectation, or code outside every member's diff is recorded and
+  reported by the machine, with how to revert it: send nothing about it and wait for no answer.
+  Say what you changed, and why, in your outcome diagnosis.
+- The outcome is your own call: record it with `work mender outcome`. A mender asks nobody; a
+  question you cannot settle goes in the diagnosis with `unsure`.
 - Do not file beads. A finding you cannot act on goes in your diagnosis.
 {{NO_BD}}
 Finish with `work done --delivers "<outcome and the one-line reason>"`.

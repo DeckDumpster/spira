@@ -1241,6 +1241,29 @@ mod tests {
         );
     }
 
+    #[test_id(tnxp3u2)]
+    #[test]
+    fn the_mender_brief_gives_a_mender_no_way_to_ask() {
+        let mut single = tool_tokens();
+        single.push(("NO_BD", no_bd_brief()));
+        let t = Tokens {
+            single,
+            ..Default::default()
+        };
+        let p = render_prompt(include_str!("../../spira/runes/mender.md"), &t, None);
+        for barred in [
+            "work ask",
+            "work blocked",
+            "--class",
+            "await-ask",
+            "--to operator",
+        ] {
+            assert!(!p.contains(barred), "{barred}: {p}");
+        }
+        let flat = p.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(flat.contains("recorded and reported by the machine"), "{p}");
+    }
+
     // Only `work` looks for `--help` before parsing; any other `<tool> * --help` row admits a call that acts.
     #[test_id(tytwlku)]
     #[test]
@@ -1542,7 +1565,9 @@ mod tests {
             ),
         ];
         let b = send_back_brief(&sends, &[], &["B"]);
-        let (lead, earlier) = b.split_once("### Earlier send-backs").expect("both are told");
+        let (lead, earlier) = b
+            .split_once("### Earlier send-backs")
+            .expect("both are told");
         assert!(
             lead.starts_with("## Sent back — the reason, verbatim")
                 && lead.contains("Merge conflict: the branch conflicted\n- docs/shared.md"),

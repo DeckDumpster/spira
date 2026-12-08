@@ -1,10 +1,15 @@
 use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use lifecycle::mending::MendingState;
 use runtime::ports::VirtualClock;
 use state_store::{Backend, Config, Contract, MemBackend, Object, Ports, Request, Txn};
 
 use super::Store;
+use spira_config::runes::{Partition, PartitionsStamp};
+
+use crate::control::claimable::{self, Inputs, FIXED};
 use crate::control::keys;
 use crate::control::records::encode;
 use crate::control::state::{self, Call};
@@ -17,9 +22,81 @@ const T2: &str = "2222222222222222222222222222222222222222";
 const FACTS: &str =
     r#"{"changes":[],"member_files":[],"required_checks":[],"checked":[],"ask":null}"#;
 
+/// The unit-test inputs, with a mail root of the rig's own: a note is delivered in process.
+struct Mailed(testkit::TempDir);
+
+impl Mailed {
+    fn sent(&self, mailbox: &str) -> Vec<String> {
+        let new = self.0.path().join("mail").join(mailbox).join("new");
+        let Ok(dir) = std::fs::read_dir(new) else {
+            return Vec::new();
+        };
+        dir.map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap())
+            .collect()
+    }
+}
+
+impl Inputs for Mailed {
+    fn mail_env(&self) -> Result<mail::env::Env, String> {
+        let root = self.0.path();
+        let home = spira_config::resolve::locate_home_for_process()?;
+        Ok(mail::env::Env {
+            mail_root: root.join("mail"),
+            kinds_dir: match root.join("no-kinds").exists() {
+                true => root.join("no-kinds"),
+                false => home.join("mail/kinds"),
+            },
+            index_file: root.join("index"),
+            mute: false,
+            loom_budget_ms: 1000,
+            repeat_window_s: 0,
+            tidy_fresh_s: 0,
+            id_prefix: "sp".into(),
+            ask_label: "needs-x".into(),
+            db: String::new(),
+            bd_conn_retries: 1,
+            operator_actor: "operator".into(),
+            run_dir: root.join("run"),
+            statute_guards: home.join("statute-guards").display().to_string(),
+            home,
+            mail_from: None,
+            lint_considered: None,
+            repeat_considered: None,
+            operator_considered: None,
+            statute_considered: None,
+            allow_blocking: false,
+            bead_id: None,
+            lock_timeout_ms: 1000,
+            condition: None,
+        })
+    }
+    fn row_prefix(&self) -> Result<String, String> {
+        FIXED.row_prefix()
+    }
+    fn config(&self) -> Result<claimable::Config, String> {
+        FIXED.config()
+    }
+    fn statuses(&self, ids: &[String]) -> Result<BTreeMap<String, (String, String)>, String> {
+        FIXED.statuses(ids)
+    }
+    fn items(&self, ids: &[String]) -> Result<Vec<serde_json::Value>, String> {
+        FIXED.items(ids)
+    }
+    fn run_dir(&self) -> Result<PathBuf, String> {
+        FIXED.run_dir()
+    }
+    fn partitions(&self, config: &claimable::Config) -> Result<Vec<Partition>, String> {
+        FIXED.partitions(config)
+    }
+    fn partitions_stamp(&self) -> Result<PartitionsStamp, String> {
+        FIXED.partitions_stamp()
+    }
+}
+
 struct Rig<B: Backend = MemBackend> {
     s: Store<B>,
     n: Cell<u64>,
+    mail: Mailed,
 }
 
 impl Rig {
@@ -41,6 +118,7 @@ impl<B: Backend> Rig<B> {
         Rig {
             s: Store::new(c, 1_000),
             n: Cell::new(0),
+            mail: Mailed(testkit::TempDir::new("mending-mail")),
         }
     }
 
@@ -54,7 +132,7 @@ impl<B: Backend> Rig<B> {
             &Call {
                 now: AT,
                 request: &req.id,
-                inputs: &crate::control::claimable::FIXED,
+                inputs: &self.mail,
             },
         )
     }
@@ -192,7 +270,22 @@ impl<B: Backend> Rig<B> {
         self.mend_as("mender", FACTS, suite, members)
     }
 
+    fn mend_fenced(&self, actor: &str, facts: &str, suite: &str, members: &str) -> (i32, String) {
+        self.mend_with(actor, facts, r#"["gate/"]"#, suite, members)
+    }
+
     fn mend_as(&self, actor: &str, facts: &str, suite: &str, members: &str) -> (i32, String) {
+        self.mend_with(actor, facts, "[]", suite, members)
+    }
+
+    fn mend_with(
+        &self,
+        actor: &str,
+        facts: &str,
+        fences: &str,
+        suite: &str,
+        members: &str,
+    ) -> (i32, String) {
         self.lc(&[
             "mending",
             "mend",
@@ -206,7 +299,7 @@ impl<B: Backend> Rig<B> {
             "--facts",
             facts,
             "--fences",
-            "[]",
+            fences,
             "--actor",
             actor,
         ])
@@ -259,6 +352,90 @@ fn a_mend_moves_the_branch_the_next_mender_builds_on_and_a_stale_one_returns_the
         "{out}"
     );
     assert_eq!(r.row_state("test-b.sh"), MendingState::Returned);
+}
+
+#[test_id(tncy86b)]
+#[test]
+fn a_mend_that_must_be_reported_is_recorded_without_an_ask_and_told_to_the_concierge_once() {
+    let r = Rig::new();
+    r.suites();
+    r.fail("test-a.sh");
+    r.pickup("test-a.sh", "600");
+    let facts = r#"{"changes":[{"path":"gate/src/lib.rs","added":3,"deleted":1},{"path":"queue/tests/it.rs","added":1,"deleted":2}],"member_files":["queue/tests/it.rs"],"required_checks":["crate:gate"],"checked":["crate:gate"],"ask":null}"#;
+    let members = format!("sp-a:{T1}:{T2},sp-abcde1:{T2}:{T1}");
+    let mend = || r.mend_fenced("mender", facts, "test-a.sh", &members);
+    assert_eq!(mend(), (0, "MENDED".into()));
+
+    let listed: serde_json::Value =
+        serde_json::from_str(&r.ok(&["mending", "list", "--batch", "b-1"])).unwrap();
+    let row = &listed[0];
+    assert_eq!(
+        (&row["batch_id"], &row["pass"], &row["suite"]),
+        (&"b-1".into(), &1.into(), &"test-a.sh".into())
+    );
+    let report = &row["report"];
+    assert_eq!(
+        report["reasons"],
+        serde_json::json!([
+            "gate/src/lib.rs is gate or fence code",
+            "gate/src/lib.rs is outside every member's diff",
+            "queue/tests/it.rs changes a test's expectation (2 lines removed)",
+        ])
+    );
+    assert_eq!(
+        report["members"],
+        serde_json::json!([format!("sp-a {T1}..{T2}"), format!("sp-abcde1 {T2}..{T1}")])
+    );
+    assert_eq!(
+        report["revert"],
+        serde_json::json!([
+            format!("on spira/sp-a: git revert --no-edit {T1}..{T2}"),
+            format!("on spira/sp-abcde1: git revert --no-edit {T2}..{T1}"),
+        ])
+    );
+
+    let told = r.mail.sent("concierge");
+    assert_eq!(told.len(), 1, "{told:?}");
+    for part in [
+        "X-Spira-Kind: note",
+        "b-1",
+        "pass 1",
+        "test-a.sh",
+        "gate/src/lib.rs is gate or fence code",
+        "queue/tests/it.rs changes a test's expectation",
+        &format!("sp-abcde1 {T2}..{T1}"),
+        &format!("git revert --no-edit {T1}..{T2}"),
+    ] {
+        assert!(told[0].contains(part), "{part}: {}", told[0]);
+    }
+    assert_eq!(r.mail.sent("operator"), Vec::<String>::new());
+    assert!(r.s.asks().unwrap().is_empty(), "no ask row");
+
+    let (rc, out) = mend();
+    assert_eq!(rc, 3, "{out}");
+    assert_eq!(r.mail.sent("concierge").len(), 1, "told once");
+}
+
+#[test_id(tzofz6i)]
+#[test]
+fn a_note_that_cannot_be_delivered_leaves_the_mend_taken_and_the_message_on_the_alarm_record() {
+    let r = Rig::new();
+    r.suites();
+    r.fail("test-a.sh");
+    r.pickup("test-a.sh", "600");
+    std::fs::write(r.mail.0.path().join("no-kinds"), "").unwrap();
+    let facts = r#"{"changes":[{"path":"gate/src/lib.rs","added":1,"deleted":0}],"member_files":["gate/src/lib.rs"],"required_checks":[],"checked":[],"ask":null}"#;
+    let (rc, out) = r.mend_fenced("mender", facts, "test-a.sh", &format!("sp-a:{T1}:{T2}"));
+    assert_eq!(rc, 0, "{out}");
+    assert!(out.contains("the Concierge was not told"), "{out}");
+    assert_eq!(r.row_state("test-a.sh"), MendingState::Mended);
+    let attempts = tsd::alarm::read(&r.mail.0.path().join("run"));
+    let kept = attempts[0].message.as_ref().expect("the unsent message");
+    assert_eq!(
+        (kept.mailbox.as_str(), kept.kind.as_str()),
+        ("concierge", "note")
+    );
+    assert!(kept.body.contains("gate/src/lib.rs"), "{}", kept.body);
 }
 
 #[test_id(ty3ae5s)]

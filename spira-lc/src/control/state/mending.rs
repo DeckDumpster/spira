@@ -4,13 +4,14 @@
 
 use lifecycle::batch::BatchState;
 use lifecycle::mending::{
-    self, MendFacts, MendingEventKind, MendingRow, MendingState, MEND_CAP_PER_BEAD,
+    self, MendFacts, MendReport, MendingEventKind, MendingRow, MendingState, MEND_CAP_PER_BEAD,
 };
 use lifecycle::Refusal;
 use serde_json::Value;
 use state_store::{Backend, Request};
 
 use super::Call;
+use crate::control::claimable::Inputs;
 use crate::control::store::{MendingRecord, Move, Stepped, Store};
 use crate::{flag, CANNOT_TELL, REFUSED};
 
@@ -26,6 +27,7 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
         store,
         now: call.now,
         req: Request::new(call.request, "mending", "lc.mending"),
+        inputs: call.inputs,
     };
     let rest = args.get(2..).unwrap_or_default();
     let out = match args.get(1).map(String::as_str) {
@@ -76,6 +78,25 @@ fn moves(spec: &str) -> Option<Vec<Move>> {
     (!v.is_empty() && !repeated).then_some(v)
 }
 
+/// `key: value` lines, which mail's lint reads as metadata: a bare bead id on a line is refused.
+fn mend_note(row: &MendingRow, report: &MendReport) -> String {
+    let mut body = format!(
+        "## Note\nThe mend was taken on its green checks and the round goes on.\n\n\
+         batch: {}\npass: {}\nsuite: {}\n",
+        row.batch_id, row.pass, row.suite
+    );
+    for (key, values) in [
+        ("changed", &report.reasons),
+        ("commits", &report.members),
+        ("revert", &report.revert),
+    ] {
+        for v in values {
+            body.push_str(&format!("{key}: {v}\n"));
+        }
+    }
+    body
+}
+
 const ENDED: [BatchState; 4] = [
     BatchState::Landed,
     BatchState::Settled,
@@ -87,6 +108,7 @@ struct Mender<'a, B: Backend> {
     store: &'a Store<B>,
     now: i64,
     req: Request,
+    inputs: &'a dyn Inputs,
 }
 
 impl<B: Backend> Mender<'_, B> {
@@ -451,9 +473,11 @@ impl<B: Backend> Mender<'_, B> {
                 return Err(self.refuse_logged(&row, missing, &actor));
             }
         }
-        if let Err(refusal) = mending::assess(&facts, &fences) {
-            return Err(self.refuse_logged(&row, refusal, &actor));
-        }
+        let reasons = match mending::assess(&facts, &fences) {
+            Ok(reasons) => reasons,
+            Err(refusal) => return Err(self.refuse_logged(&row, refusal, &actor)),
+        };
+        let report = MendReport::of(reasons, &members);
         let stepped = self
             .store
             .record_mend(
@@ -465,18 +489,53 @@ impl<B: Backend> Mender<'_, B> {
                     .hand
                     .as_ref()
                     .filter(|_| row.state == MendingState::Waiting),
+                report.as_ref(),
                 &actor,
                 self.now,
                 &self.req,
             )
             .map_err(cannot)?;
         match stepped {
-            Stepped::Applied(s) => Ok(s.as_str().to_string()),
+            Stepped::Applied(s) => {
+                let mut said = s.as_str().to_string();
+                // Only the call that applied `Mended` gets here, so a repeat tells nothing.
+                if let Some(Err(e)) = report.map(|r| self.tell_concierge(&row, &r)) {
+                    let lost = format!("the mend is recorded, but the Concierge was not told: {e}");
+                    eprintln!("spira-lc mending mend: {}: {lost}", row.key());
+                    said = format!("{said}\n{lost}");
+                }
+                Ok(said)
+            }
             Stepped::Refused(r) => Err((REFUSED, format!("refused: {r:?}"))),
             Stepped::LostRace | Stepped::NoRow => {
                 Err((REFUSED, "refused: lost the race to another writer".into()))
             }
         }
+    }
+
+    fn tell_concierge(&self, row: &MendingRow, report: &MendReport) -> Result<(), String> {
+        let env = self.inputs.mail_env()?;
+        let subject = format!(
+            "A mend to review: {} pass {} {}",
+            row.batch_id, row.pass, row.suite
+        );
+        let args = mail::cmds::SendArgs {
+            mailbox: "concierge",
+            from: Some("Lifecycle <lifecycle@spira>"),
+            subject: &subject,
+            kind: "note",
+            default: "",
+            class: "",
+            bead: "",
+            urgent: false,
+            digest: false,
+            dry_run: false,
+            requested_by: "",
+        };
+        let bd = mail::bead::BdCli {
+            conn_retries: env.bd_conn_retries,
+        };
+        mail::cmds::send_recorded(&bd, &env, &args, mend_note(row, report)).map(|_| ())
     }
 
     /// Records the branch moves an expired row's mender left, so the round's next pass is built

@@ -15,7 +15,7 @@ use super::{
 use crate::cli::Text;
 use crate::model::Member;
 
-/// Repo-relative list of gate and fence paths a mend may touch only with an ask attached.
+/// Repo-relative list of gate and fence paths whose mend is reported.
 const SUITE_GLOB: &str = "**/test-*.sh";
 
 /// `--by`, `--evidence` and `--evidence-tip` of `round mended`: the person who put the tip on the
