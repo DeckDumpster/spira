@@ -265,9 +265,8 @@ fn rc_why(rc: i32) -> String {
 
 /// Whether a probe's nextest output says no test ran: its filter matched nothing.
 fn ran_zero_tests(said: &str) -> bool {
-    said.lines().map(str::trim).any(|l| {
-        l == "error: no tests to run" || (l.starts_with("Summary [") && l.contains("] 0 tests run"))
-    })
+    let run = spira_config::unit_tier::timings(said);
+    run.summarized && run.tests == 0
 }
 
 /// What a testenv suite job's exit code says: 0 it passed, 1 it did not, anything else is a fault.
