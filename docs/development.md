@@ -220,7 +220,7 @@ examined nothing fails instead of passing.
 |---|---|---|
 | `spira-lint` | 76 rules over one walk of the tree; the conventions section below lists the important ones. | `gate lint-run --tree . --base <rev>` runs the `gate.steps` lint step as the gate does, or `work checks`. For one rule, `spira-lint --only <rule>`. |
 | `lifecycle-guard` | Code that reads or writes lifecycle state by any path other than `spira-lc`. | `lifecycle-guard --gate .` |
-| `spira/build-fence.sh` | A change to a manifest or crate source that does not compile. | Run by the gate; `make build` is the same compile. |
+| `spira/build-fence.sh` | A change to a manifest or crate source that does not compile. | Run by the gate and by `work checks`; `make build` is the same compile. |
 | `gate fixture-config` | A fixture config that does not resolve against the tree's registry. | `gate fixture-config --tree . --base <rev>` |
 | `gate spawn-tally` | A program start in a library `spira-runtime` links that goes past the starts tally: not through `ports::Counted`, `ports::SysProc` or `spira_config::bounded`, and not allowed with a reason. | `gate spawn-tally --tree . --base <rev>` |
 | `spira/boundary.sh check` | A path that `spira/boundary` lists as shipped and the tree lacks, and a stale rendered copy of that ownership table. The table is rendered by `bash spira/boundary.sh write` into the region between the `BOUNDARY:BEGIN` and `BOUNDARY:END` markers of `docs/development.md`; amend `spira/boundary`, never the region. | `bash spira/boundary.sh check` |
