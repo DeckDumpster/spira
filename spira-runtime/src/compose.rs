@@ -158,7 +158,6 @@ impl Hosted {
             self.units.completions(),
             self.clock.clone(),
             store,
-            settings.world.ctx_status_dir.clone(),
             (
                 crate::tasks::watched_files(settings),
                 settings.topics.clone(),

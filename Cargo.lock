@@ -272,7 +272,6 @@ name = "cockpit-collect"
 version = "1.0.0"
 dependencies = [
  "bead",
- "ctx-meter",
  "dwarf",
  "libc",
  "ports",
@@ -407,15 +406,7 @@ name = "ctx-meter"
 version = "1.0.0"
 dependencies = [
  "libc",
- "release",
- "serde",
- "serde_json",
- "sha2",
- "spira-config",
- "spira-otel",
  "spira-test-id",
- "system-paths",
- "testkit",
 ]
 
 [[package]]

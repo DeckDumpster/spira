@@ -1068,9 +1068,9 @@ pub fn gather_slow(env: &Env, now: i64, held: &mut Held) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::MetadataExt;
     use runtime::units::{ScriptedUnits, UnitDetail, UnitState};
     use spira_store::lc_call::{LcClient, Reply, Transport};
+    use std::os::unix::fs::MetadataExt;
     use std::sync::{Arc, LazyLock, Mutex};
     use std::time::Duration;
 

@@ -1,6 +1,6 @@
 //! `release session-hook`: register, inspect, prune and remove the coding agent client's
-//! `SessionStart` hook and `statusLine` entries in its own settings file (DESIGN.md
-//! "session-hook"). Replaces `spira/install-session-hook.sh`.
+//! `SessionStart` hook in its own settings file, and remove the Spira `statusLine` an earlier
+//! release registered there (DESIGN.md "session-hook"). Replaces `spira/install-session-hook.sh`.
 //!
 //! **THE DEFECT THIS FIXES (sp-7jr34, P0).** The bash script computed its `HOOK` path from
 //! its own location (`SPIRA_HOME`), which every release activation sets to that release's own
@@ -9,8 +9,7 @@
 //! next activation's own `install` could not see as "ours" — 27 had accumulated by the time
 //! this was found, each exiting 1 (its own PATH did not carry the release that sha names, so
 //! `conf.sh` could not find `spira-config` and failed closed), so every session paid ~30s of
-//! dead hook time and got no watcher summary at all. `statusLine` had no installer at all and
-//! was wired by hand into the same shape, so it failed identically.
+//! dead hook time and got no watcher summary at all.
 //!
 //! **THE FIX.** The registered command is always addressed through `current`, never a sha
 //! directory, and it carries its own environment: `env SPIRA_RELEASE=<releases>/current
@@ -39,24 +38,17 @@ pub const RETIRE_EVENTS: &[&str] = &["PostCompact"];
 /// the penalty for being killed is a session that starts with no idea what is watching it.
 pub const HOOK_TIMEOUT_SECS: u64 = 10;
 
-/// The status line's own refresh: re-run often enough that a session that was just cleared
-/// does not keep showing the discarded one's context (the meter's own design intent).
-pub const METER_REFRESH_SECS: u64 = 5;
-
 /// The suffix that identifies the session hook in a command string, whatever release or form
 /// it names — a sha-pinned path, the bare "current" path, or one wrapped in `env ... PATH=`.
 pub const HOOK_SUFFIX: &str = "spira/hooks/session.sh";
 
-/// The suffix of the context meter binary the status line runs.
-pub const METER_SUFFIX: &str = "bin/ctx-meter";
-
-/// The suffix of the retired shell meter: still recognised, so `install` converges it and
-/// `uninstall` removes it.
-pub const RETIRED_METER_SUFFIX: &str = "spira/ctx-meter.sh";
+/// The suffixes of the retired status line meter, binary and shell: recognised so `install`
+/// and `uninstall` remove a registration still naming one.
+pub const METER_SUFFIXES: &[&str] = &["bin/ctx-meter", "spira/ctx-meter.sh"];
 
 /// True when `command` names the context meter in either form.
 pub fn is_meter(command: &str) -> bool {
-    is_ours(command, METER_SUFFIX) || is_ours(command, RETIRED_METER_SUFFIX)
+    METER_SUFFIXES.iter().any(|s| is_ours(command, s))
 }
 
 /// True when `command` names ours, by suffix, whatever release or wrapping it carries
@@ -78,11 +70,6 @@ pub struct Paths {
     /// carries none, and every Spira tool refuses without it.
     pub toml: String,
     pub hook: PathBuf,
-    pub meter: PathBuf,
-    /// The meter's record directory in the user runtime directory, handed to the refresh as `--run`.
-    pub meter_run: PathBuf,
-    /// The metrics endpoint handed to the refresh as `--metrics`; empty for none.
-    pub metrics: String,
 }
 
 impl Paths {
@@ -95,33 +82,13 @@ impl Paths {
             self.hook.display()
         )
     }
-    pub fn meter_command(&self) -> String {
-        format!(
-            "env SPIRA_RELEASE={} PATH={} {} line --run {} --metrics '{}'",
-            self.release,
-            self.path,
-            self.meter.display(),
-            self.meter_run.display(),
-            self.metrics
-        )
-    }
 }
 
 /// Resolve [`Paths`] against release root `current` (typically `<releases>/current` — never a
 /// sha directory, requirement 1) and PATH tail `tail`.
-pub fn resolve(
-    current: &Path,
-    tail: &str,
-    toml: &str,
-    settings: PathBuf,
-    runtime_dir: &Path,
-    metrics: &str,
-) -> Result<Paths, String> {
+pub fn resolve(current: &Path, tail: &str, toml: &str, settings: PathBuf) -> Result<Paths, String> {
     if toml.is_empty() {
-        return Err("session-hook: SPIRA_TOML is not set — the hook and meter commands must name the one source of config".into());
-    }
-    if runtime_dir.as_os_str().is_empty() {
-        return Err("session-hook: XDG_RUNTIME_DIR is not set — the status line's records live in the user runtime directory".into());
+        return Err("session-hook: SPIRA_TOML is not set — the hook command must name the one source of config".into());
     }
     let release = current.display().to_string();
     let path = spira_config::release_path_with_tail(&release, tail)?;
@@ -131,9 +98,6 @@ pub fn resolve(
         path,
         toml: toml.to_string(),
         hook: current.join("spira/hooks/session.sh"),
-        meter: current.join("bin/ctx-meter"),
-        meter_run: spira_config::ctx_meter_dir(runtime_dir),
-        metrics: metrics.to_string(),
     })
 }
 
@@ -261,13 +225,22 @@ fn hook_entry(command: &str) -> Value {
     json!({"hooks": [{"type": "command", "command": command, "timeout": HOOK_TIMEOUT_SECS}]})
 }
 
-fn status_line_value(command: &str) -> Value {
-    json!({"type": "command", "command": command, "refreshInterval": METER_REFRESH_SECS})
+fn status_line_command(doc: &Value) -> Option<&str> {
+    doc.get("statusLine")?.get("command")?.as_str()
 }
 
-/// `install`: register exactly one Spira `SessionStart` entry and one `statusLine`, both
-/// addressed through `p.release` (requirement 1), converging any number of earlier Spira
-/// entries to one (requirement 2). Refuses, changing nothing, if the hook or the meter is not
+/// Removes the `statusLine` when it is Spira's meter; a foreign one is left.
+fn remove_meter(doc: &mut Value) -> bool {
+    let ours = status_line_command(doc).is_some_and(is_meter);
+    if ours {
+        doc.as_object_mut().unwrap().remove("statusLine");
+    }
+    ours
+}
+
+/// `install`: register exactly one Spira `SessionStart` entry addressed through `p.release`
+/// (requirement 1), converging any number of earlier Spira entries to one (requirement 2), and
+/// remove a Spira `statusLine`. Refuses, changing nothing, if the hook is not
 /// an executable file — a registered command that does not exist is a hook error reported to
 /// the user at every session start, which is worse than a registration still absent.
 pub fn install(doc: &mut Value, p: &Paths) -> Result<Vec<String>, String> {
@@ -275,12 +248,6 @@ pub fn install(doc: &mut Value, p: &Paths) -> Result<Vec<String>, String> {
         return Err(format!(
             "{} is not executable — nothing registered",
             p.hook.display()
-        ));
-    }
-    if !crate::fsutil::is_executable(&p.meter) {
-        return Err(format!(
-            "{} is not executable — nothing registered",
-            p.meter.display()
         ));
     }
     let mut changed = Vec::new();
@@ -307,12 +274,8 @@ pub fn install(doc: &mut Value, p: &Paths) -> Result<Vec<String>, String> {
     }
     prune_empty_hooks(doc);
 
-    let want_meter = status_line_value(&p.meter_command());
-    if doc.get("statusLine") != Some(&want_meter) {
-        doc.as_object_mut()
-            .unwrap()
-            .insert("statusLine".into(), want_meter);
-        changed.push("statusLine".into());
+    if remove_meter(doc) {
+        changed.push("statusLine (removed)".into());
     }
     Ok(changed)
 }
@@ -338,14 +301,7 @@ pub fn uninstall(doc: &mut Value) -> Vec<String> {
         }
     }
     prune_empty_hooks(doc);
-    if doc
-        .get("statusLine")
-        .and_then(Value::as_object)
-        .and_then(|o| o.get("command"))
-        .and_then(Value::as_str)
-        .is_some_and(is_meter)
-    {
-        doc.as_object_mut().unwrap().remove("statusLine");
+    if remove_meter(doc) {
         changed.push("statusLine".into());
     }
     changed
@@ -371,12 +327,7 @@ pub fn prune(doc: &mut Value, needle: &str) -> Vec<String> {
         }
     }
     prune_empty_hooks(doc);
-    if let Some(c) = doc
-        .get("statusLine")
-        .and_then(Value::as_object)
-        .and_then(|o| o.get("command"))
-        .and_then(Value::as_str)
-    {
+    if let Some(c) = status_line_command(doc) {
         if c.contains(needle) {
             let c = c.to_string();
             doc.as_object_mut().unwrap().remove("statusLine");
@@ -389,7 +340,7 @@ pub fn prune(doc: &mut Value, needle: &str) -> Vec<String> {
 /// `status`: one line per event (`ok`/`MISSING`, plus one `other` line per foreign command — a
 /// foreign hook is reported, never removed, because which of two session hooks the operator
 /// wants is theirs to say), one `STALE` line per retired event still carrying ours, and one
-/// line for `statusLine`. `ok` overall iff nothing is missing, stale, or carries more than one
+/// line for a `statusLine` when there is one (`STALE` if it is Spira's). `ok` overall iff nothing is missing, stale, or carries more than one
 /// Spira entry (the state `install` would otherwise silently repair away).
 pub fn status(doc: &Value, p: &Paths) -> (Vec<String>, bool) {
     let mut lines = Vec::new();
@@ -439,24 +390,13 @@ pub fn status(doc: &Value, p: &Paths) -> (Vec<String>, bool) {
             ok = false;
         }
     }
-    match doc.get("statusLine") {
-        Some(sl) => {
-            let cmd = sl.get("command").and_then(Value::as_str).unwrap_or("");
-            if cmd == p.meter_command() {
-                lines.push(format!("  ok      statusLine     {}", p.meter_command()));
-            } else if is_ours(cmd, METER_SUFFIX) {
-                lines.push(format!("  STALE   statusLine     an older meter registration is still here; run install: {cmd}"));
-                ok = false;
-            } else if is_ours(cmd, RETIRED_METER_SUFFIX) {
-                lines.push(format!("  STALE   statusLine     the retired shell meter is still registered here; run install: {cmd}"));
-                ok = false;
-            } else {
-                lines.push(format!("  other   statusLine     {cmd}"));
-            }
-        }
-        None => {
-            lines.push("  MISSING statusLine     the context meter is not registered".to_string());
+    if let Some(sl) = doc.get("statusLine") {
+        let cmd = sl.get("command").and_then(Value::as_str).unwrap_or("");
+        if is_meter(cmd) {
+            lines.push(format!("  STALE   statusLine     the retired context meter is still registered here; run install: {cmd}"));
             ok = false;
+        } else {
+            lines.push(format!("  other   statusLine     {cmd}"));
         }
     }
     (lines, ok)
@@ -473,9 +413,6 @@ mod tests {
             path: "bin:usr/bin".into(),
             toml: "c/one-source.toml".into(),
             hook: PathBuf::from(format!("{current}/spira/hooks/session.sh")),
-            meter: PathBuf::from(format!("{current}/bin/ctx-meter")),
-            meter_run: PathBuf::from("rt/spira-ctx-meter"),
-            metrics: "http://m:1".into(),
         }
     }
 
@@ -586,22 +523,6 @@ mod tests {
         assert!(commands.contains(&paths.hook_command()));
     }
 
-    #[test_id(tna7pbo)]
-    #[test]
-    fn install_sets_one_status_line_through_current() {
-        let mut doc = json!({});
-        let paths = p("r/spira-releases/current");
-        install_bypassing_exec_check(&mut doc, &paths);
-        assert_eq!(
-            doc["statusLine"]["command"],
-            Value::String(paths.meter_command())
-        );
-        assert_eq!(
-            doc["statusLine"]["refreshInterval"],
-            json!(METER_REFRESH_SECS)
-        );
-    }
-
     #[test_id(t8ibsfj)]
     #[test]
     fn uninstall_leaves_no_husk_and_keeps_unrelated_settings() {
@@ -652,9 +573,6 @@ mod tests {
         assert!(lines
             .iter()
             .any(|l| l.contains("MISSING") && l.contains("SessionStart")));
-        assert!(lines
-            .iter()
-            .any(|l| l.contains("MISSING") && l.contains("statusLine")));
 
         install_bypassing_exec_check(&mut doc, &paths);
         let (lines, ok) = status(&doc, &paths);
@@ -662,7 +580,6 @@ mod tests {
         assert!(lines
             .iter()
             .any(|l| l.starts_with("  ok      SessionStart")));
-        assert!(lines.iter().any(|l| l.starts_with("  ok      statusLine")));
 
         // A second, un-converged sha-pinned entry alongside the canonical one is the exact
         // shape sp-7jr34 found live: DUP, not silently "ok".
@@ -721,7 +638,7 @@ mod tests {
         );
     }
 
-    /// `install()` refuses when the hook/meter file is not executable (the real function's
+    /// `install()` refuses when the hook file is not executable (the real function's
     /// own guard, exercised separately in [`install_refuses_when_the_hook_is_missing`]) — the
     /// tests above are about the JSON transformation alone, so they call the two mutating
     /// halves directly rather than standing up real executable fixtures for every case.
@@ -743,152 +660,43 @@ mod tests {
         }
         let _ = hooks;
         prune_empty_hooks(doc);
-        let want_meter = status_line_value(&p.meter_command());
-        doc.as_object_mut()
-            .unwrap()
-            .insert("statusLine".into(), want_meter);
+        remove_meter(doc);
     }
 
     const OLD_METER: &str = "env SPIRA_RELEASE=r/spira-releases/current PATH=bin r/spira-releases/aaa/spira/ctx-meter.sh";
 
     fn executable_release(dir: &testkit::TempDir) -> Paths {
         std::fs::create_dir_all(dir.join("current/spira/hooks")).unwrap();
-        std::fs::create_dir_all(dir.join("current/bin")).unwrap();
         testkit::write_exe(dir.join("current/spira/hooks/session.sh"), "#!/bin/sh\n");
-        testkit::write_exe(dir.join("current/bin/ctx-meter"), "#!/bin/sh\n");
         resolve(
             &dir.join("current"),
             "usr/bin",
             "c/one-source.toml",
             dir.join("settings.json"),
-            &dir.join("rt"),
-            "http://m:1",
         )
         .unwrap()
     }
 
-    #[test_id(tlmq5r1)]
+    #[test_id(t4mtpre)]
     #[test]
-    fn the_meter_is_the_binary_in_the_releases_bin() {
-        let dir = testkit::TempDir::new("session-hook-meter");
-        let paths = executable_release(&dir);
-        assert_eq!(paths.meter, dir.join("current/bin/ctx-meter"));
-        assert!(
-            paths
-                .meter_command()
-                .contains(&format!(" {}/current/bin/ctx-meter line ", dir.display())),
-            "{}",
-            paths.meter_command()
-        );
-    }
-
-    #[test_id(tfta8zt)]
-    #[test]
-    fn the_registered_command_hands_the_refresh_the_runtime_directory_and_the_endpoint() {
-        let dir = testkit::TempDir::new("session-hook-flags");
-        let paths = executable_release(&dir);
-        let want = format!(
-            " line --run {}/rt/spira-ctx-meter --metrics 'http://m:1'",
-            dir.display()
-        );
-        assert!(
-            paths.meter_command().ends_with(&want),
-            "{}",
-            paths.meter_command()
-        );
-        assert!(
-            resolve(
-                &dir.join("current"),
-                "usr/bin",
-                "c/one-source.toml",
-                dir.join("s.json"),
-                Path::new(""),
-                ""
-            )
-            .is_err(),
-            "no runtime directory is a refusal"
-        );
-    }
-
-    #[test_id(tc2ng4g)]
-    #[test]
-    fn install_converges_the_bare_binary_registration_to_the_one_that_names_its_directory() {
-        let dir = testkit::TempDir::new("session-hook-bare");
-        let paths = executable_release(&dir);
-        let bare = format!(
-            "env SPIRA_RELEASE={} SPIRA_TOML=c/one-source.toml PATH=bin {}/current/bin/ctx-meter",
-            dir.display(),
-            dir.display()
-        );
-        let mut doc =
-            json!({"statusLine": {"type": "command", "command": bare, "refreshInterval": 5}});
-        assert!(install(&mut doc, &paths)
-            .unwrap()
-            .contains(&"statusLine".to_string()));
-        assert_eq!(
-            doc["statusLine"]["command"],
-            Value::String(paths.meter_command())
-        );
-        assert!(doc["statusLine"]["command"]
-            .as_str()
-            .unwrap()
-            .contains(" line --run "));
-    }
-
-    #[test_id(t9d3k7w)]
-    #[test]
-    fn install_converges_a_retired_shell_meter_registration_to_one_binary() {
-        let dir = testkit::TempDir::new("session-hook-converge");
-        let paths = executable_release(&dir);
-        let mut doc =
-            json!({"statusLine": {"type": "command", "command": OLD_METER, "refreshInterval": 5}});
-        let changed = install(&mut doc, &paths).unwrap();
-        assert!(changed.contains(&"statusLine".to_string()));
-        assert_eq!(
-            doc["statusLine"]["command"],
-            Value::String(paths.meter_command())
-        );
-        assert!(!doc["statusLine"]["command"]
-            .as_str()
-            .unwrap()
-            .contains("ctx-meter.sh"));
-        assert!(
-            install(&mut doc, &paths)
-                .unwrap()
-                .iter()
-                .all(|c| c != "statusLine"),
-            "a second install changes nothing"
-        );
-    }
-
-    #[test_id(tr8w2ne)]
-    #[test]
-    fn status_recognises_both_meters_and_calls_the_retired_one_stale() {
+    fn status_calls_a_spira_status_line_stale_and_a_foreign_one_other() {
         let paths = p("r/spira-releases/current");
-        let mut doc =
-            json!({"statusLine": {"command": paths.meter_command(), "refreshInterval": 5}});
-        let (lines, ok) = status(&doc, &paths);
-        assert!(
-            lines.iter().any(|l| l.starts_with("  ok      statusLine")),
-            "{lines:?}"
-        );
-        assert!(
-            !lines
-                .iter()
-                .any(|l| l.contains("statusLine") && !l.starts_with("  ok")),
-            "{lines:?}"
-        );
-        assert!(!ok, "the session hook is not registered in this document");
-        doc["statusLine"]["command"] = json!(OLD_METER);
-        let (lines, _) = status(&doc, &paths);
-        assert!(
-            lines.iter().any(|l| l.starts_with("  STALE   statusLine")),
-            "{lines:?}"
-        );
-        assert!(
-            !lines.iter().any(|l| l.starts_with("  other   statusLine")),
-            "{lines:?}"
-        );
+        let mut doc = json!({});
+        install_bypassing_exec_check(&mut doc, &paths);
+        for (command, want, ok) in [
+            (OLD_METER, "  STALE   statusLine", false),
+            (
+                "r/spira-releases/current/bin/ctx-meter",
+                "  STALE   statusLine",
+                false,
+            ),
+            ("some/other/meter.sh", "  other   statusLine", true),
+        ] {
+            doc["statusLine"] = json!({"command": command});
+            let (lines, got) = status(&doc, &paths);
+            assert!(lines.iter().any(|l| l.starts_with(want)), "{lines:?}");
+            assert_eq!(got, ok, "{lines:?}");
+        }
     }
 
     #[test_id(tq4b6hz)]
@@ -908,6 +716,43 @@ mod tests {
         }
     }
 
+    #[test_id(tbul6vr)]
+    #[test]
+    fn install_removes_spiras_status_line_keeps_a_foreign_one_and_registers_the_session_hook() {
+        let dir = testkit::TempDir::new("session-hook-status-line");
+        let paths = executable_release(&dir);
+        let installed = format!(
+            "env SPIRA_RELEASE=r PATH=bin {}/current/bin/ctx-meter {} --run rt --metrics ''",
+            dir.display(),
+            "line"
+        );
+        let foreign = "somebody/elses/meter.sh";
+        for (command, kept) in [
+            (installed.as_str(), false),
+            (OLD_METER, false),
+            (foreign, true),
+        ] {
+            std::fs::write(
+                &paths.settings,
+                json!({"statusLine": {"type": "command", "command": command}}).to_string(),
+            )
+            .unwrap();
+            let mut doc = load(&paths.settings).unwrap();
+            install(&mut doc, &paths).unwrap();
+            save(&paths.settings, &doc).unwrap();
+            let doc = load(&paths.settings).unwrap();
+            assert_eq!(
+                doc.get("statusLine").map(|s| s["command"].clone()),
+                kept.then(|| json!(command)),
+                "{command}"
+            );
+            assert_eq!(
+                doc["hooks"]["SessionStart"][0]["hooks"][0]["command"],
+                json!(paths.hook_command())
+            );
+        }
+    }
+
     #[test_id(txvufzp)]
     #[test]
     fn install_refuses_when_the_hook_is_missing() {
@@ -919,9 +764,6 @@ mod tests {
             path: "bin".into(),
             toml: "c/one-source.toml".into(),
             hook: tmp.path().join("no-such-hook.sh"),
-            meter: tmp.path().join("no-such-meter.sh"),
-            meter_run: PathBuf::from("rt/spira-ctx-meter"),
-            metrics: String::new(),
         };
         let e = install(&mut doc, &paths).unwrap_err();
         assert!(e.contains("not executable"), "{e}");

@@ -23,12 +23,6 @@ pub const SESSION_TMP_PREFIX: &str = "session-tmp-";
 /// A product's brief, read at its repository's landing ref.
 pub const BRIEF_PATH: &str = ".spira/product.md";
 
-/// Where the status line's session records and status files live under the user runtime
-/// directory (memory-backed): every writer and the refresh are handed this one path.
-pub fn ctx_meter_dir(runtime_dir: &std::path::Path) -> std::path::PathBuf {
-    runtime_dir.join("spira-ctx-meter")
-}
-
 /// Where the scheduler writes the one document the cockpit ops panel and Loom render, under the
 /// user runtime directory (memory-backed).
 pub fn cockpit_view_dir(runtime_dir: &std::path::Path) -> std::path::PathBuf {

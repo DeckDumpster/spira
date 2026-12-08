@@ -78,8 +78,6 @@ impl Rig {
             &sys_path(),
             &self.toml.display().to_string(),
             self.dir.join("settings.json"),
-            &self.dir.join("rt"),
-            "",
         )
         .unwrap()
     }

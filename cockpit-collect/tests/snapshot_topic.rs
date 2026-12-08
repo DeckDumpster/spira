@@ -30,7 +30,7 @@ fn each_merged_snapshot_is_retained_on_its_topic_and_no_snapshot_file_is_written
         ("cockpit-tier-60s", "SP_SLOTS_LIVE=2\n"),
         ("cockpit-tier-5s", "SP_AT=100\n"),
     ] {
-        publish(run.path(), Path::new(""), tier, kv, &send).unwrap();
+        publish(run.path(), tier, kv, &send).unwrap();
     }
     publisher.flush(Duration::from_secs(30)).unwrap();
 

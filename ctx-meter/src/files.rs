@@ -1,28 +1,9 @@
-//! The small text files under `SPIRA_RUN` the meter reads and writes: `key=value` lines and
-//! write-by-rename.
+//! Write-by-rename.
 
-use std::collections::HashMap;
 use std::path::Path;
 
-/// `key=value` lines of the file at `path`; later lines win.
-pub fn read_kv(path: &Path) -> std::io::Result<HashMap<String, String>> {
-    let text = String::from_utf8_lossy(&std::fs::read(path)?).into_owned();
-    let mut out = HashMap::new();
-    for line in text.lines() {
-        if let Some((k, v)) = line.split_once('=') {
-            out.insert(k.to_string(), v.to_string());
-        }
-    }
-    Ok(out)
-}
-
 /// `body` to `path` by rename from a pid-named sibling, creating the directory; a reader never
-/// sees a partial file. Best effort: every file written here is an optimisation or an instrument.
-pub fn write_by_rename(path: &Path, body: &str) {
-    let _ = try_write_by_rename(path, body);
-}
-
-/// [`write_by_rename`] for a writer that must know whether the file now holds `body`.
+/// sees a partial file.
 pub fn try_write_by_rename(path: &Path, body: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;

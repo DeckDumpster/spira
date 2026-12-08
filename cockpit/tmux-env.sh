@@ -16,11 +16,10 @@
 # On 2026-09-09 the cockpit server (pid 1640264) had been forked by cockpit/rebuild.sh
 # running inside a dwarf. It captured CLAUDE_CODE_CHILD_SESSION=1, and the
 # operator's own brain session — opened in a pane of that server hours later — inherited it.
-# A client that believes it is a child session DOES NOT WRITE A TRANSCRIPT. Two things then
-# broke at once, and neither error named the cause:
+# A client that believes it is a child session DOES NOT WRITE A TRANSCRIPT, and the error did not
+# name the cause:
 #
 #   ⚠ Transcript saving is off — inherited CLAUDE_CODE_CHILD_SESSION marker
-#   CTX    no session at the keyboard          (ctx-meter finds no transcript to read)
 #
 # It also carried a STALE CLAUDE_CODE_SESSION_ID and a CLAUDE_CODE_EXECPATH pinned to a
 # client version that had since been replaced, so the operator's session reported the dwarf's

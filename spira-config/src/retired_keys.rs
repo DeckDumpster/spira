@@ -1066,4 +1066,20 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
         key: "runtime_content_close_full_secs",
         bead: "sp-iqggab",
     },
+    RetiredKey {
+        key: "ctx_warn",
+        bead: "sp-ud7p43",
+    },
+    RetiredKey {
+        key: "ctx_high",
+        bead: "sp-ud7p43",
+    },
+    RetiredKey {
+        key: "ctx_limit",
+        bead: "sp-ud7p43",
+    },
+    RetiredKey {
+        key: "ctx_idle",
+        bead: "sp-ud7p43",
+    },
 ];

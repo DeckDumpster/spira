@@ -178,9 +178,6 @@ impl Settings {
         self.world.hunk_dir = path("XDG_RUNTIME_DIR")
             .map(|d| d.join("hunk-mcp"))
             .unwrap_or_default();
-        self.world.ctx_status_dir = path("XDG_RUNTIME_DIR")
-            .map(|d| spira_config::ctx_meter_dir(&d))
-            .unwrap_or_default();
         self.world.cockpit_view_dir = path("XDG_RUNTIME_DIR")
             .map(|d| spira_config::cockpit_view_dir(&d))
             .unwrap_or_default();
@@ -694,18 +691,10 @@ mod tests {
 
     #[test_id(tkkvwdi)]
     #[test]
-    fn the_status_line_records_live_in_the_directory_the_inflight_marker_does() {
+    fn the_cockpit_view_lives_in_the_directory_the_inflight_marker_does() {
         let s = Settings::from_lookup(&lookup("7")).unwrap();
         let env = |k: &str| (k == "XDG_RUNTIME_DIR").then(|| "run/u9".to_string());
         let s = s.with_environment(&env).unwrap();
-        assert_eq!(
-            s.world.ctx_status_dir,
-            spira_config::ctx_meter_dir(std::path::Path::new("run/u9"))
-        );
-        assert_eq!(
-            s.world.ctx_status_dir.parent(),
-            s.marker_path().unwrap().parent()
-        );
         assert_eq!(
             s.world.cockpit_view_dir,
             spira_config::cockpit_view_dir(std::path::Path::new("run/u9"))

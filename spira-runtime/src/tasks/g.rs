@@ -689,7 +689,7 @@ pub mod cockpit {
             read_again_in_ms,
         };
         if supervised {
-            every_pass(e, tier, &mut snap);
+            every_pass(e, &mut snap);
         }
         serde_json::to_string(&snap).map_err(|e| e.to_string())
     }
@@ -701,9 +701,9 @@ pub mod cockpit {
     }
 
     /// What every pass does whether or not it publishes: the ops document, written only when it
-    /// shows something new, and the in-flight segment on the status line files. A document that
+    /// shows something new. A document that
     /// must be written again though nothing moves shortens the tier's wait to then.
-    fn every_pass(e: &crate::Effects, tier: Option<&str>, snap: &mut Snapshot) {
+    fn every_pass(e: &crate::Effects, snap: &mut Snapshot) {
         if snap.fragments.contains_key(view::FAST_PROBE)
             && !e.world.cockpit_view_dir.as_os_str().is_empty()
         {
@@ -717,9 +717,6 @@ pub mod cockpit {
         }
         if e.world.run_dir.as_os_str().is_empty() {
             return;
-        }
-        if tier == Some(super::cockpit_tier_5s::NAME) {
-            cockpit_collect::tiers::apply_inflight(&e.world.run_dir, &e.world.ctx_status_dir);
         }
         if let Some(slots) = snap
             .fragments
@@ -749,7 +746,6 @@ pub mod cockpit {
         }
         cockpit_collect::tiers::publish(
             &e.world.run_dir,
-            &e.world.ctx_status_dir,
             tier_of(&s.name),
             &s.input,
             &|topic, payload| e.cockpit_send(topic, payload),
@@ -993,16 +989,13 @@ pub mod cockpit {
             i.home_refs();
         }
 
-        /// The files and directories the fast group's key stats, and the status line files it keeps the in-flight segment on.
+        /// The files and directories the fast group's key stats.
         pub fn fast_paths(s: &crate::Settings) -> Vec<PathBuf> {
             let mut i = Inputs::recording();
             let pool = round_vm::config::Config::load()
                 .ok()
                 .map(|c| round_vm::cli::pool_for(&c).state_dir);
             fast_inputs(&mut i, &s.world.run_dir, pool.as_deref(), 0);
-            if !s.world.ctx_status_dir.as_os_str().is_empty() {
-                i.file(&ctx_meter::status::status_dir(&s.world.ctx_status_dir));
-            }
             i.into_paths()
         }
 
@@ -1115,7 +1108,7 @@ pub mod cockpit {
                         read_again_in_ms: Some(3_600_000),
                         fragments,
                     };
-                    crate::tasks::g::cockpit::every_pass(&effects, None, &mut snap);
+                    crate::tasks::g::cockpit::every_pass(&effects, &mut snap);
                     snap.read_again_in_ms.unwrap()
                 };
                 let beat = now();
@@ -1633,10 +1626,7 @@ pub fn declared() -> Vec<crate::compose::Declared> {
             family: spira_pub::topics::COCKPIT_SNAPSHOT,
             sample: spira_pub::topics::COCKPIT_SNAPSHOT,
         },
-        drive: |h, _| {
-            h.run(cockpit_tier_60s::PUBLISH, "SP_PROBE=1\n")
-                .map(|_| ())
-        },
+        drive: |h, _| h.run(cockpit_tier_60s::PUBLISH, "SP_PROBE=1\n").map(|_| ()),
     }]
 }
 
@@ -1669,7 +1659,6 @@ mod tests {
         let run = cockpit_collect::io::try_run_dir().unwrap();
         s.world.run_dir = run.clone();
         s.world.mail = dir.join("mail");
-        s.world.ctx_status_dir = dir.join("ctx");
         s.task_config
             .insert("SPIRA_MAIL".into(), s.world.mail.display().to_string());
         s.task_config.insert(

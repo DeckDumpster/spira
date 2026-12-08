@@ -4,39 +4,16 @@ license.workspace = true
 version = "1.0.0"
 edition = "2021"
 autotests = false
-description = "ctx-meter — the status line and the cockpit's context meter in one process that starts no other. Replaces spira/ctx-meter.sh."
+description = "ctx-meter — duration and clock-time formats, write-by-rename and the client's project-directory name, shared by the cockpit and the scheduler."
 
 [lib]
 path = "src/lib.rs"
 
-[[bin]]
-name = "ctx-meter"
-path = "src/main.rs"
-test = false
-
-[[test]]
-name = "as_client"
-path = "tests/as_client.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "no_spawn"
-path = "tests/no_spawn.rs"
-required-features = ["integration"]
-
 [features]
-integration = ["release/integration", "spira-config/integration", "spira-otel/integration", "testkit/integration", "system-paths/integration", "spira-test-id/integration"]
+integration = ["spira-test-id/integration"]
 
 [dependencies]
 libc = "0.2"
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
-sha2 = { version = "0.10", features = ["compress"] }
-spira-config = { path = "../spira-config" }
-spira-otel = { path = "../spira-otel" }
 
 [dev-dependencies]
-release = { path = "../release" }
 spira-test-id = { path = "../spira-test-id" }
-system-paths = { path = "../system-paths" }
-testkit = { path = "../testkit" }

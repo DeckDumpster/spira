@@ -30,3 +30,8 @@ statement = "The Claude Code SessionStart hook, run as its registered command un
 id = "UC-operator-launchers-06"
 tier = "T3"
 statement = "The Claude Code status-line meter, run as its registered command under the client's minimal environment (no Spira variable at all), runs and exits 0."
+
+[use_case.uncovered]
+reason = "retired: release session-hook registers no statusLine command."
+date = "2026-12-08"
+bead = "sp-ud7p43"
