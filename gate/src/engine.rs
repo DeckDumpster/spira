@@ -246,19 +246,15 @@ fn red_rerun_command(comp: &Composition, out: &str) -> String {
     else {
         return String::new();
     };
-    let rerunnable = |t: &&String| {
-        t.chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
-    };
     let failed = parse::failed_tests(out);
     let nextest: Vec<String> = parse::failed_nextest(out)
         .into_iter()
-        .filter(|t| rerunnable(&t))
+        .filter(|t| rerunnable(t))
         .collect();
     let libtest: Vec<String> = failed
         .iter()
         .filter(|t| !parse::failed_nextest(out).contains(t))
-        .filter(rerunnable)
+        .filter(|t| rerunnable(t))
         .cloned()
         .collect();
     compose::unit_rerun_command(
@@ -270,6 +266,40 @@ fn red_rerun_command(comp: &Composition, out: &str) -> String {
     )
 }
 
+/// A test name that can be quoted into a rerun's filter.
+fn rerunnable(test: &str) -> bool {
+    test.chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
+}
+
+/// What a judge's rerun of `tests` runs: only the binaries `out` shows them red in; `whole`, the
+/// gate's own rerun, when nextest named none for one of them (a libtest red) or there is no rerun
+/// to narrow.
+fn narrowed_rerun(out: &str, tests: &[String], whole: &str) -> String {
+    let reds: Vec<(&str, &str)> = out
+        .lines()
+        .filter_map(spira_config::unit_tier::nextest_red_in)
+        .collect();
+    let mut binaries: Vec<(&str, Vec<&str>)> = Vec::new();
+    for test in tests {
+        let mut named = reds.iter().filter(|(_, n)| n == test).peekable();
+        if whole.is_empty() || !rerunnable(test) || named.peek().is_none() {
+            return whole.to_string();
+        }
+        for (binary, name) in named {
+            match binaries.iter_mut().find(|(b, _)| b == binary) {
+                Some((_, names)) if names.contains(name) => {}
+                Some((_, names)) => names.push(name),
+                None => binaries.push((binary, vec![name])),
+            }
+        }
+    }
+    if binaries.is_empty() {
+        return whole.to_string();
+    }
+    compose::judge_rerun_command(&binaries)
+}
+
 /// The one discriminating rerun of a red unit test phase (DESIGN.md "The rerun of a red test"):
 /// the failing tests run once more on the same tree under the same nextest config. A test
 /// green on the rerun is handed to the gate judge: only its `test` ruling files the fix bead and
@@ -277,7 +307,7 @@ fn red_rerun_command(comp: &Composition, out: &str) -> String {
 /// ruling is the branch's red. `Err` is a verdict that ends the trial.
 fn rerun_red_tests<W: World>(
     w: &W,
-    at: RerunScope,
+    mut at: RerunScope,
     name: &str,
     cmd: &str,
 ) -> Result<RerunNote, Verdict> {
@@ -382,8 +412,8 @@ fn rerun_red_tests<W: World>(
         } else {
             "red, then green"
         };
-        let (ruled, secs) = judge_cleared(w, &at, &t, &again, &rerun_cmd);
-        *at.test_secs += secs;
+        let judge_cmd = narrowed_rerun(at.out, std::slice::from_ref(&t), &rerun_cmd);
+        let ruled = judge_cleared(w, &mut at, &t, &again, &judge_cmd);
         let relabel = |reruns: &mut Vec<String>, to: &str| {
             let green = format!("{t}:{first}/green");
             for e in reruns.iter_mut().filter(|e| **e == green) {
@@ -499,33 +529,29 @@ fn capture_lines(out: &str, test: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The gate judge's ruling on one test the rerun cleared. Its reruns run the gate's failing tests
-/// on the branch tree or the base tree, and the tree is put back at the branch's after. Err is no
+/// The phases a judge session leaves in `gate.log`: its wall, and its reruns' wall within it.
+fn judge_phases(session: u64, reruns: u64) -> [(String, u64); 2] {
+    [("judge".into(), session), ("judge-rerun".into(), reruns)]
+}
+
+/// The gate judge's ruling on one test the rerun cleared. Its reruns run `rerun_cmd` on the
+/// branch tree or the base tree, and the tree is put back at the branch's after. Err is no
 /// verdict, including a diff or history the judge could not be handed.
 fn judge_cleared<W: World>(
     w: &W,
-    at: &RerunScope,
+    at: &mut RerunScope,
     test: &str,
     again: &str,
     rerun_cmd: &str,
-) -> (Result<FlipJudged, String>, u64) {
-    let Ok(deadline_secs) = at.judge_deadline.clone() else {
-        return (Err(at.judge_deadline.clone().unwrap_err()), 0);
-    };
-    let diff = match w.diff_text(at.repo_path, at.base_rev, at.rev) {
-        Ok(d) => d,
-        Err(e) => return (Err(format!("the diff could not be read: {e}")), 0),
-    };
+) -> Result<FlipJudged, String> {
+    let deadline_secs = at.judge_deadline.clone()?;
+    let diff = w
+        .diff_text(at.repo_path, at.base_rev, at.rev)
+        .map_err(|e| format!("the diff could not be read: {e}"))?;
     let history = match crate::ports::flip_test_id(test) {
-        Some(id) => match w.registry_history(&id) {
-            Ok(h) => h,
-            Err(e) => {
-                return (
-                    Err(format!("the registry history could not be read: {e}")),
-                    0,
-                )
-            }
-        },
+        Some(id) => w
+            .registry_history(&id)
+            .map_err(|e| format!("the registry history could not be read: {e}"))?,
         None => String::new(),
     };
     let (secs, moved) = (std::cell::Cell::new(0u64), std::cell::Cell::new(false));
@@ -552,6 +578,7 @@ fn judge_cleared<W: World>(
         capture_lines(at.out, test),
         parse::tail_bytes(at.out, 8000)
     );
+    let asked_at = w.now();
     let ruled = w.judge_flip(&FlipAsk {
         bead: at.bead,
         tip: at.rev,
@@ -564,6 +591,9 @@ fn judge_cleared<W: World>(
         deadline_secs,
         rerun: &rerun_on,
     });
+    let session = w.now().saturating_sub(asked_at);
+    at.phases.extend(judge_phases(session, secs.get()));
+    *at.test_secs += secs.get();
     if moved.get() {
         if let Err(e) = w.checkout(at.repo_path, at.tree, at.rev, at.want) {
             w.eprint(&format!(
@@ -572,7 +602,7 @@ fn judge_cleared<W: World>(
             ));
         }
     }
-    (ruled, secs.get())
+    ruled
 }
 
 struct Shared {
@@ -2187,7 +2217,11 @@ impl<'w, W: World> Trial<'w, W> {
             .then(|| self.shared_unit_red(&out, &tiers))
             .flatten()
         {
-            let rerun_cmd = red_rerun_command(&comp, &out);
+            let rerun_cmd = narrowed_rerun(
+                &out,
+                &parse::failed_tests(&out),
+                &red_rerun_command(&comp, &out),
+            );
             let rerun_timeout = eff(self.s.test_secs);
             let base_result = if base_out.trim().is_empty() {
                 format!("{base} gave no result: its tests were not run")
@@ -2214,7 +2248,8 @@ impl<'w, W: World> Trial<'w, W> {
                 format!("exit {rc}\n{}", parse::tail_bytes(&o, 8000))
             };
             let asked = judge_deadline(ctx.var(JUDGE_DEADLINE_KEY)).and_then(|deadline_secs| {
-                w.gate_judge(&JudgeAsk {
+                let asked_at = w.now();
+                let ruled = w.gate_judge(&JudgeAsk {
                     bead: &self.s.bead,
                     tip: &self.s.branch_tip,
                     repo: &repo,
@@ -2223,7 +2258,12 @@ impl<'w, W: World> Trial<'w, W> {
                     base_result: &base_result,
                     deadline_secs,
                     rerun: &rerun_on,
-                })
+                });
+                let session = w.now().saturating_sub(asked_at);
+                self.s
+                    .phases
+                    .extend(judge_phases(session, judge_secs.get()));
+                ruled
             });
             self.s.test_secs += judge_secs.get();
             if moved.get() {
