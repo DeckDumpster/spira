@@ -37,6 +37,9 @@ impl std::str::FromStr for Class {
 /// The test registry's deny list, retained: `{digest, at}`, published by the write that changed it.
 pub const DENY_LIST: &str = "registry/denylist";
 
+/// The store server has bound its socket, retained: `{release, at}`.
+pub const SERVE_LC: &str = "serve/spira-lc";
+
 /// The store server took its writer-grant verdict again, retained: `{at}`.
 pub const WRITER_GRANTS: &str = "serve/writer-grants";
 
