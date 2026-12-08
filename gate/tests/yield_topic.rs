@@ -3,7 +3,6 @@
 
 #[macro_use]
 extern crate spira_test_id;
-use std::path::Path;
 use testkit::TempDir;
 
 #[test_id(ti0o8d1)]
@@ -14,7 +13,7 @@ fn the_gates_yield_call_publishes_each_change_to_its_record_retained() {
     // yield.sh beside a `lib.sh` that only names the run directory: configuration resolution
     // is not what this test is about.
     let script = root.path().join("yield.sh");
-    let spira = Path::new(env!("CARGO_MANIFEST_DIR")).join("../spira");
+    let spira = testkit::manifest_dir().join("../spira");
     std::fs::copy(spira.join("yield.sh"), &script).unwrap();
     std::fs::write(
         root.path().join("lib.sh"),
