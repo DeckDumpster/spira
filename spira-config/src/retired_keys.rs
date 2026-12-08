@@ -1086,4 +1086,19 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "view_session", bead: "sp-8ofaek" },
     RetiredKey { key: "runtime_view_secs", bead: "sp-8ofaek" },
     RetiredKey { key: "cockpit_host", bead: "sp-8ofaek" },
+        key: "view",
+        bead: "sp-8ofaek",
+    },
+    RetiredKey {
+        key: "view_session",
+        bead: "sp-8ofaek",
+    },
+    RetiredKey {
+        key: "runtime_view_secs",
+        bead: "sp-8ofaek",
+    },
+    RetiredKey {
+        key: "cockpit_host",
+        bead: "sp-8ofaek",
+    },
 ];

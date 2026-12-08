@@ -91,7 +91,6 @@ fn pool_caps(
     Ok(caps)
 }
 
-
 fn num<T: std::str::FromStr + PartialOrd + Default>(key: &str, raw: &str) -> Result<T, String> {
     raw.trim()
         .parse::<T>()
@@ -677,6 +676,7 @@ mod tests {
         );
     }
 
+    #[test_id(t6m0v8k)]
     #[test]
     fn the_inflight_marker_needs_the_runtime_directory_the_environment_names() {
         let s = Settings::from_lookup(&lookup("7")).unwrap();
@@ -850,10 +850,7 @@ mod tests {
             .map(|r| (r.name, r.mode))
             .filter(|(_, m)| *m == runtime::Mode::Observe)
             .collect();
-        assert_eq!(
-            modes,
-            [("design-asks".to_string(), runtime::Mode::Observe)]
-        );
+        assert_eq!(modes, [("design-asks".to_string(), runtime::Mode::Observe)]);
         assert_eq!(s.control_socket, PathBuf::from("d/control.sock"));
         assert_eq!(s.world.control_socket, s.control_socket);
         let base = lookup("7");

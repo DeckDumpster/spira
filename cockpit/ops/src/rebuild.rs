@@ -728,7 +728,10 @@ mod tests {
         let (fail, out) = verified(&w);
         assert_eq!(fail, 0, "{out}");
         let calls = w.fake.calls();
-        assert!(calls.iter().any(|c| c.starts_with("layout up")), "{calls:?}");
+        assert!(
+            calls.iter().any(|c| c.starts_with("layout up")),
+            "{calls:?}"
+        );
         for call in &calls {
             assert!(
                 !call.starts_with("link-window") && !call.starts_with("kill-session"),

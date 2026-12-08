@@ -18,7 +18,7 @@ fn main() -> std::process::ExitCode {
                 "post" | "reply" | "comment" | "seen" | "verdict" | "close" | "status"
             )
         })
-            .unwrap_or("none"),
+        .unwrap_or("none"),
     );
     let margin: Box<dyn margin_client::Margin> =
         match margin_client::HttpMargin::configured(spira_config::process::cfg) {

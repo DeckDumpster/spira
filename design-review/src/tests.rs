@@ -229,7 +229,10 @@ fn closing_a_margin_review_says_closed_on_its_topic_once() {
     assert_eq!(go(&f, &["close", "--page", PAGE], "").code, 0);
     assert_eq!(go(&f, &["close", "--page", PAGE], "").code, 0);
     let said = f.said.borrow();
-    let kinds: Vec<&str> = said.iter().filter_map(|(_, v)| v["kind"].as_str()).collect();
+    let kinds: Vec<&str> = said
+        .iter()
+        .filter_map(|(_, v)| v["kind"].as_str())
+        .collect();
     assert_eq!(kinds, ["opened", "closed"]);
     assert!(said
         .iter()

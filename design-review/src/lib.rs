@@ -417,8 +417,8 @@ fn last_seen(r: &Record, ports: &Ports) -> Result<Option<String>, String> {
         "--kinds",
         REVIEW_SEEN.as_str(),
     ];
-    let rows: Vec<serde_json::Value> = serde_json::from_str(&store_call(ports, &argv)?)
-        .map_err(|e| format!("fact list: {e}"))?;
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(&store_call(ports, &argv)?).map_err(|e| format!("fact list: {e}"))?;
     Ok(rows
         .last()
         .and_then(|f| f["new_value"].as_str())
@@ -438,13 +438,18 @@ fn open_review(page: Option<&String>, ports: &Ports) -> Result<Record, Outcome> 
 
 fn comment(f: &Flags, ports: &Ports) -> Outcome {
     let need = |name: &str| f.get(name).map(|v| v.trim()).filter(|v| !v.is_empty());
-    let (Some(id), Some(author), Some(anchor)) =
-        (need("--id"), need("--author"), need("--anchor"))
+    let (Some(id), Some(author), Some(anchor)) = (need("--id"), need("--author"), need("--anchor"))
     else {
-        return refuse(2, "--id, --author and --anchor (the text commented on) are required");
+        return refuse(
+            2,
+            "--id, --author and --anchor (the text commented on) are required",
+        );
     };
     if id.chars().count() > ID_MAX || id.chars().any(char::is_control) {
-        return refuse(2, &format!("--id is one line of at most {ID_MAX} characters"));
+        return refuse(
+            2,
+            &format!("--id is one line of at most {ID_MAX} characters"),
+        );
     }
     if ports.stdin.trim().is_empty() {
         return refuse(2, "the comment is empty; give its text on stdin");

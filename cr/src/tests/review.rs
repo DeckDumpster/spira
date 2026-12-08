@@ -2031,7 +2031,8 @@ fn a_reviews_publish_and_close_are_said_on_its_topic_and_a_broker_that_refuses_o
     let o = down.open_and_seal();
     assert_eq!(o.code, 0, "{}", o.stderr);
     assert!(
-        o.stderr.contains("review/001 was not published: broker down"),
+        o.stderr
+            .contains("review/001 was not published: broker down"),
         "{}",
         o.stderr
     );

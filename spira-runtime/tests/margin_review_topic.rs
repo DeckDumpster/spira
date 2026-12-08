@@ -28,14 +28,19 @@ fn reader() -> String {
             let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
             let request = lines.next().unwrap().unwrap();
             while lines.next().is_some_and(|l| !l.unwrap().is_empty()) {}
-            let body = match request.split_whitespace().nth(1).unwrap() {
-                "/api/collections/c1" => {
+            let route = request
+                .split_whitespace()
+                .nth(1)
+                .unwrap()
+                .trim_start_matches('/');
+            let body = match route {
+                "api/collections/c1" => {
                     r#"{"title":"t","state":"open","updated_at":1,"documents":[{"id":"d1","version_id":5,"path":"src/a.rs","version":1}]}"#
                 }
-                "/api/threads/t1" => {
+                "api/threads/t1" => {
                     r#"{"id":"t1","version_id":5,"first_line":2,"last_line":2,"comments":[{"id":"m1","author":"reader","body":"why two?","created_at":1}]}"#
                 }
-                "/api/documents/d1/versions/1" => r#"{"text":"one\ntwo\nthree\n"}"#,
+                "api/documents/d1/versions/1" => r#"{"text":"one\ntwo\nthree\n"}"#,
                 other => panic!("unexpected read {other}"),
             };
             write!(
@@ -127,10 +132,7 @@ fn a_comment_in_the_change_feed_is_published_on_its_review_and_sends_no_mail() {
         .run(DELIVER, &EffectSpec::keyed(DELIVER, "k", &asked[0], 60_000))
         .unwrap();
 
-    assert!(
-        !dir.path().join("mail").exists(),
-        "the comment was mailed"
-    );
+    assert!(!dir.path().join("mail").exists(), "the comment was mailed");
     let held = broker.retained("review/margin-c1");
     assert_eq!(held.len(), 1, "nothing published: {held:?}");
     let v: serde_json::Value = serde_json::from_str(&held[0].1).unwrap();

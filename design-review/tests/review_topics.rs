@@ -77,15 +77,7 @@ impl Fx {
     fn comment(&self, id: &str) {
         let o = self.go(
             &[
-                "comment",
-                "--page",
-                PAGE,
-                "--id",
-                id,
-                "--author",
-                "operator",
-                "--anchor",
-                "body",
+                "comment", "--page", PAGE, "--id", id, "--author", "operator", "--anchor", "body",
             ],
             "make it shorter",
         );

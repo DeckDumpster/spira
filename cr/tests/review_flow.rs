@@ -94,10 +94,7 @@ fn seal_posts_the_source_commit_bytes_after_the_ref_moved_and_says_the_review_op
             status_limit: 10,
         },
         env_seed: None,
-        say: spira_pub::review::say_on(
-            spira_pub::report::Bus::At(broker.socket().into()),
-            "cr",
-        ),
+        say: spira_pub::review::say_on(spira_pub::report::Bus::At(broker.socket().into()), "cr"),
     };
     let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let o = run(

@@ -10,11 +10,11 @@ use runtime::ports::{Proc, SysProc};
 use serde_json::Value;
 use spira_config::nonwork::{status_args, Kind, Which};
 
-use crate::review_topics::{self, SayReview};
 use crate::forge::{self, slug, Forge};
 use crate::forge::{
     acceptance_failure_lines_from, acceptance_run_from, deploy_run_from, failure_lines_from, Get,
 };
+use crate::review_topics::{self, SayReview};
 use crate::watchers::asks;
 use crate::watchers::bead_sweep::{self, Bead, Repair, Repaired, Reservation, Row, Stop};
 use crate::watchers::brain_dirty;
@@ -6042,7 +6042,10 @@ mod margin_deliver_tests {
             run_dir: t.path().into(),
             ..World::default()
         };
-        assert_eq!(w.margin_publish(&hear(&Said::default()), &input).unwrap(), "not a code review");
+        assert_eq!(
+            w.margin_publish(&hear(&Said::default()), &input).unwrap(),
+            "not a code review"
+        );
         assert_eq!(crate::sources::margin_changed::resume_point(t.path()), 2);
     }
 

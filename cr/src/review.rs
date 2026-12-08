@@ -95,7 +95,9 @@ fn say(number: u32, value: serde_json::Value, ports: &Ports) -> String {
     let topic = spira_pub::review::topic(&format!("{number:03}"));
     (ports.say)(&topic, &value)
         .err()
-        .map_or_else(String::new, |e| format!("cr: {topic} was not published: {e}\n"))
+        .map_or_else(String::new, |e| {
+            format!("cr: {topic} was not published: {e}\n")
+        })
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
