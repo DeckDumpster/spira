@@ -623,8 +623,10 @@ mod tests {
         let a = spira_config::process::with_fresh(|| call_argv(&dir, "stretchy", None)).unwrap();
         let a = a.expect("argv");
         assert!(
-            a.iter().any(|f| f == "--property=TimeoutStartSec=3600"),
-            "{a:?}"
+            !a.iter()
+                .any(|f| f.starts_with("--property=TimeoutStartSec=")
+                    || f.starts_with("--property=RuntimeMaxSec=")),
+            "the session clock is the only cap: a unit bound counts compile time: {a:?}"
         );
         assert!(a.iter().any(|f| f == "--property=CPUWeight=37"), "{a:?}");
         let stop_post = format!(

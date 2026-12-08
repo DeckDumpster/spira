@@ -188,7 +188,8 @@ pub fn deadline_brief(at: Option<i64>, now: i64, hms: Option<String>) -> String 
                 "**This session is killed at {when} — {} seconds from now.**
 The kill comes from outside the session, on a clock, and it is a wall rather than a request:
 work in progress is discarded and anything you learned that is not written down goes with it.
-Do not estimate what is left — read it, as often as you need to:
+Time a `work test` spends compiling does not count, so each compile moves the kill that much
+later. Do not estimate what is left — read it, as often as you need to:
 
     echo $(( {at} - $(date +%s) ))",
                 at - now
@@ -1542,7 +1543,9 @@ mod tests {
             ),
         ];
         let b = send_back_brief(&sends, &[], &["B"]);
-        let (lead, earlier) = b.split_once("### Earlier send-backs").expect("both are told");
+        let (lead, earlier) = b
+            .split_once("### Earlier send-backs")
+            .expect("both are told");
         assert!(
             lead.starts_with("## Sent back — the reason, verbatim")
                 && lead.contains("Merge conflict: the branch conflicted\n- docs/shared.md"),

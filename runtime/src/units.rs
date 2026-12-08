@@ -188,16 +188,16 @@ impl UnitProps {
     }
 }
 
-/// The properties every dwarf call starts under: the rune's `RUNE_TIMEOUT_SECONDS` as
-/// `TimeoutStartSec`, `cpu_weight` (`SPIRA_BUILD_CPU_WEIGHT`) as `CPUWeight`, no IO class or weight
+/// The properties every dwarf call starts under: no time bound (the session's cap is the
+/// dwarf's own clock, which stands still while a compile runs; a unit's would not, so
+/// `RUNE_TIMEOUT_SECONDS` is only refused here when it is not seconds), `cpu_weight` (`SPIRA_BUILD_CPU_WEIGHT`) as `CPUWeight`, no IO class or weight
 /// (a builder competes for the disk as its gate does), no `ExecStopPost`.
 pub fn dwarf_props(timeout_secs: &str, cpu_weight: u64) -> std::result::Result<UnitProps, String> {
-    let secs: u64 = timeout_secs
+    timeout_secs
         .trim()
-        .parse()
+        .parse::<u64>()
         .map_err(|_| format!("RUNE_TIMEOUT_SECONDS must be whole seconds, got {timeout_secs:?}"))?;
     Ok(UnitProps {
-        start_timeout_ms: Some(secs * 1000),
         cpu_weight: Some(cpu_weight),
         ..UnitProps::default()
     })
@@ -3450,7 +3450,6 @@ mod tests {
         assert_eq!(
             p,
             UnitProps {
-                start_timeout_ms: Some(3_600_000),
                 cpu_weight: Some(20),
                 ..UnitProps::default()
             }

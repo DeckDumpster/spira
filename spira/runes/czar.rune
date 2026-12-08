@@ -68,7 +68,7 @@ RUNE_REACTIVE=1
 # 5 minutes while a queue event is open is a symptom of lane starvation, a calling
 # error, or a rate-limit pause. Note the gap on the bead; don't silently absorb it.
 
-# SESSION BUDGET. Eight minutes is the wall, enforced by systemd at RUNE_TIMEOUT_SECONDS.
+# SESSION BUDGET. Eight minutes is the wall, enforced by the dwarf at RUNE_TIMEOUT_SECONDS.
 # The czar must stop at 90 seconds remaining and write a handoff note: what it established,
 # what it was about to do, and what the correct next action is. Silence at the wall is the
 # defect this rule closes: four consecutive kills lost their state entirely.

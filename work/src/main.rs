@@ -677,6 +677,14 @@ fn cargo_metadata() -> Option<String> {
 /// `timeout`'s code for a deadline.
 const COMPILE_CUT: i32 = 124;
 
+/// Tells the session this runs in, if it has a cap, that a compile is running.
+fn mark_compile() -> Option<spira_config::compile_clock::Compiling> {
+    let marks = std::env::var_os(spira_config::compile_clock::DIR_ENV)?;
+    spira_config::compile_clock::begin(std::path::Path::new(&marks))
+        .inspect_err(|e| eprintln!("work test: this compile counts against the session's cap: {e}"))
+        .ok()
+}
+
 /// `work test [cargo test args]`: `work::test_plan`'s commands, each under the worktree's test
 /// sandbox. The first that fails ends the run with its code.
 fn test(args: &[String]) -> i32 {
@@ -769,6 +777,7 @@ fn test(args: &[String]) -> i32 {
         }
         let mut log = String::new();
         let mut compiling = true;
+        let mut mark = mark_compile();
         loop {
             let line = if compiling {
                 // Read the clock first: a compile that never stops printing is still cut.
@@ -783,6 +792,7 @@ fn test(args: &[String]) -> i32 {
                 Ok(line) => {
                     eprintln!("{line}");
                     compiling = compiling && !work::ends_compile(command, &line);
+                    mark = mark.filter(|_| compiling);
                     log.push_str(&line);
                     log.push('\n');
                 }
@@ -802,6 +812,7 @@ fn test(args: &[String]) -> i32 {
             }
         }
         let status = child.wait()?;
+        drop(mark);
         let ended = work::ended_at_deadline(&log, &deadlines);
         ended.iter().for_each(|l| eprintln!("{l}"));
         Ok::<_, std::io::Error>(

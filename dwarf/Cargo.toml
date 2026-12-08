@@ -63,3 +63,8 @@ required-features = ["integration"]
 name = "session_descendants"
 path = "tests/session_descendants.rs"
 required-features = ["integration"]
+
+[[test]]
+name = "session_clock"
+path = "tests/session_clock.rs"
+required-features = ["integration"]

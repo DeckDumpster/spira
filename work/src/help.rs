@@ -369,6 +369,7 @@ pub static ENTRIES: &[Entry] = &[
             "the build step runs whenever a selected crate declares test-bins, in the gate's words; a caller's own `--features integration` spelling is kept",
             "a failed build exits with its code and runs no tests; otherwise the exit code is nextest's",
             "a compile (the test-bins build, or the test compile up to nextest's `Starting` line) still running at `SPIRA_TESTENV_BUILD_HANG_SECS` seconds is ended with its process tree, named with the seconds and the key, and exits 124 with no test run; a missing or zero key is refused before any cargo command",
+            "in a session with a wall-clock cap, the cap's clock stands still while a compile step runs",
             "a test that runs past the gate's per-test deadline for its kind (the unit keys for `--lib`/`--bins`, the integration keys for `tests/` targets, `SPIRA_*_TEST_DEADLINE_*`) is ended with its process tree, named with the seconds, and the run exits non-zero; a missing or zero key is refused",
             "tests run under nextest, as the gate runs them: doctests are not run, and `--doc` is nextest's to refuse",
             "with no `-p` and a diff that touches no crate, it says so and exits 0",
