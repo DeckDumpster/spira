@@ -133,8 +133,8 @@ lifted it prints `reply: ask hold on <id> not lifted` and names the repair,
 and withdraws its hold. It refuses a work bead (`resolve closes an ask bead. To lift an ask hold on a work
 bead use reply`).
 
-The scheduler also closes an ask on its own when its stated clearing condition has become true or its
-verification command passes.
+The scheduler also withdraws an ask once its work item is landed, superseded or dropped, and closes one
+whose verification command passes. An ask that stops applying for any other reason waits for you.
 
 ## Stopping, draining and resuming
 
