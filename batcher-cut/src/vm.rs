@@ -263,6 +263,12 @@ fn rc_why(rc: i32) -> String {
     format!("rc {rc}")
 }
 
+/// Whether a probe's nextest output says no test ran: its filter matched nothing.
+fn ran_zero_tests(said: &str) -> bool {
+    let run = spira_config::unit_tier::timings(said);
+    run.summarized && run.tests == 0
+}
+
 /// What a testenv suite job's exit code says: 0 it passed, 1 it did not, anything else is a fault.
 pub fn suite_probe_result(rc: i32) -> Option<bool> {
     match rc {
@@ -823,6 +829,9 @@ impl<'a> VmRunner<'a> {
         let (job, ran) = self.run_probe(subset, build, scope);
         self.keep_probe_output(&job, build);
         let (found, why) = match ran {
+            Ok(rc) if verdict(rc) != Some(false) && ran_zero_tests(&self.probe_said) => {
+                (None, format!("{}: ran zero tests of {scope}", rc_why(rc)))
+            }
             Ok(rc) => match verdict(rc) {
                 Some(green) => (Some(green), String::new()),
                 None => (None, rc_why(rc)),
@@ -878,6 +887,7 @@ impl<'a> VmRunner<'a> {
     /// and reads its cargo output as what the probe said.
     fn keep_probe_output(&mut self, job: &str, build: &str) {
         self.probe_kept.clear();
+        self.probe_said.clear();
         if !matches!(build, "unit" | INTEGRATION_BUILD) {
             return;
         }
@@ -2253,6 +2263,115 @@ mod abandon_tests {
             ),
             "{answer}"
         );
+    }
+
+    /// Serves a mender's `unit-tests` rerun of `tests`, each probe job answered by `jobs`'
+    /// (rc, build output); returns the `build=` of every job requested, and the answer.
+    fn serve_test_rerun(
+        tests: &[&str],
+        jobs: &[(i32, &str)],
+    ) -> (Vec<String>, lifecycle::mending::ProbeAnswer) {
+        let conf_dir = testkit::TempDir::new("vm-conf");
+        let conf = spira_config::process::fixture_toml(conf_dir.path(), &[]);
+        let _conf = testkit::env(&[("SPIRA_TOML", conf.to_str())]);
+        let d = testkit::TempDir::new("vm-test-rerun");
+        let env = lifecycle_tests_env(d.path());
+        let repo = repo(d.path());
+        let _port = crate::gitport::Fake::install(|c| {
+            matches!(c.program.as_str(), "git" | "systemd-run").then(|| Ok(String::new()))
+        });
+        let mut r = VmRunner::new(&env, &repo, d.path(), "base", "r1", BTreeMap::new()).unwrap();
+        let members = [crate::judge::bare_member("sp-a", "sp-a")];
+        RoundRunner::set_members(&mut r, &members);
+        for (n, (rc, said)) in jobs.iter().enumerate() {
+            let res = r.spool.join("res").join(format!("b{}", n + 1));
+            fs::create_dir_all(&res).unwrap();
+            for build in ["unit", "integration"] {
+                fs::write(res.join(format!("{build}-tests.out")), said).unwrap();
+            }
+            fs::write(res.with_extension("done"), format!("rc={rc}\n")).unwrap();
+        }
+        let asked = d.path().join("probes");
+        fs::create_dir_all(&asked).unwrap();
+        let request = lifecycle::mending::ProbeRequest {
+            batch: "b1".into(),
+            pass: 1,
+            suite: "unit-tests".into(),
+            tests: tests.iter().map(|t| t.to_string()).collect(),
+            without: vec![],
+        };
+        fs::write(asked.join("1.req"), request.to_json()).unwrap();
+
+        batcher::drive::serve_probe_requests(&mut r, &asked, &members, None);
+
+        let builds = (1..)
+            .map_while(|n| fs::read_to_string(r.spool.join(format!("req/b{n}.req"))).ok())
+            .map(|req| {
+                let of = |k: &str| req.lines().find_map(|l| l.strip_prefix(k)).unwrap();
+                format!("{} {}", of("build="), of("suites="))
+            })
+            .collect();
+        let answer = fs::read_to_string(asked.join("1.ans")).unwrap();
+        (
+            builds,
+            lifecycle::mending::ProbeAnswer::from_json(&answer).unwrap(),
+        )
+    }
+
+    #[test_id(t0mqs2n)]
+    #[test]
+    fn a_menders_rerun_of_integration_tests_runs_the_integration_build() {
+        let (builds, _) = serve_test_rerun(
+            &["FAIL a::it x::one", "FAIL dir:b two"],
+            &[(0, ""), (0, "")],
+        );
+        assert_eq!(builds, ["integration integration"]);
+        let (builds, _) = serve_test_rerun(&["FAIL a::it x::one"], &[(0, "")]);
+        assert_eq!(builds, ["integration a=x::one"]);
+    }
+
+    #[test_id(tp5ftex)]
+    #[test]
+    fn a_menders_rerun_of_a_red_in_both_phases_runs_both_builds_and_is_red_if_either_is() {
+        let (builds, answer) = serve_test_rerun(
+            &["FAIL a x::lib", "FAIL b::bin/b x::bin", "FAIL c::it x::it"],
+            &[(0, ""), (5, "        FAIL [   1.0s] (1/1) c::it x::it\n")],
+        );
+        assert_eq!(builds, ["unit a=x::lib,b=x::bin", "integration c=x::it"]);
+        assert!(
+            matches!(&answer, lifecycle::mending::ProbeAnswer::Red { failed, kept }
+                if failed == &["x::it"] && kept.ends_with("b2")),
+            "{answer:?}"
+        );
+        let (_, answer) =
+            serve_test_rerun(&["FAIL a x::lib", "FAIL c::it x::it"], &[(0, ""), (2, "")]);
+        assert!(
+            matches!(&answer, lifecycle::mending::ProbeAnswer::NoVerdict { why, .. }
+                if why.contains("integration") && why.contains("rc 2")),
+            "one green phase does not make the red green: {answer:?}"
+        );
+    }
+
+    #[test_id(twjeken)]
+    #[test]
+    fn a_probe_that_ran_zero_tests_has_no_verdict_and_says_so() {
+        for (rc, said) in [
+            (
+                4,
+                "     Summary [   0.0s] 0 tests run: 0 passed, 9 skipped\nerror: no tests to run\n",
+            ),
+            (
+                0,
+                "     Summary [   0.0s] 0 tests run: 0 passed, 9 skipped\n",
+            ),
+        ] {
+            let (_, answer) = serve_test_rerun(&["FAIL a::it x::one"], &[(rc, said)]);
+            assert!(
+                matches!(&answer, lifecycle::mending::ProbeAnswer::NoVerdict { why, .. }
+                    if why.contains("ran zero tests")),
+                "rc {rc}: {answer:?}"
+            );
+        }
     }
 
     #[test_id(tbwfi8r)]

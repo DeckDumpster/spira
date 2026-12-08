@@ -462,6 +462,68 @@ pub enum RoundEnd {
 /// Flip judgements one round may take across its passes.
 pub const MAX_FLIP_JUDGEMENTS: usize = 2;
 
+/// The checks a rerun runs, each with the tests that are its own. A mender names a red of either
+/// test phase `unit-tests`, so the failing tests say which phases to run.
+fn rerun_checks<'a>(suite: &'a str, tests: &[String]) -> Vec<(&'a str, Vec<String>)> {
+    if !is_test_phase(suite) {
+        return vec![(suite, tests.to_vec())];
+    }
+    let (integration, unit): (Vec<String>, Vec<String>) = tests.iter().cloned().partition(|l| {
+        crate::unitattr::failing_words(l)
+            .is_some_and(|[_, binary, _]| crate::unitattr::is_integration_binary(binary))
+    });
+    let mut checks = vec![(UNIT_CHECK, unit), (INTEGRATION_CHECK, integration)];
+    checks.retain(|(_, tests)| !tests.is_empty());
+    if checks.is_empty() {
+        checks.push((suite, vec![]));
+    }
+    checks
+}
+
+/// Red when any check is red; green only when every check is.
+fn rerun<R: RoundRunner>(
+    runner: &mut R,
+    req: &lifecycle::mending::ProbeRequest,
+    members: &[Member],
+    graph: Option<&PackageGraph>,
+) -> lifecycle::mending::ProbeAnswer {
+    use lifecycle::mending::ProbeAnswer;
+    let (mut failed, mut red_kept, mut kept) = (vec![], vec![], vec![]);
+    let (mut red, mut untold) = (false, false);
+    for (check, tests) in rerun_checks(&req.suite, &req.tests) {
+        let scope = unitattr::rerun_scope(&tests, graph);
+        let found = runner.filter_green_in(check, &scope, members);
+        let output = Some(runner.probe_kept()).filter(|k| !k.is_empty());
+        match found {
+            Some(false) => {
+                red = true;
+                failed.extend(runner.probe_failed());
+                red_kept.extend(output);
+            }
+            found => {
+                untold |= found.is_none();
+                kept.extend(output);
+            }
+        }
+    }
+    let why = runner.probe_faults().join("; ");
+    if red {
+        ProbeAnswer::Red {
+            failed,
+            kept: red_kept.join(" "),
+        }
+    } else if untold {
+        ProbeAnswer::NoVerdict {
+            why,
+            kept: kept.join(" "),
+        }
+    } else {
+        ProbeAnswer::Green {
+            kept: kept.join(" "),
+        }
+    }
+}
+
 /// Runs each rerun a mender left in `dir` that has no answer yet, on the base plus the members
 /// it does not remove, and writes the answer beside the request.
 pub fn serve_probe_requests<R: RoundRunner>(
@@ -470,7 +532,7 @@ pub fn serve_probe_requests<R: RoundRunner>(
     members: &[Member],
     graph: Option<&PackageGraph>,
 ) {
-    use lifecycle::mending::{ProbeAnswer, ProbeRequest};
+    use lifecycle::mending::ProbeRequest;
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -496,20 +558,7 @@ pub fn serve_probe_requests<R: RoundRunner>(
             .filter(|m| !req.without.contains(&m.id))
             .cloned()
             .collect();
-        let scope = unitattr::rerun_scope(&req.tests, graph);
-        let found = runner.filter_green_in(&req.suite, &scope, &subset);
-        let kept = runner.probe_kept();
-        let answer = match found {
-            Some(true) => ProbeAnswer::Green { kept },
-            Some(false) => ProbeAnswer::Red {
-                failed: runner.probe_failed(),
-                kept,
-            },
-            None => ProbeAnswer::NoVerdict {
-                why: runner.probe_faults().join("; "),
-                kept,
-            },
-        };
+        let answer = rerun(runner, &req, &subset, graph);
         let tmp = path.with_extension("ans.tmp");
         if std::fs::write(&tmp, answer.to_json())
             .and_then(|()| std::fs::rename(&tmp, &answer_path))
@@ -587,12 +636,13 @@ fn refused(reason: String) -> String {
 }
 
 pub fn is_test_phase(name: &str) -> bool {
-    matches!(name, "unit-tests" | "integration-tests")
+    matches!(name, UNIT_CHECK | INTEGRATION_CHECK)
 }
 
-/// The mending row a red is carried by: both test phases are one `unit-tests` failure.
-/// The check both test phases are asked about and proven by.
+/// The check both test phases are asked about and proven by: the mending row carries either
+/// phase's red as this one.
 const UNIT_CHECK: &str = "unit-tests";
+const INTEGRATION_CHECK: &str = "integration-tests";
 
 fn mender_row(red: &str) -> &str {
     if is_test_phase(red) {
