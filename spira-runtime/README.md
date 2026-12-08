@@ -233,7 +233,7 @@ from the snapshot and its saved state and requests `watch.publish`.
 | `asks` | `planning/`, `lifecycle/`, cadence | an open question the store already settles | `watch/asks/<ask>-<hash>` |
 | `design-asks` | same | a design document in draft or review that no open question names | `watch/design-asks/all` |
 | `brain-dirty` | cadence | a wiki path uncommitted past `SPIRA_BRAIN_DIRTY_AGE` | `watch/brain-dirty/all` |
-| `writer-grants` | store socket, activation lock, `serve/writer-grants` | the store's content writer lacks a grant, or grants are unreadable with no activation under way | `watch/writer-grants/all` |
+| `writer-grants` | `serve/spira-lc`, activation lock, `serve/writer-grants` | the store's content writer lacks a grant, or grants are unreadable with no activation under way | `watch/writer-grants/all` |
 | `wake-audit` | cadence | folds the engine's missed wake-ups: one report per cause | `watch/wake-audit/event` |
 | `duties` | `lifecycle/`, `duties/` | marks a WAITING `item-state` duty DUE when its item reaches the state, and any open duty overdue at its deadline | `duty/<owner>/<id>` |
 | `supersede-duty` | `lifecycle/`, `readiness/` | adjudicates each supersede request: supersedes the bead when its successor landed, else lifts the hold | `watch/supersede-duty/<id>` |
