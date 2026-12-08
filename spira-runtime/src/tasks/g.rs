@@ -65,7 +65,7 @@ pub static TASKS: &[Task] = &[
         files: |s| cockpit::tier_files(cockpit_tier_5s::PROBES, s),
         units: |_| vec![cockpit::ANY_UNIT.to_string()],
         forge: &[],
-        topics: &[super::ALL_REF_TOPICS],
+        topics: &[super::ALL_REF_TOPICS, spira_pub::topics::WORLD_STATE],
         period: None,
         effects: cockpit_tier_5s::EFFECTS,
         runners: &[
@@ -351,6 +351,8 @@ pub mod cockpit {
                     .filter(|p| p != &own_publish),
             );
         }
+        let published = crate::tasks::published_files(s);
+        all.retain(|p| !published.contains(p));
         all.sort();
         all.dedup();
         all
@@ -1839,6 +1841,8 @@ mod tests {
                         .filter(|p| p != &w.run.join("cockpit.env")),
                 );
             }
+            let published = crate::tasks::published_files(&w.s);
+            want.retain(|p| !published.contains(p));
             want.sort();
             want.dedup();
             let got = (row(name).files)(&w.s);
@@ -1857,7 +1861,9 @@ mod tests {
                 (row(name).files)(&w.s)
             )
         };
-        declared(cockpit_tier_5s::NAME, run.join("world.halted"));
+        assert!(row(cockpit_tier_5s::NAME)
+            .topics
+            .contains(&spira_pub::topics::WORLD_STATE));
         assert!(
             !(row(cockpit_tier_5s::NAME).files)(&w.s).contains(&run.join("cockpit.env")),
             "the 5 s tier would wake on its own publish"

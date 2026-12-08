@@ -1191,3 +1191,42 @@ fn a_dwarf_that_survived_the_kill_leaves_its_containers_alone() {
     assert_eq!(left_running(&f).len(), 5, "{:?}", r.out);
     assert!(said(&r, "containers: left in place"), "{:?}", r.out);
 }
+
+#[cfg(feature = "integration")]
+#[test_id(tvo7qbk)]
+#[test]
+fn an_overload_slay_publishes_the_hold_it_places() {
+    let broker = testkit::broker::Broker::up();
+    let run = testkit::TempDir::new("slay-hold-topic");
+    let holds = OverloadHolds {
+        run: run.path(),
+        actor: || Ok("tester".into()),
+        to: spira_pub::report::Reporter {
+            bus: spira_pub::report::Bus::At(broker.socket().into()),
+            name: "slay".into(),
+        },
+    };
+    let f = Fake::new();
+    let ports = Ports {
+        git: &f,
+        beads: &f,
+        lc: &f,
+        dwarf: &f,
+        containers: &f,
+        procs: &f,
+    };
+    let ctx = Ctx {
+        run: run.path(),
+        submitted_label: "x",
+        store: "s",
+    };
+    let Ok(Parsed::Overload(a)) = parse_args(&argv(&["--bead", "sp-s1", "--overload"])) else {
+        panic!()
+    };
+    assert_eq!(slay_with(&ctx, &ports, &holds, &a, true).code, 0);
+    let standing = spira_config::holds::standing(run.path()).unwrap();
+    let (topic, value) = broker.retained("stop/#").remove(0);
+    assert_eq!(topic, format!("stop/{}", standing[0].id));
+    let said: spira_config::holds::Hold = serde_json::from_str(&value).unwrap();
+    assert_eq!(said, standing[0]);
+}

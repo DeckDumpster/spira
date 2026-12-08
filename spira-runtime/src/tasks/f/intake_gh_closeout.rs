@@ -75,11 +75,6 @@ pub fn revision(rows: &[gh_intake::ports::Pending]) -> String {
     parts.join(",")
 }
 
-/// The file `world.halted`: a halt ending is the cause that lets a held drain run.
-pub fn files(s: &crate::Settings) -> Vec<std::path::PathBuf> {
-    vec![s.world.run_dir.join("world.halted")]
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Decision {
     Skip(String),

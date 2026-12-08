@@ -26,6 +26,37 @@ pub mod f;
 pub mod g;
 pub mod h;
 
+/// The topic of the world's halt and drain, for a row that decides from them.
+pub const HEARS_WORLD: &[&str] = &[spira_pub::topics::WORLD_STATE];
+/// The topics of the scoped stops, overload holds and capacity pauses.
+pub const HEARS_STOPS: &[&str] = &[spira_pub::topics::STOPS];
+pub const HEARS_WORLD_AND_STOPS: &[&str] =
+    &[spira_pub::topics::WORLD_STATE, spira_pub::topics::STOPS];
+
+/// The run-directory entries whose change is said on a topic: a row that watches the directory
+/// is not woken by them.
+pub fn published_files(s: &Settings) -> Vec<std::path::PathBuf> {
+    let run = &s.world.run_dir;
+    let mut files = vec![spira_world::halt_stamp_in(run)];
+    files.extend(
+        spira_world::sysctl::PLANES
+            .iter()
+            .map(|p| run.join(format!("world.halted.{}", p.name()))),
+    );
+    files.extend(
+        [
+            "world.draining",
+            "world.reboot-drain",
+            "capacity-pause",
+            "capacity-pause.d",
+            "holds",
+            "scoped-stops",
+        ]
+        .map(|f| run.join(f)),
+    );
+    files
+}
+
 /// What a task reads from the store, so the engine can wake it on a change rather than poll.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reads {
@@ -392,12 +423,9 @@ fn brain_files(s: &Settings) -> Vec<std::path::PathBuf> {
     files
 }
 
-/// The files the bead sweep decides from besides the store: scoped stops, each repo's integrations record, the repo map.
+/// The files the bead sweep decides from besides the store: each repo's integrations record, the repo map.
 fn bead_sweep_files(s: &Settings) -> Vec<std::path::PathBuf> {
-    let mut files = vec![
-        s.world.run_dir.join("scoped-stops"),
-        s.world.repo_map.clone(),
-    ];
+    let mut files = vec![s.world.repo_map.clone()];
     files.extend(
         subdirs(&s.world.queue_dir)
             .into_iter()
@@ -489,7 +517,7 @@ pub static CORE: &[Task] = &[
         e.watch_track(&s.input);
         e.world.claim_count_snapshot()
     })], keys: &[&["SPIRA_RUNTIME_CLAIM_COUNT_SECS", "SPIRA_CLAIM_PAGE_EVERY"]], build: |s| s.claim_count.clone().registration() },
-    Task { name: bead_sweep::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "planning/"], looks: &["locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: bead_sweep::BeadSweep::boot, cadence_ms: |s| s.bead_sweep.interval_ms, files: bead_sweep_files, units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[bead_sweep::OBSERVE, bead_sweep::REPAIR, WATCH_PUBLISH], runners: &[(bead_sweep::OBSERVE, |e, _, s| {
+    Task { name: bead_sweep::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "planning/"], looks: &["locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: bead_sweep::BeadSweep::boot, cadence_ms: |s| s.bead_sweep.interval_ms, files: bead_sweep_files, units: |_| vec![], forge: &[], topics: HEARS_STOPS, period: None, effects: &[bead_sweep::OBSERVE, bead_sweep::REPAIR, WATCH_PUBLISH], runners: &[(bead_sweep::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.sweep_snapshot()
     }), (bead_sweep::REPAIR, |e, _, s| e.world.sweep_repair(&s.input))], keys: &[&["SPIRA_RUNTIME_BEAD_SWEEP_SECS", "SPIRA_BEAD_SWEEP_HOLD_MIN", "SPIRA_BEAD_SWEEP_REWORK_MIN", "SPIRA_BEAD_SWEEP_CERT_MIN", "SPIRA_BEAD_SWEEP_WAIT_MIN", "SPIRA_BEAD_SWEEP_BATCH_MIN", "SPIRA_SCOPED_STOP_REVIEW_SECS"]], build: |s| s.bead_sweep.clone().registration() },
@@ -505,7 +533,7 @@ pub static CORE: &[Task] = &[
     Task { name: standing::hold_sweep::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "planning/"], looks: &["locks/lifecycle/", "history/", "deliveries/", "asks/"] }, plane: runtime::Plane::Work, signal: &[], boot: standing::hold_sweep::HoldSweep::boot, cadence_ms: |_| 0, files: |s| vec![spira_config::hold_diagnosis::dir(&s.world.run_dir)], units: |_| vec![], forge: &[], topics: &[SPIRA_BRANCH_TOPICS], period: None, effects: &[standing::hold_sweep::OBSERVE, standing::hold_sweep::RECORD], runners: &[(standing::hold_sweep::OBSERVE, |e, _, s| e.hold_sweep_observe(&s.input)), (standing::hold_sweep::RECORD, |e, _, s| e.hold_sweep_record(&s.input))], keys: &[&["SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS], build: |s| standing::hold_sweep::HoldSweep { values: s.reconciler.values.clone() }.registration() },
     Task { name: standing::suspension_reminders::NAME, reads: Reads::Looks { wakes: &["lifecycle/"], looks: &["deliveries/", "readiness/", "locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: standing::suspension_reminders::SuspensionReminders::boot, cadence_ms: |_| 0, files: |s| s.reconciler.values.get("SPIRA_CTRL").map(std::path::PathBuf::from).into_iter().collect(), units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[standing::suspension_reminders::OBSERVE, standing::suspension_reminders::MAIL], runners: &[(standing::suspension_reminders::OBSERVE, |e, _, s| e.suspension_reminders_observe(&s.input)), (standing::suspension_reminders::MAIL, |e, k, s| e.suspension_reminder_mail(k, &s.input))], keys: &[&["SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS], build: |s| standing::suspension_reminders::SuspensionReminders { values: s.reconciler.values.clone() }.registration() },
     // Wakes on its store prefixes and file, and on the deadlines each look arms; each look appends one backlog sample to the baseline.
-    Task { name: reconciler_flow::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "planning/"], looks: &["readiness/", "locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: reconciler_flow::ReconcilerFlow::boot, cadence_ms: |s| s.reconciler_flow.look_gap_ms, files: |s| vec![s.world.run_dir.join("tsd/.bead-stage-checkpoint-lifecycle.json"), tsd::family_path(&s.world.run_dir, "slots"), s.world.run_dir.join("world.halted")], units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[reconciler_flow::OBSERVE, reconciler_flow::STATUS, reconciler_flow::MAIL], runners: &[(reconciler_flow::OBSERVE, |e, _, s| e.world.flow_snapshot(&s.input)), (reconciler_flow::STATUS, |e, _, s| e.world.flow_status(&s.input)), (reconciler_flow::MAIL, |e, _, s| e.concierge_note(&s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS", "SPIRA_FLOW_WINDOW_HOURS", "SPIRA_FLOW_BASELINE_HOURS", "SPIRA_FLOW_GRACE_SECS", "SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS", "SPIRA_FLOW_REWORK_WINDOW_HOURS", "SPIRA_FLOW_SENTINEL_PERIOD_SECS", "SPIRA_RECONCILER_SHADOW_KINDS"]], build: |s| s.reconciler_flow.clone().registration() },
+    Task { name: reconciler_flow::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "planning/"], looks: &["readiness/", "locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: reconciler_flow::ReconcilerFlow::boot, cadence_ms: |s| s.reconciler_flow.look_gap_ms, files: |s| vec![s.world.run_dir.join("tsd/.bead-stage-checkpoint-lifecycle.json"), tsd::family_path(&s.world.run_dir, "slots")], units: |_| vec![], forge: &[], topics: HEARS_WORLD, period: None, effects: &[reconciler_flow::OBSERVE, reconciler_flow::STATUS, reconciler_flow::MAIL], runners: &[(reconciler_flow::OBSERVE, |e, _, s| e.world.flow_snapshot(&s.input)), (reconciler_flow::STATUS, |e, _, s| e.world.flow_status(&s.input)), (reconciler_flow::MAIL, |e, _, s| e.concierge_note(&s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS", "SPIRA_FLOW_WINDOW_HOURS", "SPIRA_FLOW_BASELINE_HOURS", "SPIRA_FLOW_GRACE_SECS", "SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS", "SPIRA_FLOW_REWORK_WINDOW_HOURS", "SPIRA_FLOW_SENTINEL_PERIOD_SECS", "SPIRA_RECONCILER_SHADOW_KINDS"]], build: |s| s.reconciler_flow.clone().registration() },
 ];
 
 /// Every family's slice, in boot order. A new family file under `tasks/` joins here.
@@ -2188,8 +2216,6 @@ mod tests {
             "no registered repository: the object rows below would prove nothing"
         );
         let mut table: Vec<(&str, std::path::PathBuf)> = vec![
-            (a::sentinel_call::NAME, run.join("holds/standing/h1/record")),
-            (a::sentinel_call::NAME, run.join("capacity-pause.d/pause")),
             (
                 standing::hold_sweep::NAME,
                 run.join("hold-diagnosis/sp-a-poison-1.answer.json"),
@@ -2707,17 +2733,17 @@ mod tests {
             .unwrap()
             .wake
             .unwrap();
-        for file in [
-            tsd::family_path(&s.world.run_dir, "slots"),
-            s.world.run_dir.join("world.halted"),
-        ] {
-            assert!(
-                wake.files.contains(&file),
-                "{} is read and not watched: {:?}",
-                file.display(),
-                wake.files
-            );
-        }
+        let slots = tsd::family_path(&s.world.run_dir, "slots");
+        assert!(
+            wake.files.contains(&slots),
+            "{} is read and not watched: {:?}",
+            slots.display(),
+            wake.files
+        );
+        assert!(wake
+            .topics
+            .iter()
+            .any(|t| t == spira_pub::topics::WORLD_STATE));
         assert_eq!((wake.period_ms, wake.backstop_ms), (None, None));
     }
 

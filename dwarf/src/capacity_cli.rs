@@ -79,6 +79,7 @@ pub fn run(conf: &Conf, exec: &dyn Exec, now: i64, args: &[String]) -> i32 {
     };
     let rune_name = rune.as_deref().unwrap_or("");
     let default = conf.capacity_pause();
+    let bus = spira_pub::report::Bus::default();
     match verb {
         "paused" => {
             let accts: Vec<capacity::Account> = if dirs.is_empty() {
@@ -96,7 +97,7 @@ pub fn run(conf: &Conf, exec: &dyn Exec, now: i64, args: &[String]) -> i32 {
             };
             let mut states = vec![];
             for acct in &accts {
-                let v = capacity::check_and_probe(conf, exec, now, acct);
+                let v = capacity::check_and_probe(conf, exec, now, acct, &bus);
                 for l in &v.log {
                     eprintln!("{}", util::log_line(now, l));
                 }
@@ -136,6 +137,7 @@ pub fn run(conf: &Conf, exec: &dyn Exec, now: i64, args: &[String]) -> i32 {
                 conf.capacity_backoff(),
                 at,
                 why,
+                &bus,
             ) {
                 println!("{}", util::log_line(now, &line));
             }
@@ -163,15 +165,29 @@ pub fn run(conf: &Conf, exec: &dyn Exec, now: i64, args: &[String]) -> i32 {
             0
         }
         "pause-clear" => {
-            if args.iter().any(|a| a == "--all") {
-                let _ = std::fs::remove_file(&default);
-                let _ = std::fs::remove_dir_all(capacity::pause_dir(&default));
+            let to = spira_pub::report::Reporter {
+                bus: bus.clone(),
+                name: "dwarf".into(),
+            };
+            let lifted: Vec<std::path::PathBuf> = if args.iter().any(|a| a == "--all") {
+                std::fs::read_dir(capacity::pause_dir(&default))
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|e| e.path())
+                    .chain([default.clone()])
+                    .collect()
             } else if let Some(r) = &rune {
-                for f in capacity::rune_files(&default, r) {
-                    let _ = std::fs::remove_file(f);
-                }
+                capacity::rune_files(&default, r)
             } else {
-                let _ = std::fs::remove_file(&default);
+                vec![default.clone()]
+            };
+            for f in lifted {
+                let _ = std::fs::remove_file(&f);
+                spira_pub::standing::capacity(&to, &f);
+            }
+            if args.iter().any(|a| a == "--all") {
+                let _ = std::fs::remove_dir_all(capacity::pause_dir(&default));
             }
             0
         }

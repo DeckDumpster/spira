@@ -43,6 +43,23 @@ impl Dial {
     }
 }
 
+impl Dial {
+    /// A stop a task lifted, on its `stop/` topic. The file is already changed and stays the
+    /// truth, so a publish that fails is only logged.
+    pub fn say_stop(&self, (topic, value): (String, Option<serde_json::Value>)) {
+        let said = self.publisher("spira-runtime-stops").and_then(|p| {
+            match &value {
+                Some(v) => p.publish(spira_pub::Class::State, &topic, v)?,
+                None => p.clear(&topic)?,
+            }
+            p.flush(spira_pub::report::FLUSH)
+        });
+        if let Err(e) = said {
+            eprintln!("spira-runtime: {topic} not delivered: {e}");
+        }
+    }
+}
+
 impl Default for Dial {
     fn default() -> Dial {
         Dial::configured()

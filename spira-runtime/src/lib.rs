@@ -82,7 +82,9 @@ pub fn wake(t: &tasks::Task, s: &Settings) -> runtime::Wake {
     };
     let files = (t.files)(s);
     let ignored = if files.contains(&s.world.run_dir) {
-        tasks::a::idle_writes(s)
+        let mut ignored = tasks::a::idle_writes(s);
+        ignored.extend(tasks::published_files(s));
+        ignored
     } else {
         vec![]
     };

@@ -176,18 +176,6 @@ impl Beads for RealBeads {
     }
 }
 
-struct RealHolds<'a> {
-    run: &'a Path,
-}
-
-impl slay::Holds for RealHolds<'_> {
-    fn place(&self, bead: &str) -> Result<String, String> {
-        let who = spira_config::holds::actor()?;
-        let hold = spira_config::holds::Hold::overload(&who, bead, spira_config::holds::now_ms()?);
-        spira_config::holds::place(self.run, &hold).map(|()| hold.id)
-    }
-}
-
 struct RealGit {
     world: hel::real::Real,
 }
@@ -438,7 +426,12 @@ fn main() {
         store: &store,
     };
 
-    let report = slay::slay_with(&ctx, &ports, &RealHolds { run: &run }, &args, overload);
+    let holds = slay::OverloadHolds {
+        run: &run,
+        actor: spira_config::holds::actor,
+        to: spira_pub::report::Reporter::new("slay"),
+    };
+    let report = slay::slay_with(&ctx, &ports, &holds, &args, overload);
     for l in &report.out {
         println!("{l}");
     }

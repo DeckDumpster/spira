@@ -1104,7 +1104,6 @@ pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
         .map(|e| e.path())
         .filter(|p| p.is_dir());
     let mut out = vec![
-        run.join("world.halted"),
         run.join("release/machine"),
         spira_world::freeze::maintenance_path(run),
         pace,
@@ -2545,12 +2544,13 @@ mod tests {
         let long = readable(vec![bead("WORKING", since)]);
         let (t, mut rig) = booted_over(halted_at, vec![halt, long.clone(), long]);
         crate::fixture::fixture_config_door();
-        let marker = (t.files)(&crate::settings::fixture())
-            .into_iter()
-            .find(|f| f.ends_with("world.halted"))
-            .expect("the halt marker is declared");
+        assert!(t.topics.contains(&spira_pub::topics::WORLD_STATE));
+        let lifted = runtime::TopicChanged {
+            topic: spira_pub::topics::WORLD_STATE.into(),
+            payload: "{}".into(),
+        };
         rig.advance(10_000).unwrap();
-        rig.deliver_files(&[&marker.to_string_lossy()]).unwrap();
+        rig.deliver(runtime::TOPIC_STREAM, lifted.kind()).unwrap();
         rig.advance(310_000).unwrap();
         assert_eq!(stalls_found(&rig), 0, "a halt only just ended");
         let remaining = (halted_at + BOUND_S) * 1000 - rig.now();

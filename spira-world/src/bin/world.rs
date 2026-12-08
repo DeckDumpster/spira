@@ -65,6 +65,8 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
+use spira_pub::report::Reporter;
+use spira_pub::standing;
 use std::collections::BTreeSet;
 use std::env;
 use std::path::PathBuf;
@@ -110,6 +112,15 @@ fn drain_stamp_or_die() -> PathBuf {
 fn resolved_prod(home: &std::path::Path) -> PathBuf {
     let prod = spira_config::process::cfg("SPIRA_PROD").unwrap_or_else(|e| die(&e));
     spira_prod_or_home(home, &prod)
+}
+
+fn publisher() -> Reporter {
+    Reporter::new("world")
+}
+
+/// `world/state` as the stamps now stand.
+fn say_world(by: &str, why: &str) {
+    standing::world(&publisher(), &run_or_die(), by, why);
 }
 
 fn record_stop(
@@ -428,8 +439,17 @@ fn cmd_stop(args: &[String]) -> i32 {
     // every task's effects and keeps observing. The scheduler has no per-plane halt.
     let halt_failed =
         halts_work && !halt_scheduler(if why.is_empty() { "world stop" } else { &why });
+    say_world(
+        spira_world::stoprec::ACTOR,
+        if why.is_empty() { "unstated" } else { &why },
+    );
     if halts_work {
-        match spira_world::cutover::leave(&run) {
+        let held = spira_world::cutover::read(&run).ok().flatten();
+        let left = spira_world::cutover::leave(&run);
+        for o in held.iter().flat_map(|r| &r.stops) {
+            standing::repo_stop(&publisher(), &run, &o.repo);
+        }
+        match left {
             Ok(Some(rec)) => println!(
                 "spira: left cutover mode (store revision {}): lifted its stops on {} repo(s)",
                 rec.rev,
@@ -590,6 +610,7 @@ fn cmd_start(args: &[String]) -> i32 {
     if planes.contains(&Plane::Work) && !resume_scheduler() {
         degraded.push(format!("the scheduler did not take the resume; check: systemctl --user status spira-runtime{}.service", sfx_or_die()));
     }
+    say_world(spira_world::stoprec::ACTOR, "world start");
 
     if planes.contains(&Plane::Work) {
         let (lifted, failed) = spira_world::checkpoint::lift_all();
@@ -719,6 +740,7 @@ fn cmd_drain(args: &[String]) -> i32 {
     if !halt_scheduler(&drain_why) {
         eprintln!("spira: the drain stamp is written but the scheduler did not take the halt; rerun: {exe} drain");
     }
+    say_world(&drain.owner, &drain_why);
 
     let limit = if dslay { dtimeout } else { dfor };
     let mut notifier = spira_world::notice::Notifier::default();
@@ -873,6 +895,7 @@ fn cmd_resume() -> i32 {
     // A stopped world is lifted by `start`, never by `resume`: the scheduler stays halted
     // while the work plane's stamp is present.
     if halt_stamp_or_die().is_file() {
+        say_world(spira_world::stoprec::ACTOR, "world resume: still stopped");
         println!(
             "spira: {} — the world is stopped; the scheduler stays halted until: world.sh start",
             if was_draining {
@@ -894,6 +917,7 @@ fn cmd_resume() -> i32 {
         );
     }
     let resumed = resume_scheduler();
+    say_world(spira_world::stoprec::ACTOR, "world resume");
     if was_draining {
         println!("spira: calls resumed");
     } else {
@@ -946,7 +970,7 @@ fn cmd_pause(args: &[String]) -> i32 {
                 }
             };
             let cause = cause_or_die(args, tsd::stop::Reason::Operator);
-            match spira_config::scoped_stop::pause_repo_typed(
+            let paused = spira_config::scoped_stop::pause_repo_typed(
                 &run,
                 repo,
                 &lanes,
@@ -956,7 +980,10 @@ fn cmd_pause(args: &[String]) -> i32 {
                 now,
                 cause,
                 flag(args, "--bead"),
-            ) {
+            );
+            // Said on a failure too: the stop can be in force with only its record lost.
+            standing::repo_stop(&publisher(), &run, repo);
+            match paused {
                 Ok(s) => {
                     println!("spira: paused {} lane(s) of {repo}: now stopped [{}]; lift with: world.sh unpause --repo {repo}", lanes.join(","), s.lanes.join(","));
                     0
@@ -980,6 +1007,7 @@ fn cmd_pause(args: &[String]) -> i32 {
                     eprintln!("spira: world pause: {e}");
                     return 64;
                 }
+                standing::reservation(&publisher(), &run, id);
                 println!("spira: reserved {id}: no dwarf will claim it; lift with: world.sh unpause --reserve {id}");
             }
             0
@@ -1005,7 +1033,9 @@ fn cmd_unpause(args: &[String]) -> i32 {
                 },
                 None => Vec::new(),
             };
-            match spira_config::scoped_stop::unpause_repo(&run, repo, &lanes) {
+            let lifted = spira_config::scoped_stop::unpause_repo(&run, repo, &lanes);
+            standing::repo_stop(&publisher(), &run, repo);
+            match lifted {
                 Ok(None) => println!("spira: {repo} has no scoped stop — nothing to lift"),
                 Ok(Some(left)) if left.is_empty() => println!("spira: {repo}: scoped stop lifted"),
                 Ok(Some(left)) => println!("spira: {repo}: still stopped [{}]", left.join(",")),
@@ -1018,7 +1048,9 @@ fn cmd_unpause(args: &[String]) -> i32 {
         }
         (None, Some(csv)) => {
             for id in ids_of(csv) {
-                match spira_config::scoped_stop::unreserve(&run, &id) {
+                let lifted = spira_config::scoped_stop::unreserve(&run, &id);
+                standing::reservation(&publisher(), &run, &id);
+                match lifted {
                     Ok(true) => println!("spira: {id}: reservation lifted"),
                     Ok(false) => println!("spira: {id} was not reserved"),
                     Err(e) => {
@@ -1065,6 +1097,13 @@ fn cmd_cutover_mode(args: &[String]) -> i32 {
     };
     match spira_world::cutover::enter(&e) {
         Ok(rec) => {
+            for o in &rec.stops {
+                standing::repo_stop(&publisher(), &run, &o.repo);
+            }
+            say_world(
+                &rec.owner,
+                &format!("cutover mode to store revision {}: {}", rec.rev, rec.reason),
+            );
             for o in &rec.stops {
                 println!(
                     "  held {} [{}]",
