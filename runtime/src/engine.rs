@@ -2443,6 +2443,22 @@ impl Engine {
         t.stream.as_ref().is_none_or(|own| *own == ev.stream) || ran.key_for(name).is_some()
     }
 
+    /// A `topic.changed` is handed only to a task that declared a filter selecting its topic: every unit's end is one, so a task that handles messages would otherwise run on all of them.
+    fn hears_topic(&self, name: &str, ev: &Event) -> bool {
+        if ev.kind.tag != TOPIC_CHANGED {
+            return true;
+        }
+        let Some(t) = self.ticking.get(name).filter(|_| self.sweep.is_some()) else {
+            return true;
+        };
+        TopicChanged::parse(&ev.kind.body).is_none_or(|change| {
+            t.wake
+                .topics
+                .iter()
+                .any(|f| filter_selects(f, &change.topic))
+        })
+    }
+
     /// A `forge.changed` arms the tick of each task that declared its kind, for a repository the engine was told of.
     fn wake_on_forge(&mut self, ev: &Event) {
         if self.sweep.is_none() {
@@ -2840,7 +2856,7 @@ impl Engine {
             {
                 continue;
             }
-            if !self.hears_unit_ran(name, ev) {
+            if !self.hears_unit_ran(name, ev) || !self.hears_topic(name, ev) {
                 continue;
             }
             let stalls = if self.suspects.is_empty() {
@@ -5475,6 +5491,47 @@ mod tests {
             (2, 1),
             "a unit no row declared wakes none"
         );
+    }
+
+    #[test_id(tw78ig1)]
+    #[test]
+    fn a_task_that_handles_topic_messages_is_handed_only_those_on_a_topic_it_declares() {
+        struct Hears(Arc<std::sync::Mutex<Vec<String>>>);
+        impl Handler for Hears {
+            fn interests(&self) -> &[EventKindTag] {
+                &["listener", TOPIC_CHANGED]
+            }
+            fn handle(&self, _: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
+                if let Some(change) = TopicChanged::parse(&ev.kind.body) {
+                    self.0.lock().unwrap().push(change.topic);
+                }
+                vec![]
+            }
+        }
+        let (clock, changes) = quiet();
+        let heard: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let wake = crate::event::Wake {
+            topics: vec!["a/+".into()],
+            ..Default::default()
+        };
+        let mut e = started(
+            vec![Registration::new("listener", Hears(heard.clone())).with_wake(wake)],
+            &clock,
+            &changes,
+        );
+        e.submit(
+            "1",
+            TOPIC_STREAM,
+            crate::units::scripted_end("z.service", "success"),
+        )
+        .unwrap();
+        let said = TopicChanged {
+            topic: "a/b".into(),
+            payload: String::new(),
+        };
+        e.submit("2", TOPIC_STREAM, said.kind()).unwrap();
+        e.run_until_idle().unwrap();
+        assert_eq!(*heard.lock().unwrap(), ["a/b"]);
     }
 
     #[test_id(trg92ua)]
