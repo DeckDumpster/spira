@@ -44,9 +44,15 @@ pub fn describe_set(s: &Switch) -> String {
     )
 }
 
-/// Turns the switch off and settles each hold it placed, saying each one. Exit 1 when the
-/// switch could not be turned off or a hold that should lift did not; running it again retries.
-pub fn release(client: &LcClient, actor: &str, say: &mut dyn FnMut(String)) -> i32 {
+/// Turns the switch off and settles each hold it placed, saying each one; `off` is called once
+/// the switch is off, whatever the lifts then do. Exit 1 when the switch could not be turned
+/// off or a hold that should lift did not; running it again retries.
+pub fn release(
+    client: &LcClient,
+    actor: &str,
+    say: &mut dyn FnMut(String),
+    off: &mut dyn FnMut(),
+) -> i32 {
     match ask::<Option<Switch>>(client, &["incoming-hold", "off"]) {
         Ok(Some(was)) => say(format!(
             "spira: incoming hold off (set by {} at {})",
@@ -59,6 +65,7 @@ pub fn release(client: &LcClient, actor: &str, say: &mut dyn FnMut(String)) -> i
             return 1;
         }
     }
+    off();
     let marked = match ask::<Shown>(client, &["incoming-hold", "show"]) {
         Ok(shown) => shown.marked,
         Err(e) => {
@@ -113,5 +120,54 @@ pub fn status_lines(client: &LcClient) -> Vec<String> {
             shown.standing
         )],
         None => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spira_store::lc_call::{Reply, Transport};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// A store that turns the switch off, lists two holds and cannot lift the second.
+    struct HalfDown;
+
+    impl Transport for HalfDown {
+        fn exchange(
+            &self,
+            argv: &[String],
+            _: Option<&str>,
+            _: Duration,
+        ) -> Result<Reply, String> {
+            let (code, out) = match (argv[1].as_str(), argv.get(2).map(String::as_str)) {
+                ("off", _) => (0, "null".to_string()),
+                ("show", _) => (
+                    0,
+                    r#"{"on":null,"overdue":false,"standing":2,"marked":["sp-a","sp-b"]}"#.into(),
+                ),
+                ("lift", Some("sp-a")) => (0, r#"{"outcome":"lifted"}"#.into()),
+                _ => (2, "cannot tell: down".into()),
+            };
+            Ok(Reply {
+                code,
+                out,
+                err: String::new(),
+                read_ended: false,
+            })
+        }
+    }
+
+    #[test_id(t6jmjk7)]
+    #[test]
+    fn a_lift_that_fails_is_named_and_exits_1_with_the_switch_already_off() {
+        let client = LcClient::over(Arc::new(HalfDown), true);
+        let (mut said, mut off) = (Vec::new(), false);
+        let rc = release(&client, "op", &mut |l| said.push(l), &mut || off = true);
+        let said = said.join("\n");
+        assert_eq!((rc, off), (1, true), "{said}");
+        for want in ["lifted sp-a", "NOT lifted sp-b", "run: world release-incoming"] {
+            assert!(said.contains(want), "{want}: {said}");
+        }
     }
 }

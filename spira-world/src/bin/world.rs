@@ -1187,11 +1187,12 @@ fn cmd_release_incoming(args: &[String]) -> i32 {
         }
     };
     let actor = spira_config::holds::actor().unwrap_or_else(|_| "concierge".into());
-    let rc = spira_world::incoming::release(&client, &actor, &mut |line| println!("{line}"));
-    if rc == 0 {
-        standing::incoming(&publisher(), None);
-    }
-    rc
+    spira_world::incoming::release(
+        &client,
+        &actor,
+        &mut |line| println!("{line}"),
+        &mut || standing::incoming(&publisher(), None),
+    )
 }
 
 fn print_scoped_stops() {

@@ -295,7 +295,11 @@ fn release_lifts_only_the_switchs_standing_holds_and_names_every_row() {
 
     let client = spira_store::lc_call::LcClient::over(std::sync::Arc::new(Door(r.clone())), true);
     let mut said = Vec::new();
-    let rc = spira_world::incoming::release(&client, "concierge", &mut |l| said.push(l));
+    let mut off = false;
+    let rc = spira_world::incoming::release(&client, "concierge", &mut |l| said.push(l), &mut || {
+        off = true
+    });
+    assert!(off);
     let said = said.join("\n");
     assert_eq!(rc, 0, "{said}");
     for want in [
