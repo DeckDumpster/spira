@@ -1446,12 +1446,8 @@ impl World {
     }
 
     /// One `overrides.sh apply` pass; a failed override fails the pass, and its stdout and stderr say which.
-    pub fn overrides_apply(
-        &self,
-        input: &str,
-        held: &crate::wiki_git::Held,
-    ) -> Result<String, String> {
-        overrides_apply(&self.overrides_dir, input.trim().parse().ok(), held)
+    pub fn overrides_apply(&self, held: &crate::wiki_git::Held) -> Result<String, String> {
+        overrides_apply(&self.overrides_dir, held)
     }
 
     /// lc-serve's kept verdict on the content writer's grants, as the `writer-grants` verb answers it,

@@ -537,7 +537,7 @@ These tasks cut rounds, certify them, land the result and publish it to the forg
 
 ### `overrides` (CORE)
 
-**Trigger:** Boot; the land leg's end on `unit/<name>/ran`; cadence `SPIRA_RUNTIME_OVERRIDES_SECS` as a backstop
+**Trigger:** Boot; a change to a declared override file or a config layer; the land leg's end on `unit/<name>/ran`; cadence `SPIRA_RUNTIME_OVERRIDES_SECS` as a backstop
 
 **Reads:** The declared override files under `SPIRA_OVERRIDES`
 
@@ -545,7 +545,7 @@ These tasks cut rounds, certify them, land the result and publish it to the forg
 
 **Library:** none (child script through `World`)
 
-**On failure:** With no override declared the pass starts nothing. A failure is held as a condition until a pass succeeds.
+**On failure:** With no override declared, or nothing the pass reads changed since the last success, it starts nothing. A failure is held as a condition until a pass succeeds.
 
 ### `watch.mend` (d)
 
