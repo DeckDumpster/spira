@@ -1,7 +1,7 @@
 //! The end of a red pass: wait for every mender, bounded by the last deadline, then hand the
 //! settled outcomes to the pure decision. The machine owns each mender's deadline; this wait
 //! only reads the rows, asks the machine to sweep what is overdue, and never outlives the
-//! last deadline whatever the rows say.
+//! last deadline whatever the rows say or fail to say.
 
 use batcher::mender::{Failure, Outcome};
 use serde_json::Value;
@@ -92,68 +92,108 @@ fn cap(rows: &[Row], now: i64, deadline_s: i64) -> i64 {
         .unwrap_or(now)
 }
 
-/// Blocks until every row of the pass is settled. A row still live once the cap has passed and
-/// the machine has swept is reported as unsure, so that a guess never ejects anyone.
-pub fn wait<M: Menders>(m: &mut M, deadline_s: i64) -> Result<Vec<Failure>, String> {
-    let mut rows = m.rows()?;
-    let mut ceiling = cap(&rows, m.now(), deadline_s);
+fn past_deadline(why: String) -> String {
+    format!("no mender outcome by the last deadline: {why}")
+}
+
+/// A store that cannot tell has not answered: `read` is tried again each poll, and its error is
+/// returned only once `deadline_s` has passed.
+pub fn retried<M: Menders, T>(
+    m: &mut M,
+    deadline_s: i64,
+    mut read: impl FnMut(&mut M) -> Result<T, String>,
+) -> Result<T, String> {
+    let until = m.now() + deadline_s;
+    loop {
+        match read(m) {
+            Ok(v) => return Ok(v),
+            Err(why) if m.now() >= until => return Err(past_deadline(why)),
+            Err(_) => m.sleep(POLL_SECS.min(until - m.now())),
+        }
+    }
+}
+
+/// The rows once none is live, or as they stand past the last deadline.
+fn settled_rows<M: Menders>(m: &mut M, deadline_s: i64) -> Result<Vec<Row>, String> {
+    let began = m.now();
+    let mut rows = retried(m, deadline_s, M::rows)?;
+    let mut ceiling = cap(&rows, began, deadline_s);
+    let mut cut = false;
     while rows.iter().any(live) {
         let now = m.now();
-        if rows.iter().any(|r| live(r) && r.ask_open) {
-            m.sleep(POLL_SECS);
-            m.sweep(deadline_s)?;
-            rows = m.rows()?;
-            ceiling = ceiling.max(m.now() + deadline_s);
-            continue;
-        }
-        if now >= ceiling {
-            m.sweep(deadline_s)?;
-            rows = m.rows()?;
+        let asked = rows.iter().any(|r| live(r) && r.ask_open);
+        // A stale ask holds nothing open: only a read that shows it does.
+        if now >= ceiling && (cut || !asked) {
+            let swept = m.sweep(deadline_s);
+            rows = m.rows().map_err(past_deadline)?;
+            if rows.iter().any(live) {
+                swept.map_err(past_deadline)?;
+            }
             break;
         }
-        m.sleep(POLL_SECS.min(ceiling - now));
-        rows = m.rows()?;
-        ceiling = ceiling.max(
+        let read = if asked {
+            m.sleep(POLL_SECS);
+            m.sweep(deadline_s).and_then(|()| m.rows())
+        } else {
+            m.sleep(POLL_SECS.min(ceiling - now));
+            m.rows()
+        };
+        cut = read.is_err();
+        let Ok(read) = read else { continue };
+        rows = read;
+        ceiling = ceiling.max(if asked {
+            m.now() + deadline_s
+        } else {
             rows.iter()
                 .filter(|r| r.state == "MENDING")
                 .filter_map(|r| r.deadline)
                 .max()
-                .unwrap_or(ceiling),
-        );
+                .unwrap_or(ceiling)
+        });
     }
-    Ok(rows
+    Ok(rows)
+}
+
+fn failure(r: Row) -> Failure {
+    match outcome(&r.state) {
+        Some(o) => Failure {
+            suite: r.suite,
+            outcome: o,
+            diagnosis: r.diagnosis,
+            members: r.returned,
+        },
+        None => Failure {
+            suite: r.suite,
+            outcome: Outcome::Unsure,
+            diagnosis: format!("no mender outcome by the last deadline ({})", r.state),
+            members: vec![],
+        },
+    }
+}
+
+/// Blocks until every row of the pass is settled. A row still live once the cap has passed and
+/// the machine has swept is reported as unsure, so that a guess never ejects anyone.
+pub fn wait<M: Menders>(m: &mut M, deadline_s: i64) -> Result<Vec<Failure>, String> {
+    Ok(settled_rows(m, deadline_s)?
         .into_iter()
-        .map(|r| match outcome(&r.state) {
-            Some(o) => Failure {
-                suite: r.suite,
-                outcome: o,
-                diagnosis: r.diagnosis,
-                members: r.returned,
-            },
-            None => Failure {
-                suite: r.suite,
-                outcome: Outcome::Unsure,
-                diagnosis: format!("no mender outcome by the last deadline ({})", r.state),
-                members: vec![],
-            },
-        })
+        .map(failure)
         .collect())
 }
 
 /// Waits on the row of `red` and answers what its mender said; a row still live past its
 /// deadline said nothing.
 pub fn answer<M: Menders>(m: &mut M, red: &str, deadline_s: i64) -> Result<Failure, String> {
-    let failures = wait(m, deadline_s)?;
-    if let Some(r) = m.rows()?.iter().find(|r| r.suite == red && live(r)) {
+    let row = settled_rows(m, deadline_s)?
+        .into_iter()
+        .find(|r| r.suite == red)
+        .ok_or_else(|| format!("no mender row of {red}"))?;
+    if live(&row) {
         return Err(format!(
             "no mender outcome of {red} by the last deadline ({})",
-            r.state
+            row.state
         ));
     }
-    failures
-        .into_iter()
-        .find(|f| f.suite == red)
-        .ok_or_else(|| format!("no mender row of {red}"))
+    Ok(failure(row))
 }
 
 /// Holds the round's first pass on its pass-0 merge rows: `None` when the cut left no member to
@@ -162,7 +202,7 @@ pub fn settle_merges<M: Menders>(
     m: &mut M,
     deadline_s: i64,
 ) -> Result<Option<Vec<Failure>>, String> {
-    if m.rows()?.is_empty() {
+    if retried(m, deadline_s, M::rows)?.is_empty() {
         return Ok(None);
     }
     wait(m, deadline_s).map(Some)
@@ -783,5 +823,88 @@ mod tests {
                 .members,
             ["m2"]
         );
+    }
+
+    /// A store whose `rows` reads numbered in `cut` cannot tell.
+    struct Cut {
+        inner: Fake,
+        reads: u32,
+        cut: std::ops::Range<u32>,
+    }
+
+    impl Menders for Cut {
+        fn now(&self) -> i64 {
+            self.inner.now()
+        }
+        fn sleep(&mut self, secs: i64) {
+            self.inner.sleep(secs)
+        }
+        fn rows(&mut self) -> Result<Vec<Row>, String> {
+            self.reads += 1;
+            if self.cut.contains(&(self.reads - 1)) {
+                return Err("held past max_read_ms".into());
+            }
+            self.inner.rows()
+        }
+        fn sweep(&mut self, deadline_s: i64) -> Result<(), String> {
+            self.inner.sweep(deadline_s)
+        }
+    }
+
+    fn cut(reads: std::ops::Range<u32>, script: Vec<(i64, Vec<Row>)>) -> Cut {
+        Cut {
+            inner: fake(script),
+            reads: 0,
+            cut: reads,
+        }
+    }
+
+    #[test_id(tjy3uor)]
+    #[test]
+    fn a_read_that_cannot_tell_is_retried_and_the_mender_still_answers() {
+        let mut m = cut(0..1, vec![(0, vec![row("a", "ENVIRONMENT", None)])]);
+        assert_eq!(
+            answer(&mut m, "a", 300).unwrap().outcome,
+            Outcome::Environment
+        );
+        let mut m = cut(
+            1..3,
+            vec![
+                (0, vec![row("a", "MENDING", Some(1300))]),
+                (1004, vec![row("a", "MENDED", Some(1300))]),
+            ],
+        );
+        assert_eq!(answer(&mut m, "a", 300).unwrap().outcome, Outcome::Mended);
+        let mut m = cut(0..1, vec![(0, vec![merge_row("sp-a", "MENDED", None)])]);
+        assert_eq!(
+            settle_merges(&mut m, 300).unwrap().unwrap()[0].outcome,
+            Outcome::Mended
+        );
+    }
+
+    #[test_id(tad4bq9)]
+    #[test]
+    fn reads_cut_to_the_end_are_no_answer_only_past_the_deadline_and_name_the_error() {
+        let asked = Row {
+            ask_open: true,
+            ..row("a", "MENDING", Some(1300))
+        };
+        for (reads, script) in [
+            (0..u32::MAX, vec![]),
+            (
+                1..u32::MAX,
+                vec![(0, vec![row("a", "MENDING", Some(1300))])],
+            ),
+            (1..u32::MAX, vec![(0, vec![asked])]),
+        ] {
+            let mut m = cut(reads, script);
+            let why = answer(&mut m, "a", 300).unwrap_err();
+            assert!(why.contains("held past max_read_ms"), "{why}");
+            assert!(
+                (1300..=1304).contains(&m.inner.t),
+                "gave up at {}",
+                m.inner.t
+            );
+        }
     }
 }
