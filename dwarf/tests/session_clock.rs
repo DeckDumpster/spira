@@ -48,7 +48,7 @@ impl SessionClock for Virtual {
     }
     fn pause(&self, d: Duration) {
         self.at.set(self.at.get() + d);
-        std::thread::sleep(Duration::from_millis(1));
+        std::thread::yield_now();
     }
 }
 
