@@ -13,9 +13,9 @@
 //! THE ORDERING THAT MATTERS, unchanged from the bash:
 //!   1. A wedged server must be cleared before anything else — it holds the socket, so every
 //!      later step fails in a way that looks like a different bug.
-//!   2. The dashboards go in `brain:0`, NOT a new `cockpit` window. `cockpit` holds LINKED
-//!      copies of `brain:0` and `hunk:0`; build the layout somewhere else and it renders
-//!      correctly, passes a casual look, and is not the cockpit.
+//!   2. The dashboards go in `brain:0`, NOT a new `cockpit` window. `cockpit` holds a LINKED
+//!      copy of `brain:0`; build the layout somewhere else and it renders correctly, passes a
+//!      casual look, and is not the cockpit.
 //!   3. So: sessions first, layout into `brain:0`, and only then the linking step.
 //!
 //! WEDGED IS NOT DEAD. A server that answers `list-sessions` with anything other than "no
@@ -32,13 +32,11 @@ use std::process::Command;
 use std::thread::sleep;
 use std::time::Duration;
 
-use crate::layout::Conf as LayoutConf;
 use crate::procfs;
 use crate::tmux::{classify_server_stderr, ServerState, Tmux};
 
 pub struct Rebuild {
     pub tmux: Tmux,
-    pub view: PathBuf,
     pub layout_bin: String,
     pub cwd: String,
     pub sessions: Vec<String>,
@@ -328,30 +326,7 @@ impl Rebuild {
         }
 
         out.push("\n== cockpit".to_string());
-        if self.view.is_file() {
-            for sub in ["build", "sync"] {
-                // batch-job: this runs whatever its caller names, as long as that takes
-                // FORK-EDGE: cockpit-remote is 358 lines of shell (past the ~100-line port bound).
-                if let Ok(o) = Command::new(&self.view).arg(sub).counted().output() {
-                    for line in String::from_utf8_lossy(&o.stdout).lines() {
-                        out.push(format!("  {line}"));
-                    }
-                    for line in String::from_utf8_lossy(&o.stderr).lines() {
-                        out.push(format!("  {line}"));
-                    }
-                }
-            }
-            out.push("  linked and synced".to_string());
-        } else {
-            out.push(format!(
-                "  no cockpit-remote at {} — brain:0 has its dashboards but nothing links them",
-                self.view.display()
-            ));
-            out.push(format!(
-                "  set SPIRA_VIEW in ~/.config/spira/{}, or run its build step by hand",
-                spira_config::FILE_NAME
-            ));
-        }
+        out.push(format!("  {}", link_brain(&self.tmux, &self.cwd)));
 
         out.push("\n== verify".to_string());
         let mut fail = 0u32;
@@ -387,23 +362,12 @@ impl Rebuild {
             .list_windows("=brain", "#{window_id}")
             .into_iter()
             .next();
-        let hunk_win = self
-            .tmux
-            .list_windows("=hunk", "#{window_id}")
-            .into_iter()
-            .next();
         let cockpit_wins = self.tmux.list_windows("=cockpit", "#{window_id}");
         chk(
             &mut fail,
             &mut out,
             "cockpit links brain:0",
             brain_win.as_ref().is_some_and(|w| cockpit_wins.contains(w)),
-        );
-        chk(
-            &mut fail,
-            &mut out,
-            "cockpit links hunk:0",
-            hunk_win.as_ref().is_some_and(|w| cockpit_wins.contains(w)),
         );
 
         let health_pane = self
@@ -477,6 +441,42 @@ impl Rebuild {
 /// and bump the count on failure. A free function rather than a closure so it can be called
 /// with fresh `&mut` borrows at each call site instead of holding `fail`/`out` captured for
 /// its whole lifetime.
+/// Links `brain:0` into the `cockpit` session. A session that already holds the link is left
+/// alone: rebuilding it would drop every client attached to it.
+fn link_brain(tmux: &Tmux, cwd: &str) -> &'static str {
+    let Some(brain) = tmux
+        .list_windows("=brain", "#{window_id}")
+        .into_iter()
+        .next()
+    else {
+        return "brain has no window to link";
+    };
+    if tmux.has_session("=cockpit")
+        && tmux
+            .list_windows("=cockpit", "#{window_id}")
+            .contains(&brain)
+    {
+        return "already linked";
+    }
+    // Drops only the session's links: a window also linked elsewhere survives.
+    tmux.ok(&["kill-session", "-t", "=cockpit"]);
+    if !tmux.new_session("cockpit", cwd) {
+        return "could not create the cockpit session";
+    }
+    // A session must own a window, so it is born with a shell that goes once brain is linked.
+    let Some(stray) = tmux.run(&["display-message", "-p", "-t", "=cockpit", "#{window_index}"])
+    else {
+        return "could not read the new session's window";
+    };
+    let stray = format!("=cockpit:{}", stray.trim());
+    if !tmux.ok(&["link-window", "-d", "-s", "=brain:0", "-t", &stray, "-a"]) {
+        return "could not link brain:0";
+    }
+    tmux.ok(&["kill-window", "-t", &stray]);
+    tmux.set_window_option(&format!("=cockpit:{brain}"), "aggressive-resize", "on");
+    "linked brain:0"
+}
+
 fn chk(fail: &mut u32, out: &mut Vec<String>, label: &str, ok: bool) {
     if ok {
         out.push(format!("  ok    {label}"));
@@ -537,25 +537,8 @@ fn pane_pid(tmux: &Tmux, window: &str, pane: &str) -> Option<i32> {
 }
 
 /// Build a `Rebuild` from the process environment, matching `rebuild.sh`'s own resolution of
-/// `VIEW`, `LAYOUT`, `CWD`, `SESSIONS`, `CONC`.
-const USER_VIEW_REL: &str = ".local/bin/cockpit-remote";
-
+/// `LAYOUT`, `CWD`, `SESSIONS`, `CONC`.
 pub fn from_env(tmux: Tmux, force: bool) -> Rebuild {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let mut view = Some(
-        spira_config::process::cfg("SPIRA_VIEW").unwrap_or_else(|e| {
-            eprintln!("rebuild: {e}");
-            std::process::exit(2)
-        }),
-    )
-    .filter(|s| !s.is_empty())
-    .map(PathBuf::from)
-    .unwrap_or_else(|| PathBuf::from(&home).join(USER_VIEW_REL));
-    if !view.is_file() {
-        if let Some(cock) = LayoutConf::from_env().ok().map(|c| c.cock) {
-            view = cock.join("remote/cockpit-remote");
-        }
-    }
     // COCKPIT_CWD's own toml default already composes `${SPIRA_WIKI:-$SPIRA_REPO}`
     // (spira/conf.d), so the resolved value carries that fallback — no second one here.
     let cwd = spira_config::process::cfg("COCKPIT_CWD").unwrap_or_default();
@@ -580,7 +563,6 @@ pub fn from_env(tmux: Tmux, force: bool) -> Rebuild {
         });
     Rebuild {
         tmux,
-        view,
         layout_bin: std::env::var("LAYOUT_BIN").unwrap_or_else(|_| "layout".to_string()),
         cwd,
         sessions,
@@ -662,26 +644,22 @@ mod tests {
             )
             .answer("-F #{@cockpit}", "\nhealth\n")
             .answer("list-windows -t =brain", "@1\n")
-            .answer("list-windows -t =hunk", "@2\n")
-            .answer("list-windows -t =cockpit", "@1\n@2\n")
+            .answer("list-windows -t =cockpit", "@1\n")
+            .answer("display-message -p -t =cockpit", "0\n")
             .answer("capture-pane", "an ops pane\n");
         let layout = dir.join("layout");
-        let view = dir.join("cockpit-remote");
-        for (bin, tag) in [(&layout, "layout"), (&view, "view")] {
-            testkit::write_exe(
-                bin,
-                &format!(
-                    "#!/bin/sh\necho \"{tag} $*\" >> {}\n",
-                    fake.log_path().display()
-                ),
-            );
-        }
+        testkit::write_exe(
+            &layout,
+            &format!(
+                "#!/bin/sh\necho \"layout $*\" >> {}\n",
+                fake.log_path().display()
+            ),
+        );
         let rebuild = Rebuild {
             tmux: fake.tmux(),
-            view,
             layout_bin: layout.to_str().unwrap().into(),
             cwd: "work".into(),
-            sessions: ["brain", "hunk", "chat"].map(String::from).to_vec(),
+            sessions: ["brain", "chat"].map(String::from).to_vec(),
             concierge: dir.join("no-concierge.sh"),
             force: false,
             watchd_bin: dir.join("no-watchd").to_str().unwrap().into(),
@@ -715,18 +693,20 @@ mod tests {
             .calls()
             .into_iter()
             .filter(|c| {
-                c.starts_with("new-session") || c.starts_with("layout") || c.starts_with("view")
+                ["new-session", "layout", "link-window", "kill-window"]
+                    .iter()
+                    .any(|verb| c.starts_with(verb))
             })
             .collect();
         assert_eq!(
             steps,
             [
                 "new-session -d -s brain -c work",
-                "new-session -d -s hunk -c work",
                 "new-session -d -s chat -c work",
                 "layout up --window brain:0",
-                "view build",
-                "view sync",
+                "new-session -d -s cockpit -c work",
+                "link-window -d -s =brain:0 -t =cockpit:0 -a",
+                "kill-window -t =cockpit:0",
             ],
             "the dashboards go in brain:0 before the linking step"
         );
@@ -734,11 +714,26 @@ mod tests {
         for line in [
             "ok    session cockpit exists",
             "ok    cockpit links brain:0",
-            "ok    cockpit links hunk:0",
             "ok    health pane renders content",
             "ok    session pane carries composed brief",
         ] {
             assert!(out.contains(line), "missing {line:?} in {out}");
+        }
+    }
+
+    #[test_id(tpf1rik)]
+    #[test]
+    fn rebuild_leaves_a_cockpit_that_already_links_brain_attached() {
+        let w = world("rebuild-linked", true, false);
+        let (fail, out) = verified(&w);
+        assert_eq!(fail, 0, "{out}");
+        let calls = w.fake.calls();
+        assert!(calls.iter().any(|c| c.starts_with("layout up")), "{calls:?}");
+        for call in &calls {
+            assert!(
+                !call.starts_with("link-window") && !call.starts_with("kill-session"),
+                "a healthy link is not rebuilt: {call}"
+            );
         }
     }
 

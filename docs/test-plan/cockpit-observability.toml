@@ -214,22 +214,12 @@ bead = "sp-unusla"
 [[use_case]]
 id = "UC-cockpit-observability-46"
 tier = "T1"
-statement = "`rebuild`, from a dead server, creates the sessions, then `layout up` in `brain:0`, then the cockpit-remote build and sync (the cockpit windows are links); it verifies itself and fails naming the session pane when the brief is missing, creates and kills nothing against a healthy server, and reports an over-long socket as unusable"
+statement = "`rebuild`, from a dead server, creates the sessions, then `layout up` in `brain:0`, then links `brain:0` into the `cockpit` session (the cockpit windows are links); it verifies itself and fails naming the session pane when the brief is missing, creates and kills nothing against a healthy server, and reports an over-long socket as unusable"
 
 [[use_case]]
 id = "UC-cockpit-observability-47"
 tier = "T2"
 statement = "`tmux-env.sh` scrubs the Claude session identity from the server's global env; panes opened afterwards do not inherit it, and a second run is idempotent"
-
-[use_case.uncovered]
-reason = "its shell suite pinned calls or wording and was deleted; the Rust test that restores it is the named refactor bead"
-date = "2026-11-12"
-bead = "sp-ugnv1x"
-
-[[use_case]]
-id = "UC-cockpit-observability-48"
-tier = "T2"
-statement = "`cockpit-remote`: the dialer refuses an empty `COCKPIT_HOST`; `start` delegates to systemd when the unit is enabled and forks with setsid otherwise; the orphan-lock probe names the holder's pid and path"
 
 [use_case.uncovered]
 reason = "its shell suite pinned calls or wording and was deleted; the Rust test that restores it is the named refactor bead"

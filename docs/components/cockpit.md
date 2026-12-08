@@ -37,9 +37,8 @@ One other terminal program in this group is built and shipped but started by not
 rendering of the cockpit snapshot). It occupies no pane and runs only when someone starts it by hand.
 
 Dashboard panes are found by a tmux pane option, `@cockpit`, set to `health` (the ops pane), never
-by index. A separate `cockpit` session links the first windows of the `brain` and `hunk` sessions so one
-attached client can switch between the Concierge and the diff reviewer; `cockpit/remote/cockpit-remote`
-builds that session and `cockpit/remote/cockpit` dials it from another machine over SSH.
+by index. A separate `cockpit` session holds a linked copy of `brain`'s first window, and is what the
+operator attaches to; `rebuild` creates it.
 
 Healing is done by `layout ensure`, run as `cockpit-ensure.service`. The scheduler's `cockpit.ensure` task
 decides when. Once a minute it reads, without starting a program: the tmux server processes, their direct
@@ -164,7 +163,6 @@ comment threads survive edits, or opens it for review in a claude.ai doc.
 | `cockpit.sh` | The operator's entry point: attach, heal or rebuild | This document |
 | `concierge.sh` | Start, resume, attach to, wake and stop the Concierge session | This document |
 | `cockpit/tmux-env.sh` | Removes a client session's identity variables from a tmux server's environment | This document |
-| `cockpit/remote/` | The `cockpit` session that links the Concierge and the diff reviewer, and the dialer for it | This document |
 
 Units: `systemd/cockpit-ensure.service` (oneshot, `layout ensure`) and `systemd/concierge.service` (oneshot,
 `concierge.sh start`). Neither has a timer; each is started by a scheduler task.

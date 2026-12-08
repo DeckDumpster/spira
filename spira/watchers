@@ -58,14 +58,12 @@
 # <file>` asks the question that discriminates: does this state name a single bead of OUR
 # prefix. Point it at whatever file the watcher keeps its own memory in.
 
-# VIEW has no row: spira-runtime hosts the cockpit view follower as the view handler (spira-runtime/src/watchers).
-
 # MAIL-DELIVER has no row: the scheduler's mail.arrived source and mail.wake task deliver the wake.
 
 # HOSTED BY THE SCHEDULER, WITH NO ROW (the rows below name logs that some other component
 # writes):
 #
-#   view, publish-backlog, supersede-duty, asks,
+#   publish-backlog, supersede-duty, asks,
 #   brain-dirty, design-asks, claim-count,
 #   writer-grants  spira-runtime handlers (spira-runtime/src/watchers)
 #   lc-backup                          task watch.backup_age (lc-backup.timer still runs the backup)

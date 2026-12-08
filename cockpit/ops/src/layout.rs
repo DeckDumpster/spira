@@ -13,7 +13,7 @@
 //! ```text
 //!              +------------------------------------------+---------------+
 //!              |   claude session                         |               |
-//!              |   (flips to hunk for review)             |  ops health   |
+//!              |                                          |  ops health   |
 //!              |                                          |  full height  |
 //!              |                                          |  ~33% wide    |
 //!              +------------------------------------------+---------------+
@@ -1457,9 +1457,9 @@ mod tests {
     #[test]
     fn cockpit_window_targets_dedups_by_window_id() {
         let panes = "@1|cockpit:2|health\n@1|cockpit:2|mail\n";
-        let wins = "@1|brain:0|1\n@2|hunk:0|1\n";
+        let wins = "@1|brain:0|1\n@2|chat:0|1\n";
         let out = cockpit_window_targets(panes, wins);
-        assert_eq!(out, vec!["cockpit:2".to_string(), "hunk:0".to_string()]);
+        assert_eq!(out, vec!["cockpit:2".to_string(), "chat:0".to_string()]);
     }
 
     fn conf_with(release: &str, repo: &str) -> Conf {

@@ -13,7 +13,6 @@ pub mod duty_rows;
 pub mod fixture;
 pub mod forge;
 pub mod held_inputs;
-pub mod hunk;
 pub mod modes;
 pub mod notify;
 pub mod pr_topics;

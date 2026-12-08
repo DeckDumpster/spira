@@ -1,8 +1,7 @@
 //! conf — apply the harness's one configuration surface to this process's own
 //! environment, the same way `layout.sh`/`health.sh`/`rebuild.sh` self-sourced `conf.sh`
 //! as their very first action, so every later `std::env::var` call anywhere in these
-//! binaries (`layout::env_nonempty`, `health_main::env_nonempty`, `rebuild`'s own
-//! `std::env::var("SPIRA_VIEW")`) sees a resolved value, not an unset one.
+//! binaries (`layout::env_nonempty`, `health_main::env_nonempty`) sees a resolved value, not an unset one.
 //!
 //! UNTIL WAVE 4.8 ("retire conf re-import seams in Rust") this shelled a bash subprocess
 //! per invocation (`set -a; . conf.sh; env -0`) — the right call at the time (`conf.sh`'s

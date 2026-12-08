@@ -72,7 +72,6 @@ Configuration keys read:
 | `COCKPIT_CLIENT_IDLE_SECS` | `layout` | Seconds after which an idle tmux client is detached; 0 disables it |
 | `COCKPIT_MOUSE`, `COCKPIT_CLIPBOARD` | `layout` | Whether `ensure` turns tmux `mouse` and `set-clipboard` on |
 | `COCKPIT_SESSIONS` | `rebuild` | The sessions `rebuild` creates; the first one holds the dashboards |
-| `SPIRA_VIEW` | `rebuild` | The program that links the sessions into the `cockpit` session (`cockpit-remote`) |
 | `COCKPIT_DB`, `SPIRA_DB` | `reply`, `resolve` | The beads database; must hold a `.beads` directory |
 | `SPIRA_MAIL` | `reply` | The mail root searched for the open ask |
 | `XDG_RUNTIME_DIR` | `lc-view` | The runtime directory holding the ops document |
@@ -175,8 +174,8 @@ per cooldown. `ensure` prints nothing when nothing was wrong and always exits 0.
 3. Dashboards. `layout up --window brain:0` is run as a child process.
 4. Session pane. If the untagged pane is neither running a client with an appended system prompt nor
    attached to the concierge socket, it is respawned with `concierge.sh here`.
-5. Linking. The `SPIRA_VIEW` program is run with `build` then `sync`, which creates the `cockpit` session as
-   linked windows of `brain:0` and `hunk:0`.
+5. Linking. The `cockpit` session is created holding a linked window of `brain:0`; one that already holds
+   it is left alone, so attached clients stay.
 6. Verify. Each property is checked and printed as `ok` or `FAIL`: the server answers, every session
    exists, the session and ops panes exist, `cockpit` links both windows, the ops pane
    has rendered at least one non-blank line (polled up to 60 seconds), and the session pane is composed.
@@ -278,7 +277,7 @@ Messages are quoted from the code; `<...>` marks a value filled in at run time.
 | `layout ensure`: a window's repair failed | Nothing printed; the log gets `<window>: REPAIR FAILED — <error>` | 0 | The next `ensure` tries again |
 | `layout ensure`: the from-nothing rebuild failed | Nothing printed; the log gets `rebuild FAILED — <error>` | 0 | The next `ensure` after 60 seconds |
 | `rebuild`: unknown argument | `rebuild: unknown argument '<arg>'` | 64 | A listed argument |
-| `rebuild`: `SPIRA_VIEW` or `COCKPIT_SESSIONS` does not resolve | `rebuild: <configuration error>` | 2 | The key resolving |
+| `rebuild`: `COCKPIT_SESSIONS` does not resolve | `rebuild: <configuration error>` | 2 | The key resolving |
 | `rebuild`: tmux reports the socket file name too long | `rebuild: the socket path is unusable — 'tmux list-sessions' says the file name is too long.` then `rebuild: that is TMUX_TMPDIR, not the server. Nothing here can fix it; shorten the path.` | 2 | A shorter `TMUX_TMPDIR` |
 | `rebuild`: the wedged server has live descendants and `--force` was not given | `rebuild: REFUSING to kill pid <pid> — it still holds <n> live process(es).` followed by three lines naming `ps --ppid <pid> -o pid,etime,args` and `--force` | 3 | `rebuild --force`, or the descendants exiting |
 | `rebuild`: the server outlived KILL | `rebuild: pid <pid> survived KILL — cannot continue` | 1 | The process being gone |

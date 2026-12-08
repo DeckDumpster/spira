@@ -2,7 +2,7 @@
 //! Rust). `deploy.sh`'s re-render step and `install`'s own phase 4 are its two callers;
 //! DESIGN.md "Callers".
 //!
-//! usage: units-install [<instance>] [--diff | --render | --laptop | --drift | --list-manifest
+//! usage: units-install [<instance>] [--diff | --render | --drift | --list-manifest
 //!        | --list-enable | --list-optional | --list-templates | --list-union
 //!        | --list-manifest-union]
 //!
@@ -50,7 +50,7 @@ use install::install_units::{self, Ctx};
 use install::systemctl::{RealSystemctl, Systemctl};
 use install::unit_drift::{default_unit_dir, units_drift, UnitDrift};
 use install::units_cli::{self, Mode};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, ExitCode};
 
 fn main() -> ExitCode {
@@ -73,36 +73,6 @@ fn run_main() -> ExitCode {
     let instance = instance_arg
         .or_else(|| nonempty_env("SPIRA_INSTANCE"))
         .unwrap_or_else(|| "prod".into());
-
-    if mode == Some(Mode::Laptop) {
-        let home = nonempty_env("SPIRA_HOME").unwrap_or_default();
-        let dialer = Path::new(&home)
-            .parent()
-            .map(|p| p.join("cockpit/remote/cockpit"))
-            .unwrap_or_default();
-        if !dialer.is_file() {
-            eprintln!(
-                "units-install: --laptop: cockpit dialer not found at {}",
-                dialer.display()
-            );
-            eprintln!("units-install: --laptop: run the full install on the host; only the server needs systemd units");
-            return ExitCode::from(1);
-        }
-        let home_dir = nonempty_env("HOME").unwrap_or_default();
-        let link = PathBuf::from(&home_dir).join(".local/bin/cockpit");
-        let _ = std::fs::create_dir_all(link.parent().unwrap());
-        let _ = std::fs::remove_file(&link);
-        if std::os::unix::fs::symlink(&dialer, &link).is_err() {
-            eprintln!("units-install: could not link {}", link.display());
-            return ExitCode::from(1);
-        }
-        println!(
-            "install: linked cockpit dialer: {} -> {}",
-            link.display(),
-            dialer.display()
-        );
-        return ExitCode::SUCCESS;
-    }
 
     if mode == Some(Mode::ListOptional) {
         let mut union: std::collections::BTreeSet<String> = Default::default();
@@ -438,30 +408,6 @@ fn run_main() -> ExitCode {
     };
     if !hook_ok {
         eprintln!("note: the session hook was not registered — run release session-hook install");
-    }
-
-    if let Some(home) = nonempty_env("SPIRA_HOME") {
-        let cr_src = Path::new(&home)
-            .parent()
-            .map(|p| p.join("cockpit/remote/cockpit-remote"))
-            .unwrap_or_default();
-        if cr_src.is_file() {
-            if let Some(h) = nonempty_env("HOME") {
-                let dst = PathBuf::from(&h).join(".local/bin/cockpit-remote");
-                let _ = std::fs::create_dir_all(dst.parent().unwrap());
-                let current = std::fs::read_link(&dst).ok();
-                if current.as_deref() != Some(cr_src.as_path()) {
-                    let _ = std::fs::remove_file(&dst);
-                    if std::os::unix::fs::symlink(&cr_src, &dst).is_ok() {
-                        println!(
-                            "install: linked cockpit-remote: {} -> {}",
-                            dst.display(),
-                            cr_src.display()
-                        );
-                    }
-                }
-            }
-        }
     }
 
     // End-state check: every ENABLE-set unit not masked/disabled/suspended must be active,

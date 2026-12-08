@@ -1,9 +1,9 @@
 TYPE=string
 GROUP=sessions
-DOC=THE SESSIONS rebuild.sh CREATES WHEN BUILDING A COCKPIT FROM NOTHING. brain and hunk
+DOC=THE SESSIONS rebuild.sh CREATES WHEN BUILDING A COCKPIT FROM NOTHING. brain is
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
-    # THE SESSIONS rebuild.sh CREATES WHEN BUILDING A COCKPIT FROM NOTHING. brain and hunk
-    # are structural — the cockpit LINKS their windows. Any additional names are convenience
-    # sessions recreated alongside them. Override in spira.conf to match your own workflow.
-    : "${COCKPIT_SESSIONS:=brain hunk chat}"
+    # THE SESSIONS rebuild.sh CREATES WHEN BUILDING A COCKPIT FROM NOTHING. brain is
+    # structural — the cockpit LINKS its window. Any additional names are convenience
+    # sessions recreated alongside it. Override in spira.conf to match your own workflow.
+    : "${COCKPIT_SESSIONS:=brain chat}"
 SPIRA_CONF_DEFAULT_EOF

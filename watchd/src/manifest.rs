@@ -18,8 +18,6 @@ pub const KEYS: &[&str] = &[
     "SPIRA_WORKSPACES",
     "SPIRA_TOWN",
     "SPIRA_WIKI",
-    "SPIRA_VIEW",
-    "SPIRA_VIEW_SESSION",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -459,10 +457,10 @@ mod tests {
     #[test]
     fn a_required_row_with_an_unset_key_is_a_fault() {
         let r = resolver(&[]);
-        let (rows, faults) = parse("a|extern|@SPIRA_VIEW@ watch\n", &r);
+        let (rows, faults) = parse("a|extern|@SPIRA_WIKI@ watch\n", &r);
         assert!(rows.is_empty());
         assert_eq!(faults.len(), 1);
-        assert!(faults[0].contains("@SPIRA_VIEW@ is empty"));
+        assert!(faults[0].contains("@SPIRA_WIKI@ is empty"));
     }
 
     #[test_id(ty22vuy)]
@@ -470,16 +468,16 @@ mod tests {
     fn an_optional_row_with_an_unset_key_becomes_off_naming_that_key() {
         let r = resolver(&[]);
         let (rows, faults) = parse(
-            "?view|extern|@SPIRA_VIEW@ watch|watchd health-ids @SPIRA_VIEW@ @SPIRA_VIEW_SESSION@\n",
+            "?pages|extern|@SPIRA_WIKI@ watch|watchd health-ids @SPIRA_WIKI@ @SPIRA_TOWN@\n",
             &r,
         );
         assert!(faults.is_empty());
         assert_eq!(
             rows,
             vec![Row {
-                name: "view".into(),
+                name: "pages".into(),
                 kind: Kind::Off,
-                target: "@SPIRA_VIEW@".into(),
+                target: "@SPIRA_WIKI@".into(),
                 health: String::new()
             }]
         );
@@ -488,32 +486,32 @@ mod tests {
     #[test_id(tvspv5a)]
     #[test]
     fn an_optional_row_whose_health_key_is_unset_becomes_off() {
-        let root = testkit::TempDir::new("watchd-view");
-        let view = root.join("usr/bin/view").display().to_string();
-        let r = resolver(&[("SPIRA_VIEW", &view)]);
+        let root = testkit::TempDir::new("watchd-pages");
+        let wiki = root.join("usr/bin/pages").display().to_string();
+        let r = resolver(&[("SPIRA_WIKI", &wiki)]);
         let (rows, faults) = parse(
-            "?view|extern|@SPIRA_VIEW@ watch|watchd health-ids @SPIRA_VIEW@ @SPIRA_VIEW_SESSION@\n",
+            "?pages|extern|@SPIRA_WIKI@ watch|watchd health-ids @SPIRA_WIKI@ @SPIRA_TOWN@\n",
             &r,
         );
         assert!(faults.is_empty());
         assert_eq!(rows[0].kind, Kind::Off);
-        assert_eq!(rows[0].target, "@SPIRA_VIEW_SESSION@");
+        assert_eq!(rows[0].target, "@SPIRA_TOWN@");
     }
 
     #[test_id(tvtke08)]
     #[test]
     fn placeholders_expand_when_set() {
-        let root = testkit::TempDir::new("watchd-view");
-        let view = root.join("usr/bin/view").display().to_string();
-        let r = resolver(&[("SPIRA_VIEW", &view), ("SPIRA_VIEW_SESSION", "ops")]);
+        let root = testkit::TempDir::new("watchd-pages");
+        let wiki = root.join("usr/bin/pages").display().to_string();
+        let r = resolver(&[("SPIRA_WIKI", &wiki), ("SPIRA_TOWN", "ops")]);
         let (rows, faults) = parse(
-            "?view|extern|@SPIRA_VIEW@ watch|watchd health-ids @SPIRA_VIEW@ @SPIRA_VIEW_SESSION@\n",
+            "?pages|extern|@SPIRA_WIKI@ watch|watchd health-ids @SPIRA_WIKI@ @SPIRA_TOWN@\n",
             &r,
         );
         assert!(faults.is_empty());
         assert_eq!(rows[0].kind, Kind::Extern);
-        assert_eq!(rows[0].target, format!("{view} watch"));
-        assert_eq!(rows[0].health, format!("watchd health-ids {view} ops"));
+        assert_eq!(rows[0].target, format!("{wiki} watch"));
+        assert_eq!(rows[0].health, format!("watchd health-ids {wiki} ops"));
     }
 
     #[test_id(ta083z4)]
@@ -539,8 +537,8 @@ mod tests {
 
     #[test_id(txoyhr9)]
     #[test]
-    fn keys_list_matches_the_ten_placeholders() {
-        assert_eq!(KEYS.len(), 10);
-        assert!(KEYS.contains(&"SPIRA_VIEW_SESSION"));
+    fn keys_list_matches_the_eight_placeholders() {
+        assert_eq!(KEYS.len(), 8);
+        assert!(KEYS.contains(&"SPIRA_WIKI"));
     }
 }

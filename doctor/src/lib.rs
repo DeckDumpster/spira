@@ -1508,17 +1508,6 @@ pub fn check_operator_channel(w: &dyn World) -> Vec<Line> {
         )),
     }
 
-    let sessions = w.env("COCKPIT_SESSIONS").unwrap_or_default();
-    if sessions.split_whitespace().any(|s| s == "hunk") {
-        match w.which("hunk") {
-            Some(p) => out.push(ok(format!("hunk — {}", p.display()))),
-            None => out.push(make(
-                "hunk is not on PATH — the cockpit review pane is unavailable; rebuild.sh creates a hunk session with no program behind it".into(),
-                format!("Install: npm install -g --prefix ~/.local hunkdiff (bin lands at ~/.local/bin/hunk; ensure ~/.local/bin is in SPIRA_PATH in {})", spira_config::FILE_NAME),
-            )),
-        }
-    }
-
     out
 }
 

@@ -147,14 +147,13 @@ done <<< "$_un_manifest"
 # Discover ~/.local/bin symlinks that point into this harness tree.
 _un_harness_parent="$(dirname "$SPIRA_HOME")"
 _un_bin_links=()
-for _lname in cockpit cockpit-remote; do
-    _lpath="$HOME/.local/bin/$_lname"
+for _lpath in "$HOME"/.local/bin/*; do
     if [ -L "$_lpath" ]; then
         _ltgt="$(readlink "$_lpath" 2>/dev/null || true)"
         case "$_ltgt" in "$_un_harness_parent"/*) _un_bin_links+=("$_lpath") ;; esac
     fi
 done
-unset _lname _lpath _ltgt
+unset _lpath _ltgt
 
 # ---------------------------------------------------------------------------
 # PREVIEW. Print what will be removed, grouped by kind.

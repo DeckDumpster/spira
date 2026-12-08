@@ -70,7 +70,7 @@ supplier:
 - **`spira-env`** supplies these. `flake.nix` defines it, pinned to a single nixpkgs revision, and every
   unit and dwarf session puts it on `PATH`: `git`, `python3`, `tmux`, `flock` and `ionice` (util-linux),
   `tar`, `gunzip`, `timeout`, `nice` and `stty` (coreutils), `hostname`, `dolt`, `duckdb`, `mosquitto`,
-  `gh`, `jq`, `zstd`, `sccache`, `cargo-nextest`, `aws`, `inotifywait`, `hunk`, `tailscale`,
+  `gh`, `jq`, `zstd`, `sccache`, `cargo-nextest`, `aws`, `inotifywait`, `tailscale`,
   `node`, `openssl`, `rust-code-analysis-cli`, `shellcheck`, `mold`, `eu-stack`, `clang` and `terraform`.
 - **The host** supplies only what `nix` cannot, besides Linux, its systemd user manager and `nix` above.
   `spira-config deps provided host` prints the programs `deps.toml` marks this way.

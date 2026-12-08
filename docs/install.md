@@ -20,7 +20,7 @@ for the account that will own the installation. Everything else falls into three
 package, `spira-env`, pinned to a single nixpkgs revision. It supplies `git`, `python3`, `tmux`, `flock` and
 `ionice` (util-linux), `tar`, `gunzip`, `timeout`, `nice` and `stty` (coreutils), `hostname`, `dolt` (the SQL
 server), `duckdb` (the query engine), `mosquitto` (the message broker), `gh`, `jq`, `zstd`, `sccache`,
-`cargo-nextest`, `aws`, `inotifywait`, `hunk`, `tailscale`, `node`,
+`cargo-nextest`, `aws`, `inotifywait`, `tailscale`, `node`,
 `openssl`, `rust-code-analysis-cli`, `shellcheck`, `mold` (the linker), `eu-stack` (elfutils), `clang` and `terraform`. The
 installer builds this environment with `nix`, and every unit and dwarf session puts it on `PATH`, so `nix`
 must be installed first. `doctor` warns when a program `deps.toml` marks `provider = "spira-env"` resolves
@@ -47,7 +47,7 @@ a tier, a purpose and a version probe. The tier does not say who supplies it.
 |---|---|---|
 | `runtime` | The loop cannot run without it. `release verify` refuses a release when one does not resolve. | `git`, `dolt`, `duckdb`, `mosquitto`, `flock`, `tar`, `gunzip`, `python3` |
 | `optional` | A feature degrades without it. | `gh`, `tmux`, `jq`, `openssl`, `shellcheck`, `claude` |
-| `operator` | Needed by the person at the cockpit. | `hunk`, `inotifywait`, `sccache` |
+| `operator` | Needed by the person at the cockpit. | `inotifywait`, `sccache` |
 | `dev` | Needed to build and test the harness. | `rustc`, `rustup`, `nix`, `podman`, `bwrap`, `clang` |
 | `release` | The harness's own programs, expected in `<release>/bin`. | `spira-lc`, `queue`, `work` |
 
@@ -276,8 +276,7 @@ SPIRA_TOML=<file> SPIRA_RELEASE=<release> spira-install [<instance>]
 | 3 | Installed, but the readiness check did not pass. |
 | 5 | A conflict with another installation. |
 
-`--dry-run` prints what would happen. `--laptop` installs a reduced unit set for a machine that is not
-always on. `--skip-build` leaves out the build phase and `--no-session-hook` the agent client's session
+`--dry-run` prints what would happen. `--skip-build` leaves out the build phase and `--no-session-hook` the agent client's session
 hook. Three flags do one thing each and nothing else. `--system-user`, run as root, creates a separate
 system user and system unit for the lifecycle store. `--proc-starts`, run as root once per machine after
 the normal install, installs and starts the kernel process-start counter; it needs no environment, because

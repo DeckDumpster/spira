@@ -23,7 +23,6 @@ pub mod skuld_drafts;
 pub mod standing;
 pub mod supersede_duty;
 pub mod topic_feed;
-pub mod view;
 pub mod wake_audit;
 pub mod writer_grants;
 

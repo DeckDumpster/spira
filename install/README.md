@@ -23,7 +23,6 @@ calls `spira-config` for values, `doctor` for the preflight, `release` for hooks
 |---|---|
 | `--dry-run`, `--dry` | Print what would happen. |
 | `--ephemeral` | A throwaway instance (named `eph-<pid>` when none is given): no build, no session hook, no channel plugin, no alert intake. |
-| `--laptop` | A reduced unit set for a machine that is not always on. |
 | `--skip-build` | Skip phase 2. |
 | `--no-session-hook` | Skip the agent client's session hook. |
 | `--system-user` | Run as root: create only the lifecycle store's system user and system unit. |
@@ -41,7 +40,7 @@ Exit codes of `spira-install`:
 | 5 | A conflict with another installation. `SPIRA_INSTALL_CONFLICT_CONSIDERED=1` overrides. |
 
 `units-install [<instance>]` accepts `--diff` (print differences, change nothing), `--render` (render to
-stdout), `--laptop`, `--drift` (print the unit drift check's lines or `units: clean`, change nothing; exit 0
+stdout), `--drift` (print the unit drift check's lines or `units: clean`, change nothing; exit 0
 clean, 1 drift, 3 unreadable), and listing flags `--list-manifest`, `--list-enable`, `--list-optional`,
 `--list-templates`, `--list-union`, `--list-manifest-union`. Any other flag is refused with the usage line,
 exit 2, before anything is installed.
@@ -97,7 +96,7 @@ order. A failed phase stops the run.
 | 4.8 round records | Removes leftover per-repository round record files, refusing while one names a round the store still holds open. |
 | 4.9 funnel mapping | With the `forge.changed` listener configured, maps Tailscale Funnel's `/github` on `spira.forge_hook_funnel_port` to the listener's loopback port. Refuses a port that already serves another handler, since Funnel is per port; warns and continues while tailscale is down. |
 | 5 hooks | Installs the bead-exclusion hook in the home repository, the session hook, the channel plugin, and alert intake when a glob is configured. |
-| 6 cockpit | Links the cockpit and brings its layout up. |
+| 6 cockpit | Brings the cockpit layout up. |
 | 7 verify | Runs the readiness script and restarts the loom. Not ready gives exit 3. |
 
 ### The unit manifest

@@ -66,6 +66,6 @@ mod tests {
     #[test_id(teyzga9)]
     #[test]
     fn off_rows_have_no_log() {
-        assert_eq!(logfile("run", "view", Kind::Off, "@SPIRA_VIEW@"), None);
+        assert_eq!(logfile("run", "pages", Kind::Off, "@SPIRA_WIKI@"), None);
     }
 }
