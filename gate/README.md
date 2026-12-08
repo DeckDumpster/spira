@@ -109,7 +109,7 @@ section), `unitrecord`, `testevents` and `real` (used by [`gate-diag`](../gate-d
 | `<gate worktree>/target/tree-tools/<tree id>/` | The `bin` programs built from one tree, with a `TREE` file holding that tree id. |
 | `<target root>/<gate worktree name>/` | The worktree's build directories (`debug`, `release`, `tree-tools`), which `target/` links to. `<target root>` is `SPIRA_GATE_TARGET_ROOT`, a RAM-backed filesystem. |
 | `<target root>/warm-debug/<repo>/` | Up to two `debug` build directories handed on by finished gates, each with the commit it was built from. |
-| `<run>/gate.log` (or `SPIRA_GATE_LOG`) | One line per gate: time, repo, branch, `waited=`, `ran=`, `rc=`, reason, `compose=`, `phases=<phase>:<secs>,…`, `tools=`, `test_clock=`, and when they apply `slowest_step=`, `reruns=`, `out=`. |
+| `<run>/gate.log` (or `SPIRA_GATE_LOG`) | One line per gate: time, repo, branch, `waited=`, `ran=`, `rc=`, reason, `compose=`, `phases=<phase>:<secs>,…` (`judge` is each gate judge session's wall, `judge-rerun` the wall of its reruns within it), `tools=`, `test_clock=`, and when they apply `slowest_step=`, `reruns=`, `out=`. |
 | `<run>/tsd/gate-out-<time>.log` | The whole output of a gate that did not pass, cut to its last mebibyte; the newest 50 are kept. The `out=` field of the log line names it. |
 
 ## How it works
@@ -353,7 +353,8 @@ declared tiers instead. Each red unit is then judged against the base on that un
   verdict carries the judge's evidence. A red fence beside the tests still fails the gate after either.
 - A test red (or killed at the slow timeout) that passes on the gate's rerun of the same tree is put to the
   gate judge (`spira/runes/gate-flip-judge.md`, same deadline), handed both runs, the branch's diff, the
-  test's registry history and reruns on the branch and base trees. `test` disables it by registry row and
+  test's registry history and reruns on the branch and base trees. Each of those reruns builds and runs only the
+  target nextest named the test under; a libtest red names none and is rerun as the gate reran it. `test` disables it by registry row and
   fix bead; `host` writes neither and the verdict carries the evidence; `branch`, no verdict, or more than
   three such tests is `FAIL reason=branch-red`. A green rerun alone never passes a branch. A test with no
   test id is not put to the judge.

@@ -1054,6 +1054,29 @@ pub fn unit_rerun_command(
     parts.join("; ")
 }
 
+/// A judge's rerun of one test: only the target of each nextest binary id it was red in
+/// (`<crate>` is the library, `<crate>::<name>` a `tests/` target, `<crate>::bin/<name>` a binary).
+pub fn judge_rerun_command(binaries: &[&str], test: &str) -> String {
+    binaries
+        .iter()
+        .map(|id| {
+            let selection = match id.split_once("::") {
+                None => format!("-p {id} --lib"),
+                Some((package, target)) => match target.split_once('/') {
+                    Some((kind, name)) => format!("-p {package} --{kind} {name}"),
+                    None => format!("-p {package} --test {target}"),
+                },
+            };
+            format!(
+                "{AROUND} cargo {} -E 'test(={test})'",
+                spira_config::unit_tier::unit_words(NEXTEST_CONFIG, None, &selection, "")
+                    .trim_end()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 /// The `-p` words of a unit composition's crates.
 pub fn unit_packages(crates: &[String]) -> String {
     pkgs(crates).trim_start().to_string()

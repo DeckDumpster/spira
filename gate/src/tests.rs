@@ -4971,6 +4971,88 @@ fn a_red_in_a_tests_target_is_rerun_there_and_judged() {
     );
 }
 
+/// The commands a judge's two reruns ran for the flip `red` shows; the gate's own rerun comes first.
+fn judge_rerun_cmds(red: &str, green: &str) -> (String, Vec<String>) {
+    let f = unit_fake(&["spira-config/src/lib.rs"]);
+    f.put_var("SPIRA_GATE_BEAD", "sp-a");
+    f.unit_runs
+        .borrow_mut()
+        .insert((MERGE_SHA.into(), "test"), (101, red.into()));
+    f.unit_runs
+        .borrow_mut()
+        .insert((MERGE_SHA.into(), "test-rerun"), (0, green.into()));
+    *f.flip_judge.borrow_mut() = flip_ruling(FlipCall::Host);
+    *f.judge_calls_on_flip.borrow_mut() = vec![Side::Base, Side::Branch];
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    let mut cmds = rerun_cmds(&f);
+    assert_eq!(cmds.len(), 3, "{cmds:?}");
+    (cmds.remove(0), cmds)
+}
+
+#[test_id(tfdsf6l)]
+#[test]
+fn a_judges_rerun_of_a_lib_test_builds_only_that_crates_lib() {
+    let (gates, judges) = judge_rerun_cmds(
+        &INTEGRATION_RED.replace("spira-runtime::it", "spira-runtime"),
+        &INTEGRATION_GREEN.replace("spira-runtime::it", "spira-runtime"),
+    );
+    assert!(gates.matches(" -p ").count() > 1, "{gates}");
+    for c in judges {
+        assert_eq!(c.matches(" -p ").count(), 1, "{c}");
+        assert!(
+            c.ends_with(" -p spira-runtime --lib -E 'test(=t::t0aaaaa)'"),
+            "{c}"
+        );
+        assert!(c.contains(crate::compose::NEXTEST_CONFIG), "{c}");
+    }
+}
+
+#[test_id(t3vmrlk)]
+#[test]
+fn a_judges_rerun_of_a_tests_target_builds_only_that_target() {
+    let (gates, judges) = judge_rerun_cmds(INTEGRATION_RED, INTEGRATION_GREEN);
+    assert!(gates.contains(" --test '*'"), "{gates}");
+    for c in judges {
+        assert_eq!(c.matches(" -p ").count(), 1, "{c}");
+        assert!(
+            c.ends_with(" -p spira-runtime --test it -E 'test(=t::t0aaaaa)'"),
+            "{c}"
+        );
+    }
+}
+
+#[test_id(t4lbrcu)]
+#[test]
+fn a_gate_that_asks_the_judge_logs_the_sessions_and_its_reruns_seconds() {
+    let phases = |f: &Fake| -> Vec<String> {
+        let m = meter(f);
+        let list = m.split(" phases=").nth(1).expect(&m);
+        let list = list.split(' ').next().unwrap_or_default();
+        list.split(',')
+            .filter_map(|p| p.split_once(':'))
+            .map(|(n, _)| n.to_string())
+            .filter(|n| n.starts_with("judge"))
+            .collect()
+    };
+    let flip = rerun_fake(RERUN_RED, Some(RERUN_GREEN));
+    *flip.judge_calls_on_flip.borrow_mut() = vec![Side::Base];
+    flip.run();
+    assert_eq!(phases(&flip), ["judge", "judge-rerun"]);
+
+    let shared = flip_fake(Ok(vec![
+        other_red("sp-x", "t1", "a.rs"),
+        other_red("sp-y", "t2", "b.rs"),
+    ]));
+    shared.run();
+    assert_eq!(shared.judge_asks.borrow().len(), 1);
+    assert_eq!(phases(&shared), ["judge", "judge-rerun"]);
+
+    let unasked = rerun_fake(RERUN_RED, Some(RERUN_RED));
+    unasked.run();
+    assert!(unasked.flip_asks.borrow().is_empty());
+    assert!(phases(&unasked).is_empty(), "{}", meter(&unasked));
+}
+
 #[test_id(tn0hwa3)]
 #[test]
 fn a_red_fence_still_fails_the_gate_when_the_rerun_beside_it_is_cut_or_its_row_refused() {
