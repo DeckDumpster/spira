@@ -100,7 +100,7 @@ fn the_verbs_the_content_door_serves_never_fork_bdq() {
     let bd = std::fs::read_to_string(src).unwrap();
     let real = &bd[bd.find("impl Bd for RealBd").expect("RealBd")..];
     for f in ["label_add", "label_remove", "note", "create_child", "show_json"] {
-        let body = body_of(real, f);
+        let body = testkit::unwrapped_source(body_of(real, f));
         assert!(!body.contains("self.run") && body.contains("self.content("), "RealBd::{f} forks bdq:\n{body}");
     }
 }
