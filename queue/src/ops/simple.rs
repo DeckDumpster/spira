@@ -164,7 +164,22 @@ pub fn submit(w: &World, branch: &str, repo: Option<&str>) -> i32 {
                 ));
                 return FAIL;
             }
+            let gated = tip;
             tip = w.git.rev_parse(&path, branch).unwrap_or_default();
+            if let Err(why) = super::steward::admit(w, &c, &path, &id, &tip, None) {
+                // Held: the row waits at the tip the steward is asked about.
+                let waits = if tip == gated {
+                    lc_certify(w, &id, &tip)
+                } else {
+                    w.lc.submit_only(&id, &tip, &super::actor(w)).map_err(|(rc, e)| {
+                        w.err(format!(
+                            "queue submit: spira-lc submit refused for {id} (rc={rc}): {e}"
+                        ));
+                    })
+                };
+                w.out(format!("queue submit: {why}"));
+                return if waits.is_ok() { OK } else { FAIL };
+            }
             let r = remote.unwrap_or_else(|| "origin".into());
             if !super::push(w, &name, &path, &r, &format!("{branch}:{base_branch}")) {
                 w.err(format!(
@@ -232,17 +247,18 @@ pub fn diff_is_text_only(
 }
 
 /// Whether `tip` lands by lint: its whole diff is declared text and it fast-forwards from
-/// `base`. A text-only tip that has fallen behind goes the gate-and-round way, which rebases it.
+/// `base`. A text-only tip that has fallen behind goes the gate-and-round way, which rebases it;
+/// so does one the product brief selects, where the steward's verdict admits it.
 pub fn lands_by_lint(
     w: &World,
-    s: &crate::ports::Settings,
-    repo: &str,
+    c: &Ctx,
     path: &std::path::Path,
     base: &str,
     tip: &str,
 ) -> bool {
-    text_only_fast_forward(w, s, path, base, tip)
-        && super::land::lent_bins(w, s, repo, path, tip).is_ok()
+    text_only_fast_forward(w, &c.s, path, base, tip)
+        && !super::steward::selected(w, c, path, tip)
+        && super::land::lent_bins(w, &c.s, &c.r.name, path, tip).is_ok()
 }
 
 fn text_only_fast_forward(
@@ -263,8 +279,10 @@ fn text_only_fast_forward(
 /// through to the gate and the round, which rebase it.
 fn land_by_lint(w: &World, c: &Ctx, path: &std::path::Path, id: &str, tip: &str) -> Option<i32> {
     let base = c.r.landref.clone()?;
-    if !lands_by_lint(w, &c.s, &c.r.name, path, &base, tip) {
-        if text_only_fast_forward(w, &c.s, path, &base, tip) {
+    if !lands_by_lint(w, c, path, &base, tip) {
+        if text_only_fast_forward(w, &c.s, path, &base, tip)
+            && !super::steward::selected(w, c, path, tip)
+        {
             if let Err(why) = super::land::lent_bins(w, &c.s, &c.r.name, path, tip) {
                 w.err(format!(
                     "queue submit: {id} is text-only but cannot land by lint: {why}; it lands in the next round"

@@ -2615,6 +2615,14 @@ impl Lc for RealLc {
     fn create_bead_in(&self, id: &str, repo: &str) {
         let _ = self.run(&["create-bead", id, "--repo", repo, "--ready"]);
     }
+    fn facts(&self, bead: &str, kinds: &[FactKind]) -> Result<Vec<(String, String)>, String> {
+        let kinds: Vec<&str> = kinds.iter().map(|k| k.as_str()).collect();
+        let (rc, out) = self.run(&["fact", "list", "--ids", bead, "--kinds", &kinds.join(",")]);
+        if rc != 0 {
+            return Err(format!("fact list (rc={rc}): {}", out.trim()));
+        }
+        spira_config::change_pass::facts_from_list(&out)
+    }
     fn fact(
         &self,
         bead: &str,

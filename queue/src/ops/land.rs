@@ -591,6 +591,15 @@ pub fn land_local_deferring(
         },
     };
 
+    // Round, lint and hand landings all end here, so no member the brief selects passes unread.
+    let bypass = (given.is_some() || ungated.is_some()).then_some("hand-land");
+    for m in &ms {
+        if let Err(why) = super::steward::admit(w, &c, &path, &m.id, &m.tip, bypass) {
+            w.err(format!("queue land-local: {why}; refused, nothing changed"));
+            return rc(FAIL);
+        }
+    }
+
     // A landing of the harness repository publishes a release (§8 D13); every precondition
     // is checked here, before the CAS. What ships is the round's own tested build (§8 D2).
     let pin = worktree.map(|wt| wt.join("target").join("release").join(gate::target::PIN));

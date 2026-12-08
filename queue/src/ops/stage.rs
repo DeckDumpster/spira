@@ -72,7 +72,7 @@ fn push_provisional(kv: &mut Kv, members: &[Member], provisional: &[String]) {
     }
 }
 
-fn admit(w: &World, by: &str, wanted: Vec<Member>) -> Admitted {
+fn admit(w: &World, c: &Ctx, path: &Path, by: &str, wanted: Vec<Member>) -> Admitted {
     let mut provisional = Vec::new();
     let mut skips = Vec::new();
     let mut admitted = Vec::new();
@@ -95,6 +95,10 @@ fn admit(w: &World, by: &str, wanted: Vec<Member>) -> Admitted {
             }
             Some(r) => match r.tip.filter(|t| !t.is_empty()) {
                 Some(tip) if tip.starts_with(&m.tip) => {
+                    if let Err(why) = super::steward::admit(w, c, path, &m.id, &tip, None) {
+                        skips.push(why);
+                        continue;
+                    }
                     if r.state == "SUBMITTED" {
                         provisional.push(m.id.clone());
                     }
@@ -227,7 +231,7 @@ pub fn stage(
         ));
         return FAIL;
     };
-    let (admitted, blocked_by, more, provisional) = admit(w, by, wanted);
+    let (admitted, blocked_by, more, provisional) = admit(w, &c, &path, by, wanted);
     skips.extend(more);
 
     let batch = name
@@ -815,7 +819,7 @@ pub fn promote(w: &World, by: &str, repo: Option<&str>) -> i32 {
         };
 
         let staged_members = kv.members();
-        let (admitted, blocked_by, skips, provisional) = admit(w, by, staged_members.clone());
+        let (admitted, blocked_by, skips, provisional) = admit(w, &c, &path, by, staged_members.clone());
         let tips_kept = admitted.len() == staged_members.len()
             && admitted.iter().all(|a| {
                 staged_members

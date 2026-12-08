@@ -125,6 +125,18 @@ pub fn captured(run: &Path, item: &str, tip: &str) -> Vec<String> {
         .collect()
 }
 
+/// `spira-lc fact list`'s answer as [`Facts`].
+pub fn facts_from_list(text: &str) -> Result<Facts, String> {
+    let text = &text[text.find('[').ok_or("fact list: no JSON array")?..];
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(text).map_err(|e| format!("fact list: {e}"))?;
+    let field = |r: &serde_json::Value, k: &str| r[k].as_str().unwrap_or_default().to_string();
+    Ok(rows
+        .iter()
+        .map(|r| (field(r, "event_type"), field(r, "new_value")))
+        .collect())
+}
+
 /// The rest of the newest fact of `kind` whose cause names `tip`.
 pub fn at<'a>(facts: &'a Facts, kind: FactKind, tip: &str) -> Option<&'a str> {
     facts.iter().rev().find_map(|(k, cause)| {

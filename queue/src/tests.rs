@@ -20,6 +20,7 @@ mod rebase;
 mod revert;
 mod round;
 mod round_store;
+mod steward;
 mod transport;
 mod verdict;
 
@@ -1469,6 +1470,9 @@ struct FLc {
     rules: RefCell<Option<RealLc>>,
     /// The next return of a member to REWORK is refused before it reaches `rules`.
     return_refused_once: Cell<bool>,
+    /// Every bead's facts as (bead, kind, cause), those written here and those planted.
+    facts: RefCell<Vec<(String, String, String)>>,
+    express: RefCell<Vec<String>>,
     calls: RefCell<Vec<String>>,
 }
 
@@ -1520,6 +1524,8 @@ impl Default for FLc {
             carried: RefCell::default(),
             rules: RefCell::default(),
             return_refused_once: Cell::new(false),
+            facts: RefCell::default(),
+            express: RefCell::default(),
             calls: RefCell::default(),
         }
     }
@@ -1692,7 +1698,23 @@ impl Lc for FLc {
         self.calls
             .borrow_mut()
             .push(format!("fact {bead} {kind} {actor} [{cause}]"));
+        self.facts
+            .borrow_mut()
+            .push((bead.into(), kind.as_str().into(), cause.into()));
         Ok(())
+    }
+    fn facts(
+        &self,
+        bead: &str,
+        kinds: &[spira_config::fact_kind::FactKind],
+    ) -> Result<Vec<(String, String)>, String> {
+        Ok(self
+            .facts
+            .borrow()
+            .iter()
+            .filter(|(b, k, _)| b == bead && kinds.iter().any(|w| w.as_str() == k))
+            .map(|(_, k, c)| (k.clone(), c.clone()))
+            .collect())
     }
     fn set_carrier(
         &self,
@@ -2082,7 +2104,7 @@ impl Lc for FLc {
     }
     fn express_ids(&self) -> Result<Vec<String>, String> {
         self.calls.borrow_mut().push("list --express".into());
-        Ok(Vec::new())
+        Ok(self.express.borrow().clone())
     }
     fn bead_row(&self, bead: &str) -> Option<LcBeadRow> {
         self.calls.borrow_mut().push(format!("row {bead}"));
