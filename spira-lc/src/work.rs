@@ -1393,7 +1393,7 @@ fn ejected_reasons(bead_id: &str, tip: &str) -> Option<String> {
 }
 
 /// A mender's calls the queue already dropped ends without an event the machine would refuse.
-fn mender_calls_closed(bead_id: &str, actor: &str, verb: &str) -> Option<(i32, String)> {
+fn mender_calls_closed(bead_id: &str, actor: &str) -> Option<(i32, String)> {
     if actor != "mender" {
         return None;
     }
@@ -1401,7 +1401,7 @@ fn mender_calls_closed(bead_id: &str, actor: &str, verb: &str) -> Option<(i32, S
         Ok(Some(row)) if row.state.is_terminal() => Some((
             0,
             format!(
-                "{bead_id} is already {}; work {verb} has nothing to do",
+                "{bead_id} is already {}; work done has nothing to do",
                 row.state.as_str()
             ),
         )),
@@ -1436,7 +1436,7 @@ fn unrecorded_outcome_refusal(bead_id: &str, actor: &str, verb: &str) -> Option<
     Some((
         REFUSED,
         format!(
-            "refused: work {verb} would close {bead_id} while {batch} pass {pass} {suite} is still {} — record it with `work mender outcome <spec> <mended|environment|flaky|return|unsure>`; if the calls names no spec, say so with `work blocked`",
+            "refused: work {verb} would close {bead_id} while {batch} pass {pass} {suite} is still {} — record it with `work mender outcome <spec> <mended|environment|flaky|return|unsure>`; if the calls names no spec, say so with `work note`",
             row.state.as_str()
         ),
     ))
@@ -1460,7 +1460,7 @@ fn cmd_done(bead_id: &str, args: &[String]) -> (i32, String) {
         Ok(a) => a,
         Err(e) => return e,
     };
-    if let Some(quiet) = mender_calls_closed(bead_id, &actor, "done") {
+    if let Some(quiet) = mender_calls_closed(bead_id, &actor) {
         return quiet;
     }
     if let Some(refusal) = unrecorded_outcome_refusal(bead_id, &actor, "done") {
@@ -2230,9 +2230,6 @@ fn cmd_blocked(bead_id: &str, args: &[String]) -> (i32, String) {
         Ok(a) => a,
         Err(e) => return e,
     };
-    if let Some(quiet) = mender_calls_closed(bead_id, &actor, "blocked") {
-        return quiet;
-    }
     let Some(question) = args.first() else {
         return (CANNOT_TELL, "work blocked: missing \"<question>\"".into());
     };
@@ -3543,6 +3540,9 @@ fn gate(verb: &str, rest: &[String]) -> Result<(), (i32, String)> {
     {
         crate::bd::record_event("spira_steward_filing_refusals", "work");
         return Err((REFUSED, format!("refused: work {verb}: a steward session cannot file work; record a verdict with `work verdict`, or put the question to the operator with `work ask`")));
+    }
+    if call.actor.as_deref() == Some("mender") && matches!(verb, "ask" | "blocked") {
+        return Err((REFUSED, format!("refused: work {verb}: a mender asks nobody (law-a-mender-never-asks-the-operator); record the outcome with `work mender outcome <spec> <kind>`, and put a question you cannot settle in its diagnosis with `unsure`. The machine reports a mend that changed a gate, a fence or a test's expectation")));
     }
     let op = op_key(verb, &call.args);
     permitted(&op, call.actor.as_deref())
@@ -8230,6 +8230,67 @@ mod tests {
                 .0,
             REFUSED
         );
+    }
+
+    #[test_id(t7je7io)]
+    #[test]
+    fn a_mender_asks_nobody_and_is_told_to_record_its_outcome() {
+        let dir = testkit::TempDir::new("mender-never-asks");
+        let sent = dir.path().join("sent");
+        let mail = dir.path().join("mail");
+        testkit::write_exe(&mail, &format!("#!/bin/sh\ncat >> '{}'\n", sent.display()));
+        let _env = testkit::env(&[("SPIRA_MAIL_SH", Some(&mail.to_string_lossy()))]);
+        let question = "Keep this mend?";
+        let ask = [
+            "ask",
+            "--subject",
+            question,
+            "--kind",
+            "question",
+            "--default",
+            "keep",
+        ];
+        let blocked = [
+            "blocked",
+            question,
+            "--default",
+            "keep",
+            "--class",
+            "policy",
+            "--class-basis",
+            "it is policy",
+            "--read",
+            "the statutes",
+        ];
+        let calls: [(&[&str], &[&str]); 5] = [
+            (&blocked, &[]),
+            (&blocked[..4], &["--to", "concierge"]),
+            (&ask, &[]),
+            (&ask, &["--to", "operator"]),
+            (&ask, &["--to", "concierge"]),
+        ];
+        for (call, to) in calls {
+            let args: Vec<String> = ["sp-x"]
+                .iter()
+                .chain(call)
+                .chain(to)
+                .chain(&["--actor", "mender"])
+                .map(|a| a.to_string())
+                .collect();
+            let (code, out) = super::dispatch(&args);
+            assert_eq!(code, REFUSED, "{call:?} {to:?}: {out}");
+            assert!(
+                out.contains("work mender outcome <spec>") && out.contains("unsure"),
+                "{out}"
+            );
+            assert!(!sent.exists(), "{call:?} {to:?} sent mail");
+        }
+        for verb in ["ask", "blocked"] {
+            assert!(
+                gate(verb, &v(&["x", "--actor", "builder"])).is_ok(),
+                "{verb}"
+            );
+        }
     }
 
     #[test_id(t2m4mga)]

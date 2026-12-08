@@ -2,7 +2,9 @@
 //! born WAITING in the txn of its round's `Failed`; each member branch a mend moved is a
 //! `mends/<bead>/` entry, written in the txn of the row's `Mended`.
 
-use lifecycle::mending::{self, HandFix, MendingEvent, MendingEventKind, MendingRow, MendingState};
+use lifecycle::mending::{
+    self, HandFix, MendReport, MendingEvent, MendingEventKind, MendingRow, MendingState,
+};
 use lifecycle::Refusal;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -389,13 +391,14 @@ impl<B: Backend> Store<B> {
         ask: Option<&str>,
         checked: &[String],
         hand: Option<&HandFix>,
+        report: Option<&MendReport>,
         actor: &str,
         at: i64,
         req: &Request,
     ) -> Result<Stepped> {
         let mut c = Cascade::new();
         let key = keys::mending(&row.key());
-        let Some(cur) = c.get::<B, MendingRecord>(self, &key)? else {
+        let Some(mut cur) = c.get::<B, MendingRecord>(self, &key)? else {
             return Ok(Stepped::NoRow);
         };
         let evidence = serde_json::json!({ "Mended": {
@@ -405,6 +408,7 @@ impl<B: Backend> Store<B> {
             "ask": ask,
             "checked": checked,
         }});
+        cur.row.report = report.cloned();
         let kind = MendingEventKind::Mended { at };
         let next = match self.plan_mending(&mut c, &cur, &kind, evidence, actor, at)? {
             Ok(next) => next,

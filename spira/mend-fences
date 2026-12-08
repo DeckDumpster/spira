@@ -1,4 +1,4 @@
-# Paths a mend may touch only with an ask attached. A trailing slash is a directory prefix,
+# Paths whose mend is recorded and reported to the Concierge. A trailing slash is a directory prefix,
 # a trailing star a name prefix, anything else one exact path.
 gate/
 gate-worker/

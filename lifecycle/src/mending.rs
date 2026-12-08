@@ -72,7 +72,38 @@ pub struct MendingRow {
     /// Returned by `Expire`: no verdict was given, unlike a `Return`.
     #[serde(default)]
     pub expired: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<MendReport>,
     pub version: Version,
+}
+
+/// What is kept and told of a mend that changed a gate, a fence, a test's expectation or code
+/// outside every member's diff; the failure it answered is the row's own key.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MendReport {
+    pub reasons: Vec<String>,
+    /// `<bead> <from>..<to>` for each member branch the mend moved.
+    pub members: Vec<String>,
+    pub revert: Vec<String>,
+}
+
+impl MendReport {
+    /// None when there is no reason to report; `moves` are `(bead, from, to)`.
+    pub fn of(reasons: Vec<String>, moves: &[(String, String, String)]) -> Option<Self> {
+        (!reasons.is_empty()).then(|| MendReport {
+            reasons,
+            members: moves
+                .iter()
+                .map(|(bead, from, to)| format!("{bead} {from}..{to}"))
+                .collect(),
+            revert: moves
+                .iter()
+                .map(|(bead, from, to)| {
+                    format!("on spira/{bead}: git revert --no-edit {from}..{to}")
+                })
+                .collect(),
+        })
+    }
 }
 
 /// A rerun a mender asked of the round, left as a file the round's runner picks up.
@@ -199,6 +230,7 @@ impl MendingRow {
             returned: Vec::new(),
             probes: Vec::new(),
             expired: false,
+            report: None,
             version: 0,
         }
     }
@@ -583,7 +615,7 @@ pub struct HandFix {
     pub evidence_tip: String,
 }
 
-/// The list of paths a mend may touch only with an ask, as read at the round's base.
+/// The list of paths whose mend is reported, as read at the round's base.
 pub const FENCE_LIST: &str = "spira/mend-fences";
 
 pub fn fence_list(text: &str) -> Vec<String> {
@@ -768,7 +800,7 @@ fn is_test_path(path: &str) -> bool {
         || name.ends_with("_test.rs")
 }
 
-/// The reasons a mend must carry an ask: gate or fence code, a test's expectation changed
+/// The reasons a mend is reported: gate or fence code, a test's expectation changed
 /// (an existing test file with lines removed), or a file outside every member's diff.
 pub fn escalations(facts: &MendFacts, fences: &[String]) -> Vec<String> {
     let mut out = Vec::new();
@@ -788,7 +820,7 @@ pub fn escalations(facts: &MendFacts, fences: &[String]) -> Vec<String> {
     out
 }
 
-/// Checks required but not recorded green; an ask never waives these.
+/// Checks required but not recorded green; nothing waives these.
 pub fn missing_checks(facts: &MendFacts) -> Vec<String> {
     facts
         .required_checks
@@ -798,17 +830,11 @@ pub fn missing_checks(facts: &MendFacts) -> Vec<String> {
         .collect()
 }
 
-pub fn assess(facts: &MendFacts, fences: &[String]) -> Result<(), Refusal> {
-    let mut reasons = missing_checks(facts);
-    if facts.ask.as_deref().is_none_or(str::is_empty) {
-        reasons.extend(
-            escalations(facts, fences)
-                .into_iter()
-                .map(|r| format!("{r}: attach the ask that reports it")),
-        );
-    }
+/// Takes a mend on its green checks alone; the answer is the reasons it is to be reported.
+pub fn assess(facts: &MendFacts, fences: &[String]) -> Result<Vec<String>, Refusal> {
+    let reasons = missing_checks(facts);
     if reasons.is_empty() {
-        Ok(())
+        Ok(escalations(facts, fences))
     } else {
         Err(Refusal::MendRefused { reasons })
     }
@@ -1266,14 +1292,24 @@ mod tests {
 
     #[test_id(tmu4hpn)]
     #[test]
-    fn a_fence_edit_without_an_ask_is_refused_and_with_one_taken() {
-        let mut f = facts(vec![ch("gate/src/lib.rs", 3, 1)]);
-        let Err(Refusal::MendRefused { reasons }) = assess(&f, &fences()) else {
-            panic!("a fence edit passed without an ask")
+    fn a_mend_that_must_be_reported_is_taken_without_an_ask_and_says_why() {
+        let outside = MendFacts {
+            member_files: vec![],
+            ..facts(vec![ch("lib/other.rs", 1, 0)])
         };
-        assert!(reasons[0].contains("gate or fence code"), "{reasons:?}");
-        f.ask = Some("ask-1".into());
-        assert_eq!(assess(&f, &fences()), Ok(()));
+        for (f, why) in [
+            (
+                facts(vec![ch("gate/src/lib.rs", 3, 1)]),
+                "gate/src/lib.rs is gate or fence code",
+            ),
+            (
+                facts(vec![ch("queue/tests/round.rs", 2, 2)]),
+                "queue/tests/round.rs changes a test's expectation (2 lines removed)",
+            ),
+            (outside, "lib/other.rs is outside every member's diff"),
+        ] {
+            assert_eq!(assess(&f, &fences()), Ok(vec![why.to_string()]));
+        }
     }
 
     #[test_id(t1jxsga)]
@@ -1290,7 +1326,7 @@ mod tests {
     fn a_plain_in_diff_source_edit_needs_no_ask() {
         assert_eq!(
             assess(&facts(vec![ch("queue/src/ops/round.rs", 5, 5)]), &fences()),
-            Ok(())
+            Ok(vec![])
         );
     }
 
@@ -1332,7 +1368,7 @@ mod tests {
             vec!["no green check recorded for suite:spira/test-a.sh".to_string()]
         );
         f.checked.push("suite:spira/test-a.sh".into());
-        assert_eq!(assess(&f, &fences()), Ok(()));
+        assert_eq!(assess(&f, &fences()), Ok(vec![]));
     }
 
     #[test_id(tc14s8r)]

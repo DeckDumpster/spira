@@ -255,6 +255,10 @@ pub trait Inputs {
     fn partitions(&self, config: &Config) -> Result<Vec<Partition>, String>;
     /// What `partitions` would read; equal stamps mean an equal answer.
     fn partitions_stamp(&self) -> Result<PartitionsStamp, String>;
+    /// What a verb that tells a mailbox sends under.
+    fn mail_env(&self) -> Result<mail::env::Env, String> {
+        mail::env::Env::load()
+    }
 }
 
 #[derive(Clone)]
@@ -350,6 +354,10 @@ impl<I: Inputs> Pinned<I> {
 }
 
 impl<I: Inputs> Inputs for Pinned<I> {
+    fn mail_env(&self) -> Result<mail::env::Env, String> {
+        self.inner.mail_env()
+    }
+
     fn config(&self) -> Result<Config, String> {
         if let Some(c) = self.config.get() {
             return Ok(c.clone());
@@ -600,6 +608,10 @@ pub(crate) static FIXED: Fixed = Fixed;
 
 #[cfg(test)]
 impl Inputs for Fixed {
+    fn mail_env(&self) -> Result<mail::env::Env, String> {
+        Err("this test sends no mail".into())
+    }
+
     fn row_prefix(&self) -> Result<String, String> {
         Ok("sp".into())
     }

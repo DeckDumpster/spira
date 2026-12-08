@@ -91,6 +91,7 @@ runtime = { path = "../runtime" }
 ports = { path = "../ports" }
 tsd = { path = "../tsd" }
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+mail = { path = "../mail" }
 
 [[bin]]
 name = "spira-lc"
@@ -113,5 +114,4 @@ watchtower = { path = "../watchtower" }
 round-vm = { path = "../round-vm" }
 gate = { path = "../gate" }
 groomer = { path = "../groomer" }
-mail = { path = "../mail" }
 spira-sub = { path = "../spira-sub" }
