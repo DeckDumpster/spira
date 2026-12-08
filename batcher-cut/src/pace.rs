@@ -384,6 +384,31 @@ impl Files {
         );
         Ok(())
     }
+    /// Removes each override `usable` refuses: spent, overtaken by a landing, or naming no
+    /// round that can take it.
+    pub fn prune_recuts(&self, usable: impl Fn(&Recut) -> bool) {
+        for r in self.recuts().iter().filter(|r| !usable(r)) {
+            let p = self.dir.join(format!("{RECUT_FILE}{}", r.batch));
+            if let Err(e) = fs::remove_file(&p) {
+                eprintln!("batcher: {}: {e}", p.display());
+            }
+        }
+    }
+    /// What a person said changed, on the record of the cut or of the cleared condition.
+    pub fn record_recut_use(&self, what: &str, batch: &str, value: &str, now: u64) {
+        self.record_event(
+            format!(
+                "QUEUE ROUND-RECUT-{} {now} repo={} batch={batch} {}",
+                what.to_uppercase(),
+                self.repo,
+                one_line(value)
+            ),
+            &format!("recut-{what}"),
+            PACE_OWNER,
+            vec![("batch", batch.to_string()), ("reason", one_line(value))],
+            now,
+        );
+    }
     /// Every override given for the repo; one that does not parse allows nothing.
     pub fn recuts(&self) -> Vec<Recut> {
         let mut out: Vec<Recut> = fs::read_dir(&self.dir)

@@ -1011,9 +1011,11 @@ impl Unjudged {
 
     /// The unspent override naming the latest round to end unjudged on this identity.
     fn allowed<'a>(&self, recuts: &'a [pace::Recut]) -> Option<&'a pace::Recut> {
-        recuts
-            .iter()
-            .rfind(|r| r.batch == self.latest() && self.spent.as_ref() != Some(*r))
+        recuts.iter().rfind(|r| self.usable(r))
+    }
+
+    fn usable(&self, r: &pace::Recut) -> bool {
+        r.batch == self.latest() && self.spent.as_ref() != Some(r)
     }
 
     fn exit(&self, repo: &str) -> String {
@@ -1946,6 +1948,7 @@ impl Machine<'_> {
             wt: self.rc.wt.clone(),
             base: self.rc.base.clone(),
             round_key: self.rc.round_key.clone().unwrap_or_default(),
+            recut: self.rc.recut.as_ref().map(recut_said).unwrap_or_default(),
             ..Leg::on(self.repo)
         }
     }
@@ -2316,9 +2319,11 @@ impl Machine<'_> {
     /// Raises the standing refusal once per identity and round, and clears it once a round is
     /// cut, the repo lands or an override is given.
     fn announce_unjudged(&mut self, repo: &Repo) {
-        let refused = self.rc.unjudged_refused.as_deref().and_then(|id| {
-            self.rc.unjudged.iter().find(|u| u.identity() == id)
-        });
+        let refused = self
+            .rc
+            .unjudged_refused
+            .as_deref()
+            .and_then(|id| self.rc.unjudged.iter().find(|u| u.identity() == id));
         let given = refused.and_then(|u| u.allowed(&repo.recuts)).cloned();
         let standing = self.rc.unjudged_alarm.clone();
         let Some(u) = refused.filter(|_| given.is_none()) else {
@@ -4159,7 +4164,13 @@ impl Machine<'_> {
             return;
         }
         let key = core::round_key(&self.rc.members);
-        if self.refuses_unjudged(&self.rc.base.clone(), &key, None, &[]) {
+        let asked = if self.rc.stacked {
+            &self.rc.base
+        } else {
+            &self.rc.landing_base
+        };
+        let selection = identity(asked, &leg.round_key);
+        if self.refuses_unjudged(&self.rc.base.clone(), &key, Some(&selection), &[]) {
             self.go(Trigger::OpenRefusedAll);
             self.finish(pace::Outcome::Quiet, "");
             return;
@@ -4170,7 +4181,6 @@ impl Machine<'_> {
             Leg {
                 key: format!("{}:{}", self.repo, digest(&key)),
                 why: leg.why.clone(),
-                recut: leg.recut.clone(),
                 ..self.leg()
             }
             .act(ROUND_OPEN),
@@ -4354,7 +4364,6 @@ impl Machine<'_> {
         self.acts.push(
             Leg {
                 key: format!("{}:{}", self.repo, digest(&key)),
-                recut: leg.recut.clone(),
                 ..self.leg()
             }
             .act(ROUND_OPEN),
@@ -5224,6 +5233,7 @@ pub mod edge {
     use std::path::{Path, PathBuf};
 
     use batcher_cut::io::{self, Env};
+    use batcher_cut::pace;
     use runtime::units::{ScopeSpec, UnitSpec, UNIT_RUN_SCOPE, UNIT_START};
 
     use super::{Assembled, Landed, Leg, Member, Opened, Promoted, Repo, Round, Snapshot};
@@ -5639,6 +5649,7 @@ pub mod edge {
                 .map(|rc| super::images_held(rc, &host_holds_image))
                 .unwrap_or_default();
             seen.image_trees = image_trees(&env.run, &name);
+            seen.recuts = overrides(&env.run, &name, carried.repos.get(&name));
             (seen.settled, seen.landed) = carried
                 .repos
                 .get(&name)
@@ -5648,6 +5659,16 @@ pub mod edge {
         }
         snap.registry_landed = registry_landed(&env);
         json(&snap)
+    }
+
+    /// The overrides the repo's carry can still use; the rest are removed. A repo with no carry
+    /// is left alone: nothing then says an override is of no use.
+    fn overrides(run: &Path, repo: &str, rc: Option<&super::RepoCarry>) -> Vec<pace::Recut> {
+        let files = pace::Files::new(run, repo);
+        if let Some(rc) = rc {
+            files.prune_recuts(|r| rc.unjudged.iter().any(|u| u.usable(r)));
+        }
+        files.recuts()
     }
 
     /// The check round-vm makes of the host store before it places a round there.
@@ -6124,7 +6145,6 @@ pub mod edge {
             persons_stop,
             unfit,
             left_out,
-            recuts: batcher_cut::pace::Files::new(&env.run, &repo.name).recuts(),
             ..Repo::default()
         })
     }
@@ -6328,6 +6348,22 @@ pub mod edge {
         })
     }
 
+    /// What the machine is told of an opened round; one an override allowed says so on record.
+    pub(super) fn opened_on(run: &Path, leg: &Leg, batch: String) -> Opened {
+        if !leg.recut.is_empty() {
+            pace::Files::new(run, &leg.repo).record_recut_use(
+                "cut",
+                &batch,
+                &leg.recut,
+                spira_config::vtime::now_epoch(),
+            );
+        }
+        Opened {
+            batch,
+            ..Opened::default()
+        }
+    }
+
     pub fn round_open(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
         let repo = repo_of(&env, &leg)?;
@@ -6341,10 +6377,7 @@ pub mod edge {
             std::path::Path::new(&leg.wt),
             &core_members(&leg.members),
         )? {
-            io::OpenOutcome::Opened(batch) => json(&Opened {
-                batch,
-                ..Opened::default()
-            }),
+            io::OpenOutcome::Opened(batch) => json(&opened_on(&env.run, &leg, batch)),
             io::OpenOutcome::Refused(refused, line) => {
                 for r in &refused {
                     eprintln!(
@@ -6825,7 +6858,25 @@ pub mod edge {
     }
 
     pub fn pause_clear(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
-        crate::tasks::d::watch_tower::clear(&leg(spec)?.bead)
+        let run = PathBuf::from(spira_config::process::cfg("SPIRA_RUN")?);
+        clear_condition(&run, leg(spec)?, crate::tasks::d::watch_tower::clear)
+    }
+
+    fn clear_condition(
+        run: &Path,
+        leg: Leg,
+        clear: impl FnOnce(&str) -> Result<String, String>,
+    ) -> Result<String, String> {
+        let said = clear(&leg.bead)?;
+        if !leg.recut.is_empty() {
+            pace::Files::new(run, &leg.repo).record_recut_use(
+                "clear",
+                "",
+                &leg.recut,
+                spira_config::vtime::now_epoch(),
+            );
+        }
+        Ok(said)
     }
 
     /// The pace's hold: the pause file on a red, the scoped stop on repeated infra faults.
@@ -6853,6 +6904,30 @@ pub mod edge {
             files.set_pause(&leg.why, "batcher", &leg.why, now)?;
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod recut_record_tests {
+        use super::{clear_condition, opened_on, Leg};
+
+        #[test_id(tlk5egj)]
+        #[test]
+        fn the_cut_and_the_cleared_condition_record_what_changed() {
+            let d = testkit::TempDir::new("recut-record");
+            let leg = Leg {
+                bead: "round-unjudged:spira".into(),
+                recut: "recut by operator: the mirror is back".into(),
+                ..Leg::on("spira")
+            };
+            assert_eq!(opened_on(d.path(), &leg, "r10".into()).batch, "r10");
+            clear_condition(d.path(), leg, |r| Ok(r.to_string())).unwrap();
+            let log = std::fs::read_to_string(d.path().join("landing.log")).unwrap();
+            for want in ["QUEUE ROUND-RECUT-CUT ", "QUEUE ROUND-RECUT-CLEAR "] {
+                let line = log.lines().find(|l| l.starts_with(want)).unwrap_or("");
+                assert!(line.ends_with("the mirror is back"), "{want}: {log}");
+            }
+            assert!(log.contains("batch=r10"), "{log}");
+        }
     }
 
     #[cfg(test)]
