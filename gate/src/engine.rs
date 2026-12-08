@@ -246,19 +246,15 @@ fn red_rerun_command(comp: &Composition, out: &str) -> String {
     else {
         return String::new();
     };
-    let rerunnable = |t: &&String| {
-        t.chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
-    };
     let failed = parse::failed_tests(out);
     let nextest: Vec<String> = parse::failed_nextest(out)
         .into_iter()
-        .filter(|t| rerunnable(&t))
+        .filter(|t| rerunnable(t))
         .collect();
     let libtest: Vec<String> = failed
         .iter()
         .filter(|t| !parse::failed_nextest(out).contains(t))
-        .filter(rerunnable)
+        .filter(|t| rerunnable(t))
         .cloned()
         .collect();
     compose::unit_rerun_command(
@@ -270,23 +266,38 @@ fn red_rerun_command(comp: &Composition, out: &str) -> String {
     )
 }
 
-/// What a judge's rerun of `test` runs: only the binaries `out` shows it red in; `whole`, the
-/// gate's own rerun, when nextest named none (a libtest red) or there is no rerun to narrow.
-fn narrowed_rerun(out: &str, test: &str, whole: &str) -> String {
-    let mut binaries: Vec<&str> = Vec::new();
-    for (binary, name) in out
+/// A test name that can be quoted into a rerun's filter.
+fn rerunnable(test: &str) -> bool {
+    test.chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
+}
+
+/// What a judge's rerun of `tests` runs: only the binaries `out` shows them red in; `whole`, the
+/// gate's own rerun, when nextest named none for one of them (a libtest red) or there is no rerun
+/// to narrow.
+fn narrowed_rerun(out: &str, tests: &[String], whole: &str) -> String {
+    let reds: Vec<(&str, &str)> = out
         .lines()
         .filter_map(spira_config::unit_tier::nextest_red_in)
-    {
-        if name == test && !binaries.contains(&binary) {
-            binaries.push(binary);
+        .collect();
+    let mut binaries: Vec<(&str, Vec<&str>)> = Vec::new();
+    for test in tests {
+        let mut named = reds.iter().filter(|(_, n)| n == test).peekable();
+        if whole.is_empty() || !rerunnable(test) || named.peek().is_none() {
+            return whole.to_string();
+        }
+        for (binary, name) in named {
+            match binaries.iter_mut().find(|(b, _)| b == binary) {
+                Some((_, names)) if names.contains(name) => {}
+                Some((_, names)) => names.push(name),
+                None => binaries.push((binary, vec![name])),
+            }
         }
     }
-    if whole.is_empty() || binaries.is_empty() {
-        whole.to_string()
-    } else {
-        compose::judge_rerun_command(&binaries, test)
+    if binaries.is_empty() {
+        return whole.to_string();
     }
+    compose::judge_rerun_command(&binaries)
 }
 
 /// The one discriminating rerun of a red unit test phase (DESIGN.md "The rerun of a red test"):
@@ -401,7 +412,7 @@ fn rerun_red_tests<W: World>(
         } else {
             "red, then green"
         };
-        let judge_cmd = narrowed_rerun(at.out, &t, &rerun_cmd);
+        let judge_cmd = narrowed_rerun(at.out, std::slice::from_ref(&t), &rerun_cmd);
         let ruled = judge_cleared(w, &mut at, &t, &again, &judge_cmd);
         let relabel = |reruns: &mut Vec<String>, to: &str| {
             let green = format!("{t}:{first}/green");
@@ -2206,7 +2217,11 @@ impl<'w, W: World> Trial<'w, W> {
             .then(|| self.shared_unit_red(&out, &tiers))
             .flatten()
         {
-            let rerun_cmd = red_rerun_command(&comp, &out);
+            let rerun_cmd = narrowed_rerun(
+                &out,
+                &parse::failed_tests(&out),
+                &red_rerun_command(&comp, &out),
+            );
             let rerun_timeout = eff(self.s.test_secs);
             let base_result = if base_out.trim().is_empty() {
                 format!("{base} gave no result: its tests were not run")

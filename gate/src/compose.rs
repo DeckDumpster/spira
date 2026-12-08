@@ -1054,27 +1054,34 @@ pub fn unit_rerun_command(
     parts.join("; ")
 }
 
-/// A judge's rerun of one test: only the target of each nextest binary id it was red in
+/// A judge's rerun: for each nextest binary id, only that target and the tests red in it
 /// (`<crate>` is the library, `<crate>::<name>` a `tests/` target, `<crate>::bin/<name>` a binary).
-pub fn judge_rerun_command(binaries: &[&str], test: &str) -> String {
-    binaries
-        .iter()
-        .map(|id| {
-            let selection = match id.split_once("::") {
-                None => format!("-p {id} --lib"),
-                Some((package, target)) => match target.split_once('/') {
-                    Some((kind, name)) => format!("-p {package} --{kind} {name}"),
-                    None => format!("-p {package} --test {target}"),
-                },
-            };
-            format!(
-                "{AROUND} cargo {} -E 'test(={test})'",
-                spira_config::unit_tier::unit_words(NEXTEST_CONFIG, None, &selection, "")
-                    .trim_end()
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("; ")
+/// The exit is non-zero when any of them was.
+pub fn judge_rerun_command(binaries: &[(&str, Vec<&str>)]) -> String {
+    let commands = binaries.iter().map(|(id, tests)| {
+        let selection = match id.split_once("::") {
+            None => format!("-p {id} --lib"),
+            Some((package, target)) => match target.split_once('/') {
+                Some((kind, name)) => format!("-p {package} --{kind} {name}"),
+                None => format!("-p {package} --test {target}"),
+            },
+        };
+        let any = tests
+            .iter()
+            .map(|t| format!("test(={t})"))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        let words = spira_config::unit_tier::unit_words(NEXTEST_CONFIG, None, &selection, "");
+        format!("{AROUND} cargo {} -E '{any}'", words.trim_end())
+    });
+    let mut line = commands.collect::<Vec<_>>();
+    if line.len() > 1 {
+        let rest = line.split_off(1);
+        line.push("_g_rc=$?".into());
+        line.extend(rest.into_iter().map(|c| format!("{c} || _g_rc=$?")));
+        line.push("exit $_g_rc".into());
+    }
+    line.join("; ")
 }
 
 /// The `-p` words of a unit composition's crates.

@@ -5053,6 +5053,39 @@ fn a_gate_that_asks_the_judge_logs_the_sessions_and_its_reruns_seconds() {
     assert!(phases(&unasked).is_empty(), "{}", meter(&unasked));
 }
 
+#[test_id(t10ebrf)]
+#[test]
+fn the_shared_red_judges_rerun_builds_only_the_binaries_the_reds_are_in() {
+    let red = "        FAIL [   0.010s] (1/3) spira-runtime t::a\n        FAIL [   0.010s] (2/3) spira-sim::it t::b\n        FAIL [   0.010s] (3/3) spira-runtime t::c\n     Summary [   0.010s] 3 tests run: 0 passed, 3 failed, 0 skipped";
+    let other = |bead: &str, tip: &str, file: &str| {
+        let digest = spira_config::ejection::digest(tip, &[file.into()], red);
+        (bead.to_string(), digest)
+    };
+    let f = flip_fake_with(
+        red,
+        Ok(vec![
+            other("sp-x", "t1", "a.rs"),
+            other("sp-y", "t2", "b.rs"),
+        ]),
+    );
+    *f.judge_calls.borrow_mut() = vec![Side::Base];
+    f.run();
+    assert_eq!(f.judge_asks.borrow().len(), 1);
+    let cmd = f
+        .cmds
+        .borrow()
+        .iter()
+        .rfind(|c| c.contains("_g_rc"))
+        .cloned();
+    let cmd = cmd.unwrap_or_else(|| panic!("{:?}", f.cmds.borrow()));
+    assert_eq!(cmd.matches(" -p ").count(), 2, "{cmd}");
+    assert!(
+        cmd.contains(" -p spira-runtime --lib -E 'test(=t::a) | test(=t::c)'; _g_rc=$?; ")
+            && cmd.ends_with(" -p spira-sim --test it -E 'test(=t::b)' || _g_rc=$?; exit $_g_rc"),
+        "{cmd}"
+    );
+}
+
 #[test_id(tn0hwa3)]
 #[test]
 fn a_red_fence_still_fails_the_gate_when_the_rerun_beside_it_is_cut_or_its_row_refused() {
