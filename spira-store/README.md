@@ -37,6 +37,7 @@ Configuration and environment read:
 | `SPIRA_LC_SOCKET` | The server's Unix socket. Declared empty selects direct mode: the `spira-lc` program is run per call. A key that does not resolve is refused. |
 | `SPIRA_LC_BIN` (environment) | A stand-in program for fixtures; when set, every call runs it. Otherwise the binary is `spira-lc` in the release. |
 | `SPIRA_LC_RETRY_BACKOFF_MS`, `SPIRA_LC_RETRY_BACKOFF_MAX_MS`, `SPIRA_LC_RETRY_BUDGET_MS` | A call cut, dropped or refused is sent again, read or write: the pause starts at the first, doubles up to the second, and the whole call ends at the third. Read only once a retry is wanted; a missing key is refused by name. |
+| `SPIRA_METRICS_ENDPOINT` | A call that ends because its retry budget ran out pushes one `spira_lc_budget_spent_ms` point here (verb, caller, attempts, last failure), which watchtower raises as the slow-store alarm. Empty: nothing is pushed. A caller's shorter cap ending a call pushes nothing. |
 | `SPIRA_LC_IDEMPOTENT_RETRY_SECS` | How long `Retry::configured()` keeps resending an idempotent write the store could not answer. |
 | `SPIRA_RUNE`, `SPIRA_CZAR_CLASS`, `SPIRA_CZAR_TRIGGER_BEAD`, `SPIRA_CZAR_STAGE_*`, `BEAD_*_CONSIDERED` | Carried to the server with a `content` request, so the server judges the write on the caller's guard variables. |
 
