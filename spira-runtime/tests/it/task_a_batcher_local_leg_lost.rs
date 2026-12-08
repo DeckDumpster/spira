@@ -861,3 +861,22 @@ fn a_certify_refused_for_a_live_mender_is_attributed_even_after_an_earlier_attri
     assert_eq!(leg.why, ATTRIBUTE);
     assert_eq!(carry.repos["spira"].state, State::Attributing);
 }
+
+#[test_id(tjm9lva)]
+#[test]
+fn a_corpus_leg_lost_after_its_pass_was_recorded_red_is_attributed_and_not_started_again() {
+    let mut carry = certifying_three(false);
+    carry.repos.get_mut("spira").unwrap().state = State::Corpus;
+    let mut acts = vec![];
+    for i in 1..=2 {
+        let (c, a) = decide(
+            &carry,
+            &snap_rounds(NOW + i * TICK, Some(vec![]), None, red_r9()),
+        );
+        carry = c;
+        acts.extend(a);
+    }
+    assert_eq!(names(&acts), [CORPUS], "{acts:?}");
+    let leg: Leg = serde_json::from_str(&acts[0].input).unwrap();
+    assert_eq!(leg.why, ATTRIBUTE, "an attribution, not the corpus again");
+}

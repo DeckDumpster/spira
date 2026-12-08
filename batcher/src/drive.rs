@@ -976,7 +976,11 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
     // A pass beside a working mender repeats its red: wait for it instead.
     for live in ops.live_mender_reds()? {
         if !reds.iter().any(|r| mender_row(&r.name) == live) {
-            reds.push(Red::of(&live));
+            reds.push(if live.ends_with(".sh") {
+                Red::suite(&live)
+            } else {
+                Red::of(&live)
+            });
         }
     }
     if !reds.is_empty() {
@@ -1707,6 +1711,19 @@ mod tests {
         assert!(f.mains.is_empty(), "{:?}", f.mains);
         assert_eq!(ops.asked, ["unit-tests"]);
         assert_eq!(landed(&end), ["m1", "m3"]);
+    }
+
+    #[test_id(tt42kbs)]
+    #[test]
+    fn a_flaky_answer_from_a_still_working_suite_mender_disables_that_suite() {
+        let mut f = Fake::default();
+        let mut ops = Ops {
+            live_rows: vec!["test-b.sh".into()],
+            ..Ops::saying("test-b.sh", said(Outcome::Flaky, &[], "flips"))
+        };
+        let end = run(&mut f, &mut ops, three());
+        assert_eq!(ops.disabled, [["suite:test-b.sh"]]);
+        assert_eq!(landed(&end), ["m1", "m2", "m3"]);
     }
 
     #[test_id(tonrpy3)]

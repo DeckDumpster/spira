@@ -426,6 +426,21 @@ impl<M: Menders> Menders for OneSuite<'_, M> {
 mod tests {
     use super::*;
 
+    #[test_id(t2rs4hh)]
+    #[test]
+    fn only_the_live_rows_of_the_current_pass_are_reds_still_being_mended() {
+        let rows = parse_rows(
+            r#"[{"pass":0,"suite":"merge:a","state":"MENDING"},
+                {"pass":1,"suite":"old","state":"MENDING"},
+                {"pass":2,"suite":"unit-tests","state":"MENDING"},
+                {"pass":2,"suite":"queued","state":"WAITING"},
+                {"pass":2,"suite":"settled","state":"RETURNED"}]"#,
+        )
+        .unwrap();
+        assert_eq!(live_reds(&rows, 2), ["unit-tests", "queued"]);
+        assert!(live_reds(&rows, 0).is_empty());
+    }
+
     struct Fake {
         t: i64,
         slept: i64,

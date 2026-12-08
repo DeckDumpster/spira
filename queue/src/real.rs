@@ -2565,6 +2565,19 @@ fn json_str(v: &serde_json::Value, k: &str) -> Option<String> {
     }
 }
 
+fn parse_live_mends(json: &str) -> Result<Vec<(u32, String)>, String> {
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(json).map_err(|e| format!("spira-lc mending list: {e}"))?;
+    rows.iter()
+        .map(|r| {
+            let pass = r["pass"].as_u64().and_then(|p| u32::try_from(p).ok());
+            pass.zip(r["suite"].as_str())
+                .map(|(p, s)| (p, s.to_string()))
+                .ok_or_else(|| format!("spira-lc mending list: no pass or suite in {r}"))
+        })
+        .collect()
+}
+
 impl Lc for RealLc {
     fn available(&self) -> bool {
         // A program by name: whether it answers is the probe's question, not a file test.
@@ -3080,16 +3093,7 @@ impl Lc for RealLc {
     }
     fn live_mends(&self, batch: &str) -> Result<Vec<(u32, String)>, String> {
         let out = self.stdout(&["mending", "list", "--batch", batch, "--live"])?;
-        let rows: Vec<serde_json::Value> =
-            serde_json::from_str(&out).map_err(|e| format!("spira-lc mending list: {e}"))?;
-        rows.iter()
-            .map(|r| {
-                let pass = r["pass"].as_u64().and_then(|p| u32::try_from(p).ok());
-                pass.zip(r["suite"].as_str())
-                    .map(|(p, s)| (p, s.to_string()))
-                    .ok_or_else(|| format!("spira-lc mending list: no pass or suite in {r}"))
-            })
-            .collect()
+        parse_live_mends(&out)
     }
     fn mend_tips(&self, batch: &str, beads: &[String]) -> Result<BTreeMap<String, String>, String> {
         let out = self.stdout(&[
@@ -4930,4 +4934,21 @@ fn unit_of_cgroup(cgroup: &str) -> Option<String> {
         .flat_map(|p| p.rsplit('/').next())
         .find(|n| n.ends_with(".service") || n.ends_with(".scope"))
         .map(str::to_string)
+}
+
+#[cfg(test)]
+mod live_mends_tests {
+    use super::parse_live_mends;
+
+    #[test_id(t9maypp)]
+    #[test]
+    fn a_mending_listing_reads_as_each_rows_pass_and_suite_and_refuses_a_row_without_them() {
+        let json = r#"[{"batch":"b","pass":2,"suite":"unit-tests","state":"MENDING"}]"#;
+        assert_eq!(
+            parse_live_mends(json),
+            Ok(vec![(2, "unit-tests".to_string())])
+        );
+        assert!(parse_live_mends(r#"[{"pass":2}]"#).is_err());
+        assert!(parse_live_mends("not json").is_err());
+    }
 }

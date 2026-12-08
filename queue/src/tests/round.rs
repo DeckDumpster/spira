@@ -15397,3 +15397,39 @@ fn a_live_mender_does_not_hold_the_pass_on_a_tree_its_judgement_changed() {
     t.run(&["round", "certify", &batch]);
     assert_eq!(passes_and_menders(&t, &batch).0, 2, "{}", t.err());
 }
+
+#[test_id(tt7k8a2)]
+#[test]
+fn a_pass_start_on_the_same_tips_while_the_passes_mender_is_live_starts_no_pass() {
+    let (t, batch) = red_first_pass();
+    assert_eq!(
+        t.run(&["round", "pass-start", "--resume", &batch]),
+        crate::ops::round::MENDER_LIVE,
+        "{}",
+        t.err()
+    );
+    assert_eq!(passes_and_menders(&t, &batch).0, 1);
+}
+
+#[test_id(tnn5axc)]
+#[test]
+fn a_certify_is_held_on_the_tips_a_pass_start_last_ran() {
+    let (t, batch) = red_first_pass();
+    assert_eq!(
+        t.run(&["round", "eject", &batch, "sp-b", "--reason", "red"]),
+        0,
+        "{}",
+        t.err()
+    );
+    t.lc.live_mends.borrow_mut().clear();
+    assert_eq!(t.run(&["round", "pass-start", &batch]), 0, "{}", t.err());
+    let (passes, _) = passes_and_menders(&t, &batch);
+    *t.lc.live_mends.borrow_mut() = vec![(2, "test-b.sh".into())];
+    assert_eq!(
+        t.run(&["round", "certify", &batch]),
+        crate::ops::round::MENDER_LIVE,
+        "{}",
+        t.err()
+    );
+    assert_eq!(passes_and_menders(&t, &batch).0, passes);
+}

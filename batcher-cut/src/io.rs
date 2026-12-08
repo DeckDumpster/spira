@@ -4523,7 +4523,15 @@ pub fn round_certify(
         return Certified::Red { output };
     }
     let failed = verb_failed("queue round certify", &run);
-    Certified::Failed(certify_failure(run.code, failed))
+    certify_refused(run.code, failed)
+}
+
+/// A live mender leaves the round open for the judge: abandoning it would discard its work.
+fn certify_refused(code: Option<i32>, failed: String) -> Certified {
+    match code {
+        Some(CERTIFY_MENDER_RC) => Certified::Red { output: failed },
+        _ => Certified::Failed(certify_failure(code, failed)),
+    }
 }
 
 fn certify_failure(code: Option<i32>, failed: String) -> CutError {
@@ -4539,6 +4547,9 @@ pub const CERTIFY_ENV_RC: i32 = 4;
 
 /// `queue round certify`'s exit code when the round VM was lost mid-run: no verdict either.
 pub const CERTIFY_LOST_RC: i32 = 75;
+
+/// `queue round certify`'s exit code when a mender of the last pass is still working: no pass ran.
+pub const CERTIFY_MENDER_RC: i32 = 81;
 
 pub enum Certified {
     Green,
@@ -8159,6 +8170,19 @@ mod forge_release_tests {
             (ob.pr.as_str(), ob.members),
             ("12", vec![("sp-a".to_string(), "t1".to_string())])
         );
+    }
+
+    #[test_id(thlnuc8)]
+    #[test]
+    fn a_certify_refused_for_a_live_mender_leaves_the_round_to_the_judge() {
+        assert!(matches!(
+            certify_refused(Some(CERTIFY_MENDER_RC), "x".into()),
+            Certified::Red { .. }
+        ));
+        assert!(matches!(
+            certify_refused(Some(1), "x".into()),
+            Certified::Failed(_)
+        ));
     }
 
     #[test_id(ttdfsmt)]

@@ -606,15 +606,33 @@ fn pass_start(w: &World, batch: &str, repo: Option<&str>, resume: bool) -> i32 {
     if idents(w, label, &[("batch id", batch)]).is_err() {
         return FAIL;
     }
+    // A resume of a running pass starts none.
+    let begins = w
+        .lc
+        .batch_state(batch)
+        .is_some_and(|(s, _)| matches!(s.as_str(), "OPEN" | "REBUILDING" | "ATTRIBUTING"));
     if let Ok(kv) = load(w, label, &c, batch) {
         let wt = worktree_of(&kv);
         let held = ejected_still_in_tree(w, &path, &wt, &kv);
         if !held.is_empty() {
             return refuse_ejected_in_tree(w, label, batch, &wt, &held);
         }
+        if let Some(rc) = begins
+            .then(|| held_by_mender(w, label, batch, &kv))
+            .flatten()
+        {
+            return rc;
+        }
     }
-    pass_verb(w, label, batch, repo, |_, kv| {
-        start_pass(w, batch, kv.get("head").unwrap_or(""), !resume)
+    pass_verb(w, label, batch, repo, |c, kv| {
+        start_pass(w, batch, kv.get("head").unwrap_or(""), !resume)?;
+        if begins {
+            let mut kv = kv.clone();
+            let members = render_members(&kv.members());
+            set(&mut kv, PASS_MEMBERS, &members);
+            save(w, label, c, &kv).map_err(|rc| (rc, "the round record was not saved".into()))?;
+        }
+        Ok(())
     })
 }
 
@@ -4078,7 +4096,15 @@ fn held_by_mender(w: &World, label: &str, batch: &str, kv: &Kv) -> Option<i32> {
             return Some(FAIL);
         }
     };
-    let (pass, _) = w.lc.batch_pass(batch)?;
+    if live.is_empty() {
+        return None;
+    }
+    let Some((pass, _)) = w.lc.batch_pass(batch) else {
+        w.err(format!(
+            "queue {label}: cannot read which pass {batch} is on — no pass was started"
+        ));
+        return Some(FAIL);
+    };
     let reds: Vec<&str> = live
         .iter()
         .filter(|(p, _)| pass > 0 && *p == pass)
