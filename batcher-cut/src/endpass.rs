@@ -71,6 +71,14 @@ fn live(r: &Row) -> bool {
     matches!(r.state.as_str(), "WAITING" | "MENDING")
 }
 
+/// The suites of `pass` whose mender is still working; pass 0 holds merge rows, which are no red.
+pub fn live_reds(rows: &[Row], pass: u32) -> Vec<String> {
+    rows.iter()
+        .filter(|r| pass > 0 && r.pass == pass && live(r))
+        .map(|r| r.suite.clone())
+        .collect()
+}
+
 fn outcome(state: &str) -> Option<Outcome> {
     Some(match state {
         "MENDED" => Outcome::Mended,
@@ -417,6 +425,21 @@ impl<M: Menders> Menders for OneSuite<'_, M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(t2rs4hh)]
+    #[test]
+    fn only_the_live_rows_of_the_current_pass_are_reds_still_being_mended() {
+        let rows = parse_rows(
+            r#"[{"pass":0,"suite":"merge:a","state":"MENDING"},
+                {"pass":1,"suite":"old","state":"MENDING"},
+                {"pass":2,"suite":"unit-tests","state":"MENDING"},
+                {"pass":2,"suite":"queued","state":"WAITING"},
+                {"pass":2,"suite":"settled","state":"RETURNED"}]"#,
+        )
+        .unwrap();
+        assert_eq!(live_reds(&rows, 2), ["unit-tests", "queued"]);
+        assert!(live_reds(&rows, 0).is_empty());
+    }
 
     struct Fake {
         t: i64,

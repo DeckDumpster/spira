@@ -101,6 +101,7 @@ Exit codes:
 | 75 | the round's machine was lost under the pass; run the pass again |
 | 77 | the machine came up and the round script produced no output |
 | 79 | a pass is already running on this batch |
+| 81 | `round certify`: a mender of the last pass's red is still working on the same member tips; no pass was started |
 
 Configuration comes from `spira-config`. The keys that shape behaviour are `SPIRA_QUEUE_DIR`,
 `SPIRA_QUEUE_ROUNDS_MAX` (rounds open at once), `SPIRA_QUEUE_TEXT_ONLY`, `SPIRA_ROUND_CERTIFY_WALL_SECS`,
@@ -518,6 +519,7 @@ Messages are prefixed `queue <verb>:`; the prefix is the program's message style
 | exit 79 | a pass is already running on the batch | wait for it; `round status` shows it |
 | exit 4 | the pass had a build or infrastructure fault | read `<run>/rounds/<batch>.results/`; certify again |
 | exit 75 or 77 | the round's machine died or said nothing | certify again; a second 77 pages |
+| exit 81 | a mender of the last pass is still working on these tips | wait for its outcome; the batcher attributes the round |
 | `round land` refused, no certificate | the head's tree was never judged green | certify the head |
 | a lifecycle refusal (`StaleVersion`, `IllegalTransition`, `Terminal`) | the record moved under the caller | read `round status` and act on the state it shows |
 | a key named as unresolved | a config key has no value | set it; the verb refuses rather than guess |

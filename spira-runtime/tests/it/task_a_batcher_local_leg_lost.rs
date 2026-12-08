@@ -814,3 +814,69 @@ fn a_pass_started_after_a_gate_red_eject_begins_with_its_restart_allowance_unspe
         "{why}"
     );
 }
+
+fn red_r9() -> Round {
+    Round {
+        red: true,
+        red_suites: vec!["unit-tests".into()],
+        ..r9("h0", "attributing", false, vec![])
+    }
+}
+
+#[test_id(txi9md5)]
+#[test]
+fn a_certify_leg_lost_after_its_pass_was_recorded_red_goes_to_the_mender_and_starts_no_pass() {
+    let (mut carry, mut acts) = (certifying_three(false), vec![]);
+    for i in 1..=2 {
+        let (c, a) = decide(
+            &carry,
+            &snap_rounds(NOW + i * TICK, Some(vec![]), None, red_r9()),
+        );
+        carry = c;
+        acts.extend(a);
+    }
+    assert_eq!(
+        names(&acts),
+        [CORPUS],
+        "no certify, one attribution: {acts:?}"
+    );
+    let leg: Leg = serde_json::from_str(&acts[0].input).unwrap();
+    assert_eq!(leg.why, ATTRIBUTE);
+    assert_eq!(carry.repos["spira"].state, State::Attributing);
+}
+
+#[test_id(tigtr5d)]
+#[test]
+fn a_certify_refused_for_a_live_mender_is_attributed_even_after_an_earlier_attribution() {
+    let mut carry = certifying_three(false);
+    carry.repos.get_mut("spira").unwrap().attributed = true;
+    let ran = runtime::units::UnitRan {
+        handle: runtime::units::UnitHandle::of(NAME, "spira.r9.certify1").unwrap(),
+        exit: runtime::units::Exit::Code(queue::ops::round::MENDER_LIVE),
+        duration_ms: 1,
+    };
+    let (carry, acts) = on_ran(&carry, &ran, NOW).expect("the carried leg ended");
+    assert_eq!(names(&acts), [CORPUS], "{acts:?}");
+    let leg: Leg = serde_json::from_str(&acts[0].input).unwrap();
+    assert_eq!(leg.why, ATTRIBUTE);
+    assert_eq!(carry.repos["spira"].state, State::Attributing);
+}
+
+#[test_id(tjm9lva)]
+#[test]
+fn a_corpus_leg_lost_after_its_pass_was_recorded_red_is_attributed_and_not_started_again() {
+    let mut carry = certifying_three(false);
+    carry.repos.get_mut("spira").unwrap().state = State::Corpus;
+    let mut acts = vec![];
+    for i in 1..=2 {
+        let (c, a) = decide(
+            &carry,
+            &snap_rounds(NOW + i * TICK, Some(vec![]), None, red_r9()),
+        );
+        carry = c;
+        acts.extend(a);
+    }
+    assert_eq!(names(&acts), [CORPUS], "{acts:?}");
+    let leg: Leg = serde_json::from_str(&acts[0].input).unwrap();
+    assert_eq!(leg.why, ATTRIBUTE, "an attribution, not the corpus again");
+}

@@ -218,6 +218,10 @@ pub trait RoundOps {
     fn mender_returns(&self) -> Vec<crate::mender::Failure> {
         vec![]
     }
+    /// The reds of the batch's current pass whose mender row is still WAITING or MENDING.
+    fn live_mender_reds(&mut self) -> Result<Vec<String>, String> {
+        Ok(vec![])
+    }
     /// Waits, to its deadline, for the mender of `red`, opening its row when none is open.
     /// An error is no answer.
     fn await_red_mender(
@@ -1019,6 +1023,16 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
         let named: Vec<Red> = named.map(|s| Red::suite(s)).collect();
         reds.extend(named);
     }
+    // A pass beside a working mender repeats its red: wait for it instead.
+    for live in ops.live_mender_reds()? {
+        if !reds.iter().any(|r| mender_row(&r.name) == live) {
+            reds.push(if live.ends_with(".sh") {
+                Red::suite(&live)
+            } else {
+                Red::of(&live)
+            });
+        }
+    }
     if !reds.is_empty() {
         let already: Vec<crate::mender::Failure> = ops
             .mender_returns()
@@ -1411,6 +1425,8 @@ mod tests {
         expired: Vec<&'static str>,
         moved_branches: BTreeMap<Id, String>,
         refuse_carry: Option<String>,
+        /// The reds whose mender row is still WAITING or MENDING.
+        live_rows: Vec<String>,
         /// Where each member's branch stands now.
         heads: BTreeMap<Id, String>,
     }
@@ -1507,6 +1523,9 @@ mod tests {
         }
         fn mender_returns(&self) -> Vec<Failure> {
             self.mid_pass.clone()
+        }
+        fn live_mender_reds(&mut self) -> Result<Vec<String>, String> {
+            Ok(self.live_rows.clone())
         }
         fn await_red_mender(
             &mut self,
@@ -1728,6 +1747,33 @@ mod tests {
         held_why(run(&mut f, &mut ops, three()));
         assert_eq!(ops.gone(), ["m2"]);
         assert_eq!(ops.asked, ["test-b.sh"]);
+    }
+
+    #[test_id(ttlqrm1)]
+    #[test]
+    fn a_red_whose_mender_is_still_working_is_waited_on_and_no_pass_is_run_beside_it() {
+        let mut f = Fake::default();
+        let mut ops = Ops {
+            live_rows: vec!["unit-tests".into()],
+            ..Ops::saying("unit-tests", said(Outcome::Returned, &["m2"], "bad"))
+        };
+        let end = run(&mut f, &mut ops, three());
+        assert!(f.mains.is_empty(), "{:?}", f.mains);
+        assert_eq!(ops.asked, ["unit-tests"]);
+        assert_eq!(landed(&end), ["m1", "m3"]);
+    }
+
+    #[test_id(tt42kbs)]
+    #[test]
+    fn a_flaky_answer_from_a_still_working_suite_mender_disables_that_suite() {
+        let mut f = Fake::default();
+        let mut ops = Ops {
+            live_rows: vec!["test-b.sh".into()],
+            ..Ops::saying("test-b.sh", said(Outcome::Flaky, &[], "flips"))
+        };
+        let end = run(&mut f, &mut ops, three());
+        assert_eq!(ops.disabled, [["suite:test-b.sh"]]);
+        assert_eq!(landed(&end), ["m1", "m2", "m3"]);
     }
 
     #[test_id(tonrpy3)]

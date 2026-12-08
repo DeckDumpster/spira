@@ -1454,6 +1454,8 @@ struct FLc {
     late_boundaries: Cell<bool>,
     /// The latest mended tip per (batch, bead).
     mend_tips: RefCell<BTreeMap<(String, String), String>>,
+    /// The (pass, suite) of every WAITING or MENDING row of a batch.
+    live_mends: RefCell<Vec<(u32, String)>>,
     /// Set: the batch machine is on this control store, so the rounds are its `batches/` records.
     store: std::cell::OnceCell<crate::batches::mem::MemDoor>,
     /// `abandon-batch` is refused with this text.
@@ -1517,6 +1519,7 @@ impl Default for FLc {
             batch_progress: Default::default(),
             late_boundaries: Cell::new(false),
             mend_tips: RefCell::default(),
+            live_mends: RefCell::default(),
             store: Default::default(),
             mend_refused: RefCell::default(),
             abandon_refused: Cell::new(None),
@@ -2180,6 +2183,9 @@ impl Lc for FLc {
     fn hold_merge(&self, batch: &str, bead: &str, _: &str) -> Result<(), (i32, String)> {
         self.calls.borrow_mut().push(format!("hold {batch} {bead}"));
         Ok(())
+    }
+    fn live_mends(&self, _: &str) -> Result<Vec<(u32, String)>, String> {
+        Ok(self.live_mends.borrow().clone())
     }
     fn mend_tips(&self, batch: &str, _: &[String]) -> Result<BTreeMap<String, String>, String> {
         Ok(self
