@@ -410,11 +410,7 @@ fn each_small_state_topic_runs_watch_tower_once_and_a_write_of_a_published_file_
         .unwrap()
         .with_sweep(100 * PAST_EVERY_GAP_MS, changes);
     for t in tasks::all() {
-        engine.start_at(
-            &format!("task.{}", t.name),
-            EventKind::new(t.name, ""),
-            BOOT_AT_MS,
-        );
+        engine.start(&format!("task.{}", t.name), EventKind::new(t.name, ""));
     }
     let settle = |engine: &mut Engine| {
         engine.run_until_idle().unwrap();
