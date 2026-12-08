@@ -76,6 +76,7 @@ pub fn look(
             .join(", ")
     };
     let mut pages: Vec<String> = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
     for want in named {
         let Some(screen) = screens.iter().find(|s| s.name.eq_ignore_ascii_case(want)) else {
             return done(
@@ -94,6 +95,7 @@ pub fn look(
                 ),
             );
         };
+        seen.push(&screen.name);
         if !pages.contains(page) {
             pages.push(page.clone());
         }
@@ -117,7 +119,16 @@ pub fn look(
         harness,
     );
     match rc {
-        0 => done(0, msg),
+        0 => match std::fs::write(
+            shots::shot_dir(run, bead, &tip).join(spira_config::change_pass::LOOK_FILE),
+            seen.join("\n"),
+        ) {
+            Ok(()) => done(0, msg),
+            Err(e) => done(
+                CANNOT_TELL,
+                format!("steward look: the capture was not recorded: {e}"),
+            ),
+        },
         2 => done(CANNOT_TELL, msg),
         _ => done(CAPTURE_FAILED, msg),
     }

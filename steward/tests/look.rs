@@ -173,6 +173,11 @@ fn two_named_screens_record_four_captures_against_the_item_and_tip_at_the_declar
         ]
     );
     assert!(got.text.contains(&tip), "{}", got.text);
+    assert_eq!(
+        spira_config::change_pass::captured(run.path(), "sp-abc123", &tip),
+        ["deck builder", "cube"],
+        "what a verdict on a screen change is held against"
+    );
 }
 
 #[test_id(tunknwn)]

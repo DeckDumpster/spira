@@ -464,11 +464,19 @@ pub enum Target {
     Item(String),
 }
 
+/// The tip of a submitted item a pass reads, and the commit its diff is taken from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub tip: String,
+    pub base: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pass {
     pub target: Target,
     pub repo: String,
     pub ready: i64,
+    pub change: Option<Change>,
 }
 
 impl Pass {
@@ -477,7 +485,10 @@ impl Pass {
             Target::Request(id) => ("Request", id),
             Target::Item(id) => ("Item", id),
         };
-        format!("{field}: {id}\nRepo: {}\nReady: {}\n\nRead it with `work verdict show`, record one verdict for each draft with `work verdict`, then `work done`.\n", self.repo, self.ready)
+        let change = self.change.as_ref().map_or(String::new(), |c| {
+            format!("Tip: {}\nBase: {}\n", c.tip, c.base)
+        });
+        format!("{field}: {id}\nRepo: {}\nReady: {}\n{change}\nRead it with `work verdict show`, record one verdict for each draft with `work verdict`, then `work done`.\n", self.repo, self.ready)
     }
 
     pub fn parse(description: &str) -> Option<Pass> {
@@ -496,6 +507,9 @@ impl Pass {
             target,
             repo: field("Repo")?,
             ready: field("Ready")?.parse().ok()?,
+            change: field("Tip")
+                .zip(field("Base"))
+                .map(|(tip, base)| Change { tip, base }),
         })
     }
 }
@@ -671,6 +685,10 @@ mod tests {
             target: Target::Item("sp-x".into()),
             repo: "deck".into(),
             ready: 7,
+            change: Some(Change {
+                tip: "t".into(),
+                base: "b".into(),
+            }),
         };
         assert_eq!(Pass::parse(&p.body()), Some(p));
     }

@@ -4,6 +4,9 @@
 
 use ::bead::steward::{self, Called, Pass, Said, Sources, Target, Verdict};
 use ::bead::{draft_key, DraftMark};
+use spira_config::fact_kind::FactKind;
+
+mod change;
 
 use crate::{CANNOT_TELL, REFUSED};
 
@@ -22,11 +25,26 @@ impl Row {
     }
 }
 
+/// A submitted item's row: the tip it stands at, and whether that tip still awaits delivery.
+#[derive(Clone, Debug)]
+pub struct Standing {
+    pub tip: String,
+    pub awaits: bool,
+}
+
 /// What the broker reads and writes for the steward.
 pub trait World {
     fn row(&self, id: &str) -> Result<Row, String>;
     fn has_brief(&self, repo: &str) -> Result<bool, String>;
-    fn sources(&self, repo: &str) -> Result<Box<dyn Sources>, String>;
+    /// The brief and tree at `rev`, or at the landing ref.
+    fn sources(&self, repo: &str, rev: Option<&str>) -> Result<Box<dyn Sources>, String>;
+    /// The paths `base..tip` changes, and its diff.
+    fn changed(&self, repo: &str, base: &str, tip: &str) -> Result<(Vec<String>, String), String>;
+    fn facts(&self, item: &str) -> Result<spira_config::change_pass::Facts, String>;
+    fn record(&mut self, item: &str, kind: FactKind, cause: &str) -> Result<(), String>;
+    fn captured(&self, item: &str, tip: &str) -> Result<Vec<String>, String>;
+    fn standing(&self, item: &str) -> Result<Standing, String>;
+    fn send_back(&mut self, item: &str, tip: &str, why: &str) -> Result<(), String>;
     fn is_home(&self, repo: &str) -> Result<bool, String>;
     fn file(
         &mut self,
@@ -93,6 +111,7 @@ pub fn dispatch(request: &str, world: &mut dyn World) -> Result<Option<String>, 
         target: Target::Request(request.to_string()),
         repo: repo.clone(),
         ready,
+        change: None,
     };
     let id = world
         .file(
@@ -131,6 +150,9 @@ fn pass_of(bound: &str, world: &dyn World) -> Result<Pass, (i32, String)> {
 pub fn unjudged(bound: &str, world: &dyn World) -> Option<(i32, String)> {
     let found = (|| {
         let pass = pass_of(bound, world)?;
+        if let (Target::Item(id), Some(change)) = (&pass.target, &pass.change) {
+            return change::unjudged(id, change, world);
+        }
         Ok::<_, (i32, String)>(match &pass.target {
             Target::Request(id) => {
                 let row = cannot(&format!("reading {id}"), world.row(id))?;
@@ -175,6 +197,9 @@ fn as_filed(id: &str, row: &Row, world: &dyn World) -> Result<(String, String), 
 /// request's notes hold.
 pub fn show(bound: &str, world: &dyn World) -> Result<String, (i32, String)> {
     let pass = pass_of(bound, world)?;
+    if let (Target::Item(id), Some(change)) = (&pass.target, &pass.change) {
+        return change::show(id, &pass.repo, change, world);
+    }
     let (Target::Request(id) | Target::Item(id)) = &pass.target;
     let row = cannot(&format!("reading {id}"), world.row(id))?;
     let mut out = match &pass.target {
@@ -201,7 +226,7 @@ pub fn show(bound: &str, world: &dyn World) -> Result<String, (i32, String)> {
             }
         }
     }
-    let sources = cannot("reading the brief", world.sources(&pass.repo))?;
+    let sources = cannot("reading the brief", world.sources(&pass.repo, None))?;
     out.push_str(&format!(
         "\n# The product brief of {}, at its landing ref\n\n{}\n",
         pass.repo,
@@ -280,6 +305,9 @@ pub fn verdict(
     }
     let (title, said) = parse(args, stdin)?;
     let pass = pass_of(bound, world)?;
+    if let (Target::Item(item), Some(change)) = (&pass.target, &pass.change) {
+        return change::verdict(item, &pass, change, &title, said, world);
+    }
     let (Target::Request(target) | Target::Item(target)) = &pass.target;
     let row = cannot(&format!("reading {target}"), world.row(target))?;
     let (origin, filed) = as_filed(target, &row, world)?;
@@ -310,7 +338,7 @@ pub fn verdict(
     }
     let sources = cannot(
         "reading what citations resolve against",
-        world.sources(&pass.repo),
+        world.sources(&pass.repo, None),
     )?;
     let asks_mechanism = cannot("reading the home repository", world.is_home(&pass.repo))?;
     let verdict = steward::judge(
@@ -455,9 +483,10 @@ impl World for Live {
         steward::brief_of(repo).map(|b| b.is_some())
     }
 
-    fn sources(&self, repo: &str) -> Result<Box<dyn Sources>, String> {
+    fn sources(&self, repo: &str, rev: Option<&str>) -> Result<Box<dyn Sources>, String> {
         let (root, land_ref) =
             steward::checkout_of(repo)?.ok_or_else(|| format!("{repo} has no checkout"))?;
+        let land_ref = rev.map_or(land_ref, str::to_string);
         let brief = steward::brief_in(&root, &land_ref)?
             .ok_or_else(|| format!("{repo} holds no product brief at {land_ref}"))?;
         Ok(Box::new(Tree {
@@ -466,6 +495,83 @@ impl World for Live {
             land_ref,
             mechanisms: Default::default(),
         }))
+    }
+
+    fn changed(&self, repo: &str, base: &str, tip: &str) -> Result<(Vec<String>, String), String> {
+        let (root, _) =
+            steward::checkout_of(repo)?.ok_or_else(|| format!("{repo} has no checkout"))?;
+        let range = format!("{base}..{tip}");
+        let git = |args: &[&str]| -> Result<String, String> {
+            let out = state_store::phases::child("git", || {
+                crate::proc::bounded("git")
+                    .map_err(std::io::Error::other)?
+                    .arg("-C")
+                    .arg(&root)
+                    .args(args)
+                    .output()
+            })
+            .map_err(|e| format!("git {args:?}: {e}"))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "git {args:?}: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        };
+        let paths = git(&["diff", "--name-only", "--no-renames", &range])?; // BDQ_READ_CONSIDERED="git diff, no bead store"
+        let diff = git(&["diff", &range])?; // BDQ_READ_CONSIDERED="git diff, no bead store"
+        Ok((paths.lines().map(str::to_string).collect(), diff))
+    }
+
+    fn facts(&self, item: &str) -> Result<spira_config::change_pass::Facts, String> {
+        let kinds = spira_config::change_pass::KINDS.map(|k| k.to_string());
+        let rows = crate::facts::read(&[item.to_string()], &kinds, None)?;
+        spira_config::change_pass::facts_from_list(&serde_json::Value::from(rows).to_string())
+    }
+
+    fn record(&mut self, item: &str, kind: FactKind, cause: &str) -> Result<(), String> {
+        crate::facts::append(&[crate::facts::fact_of(
+            item,
+            kind,
+            cause,
+            steward::RUNE,
+            self.now(),
+        )])
+    }
+
+    fn captured(&self, item: &str, tip: &str) -> Result<Vec<String>, String> {
+        let run = spira_config::process::cfg("SPIRA_RUN")?;
+        Ok(spira_config::change_pass::captured(
+            std::path::Path::new(&run),
+            item,
+            tip,
+        ))
+    }
+
+    fn standing(&self, item: &str) -> Result<Standing, String> {
+        use lifecycle::bead::BeadState::{Certified, InDelivery, Submitted};
+        let row = crate::plane::bead(item)
+            .map_err(|e| format!("{e:?}"))?
+            .ok_or_else(|| format!("no lifecycle row for {item}"))?;
+        Ok(Standing {
+            awaits: matches!(row.state, Submitted | Certified | InDelivery),
+            tip: row.tip.unwrap_or_default(),
+        })
+    }
+
+    fn send_back(&mut self, item: &str, tip: &str, why: &str) -> Result<(), String> {
+        let event = lifecycle::bead::BeadEventKind::GateRed {
+            tip: tip.to_string(),
+            reason: lifecycle::reason::GateRedReason::PolicyViolation,
+            step: Some(steward::RUNE.to_string()),
+            message: Some(why.to_string()),
+            deny: None,
+        };
+        match crate::plane::apply(item, steward::RUNE, event) {
+            (0, _) => Ok(()),
+            (code, said) => Err(format!("rc={code}: {said}")),
+        }
     }
 
     fn is_home(&self, repo: &str) -> Result<bool, String> {
@@ -539,7 +645,7 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
-    const BRIEF: &str = "## Conventions\n- use the helper\n";
+    const BRIEF: &str = "## Surfaces\n- Cards: at `/cards`, served by `web/cards.rs`; siblings: Decks\n- Decks: at `/decks`, served by `web/decks.rs`\n\n## Conventions\n- use the helper\n";
 
     struct Tree;
 
@@ -562,6 +668,11 @@ mod tests {
         filed: Vec<(String, String, String, String)>,
         counted: Vec<Counted>,
         priorities: Vec<i64>,
+        changed: Vec<String>,
+        facts: spira_config::change_pass::Facts,
+        captured: Vec<String>,
+        standing: Option<Standing>,
+        sent_back: Vec<(String, String)>,
     }
 
     impl World for Fake {
@@ -579,7 +690,7 @@ mod tests {
         fn has_brief(&self, _: &str) -> Result<bool, String> {
             Ok(self.briefed)
         }
-        fn sources(&self, _: &str) -> Result<Box<dyn Sources>, String> {
+        fn sources(&self, _: &str, _: Option<&str>) -> Result<Box<dyn Sources>, String> {
             Ok(Box::new(Tree))
         }
         fn is_home(&self, _: &str) -> Result<bool, String> {
@@ -614,6 +725,29 @@ mod tests {
                 .ok_or("no such row")?
                 .notes
                 .push_str(text);
+            Ok(())
+        }
+        fn changed(&self, _: &str, _: &str, _: &str) -> Result<(Vec<String>, String), String> {
+            Ok((self.changed.clone(), "+fn draw_cards_by_hand()\n".into()))
+        }
+        fn facts(&self, _: &str) -> Result<spira_config::change_pass::Facts, String> {
+            Ok(self.facts.clone())
+        }
+        fn record(&mut self, _: &str, kind: FactKind, cause: &str) -> Result<(), String> {
+            self.facts.push((kind.as_str().into(), cause.into()));
+            Ok(())
+        }
+        fn captured(&self, _: &str, _: &str) -> Result<Vec<String>, String> {
+            Ok(self.captured.clone())
+        }
+        fn standing(&self, _: &str) -> Result<Standing, String> {
+            self.standing.clone().ok_or_else(|| "no row".to_string())
+        }
+        fn send_back(&mut self, item: &str, _: &str, why: &str) -> Result<(), String> {
+            self.sent_back.push((item.into(), why.into()));
+            if let Some(s) = &mut self.standing {
+                s.awaits = false;
+            }
             Ok(())
         }
         fn now(&self) -> i64 {
@@ -855,6 +989,7 @@ mod tests {
                     target: Target::Item("sp-x".into()),
                     repo: "deck".into(),
                     ready: 40,
+                    change: None,
                 }
                 .body(),
                 "",
@@ -875,5 +1010,121 @@ mod tests {
             machinery_names(answer).collect::<Vec<_>>(),
             ["watch.perf", "bead-sweep"]
         );
+    }
+
+    /// A submitted item at `t1` whose diff changes `paths`, and the pass on it.
+    fn submitted(paths: &[&str]) -> Fake {
+        let mut w = Fake {
+            briefed: true,
+            changed: paths.iter().map(|p| p.to_string()).collect(),
+            standing: Some(Standing {
+                tip: "t1".into(),
+                awaits: true,
+            }),
+            ..Fake::default()
+        };
+        w.rows.insert(
+            "sp-x".into(),
+            row("Draw", "## Build\ndraw cards", "builder: trust me"),
+        );
+        let pass = Pass {
+            target: Target::Item("sp-x".into()),
+            repo: "deck".into(),
+            ready: 40,
+            change: Some(steward::Change {
+                tip: "t1".into(),
+                base: "b0".into(),
+            }),
+        };
+        w.rows.insert("sp-pass".into(), row("p", &pass.body(), ""));
+        w
+    }
+
+    const RETURNS: [&str; 5] = ["Draw", "return", "--quote", "draw_cards_by_hand", "-"];
+
+    #[test_id(tb951x8)]
+    #[test]
+    fn a_change_pass_reads_the_request_the_diff_and_the_brief_and_no_builder_note() {
+        let mut w = submitted(&["web/cards.rs"]);
+        let shown = say(&mut w, "sp-pass", &["show"], None).unwrap();
+        for part in [
+            "draw cards",
+            "spira/sp-x",
+            "draw_cards_by_hand",
+            "use the helper",
+            "steward look deck spira/sp-x Cards Decks",
+        ] {
+            assert!(shown.contains(part), "{part}: {shown}");
+        }
+        assert!(!shown.contains("trust me"), "{shown}");
+    }
+
+    #[test_id(trqipre)]
+    #[test]
+    fn a_return_on_a_submitted_item_sends_it_to_rework_with_the_citation_in_a_note() {
+        let mut w = submitted(&["lib/draw.rs"]);
+        assert!(unjudged("sp-pass", &w).is_some());
+        say(
+            &mut w,
+            "sp-pass",
+            &RETURNS,
+            Some("brief: \"use the helper\""),
+        )
+        .unwrap();
+        assert_eq!(w.sent_back[0].0, "sp-x");
+        assert!(
+            w.rows["sp-x"].notes.contains("brief: \"use the helper\""),
+            "{}",
+            w.rows["sp-x"].notes
+        );
+        assert_eq!(
+            spira_config::change_pass::verdict_at(&w.facts, "t1"),
+            Some("return")
+        );
+        assert_eq!(unjudged("sp-pass", &w), None);
+        assert_eq!(
+            (w.counted[0].verdict, w.counted[0].seconds),
+            ("return", 120)
+        );
+    }
+
+    #[test_id(t141u2l)]
+    #[test]
+    fn a_verdict_on_a_screen_change_with_no_recorded_sibling_capture_is_refused() {
+        let mut w = submitted(&["web/cards.rs"]);
+        w.captured = vec!["Cards".into()];
+        for args in [vec!["Draw", "fits"], RETURNS.to_vec()] {
+            let (code, why) = say(&mut w, "sp-pass", &args, Some("")).unwrap_err();
+            assert_eq!(code, REFUSED);
+            assert!(why.contains("\"Decks\""), "{why}");
+        }
+        assert!(w.facts.is_empty() && w.counted.is_empty() && w.sent_back.is_empty());
+        w.captured.push("Decks".into());
+        say(&mut w, "sp-pass", &["Draw", "fits"], None).unwrap();
+        assert_eq!(
+            spira_config::change_pass::verdict_at(&w.facts, "t1"),
+            Some("fits")
+        );
+        assert!(w.sent_back.is_empty());
+        assert!(w.rows["sp-x"].notes.contains("Captured: Cards, Decks"));
+    }
+
+    #[test_id(twsekqk)]
+    #[test]
+    fn a_tip_takes_one_verdict_and_a_landed_item_is_read_without_being_moved() {
+        let mut w = submitted(&["lib/draw.rs"]);
+        w.standing.as_mut().unwrap().awaits = false;
+        say(
+            &mut w,
+            "sp-pass",
+            &RETURNS,
+            Some("brief: \"use the helper\""),
+        )
+        .unwrap();
+        assert!(w.sent_back.is_empty());
+        assert!(say(&mut w, "sp-pass", &["Draw", "fits"], None)
+            .unwrap_err()
+            .1
+            .contains("already has a verdict"));
     }
 }

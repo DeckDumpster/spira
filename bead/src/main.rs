@@ -705,6 +705,7 @@ fn file_express_pass(home: &str, item: &str, repo: &str) {
             target: bead::steward::Target::Item(item.to_string()),
             repo: repo.to_string(),
             ready,
+            change: None,
         };
         let title = format!("Steward pass: {item}");
         let args = s(&[
