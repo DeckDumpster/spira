@@ -1321,6 +1321,236 @@ fn a_tree_whose_workspace_manifest_alone_differs_does_not_run_the_other_trees_te
     );
 }
 
+/// A unit of `crate-a`, built before the stamp, whose dep-info names a file the record does not.
+fn unmatched_unit(dir: &Path) -> PathBuf {
+    let u = unit(
+        dir,
+        "crate-a-0123456789abcdef",
+        Some(std::time::SystemTime::now() - Duration::from_secs(3600)),
+    );
+    let read = b"src/gone.rs";
+    let mut dep_info = vec![1, 0, 0, 0, 0xff, 1, 1, 0, 0, 0, 0];
+    dep_info.extend((read.len() as u32).to_le_bytes());
+    dep_info.extend(read);
+    dep_info.extend([0, 0, 0, 0, 0]);
+    std::fs::write(u.join("dep-lib-crate_a"), dep_info).unwrap();
+    u
+}
+
+#[test_id(t20ac4u)]
+#[test]
+fn a_unit_the_lease_cannot_match_is_removed_and_reported() {
+    let b = setup("bdcli-unmatched");
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    let u = unmatched_unit(&d);
+    let said = clean_tree(&b, &d);
+    assert!(!u.exists(), "{said}");
+    let act = only_act(&d);
+    assert_eq!(kind(&act), ("unmatched-units", "not-shown-to-match"));
+    assert_eq!(act.crates, ["crate-a"]);
+}
+
+#[test_id(tkmj1ah)]
+#[test]
+fn a_unit_that_cannot_be_removed_fails_the_clean_and_leaves_no_record_to_trust_it_by() {
+    use std::os::unix::fs::PermissionsExt;
+    let b = setup("bdcli-unremovable");
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    let u = unmatched_unit(&d);
+    let parent = u.parent().unwrap();
+    let mode = |m| std::fs::set_permissions(parent, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    let failed = try_clean_as(&b, &d, false);
+    mode(0o755);
+    failed.expect_err("the unit stays, so the clean has failed");
+    assert_eq!(report(&d).failed.unwrap().step, "repoint");
+    assert!(!d.join(".unit-tests-built-manifest").exists());
+    assert_eq!(missing_record_inputs(&b, &d), ["repoint-unfinished"]);
+}
+
+/// `a` includes `shared/x.txt` from outside its package, in its library and in an integration
+/// test; `b` depends on `a`. Built and released in checkout `A`, then copied to `B`.
+struct TwoCheckouts {
+    _d: testkit::TempDir,
+    a: PathBuf,
+    b: PathBuf,
+    target: PathBuf,
+}
+
+impl TwoCheckouts {
+    fn new(name: &str) -> Self {
+        let d = testkit::TempDir::new(name);
+        let [a, b, target] = ["A", "B", "target"].map(|n| d.path().join(n));
+        let package = |name: &str, deps: &str| {
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{deps}")
+        };
+        let files = [
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"2\"\n".into(),
+            ),
+            (
+                "rust-toolchain.toml",
+                include_str!("../../rust-toolchain.toml").into(),
+            ),
+            ("shared/x.txt", "old".into()),
+            ("a/Cargo.toml", package("a", "")),
+            (
+                "a/src/lib.rs",
+                "pub const X: &str = include_str!(\"../../shared/x.txt\");\n".into(),
+            ),
+            (
+                "a/tests/it.rs",
+                "#[test]\nfn sees() {\n    let want = std::env::var(\"WANT\").unwrap();\n    assert_eq!(a::X, want);\n    assert_eq!(include_str!(\"../../shared/x.txt\"), want);\n}\n".into(),
+            ),
+            (
+                "b/Cargo.toml",
+                package("b", "[dependencies]\na = { path = \"../a\" }\n"),
+            ),
+            ("b/src/lib.rs", "pub fn f() -> &'static str {\n    a::X\n}\n".into()),
+        ];
+        for (path, text) in files {
+            let text: String = text;
+            std::fs::create_dir_all(a.join(path).parent().unwrap()).unwrap();
+            std::fs::write(a.join(path), text).unwrap();
+        }
+        let t = Self {
+            _d: d,
+            a,
+            b,
+            target,
+        };
+        t.clean(&t.a, false);
+        t.build(&t.a, "old");
+        t.clean(&t.a, true);
+        copy_tree(&t.a, &t.b);
+        t
+    }
+
+    fn clean(&self, tree: &Path, release: bool) -> String {
+        let home = spira_config::resolve::locate_home_for_process().unwrap();
+        spira_config::build_dir::clean(
+            &home.join(spira_config::build_dir::CLEAN_SCRIPT),
+            tree,
+            &self.target,
+            &std::env::var("PATH").unwrap_or_default(),
+            release,
+            "sp-test",
+            None,
+        )
+        .unwrap()
+    }
+
+    /// `cargo test` in `tree`, requiring `a`'s test to see `want`; the packages it compiled.
+    fn build(&self, tree: &Path, want: &str) -> Vec<String> {
+        let out = Command::new("cargo") // real cargo is the subject: only it judges a unit fresh
+            .args(["test", "--offline", "-v"])
+            .current_dir(tree)
+            .env("CARGO_TARGET_DIR", &self.target)
+            .env("CARGO_TERM_COLOR", "never")
+            .env("RUSTC_WRAPPER", "") // no compiler cache: the sandbox has no network, and the units must be this target's own
+            .env("WANT", want)
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "{said}");
+        let mut compiled: Vec<String> = said
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("Compiling ")?.split(' ').next())
+            .map(String::from)
+            .collect();
+        compiled.sort();
+        compiled
+    }
+
+    /// An include edited after the lease is read from `B`, though `A` still holds the old bytes.
+    fn an_edit_in_b_rebuilds_from_b(&self) {
+        std::fs::write(self.b.join("shared/x.txt"), "newest").unwrap();
+        assert_eq!(self.build(&self.b, "newest"), ["a", "b"]);
+    }
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
+        let into = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_tree(&e.path(), &into);
+        } else {
+            std::fs::write(into, std::fs::read(e.path()).unwrap()).unwrap();
+        }
+    }
+}
+
+// Real cargo, here and in the two tests below: the claim is cargo's own judgement of which units
+// are fresh in a second checkout, which a fake cargo cannot show.
+#[test_id(t6x3uqh)]
+#[test]
+fn a_second_checkout_of_the_same_bytes_compiles_nothing_though_the_first_is_deleted() {
+    let t = TwoCheckouts::new("bdcli-repoint-same");
+    std::fs::remove_dir_all(&t.a).unwrap();
+    let said = t.clean(&t.b, false);
+    assert_eq!(t.build(&t.b, "old"), Vec::<String>::new(), "{said}");
+}
+
+#[test_id(t0a77uh)]
+#[test]
+fn an_include_that_differs_in_the_second_checkout_is_rebuilt_from_its_own_file() {
+    let t = TwoCheckouts::new("bdcli-repoint-include");
+    std::fs::write(t.b.join("shared/x.txt"), "new").unwrap();
+    let said = t.clean(&t.b, false);
+    assert_eq!(t.build(&t.b, "new"), ["a", "b"], "{said}");
+    t.an_edit_in_b_rebuilds_from_b();
+}
+
+#[test_id(tiqk6nw)]
+#[test]
+fn a_dependent_that_alone_differs_in_the_second_checkout_is_the_only_one_rebuilt() {
+    let t = TwoCheckouts::new("bdcli-repoint-dependent");
+    std::fs::write(
+        t.b.join("b/src/lib.rs"),
+        "pub fn f() -> &'static str {\n    &a::X[0..]\n}\n",
+    )
+    .unwrap();
+    let said = t.clean(&t.b, false);
+    assert_eq!(t.build(&t.b, "old"), ["b"], "{said}");
+    t.an_edit_in_b_rebuilds_from_b();
+}
+
+#[test_id(tr116np)]
+#[test]
+fn an_include_edited_after_a_test_target_read_it_drops_that_unit_on_release() {
+    let b = setup("bdcli-test-target-include");
+    let root = std::fs::canonicalize(&b.tree).unwrap();
+    std::fs::write(root.join("doc.txt"), "doc\n").unwrap();
+    let mut p = sleeper();
+    let (d, _) = b.lease("hand-1", &p);
+    let u = unit(
+        &d,
+        "crate-a-0123456789abcdef",
+        Some(std::time::SystemTime::now() - Duration::from_secs(3600)),
+    );
+    std::fs::create_dir_all(d.join("release/deps")).unwrap();
+    let u_release = d.join("release/.fingerprint/crate-a-fedcba9876543210");
+    std::fs::create_dir_all(&u_release).unwrap();
+    std::fs::write(
+        d.join("release/deps/it-fedcba9876543210.d"),
+        "x: a/tests/it.rs a/tests/../../doc.txt\n",
+    )
+    .unwrap();
+    release(&b, &mut p);
+    assert!(
+        !u.exists() && !u_release.exists(),
+        "the crate whose test read the file is cleaned"
+    );
+}
+
 // Real cargo: dropping an output because its hash has no fingerprint is safe only while cargo names
 // both by one hash, for every kind of unit, and a stub cargo cannot show that.
 #[test_id(tnq0xc6)]

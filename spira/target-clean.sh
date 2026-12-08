@@ -218,8 +218,10 @@ dep_paths() {
 # The files outside every member that some crate's last build read. An in-tree target's own
 # outputs are named there too and are not sources.
 extras() {
-  [ -d "$DEPS_DIR" ] || return 0
-  find "$DEPS_DIR" -maxdepth 1 -name '*.d' -print0 2>/dev/null | xargs -0r cat 2>/dev/null \
+  local dirs=() d
+  for d in "$TARGET"/*/deps "$TARGET"/*/*/deps; do [ ! -d "$d" ] || dirs+=("$d"); done
+  [ "${#dirs[@]}" -gt 0 ] || return 0
+  find "${dirs[@]}" -maxdepth 1 -name '*.d' -print0 2>/dev/null | xargs -0r cat 2>/dev/null \
     | dep_paths | LC_ALL=C sort -u | while IFS= read -r f; do
       inside=0
       case "$f" in target/*) inside=1 ;; esac
@@ -336,6 +338,15 @@ newest_edit() {
   done
   printf '%s' "$best"
 }
+# rustc's dep-info for every unit of package $1: by crate name, and by each unit's hash, which
+# also names its test and binary targets.
+dep_info_of() {
+  local u
+  cat "$DEPS_DIR/${1//-/_}"-*.d 2>/dev/null
+  while IFS= read -r u; do
+    cat "${u%/.fingerprint/*}"/deps/*-"${u##*-}".d 2>/dev/null
+  done < <(units_of "$1")
+}
 # Drop the units of package $1 stamped before the newest edit in $2; succeeds when one is kept.
 keep_built_units() {
   local pkg="$1" edit="$2" d kept=1 stamp
@@ -381,14 +392,11 @@ if [ -n "$manifest" ] && [ -f "$BUILT" ] && [ -n "${changed:-}" ]; then
       [ -n "$name" ] || continue
       files=()
       while IFS= read -r f; do [ -n "$f" ] && files+=("$f"); done < <(grep "^$m/" <<< "$changed")
-      if [ -d "$DEPS_DIR" ]; then
-        under="${name//-/_}"
-        read_by_it="$(cat "$DEPS_DIR/$under"-*.d 2>/dev/null | dep_paths)"
-        while IFS= read -r f; do
-          case "$f" in "$m"/*) continue ;; esac
-          if grep -qxF -- "$f" <<< "$read_by_it"; then files+=("$f"); fi
-        done <<< "$changed"
-      fi
+      read_by="$(dep_info_of "$name" | dep_paths)"
+      while IFS= read -r f; do
+        case "$f" in "$m"/*) continue ;; esac
+        if grep -xF -- "$f" <<< "$read_by" >/dev/null; then files+=("$f"); fi
+      done <<< "$changed"
       [ "${#root_changed[@]}" -gt 0 ] && files+=("${root_changed[@]}")
       [ "${#files[@]}" -gt 0 ] || continue
       if [ -n "$release" ]; then
