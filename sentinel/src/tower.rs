@@ -589,6 +589,7 @@ fn lock_holders_check(n: i64, run: &Path) -> Result<String, String> {
         queue_dir: &queue_dir,
         db: &db,
         home_repo: &home_repo,
+        lc: &client()?,
     };
     lock_holders::run(
         &format!("depth {depth}, no landing for {}m", throttle::disp(since)),

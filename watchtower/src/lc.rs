@@ -3,6 +3,8 @@
 
 use serde_json::Value;
 use spira_store::lc_call::{LcClient, LcError};
+use spira_store::lc_state::BatchState;
+use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BeadRow {
@@ -97,6 +99,20 @@ pub fn beads_in_on(client: &LcClient, state: &str) -> Option<Vec<BeadRow>> {
                 tip: text(r, "tip"),
                 since: epoch(r, "since"),
             })
+            .collect(),
+    )
+}
+
+/// The repositories with a round short of a terminal state; `None` when the store did not answer.
+/// The window bounds only the ended rounds listed: the store adds every open one to it.
+pub fn open_round_repos_on(client: &LcClient) -> Option<BTreeSet<String>> {
+    let rows = rows_on(client, &["list", "--batches", "--window", "1"])?; // BDQ_READ_CONSIDERED="LcClient is the spira-lc door; no bdq"
+    Some(
+        rows.iter()
+            .filter(|r| {
+                !BatchState::from_str(&text(r, "state")).is_some_and(BatchState::is_terminal)
+            })
+            .map(|r| text(r, "repo"))
             .collect(),
     )
 }
