@@ -288,7 +288,9 @@ fn watch(check: &str, run: &Path) -> Result<Watch, String> {
                     run.join("slow-queries.quiet-since"),
                 ])
                 .value(reg("SPIRA_SLOW_QUERY_MS")?)
-                .due(HOLD_SECS)
+                .value(reg("SPIRA_METRICS_ENDPOINT")?)
+                // A spent retry budget arrives in the metrics store, which no file shows.
+                .due(60)
         }
         "dolt-drop-check" => {
             let log = getenv("SPIRA_DOLT_LOG")
@@ -500,6 +502,7 @@ pub fn run(check: &str, carry: &Carry) -> Result<String, String> {
                 &reg("SPIRA_DB")?,
                 &reg("SPIRA_HOME_REPO")?,
                 threshold_ms,
+                &reg("SPIRA_METRICS_ENDPOINT")?,
             );
         }
         "dolt-drop-check" => {
@@ -767,6 +770,34 @@ mod tests {
             watch("session-leftover-check", t.path()).unwrap().due_secs,
             HOLD_SECS
         );
+    }
+
+    #[test_id(tkoclr0)]
+    #[test]
+    fn the_slow_query_check_reads_the_configured_metrics_store_within_a_minute_of_no_file_moving() {
+        let t = testkit::TempDir::new("tower-slow-query");
+        let run_dir = t.path().display().to_string();
+        let store = spira_otel::fixture::FakeStore::start();
+        let toml = spira_config::process::fixture_toml(
+            t.path(),
+            &[
+                ("SPIRA_RUN", &run_dir),
+                ("SPIRA_METRICS_ENDPOINT", store.addr()),
+            ],
+        );
+        let home = spira_config::process::fixture_home().display().to_string();
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", toml.to_str()),
+            ("SPIRA_HOME", Some(&home)),
+            ("SPIRA_RELEASE", None),
+            ("SPIRA_SLOW_QUERY_LOG", None),
+        ]);
+        spira_config::process::with_fresh(|| {
+            assert_eq!(watch("slow-query-check", t.path()).unwrap().due_secs, 60);
+            run("slow-query-check", &Carry::default()).unwrap();
+        })
+        .unwrap();
+        assert_eq!(store.export_requests(), 1);
     }
 
     #[test_id(t6qc5v9)]

@@ -575,6 +575,7 @@ fn pin_answer_limits(read: impl Fn(&str) -> Result<String, String>) -> Result<()
 
 /// Names this process's store calls in the slow-query log: its verb, and who ran it.
 fn name_cli_call(args: &[String]) {
+    spira_store::lc_call::name_caller_with(|| slow::caller_of_pid(std::process::id() as i32));
     slow::set_verb(args.first().map(String::as_str).unwrap_or("-"));
     slow::set_caller(&slow::caller_of_pid(std::process::id() as i32));
 }

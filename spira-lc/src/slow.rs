@@ -8,13 +8,14 @@
 //! open at the cut, when one was. A cut while waiting for the store's writer goes on with
 //! `held_by=`, the job holding it (`-` for none), and a hold of the writer past the threshold is
 //! its own line, shape `WRITER-HOLD`, naming the holder. The caller is the peer's `/proc/<pid>/comm`, never its cmdline.
+//! A line for work begun while the service was starting or draining ends `restart=1`, which raises no alarm.
 //! `stats_json` is the per-verb and per-caller counter of what this process has served.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use state_store::phases::{Phase, WriterHold};
 
@@ -276,6 +277,62 @@ pub fn push_gate_waits(sink: &spira_otel::metrics::MetricsSink) {
     }
 }
 
+/// When this process, as a service, became ready and was told to stop. A process that serves
+/// nothing is never restarting.
+struct Life {
+    serving: bool,
+    ready: Option<Instant>,
+    stopping: Option<Instant>,
+}
+
+static LIFE: Mutex<Life> = Mutex::new(Life {
+    serving: false,
+    ready: None,
+    stopping: None,
+});
+
+fn life() -> std::sync::MutexGuard<'static, Life> {
+    LIFE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn server_starting() {
+    *life() = Life {
+        serving: true,
+        ready: None,
+        stopping: None,
+    };
+}
+
+pub fn server_ready() {
+    life().ready = Some(Instant::now());
+}
+
+pub fn server_stopping() {
+    life().stopping.get_or_insert_with(Instant::now);
+}
+
+/// Whether the service was starting or draining at `at`.
+pub fn restarting_at(at: Instant) -> bool {
+    let l = life();
+    l.stopping.is_some_and(|s| at >= s) || (l.serving && l.ready.is_none_or(|r| at < r))
+}
+
+/// [`restarting_at`] the start of something that took `took` and has just ended.
+fn began_restarting(took: Duration) -> bool {
+    Instant::now()
+        .checked_sub(took)
+        .is_some_and(restarting_at)
+}
+
+/// The verb a request's line carries.
+pub fn line_verb(counted: &str, method: &str, subcommand: Option<&str>) -> String {
+    let counted = clean(counted);
+    match subcommand {
+        Some(sub) => format!("{counted}:{}", clean(sub)),
+        None => logged_of(&counted, method),
+    }
+}
+
 /// What a request's slow-log line says beyond what the request is counted under.
 #[derive(Default)]
 pub struct Ending<'a> {
@@ -289,6 +346,8 @@ pub struct Ending<'a> {
     pub holder: Option<WriterHold>,
     /// How much of the request's time passed before its work began.
     pub waited: Option<Duration>,
+    /// The service was starting or draining when the request was made.
+    pub restart: bool,
 }
 
 pub fn request_done(
@@ -319,10 +378,7 @@ pub fn request_done(
     if is_batch_method(method) || limits().is_some_and(|l| l.waits(method)) {
         return;
     }
-    let logged = match ending.subcommand {
-        Some(sub) => format!("{verb}:{}", clean(sub)),
-        None => logged_of(&verb, method),
-    };
+    let logged = line_verb(&verb, method, ending.subcommand);
     let waited = ending
         .waited
         .map(|w| format!("\twaited_ms={}", w.as_millis()))
@@ -344,13 +400,27 @@ pub fn request_done(
         };
         // The threshold does not apply: the time starts after the deadline's own clock does, so a cut can read under it.
         let cut = line(crate::db::now_epoch(), &logged, &caller, took, REQUEST_CUT);
-        write_line(&format!(
-            "{}{held_by}{waited}\n",
-            cut.trim_end_matches('\n')
-        ));
+        write_stamped(
+            &format!("{}{held_by}{waited}", cut.trim_end_matches('\n')),
+            ending.restart,
+        );
     } else {
-        append_with(took, &logged, &caller, "REQUEST", &waited);
+        append_with(took, &logged, &caller, "REQUEST", &waited, ending.restart);
     }
+}
+
+/// The line of a request the drain refused at its bound, whose worker never gets to log it.
+pub fn drain_cut(logged: &str, caller: &str, took: Duration) {
+    write_stamped(
+        &line(
+            crate::db::now_epoch(),
+            logged,
+            &clean(caller),
+            took,
+            REQUEST_CUT,
+        ),
+        true,
+    );
 }
 
 const ANSWER_KEY: &str = "SPIRA_LC_ANSWER_MS";
@@ -964,10 +1034,17 @@ pub fn record(took: Duration, sql: &str) {
 }
 
 fn append(took: Duration, verb: &str, caller: &str, sql: &str) {
-    append_with(took, verb, caller, sql, "");
+    append_with(took, verb, caller, sql, "", began_restarting(took));
 }
 
-fn append_with(took: Duration, verb: &str, caller: &str, sql: &str, fields: &str) {
+fn append_with(
+    took: Duration,
+    verb: &str,
+    caller: &str,
+    sql: &str,
+    fields: &str,
+    restart: bool,
+) {
     let limit = match threshold() {
         Ok(t) => t,
         Err(e) => {
@@ -979,12 +1056,17 @@ fn append_with(took: Duration, verb: &str, caller: &str, sql: &str, fields: &str
         return;
     }
     let l = line(crate::db::now_epoch(), verb, caller, took, sql);
-    write_line(&format!("{}{fields}\n", l.trim_end_matches('\n')));
+    write_stamped(&format!("{}{fields}", l.trim_end_matches('\n')), restart);
 }
 
-fn write_line(l: &str) {
+fn write_stamped(l: &str, restart: bool) {
     let Some(path) = log_path() else { return };
-    crate::disk::log_line(&path, l.to_string());
+    let mark = if restart {
+        "\trestart=1"
+    } else {
+        ""
+    };
+    crate::disk::log_line(&path, format!("{}{mark}\n", l.trim_end_matches('\n')));
 }
 
 /// Shape of a request answered "cannot tell: deadline" because the deadline passed with its work unfinished.
@@ -998,13 +1080,16 @@ pub const WAL_OVER_LINE: &str = "WAL-OVER-LINE";
 
 /// Logs a hold of the store's writer; the store calls this only for one past its threshold.
 pub fn writer_hold(hold: &WriterHold) {
-    write_line(&line(
-        crate::db::now_epoch(),
-        &clean(&hold.verb),
-        &clean(&hold.caller),
-        hold.held,
-        WRITER_HOLD,
-    ));
+    write_stamped(
+        &line(
+            crate::db::now_epoch(),
+            &clean(&hold.verb),
+            &clean(&hold.caller),
+            hold.held,
+            WRITER_HOLD,
+        ),
+        began_restarting(hold.held),
+    );
 }
 
 /// One line per request is too many for a WAL that stays over its line.
@@ -1016,14 +1101,18 @@ static WAL_OVER_LINE_LAST: std::sync::atomic::AtomicI64 =
 /// past the line, or the WAL standing past it. Written whatever the request's own time was.
 pub fn wal_pages(verb: &str, caller: &str, took: Duration, reset_ended: u64, over_line: bool) {
     let (verb, caller) = (clean(verb), clean(caller));
+    let restart = began_restarting(took);
     if reset_ended > 0 {
-        write_line(&line(
-            crate::db::now_epoch(),
-            &verb,
-            &caller,
-            took,
-            WAL_RESET_ENDED,
-        ));
+        write_stamped(
+            &line(
+                crate::db::now_epoch(),
+                &verb,
+                &caller,
+                took,
+                WAL_RESET_ENDED,
+            ),
+            restart,
+        );
     }
     let now = crate::db::now_epoch();
     if over_line
@@ -1031,7 +1120,7 @@ pub fn wal_pages(verb: &str, caller: &str, took: Duration, reset_ended: u64, ove
             >= WAL_OVER_LINE_EVERY_S
     {
         WAL_OVER_LINE_LAST.store(now, std::sync::atomic::Ordering::SeqCst);
-        write_line(&line(now, &verb, &caller, took, WAL_OVER_LINE));
+        write_stamped(&line(now, &verb, &caller, took, WAL_OVER_LINE), restart);
     }
 }
 
@@ -2073,6 +2162,7 @@ mod tests {
             open,
             holder,
             waited: None,
+            restart: false,
         };
         request_done(
             "journal",
