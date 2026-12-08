@@ -1466,8 +1466,7 @@ pub mod edge {
 
     /// The remote half of the probe: the fetch of the forge branch and the forge's PRs.
     fn read(
-        e: &Effects,
-        name: &str,
+        (refs, name): (&spira_pub::refs::RefBus, &str),
         dir: &std::path::Path,
         target: Option<&(String, String)>,
         head_sha: &str,
@@ -1487,7 +1486,7 @@ pub mod edge {
                 )
             };
             crate::tasks::a::queue_step::edge::fetching(
-                &e.refs,
+                refs,
                 name,
                 dir,
                 &format!("{remote}/{branch}"),
@@ -1651,8 +1650,7 @@ pub mod edge {
                 Some(s) => s,
                 None => {
                     let s = read(
-                        e,
-                        &name,
+                        (&e.refs, &name),
                         std::path::Path::new(&dir),
                         target.as_ref(),
                         &head_sha,
