@@ -34,7 +34,7 @@
 //! | open planning items | `plan items --ids … --open`, `plan items --type epic --open` | `reconcile_content.rs:26-49,170` |
 //! | asks closed since the seq, or named | `show-ask` | `closed_asks` in `reconcile_content.rs` |
 //! | open asks (every pass) | `list-asks --state OPEN`; by id, `show-ask` | `moot_asks` in `reconcile_content.rs` |
-//! | epic children | `plan children` (`unverified` verb name) | `complete_epics` at `reconcile_content.rs:259` |
+//! | epic children | `plan children` (`unverified` verb name) | `moved_epics` in `reconcile_content.rs` |
 //!
 //! `world_halted` comes from the halt stamp (`spira_world::halt_stamp_in`). The halt stamp is
 //! a tick precondition: a halted world makes the tick a no-op, as the ExecStartPre does today.
@@ -65,7 +65,7 @@
 //!
 //! | Effect | Class | Deadline | Idempotency key | Refuses |
 //! |---|---|---|---|---|
-//! | `content.close.skew_check` → store `skew-check` | store | 5 s | none (read gate) | exit 3 when the planes disagree; the batch is dropped and the next tick retries (`reconcile_content.rs:176-180`, `skew.rs:95-101`) |
+//! | `content.close.skew_check` → store `skew-check` | store | 5 s | none (read gate) | exit 3 when the planes disagree; the batch is held and named by the scan of the next moved head (`reconcile_content.rs:176-180`, `skew.rs:95-101`) |
 //! | `content.close.close` → `bd close <id> --force --reason R` (`bd.rs:154-159`) | store (content) | 60 s, `WRITE_SECS` (`bd.rs:62`) | `content-close/<id>`. Idempotent: a failed close that `bd_facts::open_among` (`bd.rs:99-107`) shows already closed counts as success | an id the probe did not list; any close while the skew check is red |
 //!
 //! Notes on the act:
