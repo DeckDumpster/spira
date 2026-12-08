@@ -8,6 +8,10 @@ use crate::admission::{Procs, RealProcs};
 
 pub const DIR_ENV: &str = "WORK_COMPILE_MARKS";
 
+/// In the same directory: the whole seconds the session's clock has stood still, written by
+/// the launcher for a session reading how long it has left.
+pub const COMPILED_SECS_FILE: &str = "compiled_secs";
+
 /// The marker of this process's compile, removed on drop.
 #[must_use]
 pub struct Compiling(PathBuf);

@@ -145,7 +145,13 @@ pub trait SessionClock {
     fn pause(&self, d: Duration);
 }
 
-struct WallClock(Instant);
+pub struct WallClock(Instant);
+
+impl Default for WallClock {
+    fn default() -> Self {
+        WallClock(Instant::now())
+    }
+}
 
 impl SessionClock for WallClock {
     fn now(&self) -> Duration {
@@ -163,7 +169,7 @@ pub struct RealLauncher;
 
 impl Launcher for RealLauncher {
     fn run(&self, spec: &SessionSpec, stop: &Stop) -> i32 {
-        self.run_on(spec, stop, &WallClock(Instant::now()))
+        self.run_on(spec, stop, &WallClock::default())
     }
 }
 
@@ -223,8 +229,15 @@ impl RealLauncher {
                 Err(_) => break 1,
             }
             let now = clock.now();
-            if marks.as_deref().is_some_and(|m| clock.compiling(m)) {
+            if let Some(m) = marks.as_deref().filter(|m| clock.compiling(m)) {
+                let before = compiled.as_secs();
                 compiled += now - last;
+                if compiled.as_secs() != before {
+                    let _ = util::write_atomic(
+                        &m.join(compile_clock::COMPILED_SECS_FILE),
+                        compiled.as_secs().to_string().as_bytes(),
+                    );
+                }
             }
             last = now;
             let elapsed = now - start;

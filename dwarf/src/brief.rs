@@ -191,8 +191,10 @@ work in progress is discarded and anything you learned that is not written down 
 Time a `work test` spends compiling does not count, so each compile moves the kill that much
 later. Do not estimate what is left — read it, as often as you need to:
 
-    echo $(( {at} - $(date +%s) ))",
-                at - now
+    echo $(( {at} + $(cat \"${marks}/{compiled}\" 2>/dev/null || echo 0) - $(date +%s) ))",
+                at - now,
+                marks = spira_config::compile_clock::DIR_ENV,
+                compiled = spira_config::compile_clock::COMPILED_SECS_FILE,
             )
         }
         None => "**This session has no wall-clock deadline.** It runs until its work is
@@ -1376,7 +1378,7 @@ mod tests {
         assert!(
             dl.starts_with("**This session is killed at 10:00:00 UTC — 600 seconds from now.**")
         );
-        assert!(dl.ends_with("    echo $(( 1000600 - $(date +%s) ))"));
+        assert!(dl.ends_with("    echo $(( 1000600 + $(cat \"$WORK_COMPILE_MARKS/compiled_secs\" 2>/dev/null || echo 0) - $(date +%s) ))"));
         assert!(deadline_brief(Some(5), 0, None).contains("killed at epoch 5 —"));
         assert!(deadline_brief(None, 0, None)
             .starts_with("**This session has no wall-clock deadline.**"));
