@@ -18,6 +18,8 @@
 //!   world.sh pause --repo R [--lanes claims,rounds,publish] --reason WHY --until CONDITION [--owner O]
 //!   world.sh pause --reserve BEAD[,BEAD...] --reason WHY [--until CONDITION] [--owner O]
 //!   world.sh unpause --repo R [--lanes ...] | --reserve BEAD[,BEAD...]
+//!   world.sh hold-incoming --why TEXT [--review-by ISO] [--owner O]   (every item born or promoted is held)
+//!   world.sh release-incoming   (turns it off and lifts the holds it placed)
 //!   world.sh cutover-mode --rev REV --reason WHY [--owner O]
 //!   world.sh status
 //!   world.sh scheduler-status [--json]   (exit 0 running, 1 not answering, 2 halted)
@@ -332,7 +334,7 @@ fn notify_dwarves(
     });
 }
 
-const USAGE: &str = "usage: world.sh {stop [--why \"...\"] [--cause operator|incident|deploy|reboot|drain|landing] [--work|--observability|--maintenance|--all|--hard] [--round-drain] [--round-drain-timeout SECS] [--grace SECS] | drain [--until WHAT] [--owner O] [--owner-pid PID | --owner-unit UNIT] [--reboot] [--timeout SECS | --deadline SECS] | drain-check | resume | start [--work|--observability|--maintenance|--all] | pause --repo R [--lanes claims,rounds,publish] [--bead B] [--cause C] --reason WHY --until COND [--owner O] | pause --reserve BEADS --reason WHY [--owner O] | unpause --repo R [--lanes L] | unpause --reserve BEADS | cutover-mode --rev REV --reason WHY [--owner O] | status | scheduler-status [--json] | scheduler-firings [--since SECS] [--json] | scheduler-look (--task NAME | --all) --reason WHY | scheduler-state TASK | cockpit-age | thaw-store | store-maintenance --owner O --why WHY -- COMMAND [ARGS...]}";
+const USAGE: &str = "usage: world.sh {stop [--why \"...\"] [--cause operator|incident|deploy|reboot|drain|landing] [--work|--observability|--maintenance|--all|--hard] [--round-drain] [--round-drain-timeout SECS] [--grace SECS] | drain [--until WHAT] [--owner O] [--owner-pid PID | --owner-unit UNIT] [--reboot] [--timeout SECS | --deadline SECS] | drain-check | resume | start [--work|--observability|--maintenance|--all] | pause --repo R [--lanes claims,rounds,publish] [--bead B] [--cause C] --reason WHY --until COND [--owner O] | pause --reserve BEADS --reason WHY [--owner O] | unpause --repo R [--lanes L] | unpause --reserve BEADS | hold-incoming --why TEXT [--review-by ISO] [--owner O] | release-incoming | cutover-mode --rev REV --reason WHY [--owner O] | status | scheduler-status [--json] | scheduler-firings [--since SECS] [--json] | scheduler-look (--task NAME | --all) --reason WHY | scheduler-state TASK | cockpit-age | thaw-store | store-maintenance --owner O --why WHY -- COMMAND [ARGS...]}";
 
 fn cmd_stop(args: &[String]) -> i32 {
     let cause = cause_or_die(args, tsd::stop::Reason::Operator);
@@ -1121,6 +1123,78 @@ fn cmd_cutover_mode(args: &[String]) -> i32 {
     }
 }
 
+/// The lifecycle store, not waited for when its socket is absent: `status` must answer while
+/// the store is down.
+fn store_client() -> Result<spira_store::lc_call::LcClient, String> {
+    spira_store::lc_call::LcClient::configured()
+        .map(|c| c.not_running_wait(std::time::Duration::ZERO))
+}
+
+fn cmd_hold_incoming(args: &[String]) -> i32 {
+    let (mut why, mut review_by, mut owner) = (None, None, None);
+    let mut it = args.iter();
+    while let Some(f) = it.next() {
+        let slot = match f.as_str() {
+            "--why" => &mut why,
+            "--review-by" => &mut review_by,
+            "--owner" => &mut owner,
+            other => {
+                eprintln!("spira: hold-incoming: unrecognised argument {other:?}; nothing was changed\n{USAGE}");
+                return 64;
+            }
+        };
+        *slot = it.next().cloned().filter(|v| !v.trim().is_empty());
+        if slot.is_none() {
+            eprintln!("spira: hold-incoming: {f} needs a value; nothing was changed\n{USAGE}");
+            return 64;
+        }
+    }
+    let Some(why) = why else {
+        eprintln!("spira: hold-incoming: --why is required; nothing was changed\n{USAGE}");
+        return 64;
+    };
+    let review_by = review_by.unwrap_or_else(|| {
+        let secs = spira_config::process::cfg_parse::<u64>("SPIRA_SCOPED_STOP_REVIEW_SECS")
+            .unwrap_or_else(|e| die(&e));
+        spira_world::clock::utc_iso(spira_world::clock::now() + secs as i64)
+    });
+    let owner = owner.unwrap_or_else(|| "concierge".into());
+    let set = store_client()
+        .and_then(|c| spira_world::incoming::hold(&c, &owner, &why, &review_by));
+    match set {
+        Ok(s) => {
+            standing::incoming(&publisher(), serde_json::to_value(&s).ok());
+            println!("{}", spira_world::incoming::describe_set(&s));
+            0
+        }
+        Err(e) => {
+            eprintln!("spira: hold-incoming: {e}");
+            1
+        }
+    }
+}
+
+fn cmd_release_incoming(args: &[String]) -> i32 {
+    if let Some(a) = args.first() {
+        eprintln!("spira: release-incoming takes no arguments; refusing {a:?}, nothing was changed\n{USAGE}");
+        return 64;
+    }
+    let client = match store_client() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("spira: release-incoming: nothing changed — {e}");
+            return 1;
+        }
+    };
+    let actor = spira_config::holds::actor().unwrap_or_else(|_| "concierge".into());
+    spira_world::incoming::release(
+        &client,
+        &actor,
+        &mut |line| println!("{line}"),
+        &mut || standing::incoming(&publisher(), None),
+    )
+}
+
 fn print_scoped_stops() {
     let run = run_or_die();
     let review = spira_config::process::cfg_parse::<u64>("SPIRA_SCOPED_STOP_REVIEW_SECS")
@@ -1147,6 +1221,14 @@ fn cmd_status() -> i32 {
         Err(e) => println!("spira: CUTOVER MODE record unreadable: {e}"),
     }
     print_scoped_stops();
+    match store_client() {
+        Ok(c) => {
+            for line in spira_world::incoming::status_lines(&c) {
+                println!("{line}");
+            }
+        }
+        Err(e) => println!("spira: incoming hold UNKNOWN — {e}"),
+    }
     if drain_stamp_or_die().is_file() {
         let text = std::fs::read_to_string(drain_stamp_or_die()).unwrap_or_default();
         let mut lines = text.lines();
@@ -1456,6 +1538,8 @@ fn main() {
         "drain-check" => cmd_drain_check(),
         "pause" => cmd_pause(rest),
         "unpause" => cmd_unpause(rest),
+        "hold-incoming" => cmd_hold_incoming(rest),
+        "release-incoming" => cmd_release_incoming(rest),
         "cutover-mode" => cmd_cutover_mode(rest),
         "status" => cmd_status(),
         "thaw-store" => cmd_thaw_store(rest),

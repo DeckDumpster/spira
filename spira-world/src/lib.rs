@@ -15,6 +15,7 @@ pub mod cutover;
 pub mod drain;
 pub mod fleet;
 pub mod freeze;
+pub mod incoming;
 pub mod mail_out;
 pub mod notice;
 pub mod proc;

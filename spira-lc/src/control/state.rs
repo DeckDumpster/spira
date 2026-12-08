@@ -27,6 +27,7 @@ pub fn is_verb(verb: &str) -> bool {
         || mending::VERBS.contains(&verb)
         || conditions::VERBS.contains(&verb)
         || incidents::VERBS.contains(&verb)
+        || incoming::VERBS.contains(&verb)
 }
 
 /// What one call carries besides its argv: the clock it is judged at and the request id its
@@ -56,6 +57,7 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
         Some(v) if mending::VERBS.contains(&v) => mending::run(store, args, call),
         Some(v) if conditions::VERBS.contains(&v) => conditions::run(store, args, call),
         Some(v) if incidents::VERBS.contains(&v) => incidents::run(store, args, call),
+        Some(v) if incoming::VERBS.contains(&v) => incoming::run(store, args, call),
         Some("promote-filed") => promote(store, rest, call),
         other => (
             CANNOT_TELL,
@@ -820,6 +822,7 @@ mod cascades;
 mod conditions;
 mod duties;
 mod incidents;
+mod incoming;
 mod mending;
 mod rounds;
 

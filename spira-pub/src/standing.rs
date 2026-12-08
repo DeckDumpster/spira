@@ -1,6 +1,7 @@
 //! What stops work, retained on the broker: `world/state` and `stop/<scope>`. A writer calls here
-//! after changing a file in the run directory, and what is published is what the file then says.
-//! The file stays authoritative, so a publish that fails is logged and changes nothing.
+//! after changing a file in the run directory (or the store's incoming hold), and what is
+//! published is what that record then says. It stays authoritative, so a publish that fails is
+//! logged and changes nothing.
 
 use std::io::ErrorKind;
 use std::path::Path;
@@ -79,6 +80,11 @@ pub fn hold_now(run: &Path, id: &str) -> (String, Option<Value>) {
 pub fn hold(to: &Reporter, run: &Path, id: &str) {
     let (topic, value) = hold_now(run, id);
     to.say(&topic, value.as_ref());
+}
+
+/// `stop/incoming`: the incoming hold, which the lifecycle store keeps; `None` clears it.
+pub fn incoming(to: &Reporter, switch: Option<Value>) {
+    to.say(&topics::stop("incoming"), switch.as_ref());
 }
 
 /// `stop/<file name>`: the capacity pause kept in `file`, which names its rune and account.

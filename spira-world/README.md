@@ -21,6 +21,8 @@ activation, the readiness check and the watchtower call them; so does an operato
 | `pause --repo R [--lanes L] --reason T --until T` | stop some lanes of one repository |
 | `pause --reserve BEADS` | keep named beads from being claimed |
 | `unpause` | undo a pause |
+| `hold-incoming --why T [--review-by ISO] [--owner O]` | hold every item that becomes claimable from now on |
+| `release-incoming` | turn that off and lift the holds it placed |
 | `cutover-mode --rev R --reason T` | hold a stopped world by per-repository stops instead of the halt |
 | `status` | the state of the world, in words |
 | `scheduler-status [--json]` | the scheduler's status; exit 0 running, 1 not answering, 2 halted |
@@ -108,6 +110,19 @@ scheduler with no stamp (cleared by `world start`).
 **Pause.** A pause stops named lanes (`claims`, `rounds`, `publish`) on one repository and leaves the rest
 of the world running. A reservation keeps specific beads unclaimed.
 
+**Incoming hold.** One switch, kept by the lifecycle store, that holds new work as it arrives while rounds,
+gates and running work carry on. Its record is `incoming-hold`: `owner` (default `concierge`), `why`,
+`since`, and `review_by` (default: `since` plus `SPIRA_SCOPED_STOP_REVIEW_SECS`). While it is on, a row born
+`READY` or `SUBMITTED`, or promoted from `OPEN`, is written in the same transaction with a manual
+`Sequencing` hold whose actor is the owner and whose detail is `review-by:<review_by> incoming hold (...)`.
+That transaction compares the switch, so no row that commits after `hold-incoming` returns is claimable.
+Rows that already exist are not touched. Each hold it placed is recorded as `incoming-held/<id>`, the exact
+hold raised. `release-incoming` turns the switch off, then lifts each recorded hold only while the row's
+manual hold is still that one, and prints every id as lifted or left (re-held by hand, unheld by hand, or
+terminal); other kinds of hold are never touched. One item is let through early with
+`spira-lc unhold <id> manual`. Passing `review_by` makes `status` say `OVERDUE` and changes nothing else.
+The switch is published on `stop/incoming`. A dwarf may run neither verb.
+
 **Cutover mode** holds a stopped world with a pause on every lane of every repository in place of the halt
 stamp, so the scheduler can run while no work moves. It is entered only from a stopped world with no live
 dwarf, and `world stop` leaves it.
@@ -144,13 +159,18 @@ rune. The list of reactive runes is read by running one fixed `lib.sh` function 
 | `store-maintenance` command cannot run | exit 127; the store is restarted | a valid command |
 | `slay` cannot save the worktree | the worktree is left in place, exit 1 | fixed by hand |
 | `slay --close` cannot park a branch | deletion refused, exit 1 | fixed by hand |
+| `hold-incoming` while it is on | refused, exit 1, naming who set it and when | `world release-incoming` |
+| The store does not answer an incoming verb | exit 1; `status` says `incoming hold UNKNOWN` | the store answers; repeat |
+| `release-incoming` cannot lift a hold | `NOT lifted <id>`, exit 1; the switch is already off | repeat `release-incoming` |
+| The `stop/incoming` publish fails | logged; the store's record stands | the next set or release |
 | The dwarf survives KILL | `SURVIVED a KILL`, exit 1 | investigation |
 | The holder session is still running after the stop | the claim is left in place, exit 1 | the session ending |
 
 ## How it is tested
 
 Unit tests sit in each module; the slay decisions run entirely against fake ports in `src/slay/tests.rs`.
-Three integration tests exist: `world_planes.rs` reads the shipped unit templates and checks planes and the
+`incoming_hold.rs` runs the incoming verbs and `status` against a real `spira-lc serve`. Among the other
+integration tests, `world_planes.rs` reads the shipped unit templates and checks planes and the
 keep list, `dwarves_config_lock.rs` checks that limit changes wait for the config lock, and
 `no_fork_edges.rs` scans the source for unmarked child process starts. No test in this crate runs the
 `world` verbs against a real unit manager.

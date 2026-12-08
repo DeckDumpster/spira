@@ -67,7 +67,7 @@ path = "tests/verbs_on_store.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["system-paths/integration", "bead/integration", "watchtower/integration", "incident/integration", "lifecycle/integration", "gate/integration", "groomer/integration", "reconciler-engine/integration", "runtime/integration", "round-vm/integration", "sentinel/integration", "spira-config/integration", "spira-store/integration", "spira-desired-state/integration", "spira-otel/integration", "spira-pub/integration", "state-store/integration", "state-store-sqlite/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "ports/integration", "mail/integration", "spira-sub/integration"]
+integration = ["system-paths/integration", "bead/integration", "watchtower/integration", "incident/integration", "lifecycle/integration", "gate/integration", "groomer/integration", "reconciler-engine/integration", "runtime/integration", "round-vm/integration", "sentinel/integration", "spira-config/integration", "spira-store/integration", "spira-desired-state/integration", "spira-otel/integration", "spira-pub/integration", "state-store/integration", "state-store-sqlite/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "ports/integration", "mail/integration", "spira-sub/integration", "spira-world/integration"]
 
 [dependencies]
 system-paths = { path = "../system-paths" }
@@ -102,6 +102,7 @@ test-bins = ["bead", "mail", "spira-config", "spira-lc", "spira-pub", "testenv"]
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
+spira-world = { path = "../spira-world" }
 opentelemetry-proto = { version = "0.30", default-features = false, features = ["gen-tonic-messages", "logs", "metrics", "trace", "with-serde"] }
 testkit = { path = "../testkit" }
 rusqlite = { version = "0.37", features = ["backup", "bundled", "hooks"] }

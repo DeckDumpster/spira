@@ -70,6 +70,7 @@ Primitive verbs read or write one row. Everything else is built from them.
 | Rounds | `cut`, `stage`, `promote`, `land`, `abandon-batch`, `eject-member`, `show-batch`, `batches-of`, `batch-progress`, `rc get\|list\|txn\|lock\|renew\|release` | The batch and delivery rows of a round, and the round driver's own records |
 | Mending | `mending pickup\|event\|mend\|carry\|tips\|sweep\|close-ended\|list`, `mend-watch` | The mending rows |
 | Readiness and claims | `claimable`, `publish-readiness`, `mark-rejudge` | What may be claimed now |
+| Incoming hold | `incoming-hold set --owner O --why T --review-by ISO`, `show`, `off`, `lift <id> --actor A` | The switch under which every row born `READY` or `SUBMITTED`, or promoted, is written already held; `world hold-incoming` and `release-incoming` are its callers |
 | Conditions and incidents | `condition set\|clear\|ack\|silence\|list`, `incidents raise\|claim\|record\|retry\|list`, `gh-closeout pending\|show\|done\|asked\|failed`, `reconciler-row list\|put\|delete` | Standing conditions each watcher keeps, incidents awaiting filing, the closing of external issues, and the row engine's record of each gap it stepped |
 | Desired state | `section get\|list\|snapshot\|apply-spec\|publish-status`, `lock show\|acquire\|renew\|release`, `publish-section lifecycle` | Spec and status sections and locks; JSON answers |
 | Content door | `content list\|show\|search\|dep ...\|label ...\|comments ...\|note\|close\|update\|create\|set-state\|kv ...\|remember\|forget\|recall ...`, `plan items\|edges\|children\|inflow\|repo-labels\|watermark\|stamp\|schema` | Reads and an allow-listed set of narrow writes on the planning store, as SQL |
@@ -143,6 +144,7 @@ key has a revision, and a write names the revision it expects.
 | Key prefix | Holds |
 |---|---|
 | `lifecycle/<id>` | The bead row |
+| `incoming-hold`, `incoming-held/<id>` | The incoming-hold switch while it is on, and each hold it placed until a release settles it (see [spira-world](../spira-world/README.md)) |
 | `locks/lifecycle/<id>` | The claim lock. The lock's creation revision is the claim's fencing token, and the row's `lease_until` is read from the lock. |
 | `deliveries/<id>`, `batches/<repo>/<id>` (and `/progress`), `batch-ids/<id>`, `batch-members/<bead>/<round>` | Delivery and batch rows and their indexes |
 | `asks/<id>`, `mendings/<batch#pass#suite>`, `mends/<bead>/...` | Ask and mending rows |

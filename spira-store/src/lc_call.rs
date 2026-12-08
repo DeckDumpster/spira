@@ -264,6 +264,7 @@ pub fn is_read(argv: &[String]) -> bool {
         ] | ["content", "dep" | "label", "list", ..]
             | ["fact", "list", ..]
             | ["git-fact", "get", ..]
+            | ["incoming-hold", "show", ..]
             | ["journal", "has-done", ..]
             | ["task-reads"]
     )

@@ -292,6 +292,22 @@ fn a_dwarf_may_not_operate_the_queue_or_the_landing_but_may_name_them_as_argumen
     );
 }
 
+// covers: UC-safety-fences-01
+#[test_id(tuwotdw)]
+#[test]
+fn a_dwarf_may_not_set_or_lift_the_incoming_hold() {
+    let f = Fence::new();
+    let rows = [
+        refused("world hold-incoming --why x"),
+        refused("/opt/spira/bin/world release-incoming"), // not a path: a shell command the fence reads
+        refused("spira-lc incoming-hold off"),
+        allowed("world status"),
+        allowed("git log --grep hold-incoming"),
+    ];
+    let wrong = wrong_rows_naming(&f, &rows, &[DWARF], "work blocked");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 // covers: UC-safety-fences-02
 #[test_id(tuu0unk)]
 #[test]

@@ -1243,10 +1243,14 @@ fn a_refused_transition_and_a_retried_request_ship_nothing() {
     );
 }
 
+type Meanwhile = Box<dyn FnOnce() + Send>;
+
 #[derive(Clone, Default)]
 struct Tally {
     commits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     request_reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Run once, ahead of the next commit: another writer landing between a read and its write.
+    meanwhile: std::sync::Arc<std::sync::Mutex<Option<Meanwhile>>>,
 }
 
 impl Tally {
@@ -1319,6 +1323,10 @@ impl Backend for Counted {
         self.tally
             .commits
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let meanwhile = self.tally.meanwhile.lock().unwrap().take();
+        if let Some(other) = meanwhile {
+            other();
+        }
         self.inner.commit(expect, batch)
     }
     fn log(&self, from: u64, max_mains: usize) -> state_store::Result<Vec<state_store::LogEntry>> {
@@ -1865,4 +1873,74 @@ fn a_txn_whose_audits_on_one_key_do_not_chain_is_refused_and_writes_nothing() {
         assert!(text.contains(want), "{want} missing from {text}");
     }
     assert_eq!(s.contract().head().unwrap(), head);
+}
+
+#[test_id(t44p6is)]
+#[test]
+fn a_birth_or_promotion_that_read_the_switch_off_and_commits_after_it_went_on_is_held() {
+    let (inner, clock, tally) = (MemBackend::new(), VirtualClock::new(0), Tally::default());
+    let c = Contract::open(
+        Counted {
+            inner: inner.clone(),
+            tally: tally.clone(),
+        },
+        Ports::virtual_clock(&clock),
+        Config {
+            min_lock_ttl_ms: FLOOR_MS,
+        },
+    )
+    .unwrap();
+    let s = Store::new(c, FLOOR_MS);
+    let operator = std::sync::Arc::new(open(&inner, &clock));
+    let switch_on_mid_write = |request: &'static str| {
+        let operator = operator.clone();
+        let set = move || {
+            let switch = spira_store::incoming_hold::Switch {
+                owner: "op".into(),
+                why: "freeze".into(),
+                since: 100,
+                review_by: "2027-01-01".into(),
+            };
+            let was = operator.set_incoming(&switch, &req(request)).unwrap();
+            assert!(was.is_none());
+        };
+        *tally.meanwhile.lock().unwrap() = Some(Box::new(set));
+    };
+    let held = |id: &str| {
+        let row = s.record(id).unwrap().unwrap().value.row;
+        (row.state, row.holds.contains(&lifecycle::bead::HoldKind::Manual))
+    };
+
+    s.create_open("sp-promoted", None, 100, &req("c-1")).unwrap();
+    switch_on_mid_write("set-1");
+    s.create("sp-born", None, None, 100, &req("c-2")).unwrap();
+    assert_eq!(held("sp-born"), (BeadState::Ready, true));
+
+    operator.clear_incoming(&req("off")).unwrap();
+    switch_on_mid_write("set-2");
+    s.promote("sp-promoted", "op", 100, &req("p-1")).unwrap();
+    assert_eq!(held("sp-promoted"), (BeadState::Ready, true));
+
+    operator.clear_incoming(&req("off-2")).unwrap();
+    s.create_open("sp-resent", None, 100, &req("c-3")).unwrap();
+    let promote = ev(BeadState::Open, 0, BeadEventKind::Promote, "queue", 100);
+    switch_on_mid_write("set-3");
+    let first = s.apply("sp-resent", &promote, &req("p-2")).unwrap();
+    assert!(matches!(first, Outcome::Applied { .. }), "{first:?}");
+    let resent = s.apply("sp-resent", &promote, &req("p-2")).unwrap();
+    assert_eq!(resent, first, "a resend is answered as the write it was");
+    let history = s
+        .contract()
+        .range_at(
+            &keys::history("sp-resent"),
+            None,
+            100,
+            s.contract().head().unwrap(),
+        )
+        .unwrap();
+    assert!(!history.is_empty());
+    assert!(
+        history.iter().all(|h| !h.value.data.to_string().contains("StaleVersion")),
+        "{history:?}"
+    );
 }

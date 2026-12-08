@@ -92,6 +92,14 @@ const MERGE_ATTEMPTS: usize = 5;
 /// Records a page read holds at once.
 pub(crate) const RECORD_CHUNK: usize = 200;
 
+/// The request part of a transition's `attempt`th write.
+fn apply_part(attempt: usize) -> String {
+    match attempt {
+        0 => "apply".to_string(),
+        n => format!("apply/{n}"),
+    }
+}
+
 fn sub_request(req: &Request, part: &str, evidence: Value) -> Request {
     Request {
         id: format!("{}/{part}", req.id),
@@ -692,25 +700,38 @@ impl<B: Backend> Store<B> {
         req: &Request,
     ) -> Result<bool> {
         let key = keys::lifecycle(id);
-        if let Some(existed) = self.compare_birth(&key, &born, submitted_tip, req)? {
-            return Ok(existed);
+        for attempt in 0..MERGE_ATTEMPTS {
+            // Another create may have won since the last attempt, stamped at another second.
+            if let Some(existed) = self.compare_birth(&key, &born, submitted_tip, req)? {
+                return Ok(existed);
+            }
+            let mut audits = Vec::new();
+            if let Some(tip) = submitted_tip {
+                audits.push(born_submit_audit(id, tip, born.updated_at, &req.actor));
+            }
+            // A birth with no audit has no history entry, and `create` writes nothing on a lost race.
+            let mut t = Txn::new().when(Compare::ModRev(key.clone(), None));
+            let mut record = born.clone();
+            if record.row.state != BeadState::Open {
+                let switch = self.incoming_switch()?;
+                t = t.when(incoming::unmoved(switch.as_ref()));
+                if let Some(switch) = &switch {
+                    let held = incoming::hold(&record.row, switch, born.updated_at)?;
+                    t = held.mark(t, id)?;
+                    record.row = held.row;
+                    audits.push(held.audit);
+                }
+            }
+            let value = Object::new(encode(&record)?).with_finalizers(&[keys::PLANNING_CLOSED]);
+            let t = self.gated(t.put(&key, value), id, None, &record)?;
+            let part = format!("create/{attempt}");
+            if self.audited_txn(t, &audits, &[], req, &part)?.succeeded {
+                return Ok(false);
+            }
         }
-        let mut audits = Vec::new();
-        if let Some(tip) = submitted_tip {
-            audits.push(born_submit_audit(id, tip, born.updated_at, &req.actor));
-        }
-        let value = Object::new(encode(&born)?).with_finalizers(&[keys::PLANNING_CLOSED]);
-        // A birth with no audit has no history entry, and `create` writes nothing on a lost race.
-        let t = Txn::new()
-            .when(Compare::ModRev(key.clone(), None))
-            .put(&key, value);
-        let t = self.gated(t, id, None, &born)?;
-        if self.audited_txn(t, &audits, &[], req, "create")?.succeeded {
-            return Ok(false);
-        }
-        // Another create won between the read and the write, stamped at another second.
-        self.compare_birth(&key, &born, submitted_tip, req)?
-            .ok_or_else(|| Error::Backend(format!("{key} vanished during its create")))
+        Err(Error::Backend(format!(
+            "{key}: its create lost {MERGE_ATTEMPTS} races in a row"
+        )))
     }
 
     /// Commits `t` with each branch's audit as its evidence and, on that branch, a history
@@ -765,7 +786,8 @@ impl<B: Backend> Store<B> {
         if item.value.metadata.deletion_timestamp.is_some() {
             return Err(conflict());
         }
-        if cur.value.same_birth(born) {
+        let unheld = self.without_incoming_hold(&cur.value)?;
+        if unheld.same_birth(born) {
             return Ok(Some(true));
         }
         let (id, repo, at) = (&born.row.bead_id, born.repo.as_deref(), born.updated_at);
@@ -773,7 +795,7 @@ impl<B: Backend> Store<B> {
             LifecycleRecord::born(id, repo, None, at),
             LifecycleRecord::born_open(id, repo, at),
         ];
-        if submitted_tip.is_some() && untouched.iter().any(|u| cur.value.same_birth(u)) {
+        if submitted_tip.is_some() && untouched.iter().any(|u| unheld.same_birth(u)) {
             self.promote_born(key, &item, &cur, born.clone(), req)?;
             return Ok(Some(false));
         }
@@ -788,26 +810,42 @@ impl<B: Backend> Store<B> {
         born: LifecycleRecord,
         req: &Request,
     ) -> Result<()> {
+        let id = born.row.bead_id.clone();
         let tip = born.row.tip.clone().unwrap_or_default();
-        let audits = [born_submit_audit(
-            &born.row.bead_id,
-            &tip,
-            born.updated_at,
-            &req.actor,
-        )];
-        let t = Txn::new()
-            .when(Compare::ModRev(key.into(), Some(cur.mod_rev)))
-            .put(key, object_like(item, encode(&born)?));
-        let t = self.gated(t, &born.row.bead_id, Some(&cur.value), &born)?;
-        let r = self.audited_txn(t, &audits, &[], req, "promote")?;
-        if r.succeeded {
-            Ok(())
-        } else {
-            Err(Error::Conflict {
-                key: key.into(),
-                existing: Box::new(item.clone()),
-            })
+        let held_already = self.without_incoming_hold(&cur.value)? != cur.value;
+        for attempt in 0..MERGE_ATTEMPTS {
+            let mut audits = vec![born_submit_audit(&id, &tip, born.updated_at, &req.actor)];
+            let mut next = born.clone();
+            let mut t = Txn::new().when(Compare::ModRev(key.into(), Some(cur.mod_rev)));
+            if held_already {
+                next.row.holds = cur.value.row.holds.clone();
+                next.row.manual_hold = cur.value.row.manual_hold.clone();
+                next.row.reason = cur.value.row.reason.clone();
+                next.row.version += 1;
+            } else {
+                let switch = self.incoming_switch()?;
+                t = t.when(incoming::unmoved(switch.as_ref()));
+                if let Some(switch) = &switch {
+                    let held = incoming::hold(&next.row, switch, born.updated_at)?;
+                    t = held.mark(t, &id)?;
+                    next.row = held.row;
+                    audits.push(held.audit);
+                }
+            }
+            let t = t.put(key, object_like(item, encode(&next)?));
+            let t = self.gated(t, &id, Some(&cur.value), &next)?;
+            let part = format!("promote/{attempt}");
+            if self.audited_txn(t, &audits, &[], req, &part)?.succeeded {
+                return Ok(());
+            }
+            if self.contract.get(key)?.map(|i| i.mod_rev) != Some(cur.mod_rev) {
+                break;
+            }
         }
+        Err(Error::Conflict {
+            key: key.into(),
+            existing: Box::new(item.clone()),
+        })
     }
 
     /// An event no lock guards: the operator's, a reaper's, a cascade's. A claim goes through
@@ -821,21 +859,25 @@ impl<B: Backend> Store<B> {
 
     /// The outcome of a request already applied, read at its own revision.
     fn replayed(&self, id: &str, req: &Request) -> Result<Option<Outcome>> {
-        let applied = state_store::request_key(&format!("{}/apply", req.id));
-        let Some(r) = self.contract.get(&applied)? else {
-            return Ok(None);
-        };
-        let rev = r.value.data["main"].as_u64().unwrap_or(0);
-        if r.value.data["succeeded"].as_bool() != Some(true) {
-            return Ok(None);
+        for attempt in 0..MERGE_ATTEMPTS {
+            let applied =
+                state_store::request_key(&format!("{}/{}", req.id, apply_part(attempt)));
+            let Some(r) = self.contract.get(&applied)? else {
+                break;
+            };
+            if r.value.data["succeeded"].as_bool() != Some(true) {
+                continue;
+            }
+            let rev = r.value.data["main"].as_u64().unwrap_or(0);
+            let record = self.record_at(id, rev)?.ok_or_else(|| Error::NotFound {
+                key: keys::lifecycle(id),
+            })?;
+            return Ok(Some(Outcome::Applied {
+                rev,
+                record: Box::new(record.value),
+            }));
         }
-        let record = self.record_at(id, rev)?.ok_or_else(|| Error::NotFound {
-            key: keys::lifecycle(id),
-        })?;
-        Ok(Some(Outcome::Applied {
-            rev,
-            record: Box::new(record.value),
-        }))
+        Ok(None)
     }
 
     /// A claim is one txn: it compares the record's `mod_rev`, takes `locks/lifecycle/<id>`, and
@@ -1082,6 +1124,9 @@ impl<B: Backend> Store<B> {
         if !out.applied {
             return self.refuse(id, ev, &cur.value, out.refusal, req);
         }
+        if ev.kind == BeadEventKind::Promote {
+            return self.write_promoted(id, ev, &cur, &item, out.row, req);
+        }
         let leaves = out.row.state != BeadState::Working;
         let outcome = self.write(id, ev, &cur, &item, out.row, fence, renew_ttl_ms, req)?;
         // Whoever moved the record out of WORKING, the claim's lock goes with it. A lock
@@ -1296,6 +1341,7 @@ pub(crate) mod counting;
 mod direct;
 mod duties;
 mod gh_closeout;
+mod incoming;
 mod mending;
 mod readiness;
 mod reconciler_rows;
@@ -1304,6 +1350,8 @@ mod rounds;
 pub use asks::{AskClose, AskRecord};
 pub use direct::{Carrier, Edge, RepoSet};
 pub use duties::{DutyFilter, DutyMove, DutyRecord, NewDuty};
+#[cfg(test)]
+pub(crate) use incoming::MARKED_PAGE;
 #[cfg(test)]
 pub use mending::MendRecord;
 pub use mending::{MendingRecord, Move, Stepped};
