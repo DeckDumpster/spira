@@ -21,7 +21,7 @@ use runtime::{
 };
 use spira_runtime::sources::topic::TopicSource;
 use spira_runtime::tasks::a::landing::Leg;
-use spira_runtime::tasks::a::publish::edge::push_forge;
+use spira_runtime::tasks::a::publish::edge::{push_branch, push_forge, settle as publish_settle};
 use spira_runtime::tasks::a::queue_step::{self, Step};
 use spira_runtime::tasks::{self, Task};
 use spira_runtime::Effects;
@@ -431,4 +431,95 @@ fn a_landing_fetch_that_brings_a_forge_merge_publishes_the_tracking_ref() {
             serde_json::json!({"repo": "planted", "ref": "refs/remotes/origin/main", "old": first, "new": merged})
         ]
     );
+}
+
+#[test_id(t825010)]
+#[test]
+fn a_publish_branch_push_and_a_green_settle_each_publish_the_ref_they_moved() {
+    let broker = testkit::broker::Broker::up();
+    let tree = testkit::TempDir::new("publish-settle-ref");
+    let (forge, repo) = (tree.path().join("forge.git"), tree.path().join("repo"));
+    std::fs::create_dir_all(&repo).unwrap();
+    git(tree.path(), &["init", "-q", "--bare", "forge.git"]);
+    git(&repo, &["init", "-q", "-b", "local/main"]);
+    let first = commit(&repo);
+    git(&repo, &["remote", "add", "origin", forge.to_str().unwrap()]);
+    git(
+        &repo,
+        &["push", "-q", "origin", "local/main:refs/heads/main"],
+    );
+    let second = commit(&repo);
+    let map = tree.path().join("repos.map");
+    std::fs::write(
+        &map,
+        format!("planted|{}|queue.local|local/main||\n", repo.display()),
+    )
+    .unwrap();
+    let gh = tree.path().join("forge-stub");
+    testkit::write_exe(
+        &gh,
+        "#!/bin/sh\ncase \"$1\" in pr-state) echo OPEN;; check-status) echo green;; esac\n",
+    );
+    let toml = spira_config::process::fixture_toml(
+        tree.path(),
+        &[
+            ("SPIRA_REPO_MAP", map.to_str().unwrap()),
+            ("SPIRA_HOME_REPO", "planted"),
+            ("SPIRA_FORGE", gh.to_str().unwrap()),
+        ],
+    );
+    let _env = testkit::env(&[
+        ("SPIRA_REPO_MAP", map.to_str()),
+        ("SPIRA_TOML", toml.to_str()),
+        ("SPIRA_REPO", Some("")),
+        ("SPIRA_HOME_REPO", Some("planted")),
+    ]);
+
+    let mut fx = effects(broker.socket());
+    fx.world.queue_dir = tree.path().join("queue");
+    fx.world.run_dir = tree.path().join("run");
+    std::fs::create_dir_all(fx.world.queue_dir.join("planted")).unwrap();
+    std::fs::create_dir_all(&fx.world.run_dir).unwrap();
+    std::fs::write(
+        fx.world.queue_dir.join("planted/publish"),
+        format!("pr=7\nhead={second}\nbranch=spira/publish/1\nremote=origin\nforge_branch=main\n"),
+    )
+    .unwrap();
+
+    let input = serde_json::json!({"repo": "planted", "head": second}).to_string();
+    let pushed = push_branch(
+        &fx,
+        "k",
+        &EffectSpec::keyed("publish.push_branch", "k", input, 1),
+    )
+    .unwrap();
+    let branch = serde_json::from_str::<serde_json::Value>(&pushed).unwrap()["branch"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let input = serde_json::json!({"repo": "planted", "pr": 7}).to_string();
+    let settled = publish_settle(
+        &fx,
+        "k",
+        &EffectSpec::keyed("publish.settle", "k", input, 1),
+    )
+    .unwrap();
+    drop(fx);
+
+    let tracking = format!("refs/remotes/origin/{branch}");
+    for (refname, old) in [
+        (tracking.as_str(), serde_json::Value::Null),
+        ("refs/remotes/origin/main", serde_json::json!(first)),
+    ] {
+        let held: Vec<serde_json::Value> = broker
+            .retained(&format!("ref/planted/{refname}"))
+            .iter()
+            .map(|(_, p)| serde_json::from_str(p).unwrap())
+            .collect();
+        assert_eq!(
+            held,
+            [serde_json::json!({"repo": "planted", "ref": refname, "old": old, "new": second})],
+            "{refname}: {settled}"
+        );
+    }
 }

@@ -36,9 +36,9 @@ struct FGit {
     current: RefCell<Option<String>>,
     /// `Some(message)` makes every fetch fail with it.
     fetch_err: RefCell<Option<String>>,
-    /// Fetches that succeed before `fetch_err` applies.
     /// What a fetch brings in.
     arrives: RefCell<Option<(String, String)>>,
+    /// Fetches that succeed before `fetch_err` applies.
     fetch_ok_first: Cell<usize>,
     /// `git branch -f` refuses a branch checked out in a worktree.
     branch_set_fails: Cell<bool>,
@@ -5839,15 +5839,24 @@ fn refs_on(socket: &Path) -> spira_pub::refs::RefBus {
     })
 }
 
-/// What the broker retains on the land ref's topic once the verb's publisher is gone.
+/// What the broker retains on `refname`'s topic once the verb's publisher is gone.
 #[cfg(feature = "integration")]
-fn retained_land_ref(t: &mut T, broker: &testkit::broker::Broker) -> Vec<serde_json::Value> {
+fn retained_ref(
+    t: &mut T,
+    broker: &testkit::broker::Broker,
+    refname: &str,
+) -> Vec<serde_json::Value> {
     t.refs = spira_pub::refs::RefBus::off();
     broker
-        .retained("ref/spira/refs/heads/local/main")
+        .retained(&format!("ref/spira/{refname}"))
         .iter()
         .map(|(_, p)| serde_json::from_str(p).unwrap())
         .collect()
+}
+
+#[cfg(feature = "integration")]
+fn retained_land_ref(t: &mut T, broker: &testkit::broker::Broker) -> Vec<serde_json::Value> {
+    retained_ref(t, broker, "refs/heads/local/main")
 }
 
 #[cfg(feature = "integration")]
@@ -5884,12 +5893,7 @@ fn a_publish_whose_fetch_finds_the_forge_branch_moved_publishes_that_ref() {
     t.git.set("refs/remotes/origin/main", "m0");
     *t.git.arrives.borrow_mut() = Some(("refs/remotes/origin/main".into(), "m1".into()));
     t.run(&["publish"]);
-    t.refs = spira_pub::refs::RefBus::off();
-    let held: Vec<serde_json::Value> = broker
-        .retained("ref/spira/refs/remotes/origin/main")
-        .iter()
-        .map(|(_, p)| serde_json::from_str(p).unwrap())
-        .collect();
+    let held = retained_ref(&mut t, &broker, "refs/remotes/origin/main");
     assert_eq!(
         held,
         [
@@ -7269,6 +7273,33 @@ fn a_stacked_bead_is_recut_when_its_prerequisite_tip_moved() {
         "a stacked bead is cut onto its prerequisite, not the landing ref"
     );
     assert!(t.out().contains("sp-b: recut onto sp-a"), "{}", t.out());
+}
+
+#[cfg(feature = "integration")]
+#[test_id(tkb3a2j)]
+#[test]
+fn a_recut_onto_a_moved_prerequisite_publishes_the_branch_it_moved() {
+    let broker = testkit::broker::Broker::up();
+    let mut t = T::new(LandMode::QueueLocal);
+    t.refs = refs_on(broker.socket());
+    waiting_fixture(
+        &t,
+        &[
+            ("sp-a", "ta2", &["Cargo.lock"]),
+            ("sp-b", "tb", &["Cargo.lock"]),
+        ],
+    );
+    t.lc.rows.borrow_mut().as_mut().unwrap()[1].stack =
+        [("sp-a".to_string(), "ta1".to_string())].into();
+    assert_eq!(t.run(&["rebase-waiting"]), 0);
+    let new = t.git.get("refs/heads/spira/sp-b").unwrap();
+    assert_ne!(new, "tb");
+    assert_eq!(
+        retained_ref(&mut t, &broker, "refs/heads/spira/sp-b"),
+        [
+            serde_json::json!({"repo": "spira", "ref": "refs/heads/spira/sp-b", "old": "tb", "new": new})
+        ]
+    );
 }
 
 #[test_id(tjjgaa2)]

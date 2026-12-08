@@ -467,7 +467,6 @@ pub fn round_event(
         .announce(run, repo, batch, kind, event, &|repo| open_ids(w, repo));
 }
 
-/// The `update_ref` port, saying the move on `ref/<repo>/<refname>` once it has happened.
 /// `act`, which may move `refname` by a script or a git command that does not say where to.
 pub(super) fn saying<T>(
     w: &World,
@@ -504,6 +503,7 @@ pub(super) fn push(w: &World, repo: &str, path: &Path, remote: &str, spec: &str)
     saying(w, repo, path, &refname, || w.lib.push(path, remote, spec))
 }
 
+/// The `update_ref` port, saying the move on `ref/<repo>/<refname>` once it has happened.
 pub(super) fn move_ref(
     w: &World,
     repo: &str,

@@ -763,16 +763,7 @@ mod tests {
     fn a_pull_requests_force_push_publishes_the_branch_it_moved_retained() {
         let broker = testkit::broker::Broker::up();
         let mut f = Fixture::new();
-        let socket = broker.socket().to_path_buf();
-        f.refs = spira_pub::refs::RefBus::with(move || {
-            let mut options = spira_pub::Options::new(
-                &socket,
-                std::sync::Arc::new(ports::VirtualClock::new(0)),
-                Box::new(ports::SeededRng::new(1)),
-            );
-            options.connect_deadline = std::time::Duration::from_secs(3600);
-            spira_pub::Publisher::with("landing-refs", options)
-        });
+        f.refs = crate::tests::refs_on(broker.socket());
         f.tools.pr_create_n.set(Some(9));
         f.git
             .tips

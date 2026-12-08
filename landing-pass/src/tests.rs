@@ -79,6 +79,8 @@ struct FakeGit {
     shas: RefCell<HashMap<String, String>>,
     /// What the next fetch brings in.
     arrives: RefCell<Option<(String, String)>>,
+    /// A ref's next answers, popped from the end.
+    successive: RefCell<std::collections::BTreeMap<String, Vec<String>>>,
     head: Cell<u32>,
     tree: Cell<bool>,
     /// The base commit the landing tree was last checked out at.
@@ -128,6 +130,9 @@ impl Git for FakeGit {
     }
     fn rev_parse(&self, _: &Path, rev: &str) -> Option<String> {
         self.rec(format!("rev_parse {rev}"));
+        if let Some(next) = self.successive.borrow_mut().get_mut(rev) {
+            return next.pop();
+        }
         if let Some((_, t)) = self.refs.borrow().iter().find(|(b, _)| b == rev) {
             return Some(t.clone());
         }
@@ -2750,7 +2755,7 @@ fn a_fetch_that_brings_a_forge_merge_publishes_the_base_ref_retained() {
 }
 
 #[cfg(feature = "integration")]
-fn refs_on(socket: &Path) -> spira_pub::refs::RefBus {
+pub(crate) fn refs_on(socket: &Path) -> spira_pub::refs::RefBus {
     let socket = socket.to_path_buf();
     spira_pub::refs::RefBus::with(move || {
         let mut options = spira_pub::Options::new(
@@ -2770,6 +2775,35 @@ fn retained_base(broker: &testkit::broker::Broker) -> Vec<serde_json::Value> {
         .iter()
         .map(|(_, p)| serde_json::from_str(p).unwrap())
         .collect()
+}
+
+#[cfg(feature = "integration")]
+#[test_id(tkb8iqb)]
+#[test]
+fn a_rebase_that_moves_the_branch_publishes_it_retained() {
+    let broker = testkit::broker::Broker::up();
+    let mut h = H::new(LandMode::Push);
+    h.refs = refs_on(broker.socket());
+    h.git.tree.set(true);
+    h.closed("sp-a", "t1");
+    // Popped from the end: where the branch stood before the rebase, then after.
+    h.git.successive.borrow_mut().insert(
+        "refs/heads/spira/sp-a".into(),
+        vec!["t2".into(), "t1".into()],
+    );
+    h.run();
+    h.refs = spira_pub::refs::RefBus::off();
+    let held: Vec<serde_json::Value> = broker
+        .retained("ref/spira/refs/heads/spira/sp-a")
+        .iter()
+        .map(|(_, p)| serde_json::from_str(p).unwrap())
+        .collect();
+    assert_eq!(
+        held,
+        [
+            serde_json::json!({"repo": "spira", "ref": "refs/heads/spira/sp-a", "old": "t1", "new": "t2"})
+        ]
+    );
 }
 
 #[test_id(tlzvycg)]

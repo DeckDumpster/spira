@@ -1656,6 +1656,7 @@ dependencies = [
  "hel",
  "libc",
  "lifecycle",
+ "ports",
  "serde",
  "serde_json",
  "spira-config",
