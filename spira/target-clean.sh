@@ -383,9 +383,10 @@ if [ -n "$manifest" ] && [ -f "$BUILT" ] && [ -n "${changed:-}" ]; then
       while IFS= read -r f; do [ -n "$f" ] && files+=("$f"); done < <(grep "^$m/" <<< "$changed")
       if [ -d "$DEPS_DIR" ]; then
         under="${name//-/_}"
+        read_by_it="$(cat "$DEPS_DIR/$under"-*.d 2>/dev/null | dep_paths)"
         while IFS= read -r f; do
           case "$f" in "$m"/*) continue ;; esac
-          if cat "$DEPS_DIR/$under"-*.d 2>/dev/null | dep_paths | grep -xF -- "$f" >/dev/null; then files+=("$f"); fi
+          if grep -qxF -- "$f" <<< "$read_by_it"; then files+=("$f"); fi
         done <<< "$changed"
       fi
       [ "${#root_changed[@]}" -gt 0 ] && files+=("${root_changed[@]}")

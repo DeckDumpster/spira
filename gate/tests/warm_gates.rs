@@ -216,16 +216,32 @@ fn a_crate_the_donating_gate_never_rebuilt_is_rebuilt_by_the_next() {
     assert_eq!(compiled.len(), 3, "{compiled:?}");
 }
 
-/// A builder compiles in its own folder, outside its worktree; the gate links that folder into
-/// its tree and compiles only what the merged tree changed.
-#[test_id(tfgxrws)]
-#[test]
-fn a_gate_in_its_builders_directory_compiles_only_what_changed_since_the_submit() {
+/// A repository whose `pinned` crate bakes in the path it was built at, built and submitted by
+/// `sp-a` in a folder of the pool; the gate configured to lease from it.
+fn submitted(name: &str) -> (testkit::TempDir, Real, gate::ports::Builder) {
     use spira_config::build_dir as bd;
-    let t = testkit::TempDir::new("gate-builder-warm");
+    let t = testkit::TempDir::new(name);
     let repo = t.path().join("repo");
     fs::create_dir_all(&repo).unwrap();
     workspace(&repo);
+    write(
+        &repo,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"base\", \"middle\", \"top\", \"pinned\"]\nresolver = \"2\"\n",
+    );
+    write(
+        &repo,
+        "pinned/Cargo.toml",
+        "[package]\nname = \"pinned\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write(
+        &repo,
+        "pinned/src/lib.rs",
+        "pub const AT: &str = env!(\"CARGO_MANIFEST_DIR\");\n",
+    );
+    run(&repo, "cargo", &["generate-lockfile", "--offline"]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "pinned"]);
     let tip = git(&repo, &["rev-parse", "HEAD"]);
     let home = testkit::manifest_dir().join("../spira");
     let path = std::env::var("PATH").unwrap();
@@ -262,14 +278,6 @@ fn a_gate_in_its_builders_directory_compiles_only_what_changed_since_the_submit(
     bd::clean(&script, &work, &folder, &path, true, "sp-a", None).unwrap();
     lease.release_reserved("sp-a").1.unwrap();
 
-    write(
-        &repo,
-        "top/src/lib.rs",
-        "pub fn word() -> &'static str { middle::WORD.trim() }\n",
-    );
-    git(&repo, &["commit", "-qam", "landed meanwhile"]);
-    let merged = git(&repo, &["rev-parse", "HEAD"]);
-
     let mut real = Real::new(home);
     real.bases = Some(bases);
     let builder = gate::ports::Builder {
@@ -279,7 +287,77 @@ fn a_gate_in_its_builders_directory_compiles_only_what_changed_since_the_submit(
         wait: std::time::Duration::ZERO,
         path,
     };
+    (t, real, builder)
+}
+
+fn fingerprinted(folder: &Path, package: &str) -> bool {
+    let prefix = format!("{package}-");
+    fs::read_dir(folder.join("debug/.fingerprint"))
+        .unwrap()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+}
+
+/// A builder compiles in its own folder, outside its worktree; the gate links that folder into
+/// its tree and compiles only what the merged tree changed, and what baked in the builder's path.
+#[test_id(tfgxrws)]
+#[test]
+fn a_gate_in_its_builders_directory_compiles_only_what_changed_since_the_submit() {
+    let (t, real, builder) = submitted("gate-builder-warm");
+    let repo = t.path().join("repo");
+    write(
+        &repo,
+        "top/src/lib.rs",
+        "pub fn word() -> &'static str { middle::WORD.trim() }\n",
+    );
+    git(&repo, &["commit", "-qam", "landed meanwhile"]);
+    let merged = git(&repo, &["rev-parse", "HEAD"]);
+
     let (build_dir, compiled) = gate_with(t.path(), &real, ".gate.r.a", &merged, Some(&builder));
     assert_eq!(build_dir, BuildDir::Builder);
-    assert_eq!(compiled, BTreeSet::from(["top".to_string()]));
+    assert_eq!(
+        compiled,
+        BTreeSet::from(["pinned".to_string(), "top".to_string()])
+    );
+}
+
+/// The gate's release keeps what it did not rebuild: a root manifest it made newer is no edit.
+#[test_id(t45fekq)]
+#[test]
+fn a_gate_that_builds_nothing_leaves_its_builders_units() {
+    let (t, real, builder) = submitted("gate-builder-release");
+    let repo = t.path().join("repo");
+    let manifest = fs::read_to_string(repo.join("Cargo.toml")).unwrap();
+    write(&repo, "Cargo.toml", &format!("{manifest}# landed\n"));
+    git(&repo, &["commit", "-qam", "landed meanwhile"]);
+    let tree = t.path().join("worktree/.gate.r.a");
+    git(
+        &repo,
+        &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()],
+    );
+    let lim = Limits {
+        cap_mib: 1 << 20,
+        shed_free_mib: 0,
+    };
+    let out = real
+        .target_on_tmpfs(
+            &tree,
+            t.path().join("root").to_str().unwrap(),
+            t.path().to_str().unwrap(),
+            &lim,
+            Some(&builder),
+            BuildsFor {
+                repo: "r",
+                path: &builder.path,
+            },
+        )
+        .unwrap();
+    assert_eq!(out.build_dir, BuildDir::Builder);
+    real.release_target(&tree, false, true, lim.cap_mib, "r");
+    for package in ["base", "middle", "top"] {
+        assert!(
+            fingerprinted(&builder.dir, package),
+            "{package} was dropped"
+        );
+    }
 }

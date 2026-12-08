@@ -168,6 +168,13 @@ fn newest_build_dir(json: &str) -> Option<(String, PathBuf)> {
     (!tip.is_empty() && !dir.is_empty()).then(|| (tip.to_string(), PathBuf::from(dir)))
 }
 
+/// Whether the target root can take another `bytes` of pooled build output within its limits.
+fn room_for(root: &Path, lim: &crate::target::Limits, bytes: u64) -> bool {
+    let mib = bytes >> 20;
+    (crate::warm::size(root) >> 20) + mib <= lim.cap_mib
+        && crate::target::free_mib(root).is_none_or(|free| free >= mib + lim.shed_free_mib)
+}
+
 /// The variable naming the harness install a child tool reads.
 pub const HOME_ENV: &str = "SPIRA_HOME";
 
@@ -183,6 +190,8 @@ pub struct Real {
     /// The gate trees whose own build directory carries the selective clean's record, with the
     /// PATH it ran under: only such a directory is handed on.
     recorded: RefCell<std::collections::HashMap<PathBuf, String>>,
+    /// The target root of each gate tree building in a builder's directory, and its limits.
+    pooled: RefCell<std::collections::HashMap<PathBuf, (PathBuf, crate::target::Limits)>>,
     /// Stands in for the configured build bases.
     pub bases: Option<Vec<PathBuf>>,
 }
@@ -337,6 +346,7 @@ impl Real {
             cancel: RefCell::new(None),
             leases: RefCell::new(std::collections::HashMap::new()),
             recorded: RefCell::new(std::collections::HashMap::new()),
+            pooled: RefCell::new(std::collections::HashMap::new()),
             bases: None,
         }
     }
@@ -1471,6 +1481,9 @@ impl World for Real {
         let build_dir = match builder.map(|b| self.build_in(tree, b)) {
             Some(Ok(l)) => {
                 line.push_str(&format!("\n{l}"));
+                self.pooled
+                    .borrow_mut()
+                    .insert(tree.to_path_buf(), (root.clone(), lim.clone()));
                 BuildDir::Builder
             }
             tried => {
@@ -1483,7 +1496,8 @@ impl World for Real {
                 }
                 let clean = |dir: &Path| self.clean_own(tree, dir, path, false, repo);
                 let debug = p.dir.join("debug");
-                let started = crate::warm::warm_start(&root, repo, &debug, tree, &clean);
+                let room = |bytes| room_for(&root, lim, bytes);
+                let started = crate::warm::warm_start(&root, repo, &debug, tree, &room, &clean);
                 let adopted = matches!(&started, Some((crate::warm::Adopted::From(_), _)));
                 let recorded = if adopted {
                     Ok(())
@@ -1511,6 +1525,10 @@ impl World for Real {
                             crate::warm::Adopted::Discarded => BuildDir::Cold {
                                 builder: miss,
                                 pool: PoolMiss::Discarded,
+                            },
+                            crate::warm::Adopted::Failed => BuildDir::Cold {
+                                builder: miss,
+                                pool: PoolMiss::Failed,
                             },
                         }
                     }
@@ -1597,6 +1615,7 @@ impl World for Real {
             }
         }
         crate::target::release_tree(tree, keep_release);
+        let pooled = self.pooled.borrow_mut().remove(tree);
         if let Some((mut lease, path, bead)) = self.leases.borrow_mut().remove(tree) {
             lease.note_root(tree);
             if let Err(e) = spira_config::build_dir::clean(
@@ -1609,6 +1628,13 @@ impl World for Real {
                 Some(repo),
             ) {
                 self.eprint(&format!("gate: could not record the tree {} holds ({e}) — the next lease cleans its workspace crates", lease.dir().display()));
+            } else if let (true, Some((root, lim))) = (hand_on, pooled) {
+                let room = |bytes| room_for(&root, &lim, bytes);
+                let dir = lease.dir();
+                if let Some(line) = crate::warm::donate_copy(&root, repo, dir, tree, cap_mib, &room)
+                {
+                    self.eprint(&line);
+                }
             }
             self.release_lease(lease, &bead);
         }
@@ -2509,6 +2535,50 @@ mod tests {
             assert!(!entry.exists(), "the untrusted entry stays in the pool");
             assert!(!next.join("target/debug/deps").exists());
         }
+    }
+
+    #[test_id(t2sbyev)]
+    #[test]
+    fn a_gate_that_built_in_its_builders_directory_leaves_the_next_gate_a_warm_one() {
+        let (p, b) = gated(false);
+        assert_eq!(prepare(&p, &p.tree, Some(&b)), BuildDir::Builder);
+        std::fs::create_dir_all(p.tree.join("target/debug/deps")).unwrap();
+        std::fs::write(p.tree.join("target/debug/deps/libx.rlib"), "x").unwrap();
+        p.real.release_target(&p.tree, false, true, 1 << 20, "r");
+        assert!(
+            p.slot.join("debug/deps/libx.rlib").is_file(),
+            "the builder keeps its directory"
+        );
+        let next = gate_tree(&p, ".gate.r.next");
+        let got = prepare(&p, &next, None);
+        assert!(matches!(got, BuildDir::Warm { .. }), "{got:?}");
+        assert!(next.join("target/debug/deps/libx.rlib").is_file());
+    }
+
+    #[test_id(t9h9786)]
+    #[test]
+    fn a_warm_directory_that_cannot_be_copied_is_reported_failed_and_left_in_the_pool() {
+        use std::os::unix::fs::PermissionsExt;
+        let (p, _) = gated(false);
+        finished_gate(&p, ".gate.r.first");
+        let repo_pool = p.t.path().join("root").join(crate::warm::POOL).join("r");
+        let entry = std::fs::read_dir(&repo_pool)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|e| e.is_dir())
+            .unwrap();
+        let locked = entry.join("debug/deps/libx.rlib");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0)).unwrap();
+        let next = gate_tree(&p, ".gate.r.next");
+        assert_eq!(
+            prepare(&p, &next, None),
+            BuildDir::Cold {
+                builder: BuilderMiss::None,
+                pool: PoolMiss::Failed
+            }
+        );
+        assert!(locked.exists());
     }
 
     #[test_id(ttbrvcg)]

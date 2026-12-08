@@ -270,7 +270,9 @@ A finished gate hands its `debug` build directory to a small pool with the commi
 selective clean's record of that tree. The next gate of the same repository whose own directory is empty adopts
 the nearest one, ages the modification time of every tracked file that did not change between that commit and
 its own, and cleans each crate whose bytes differ from the record, so cargo rebuilds only what differs. The
-repository's last pooled directory is copied rather than moved, so gates running at once all start warm.
+repository's last pooled directory is copied rather than moved while there is room, so gates running at once
+all start warm. A gate that built in its builder's directory copies it into the pool when the pool has nothing
+newer than an hour.
 Anything uncertain (an unreadable commit, a path that cannot be resolved, a failed clean) discards the
 directory: a cold build is slow, a wrongly warm one is a wrong verdict. A unit gate for a bead also waits up to
 `SPIRA_GATE_BUILDER_DIR_WAIT_SECS` for that bead's own session to release its build directory and then builds
