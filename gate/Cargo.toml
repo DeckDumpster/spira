@@ -45,6 +45,11 @@ path = "tests/spira_scripts.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "yield_topic"
+path = "tests/yield_topic.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "input_trees"
 path = "tests/input_trees.rs"
 required-features = ["integration"]
