@@ -812,10 +812,13 @@ fn publish_serving() -> Option<spira_pub::Publisher> {
     let publisher = spira_pub::Publisher::new("lc-serving")
         .inspect_err(|e| eprintln!("spira-lc serve: the start is not published: {e}"))
         .ok()?;
+    // Unreadable is said as null, never withheld: the message is also what says the server restarted.
     let release = spira_config::release_env::release_root_for_process()
-        .map(|r| r.display().to_string())
-        .unwrap_or_default();
+        .inspect_err(|e| eprintln!("spira-lc serve: the release is published as unknown: {e}"))
+        .ok()
+        .map(|r| r.display().to_string());
     let serving = serde_json::json!({ "release": release, "at": crate::db::now_epoch() });
+    publisher.resident();
     publisher.on_connect(move |again| {
         let topic = spira_pub::topics::SERVE_LC;
         if let Err(e) = again.publish(spira_pub::Class::State, topic, &serving) {

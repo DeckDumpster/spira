@@ -661,8 +661,10 @@ fn serve_publishes_serve_spira_lc_retained_with_its_release_once_its_socket_answ
         json!({"release": release, "at": PINNED_NOW})
     );
     server.create("sp-brs");
-    let held = Subscriber::to(broker.socket(), &[SERVING]).recv();
+    let held = Subscriber::to_v5(broker.socket(), &[SERVING]).recv();
     assert!(held.retain, "a later subscriber is handed it: {held:?}");
+    let resident = (spira_pub::RESIDENT_PROPERTY.into(), "true".into());
+    assert!(held.user_properties.contains(&resident), "{held:?}");
 }
 
 #[test_id(tup618l)]
