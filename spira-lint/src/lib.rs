@@ -189,24 +189,29 @@ impl Tree {
         self
     }
 
+    /// `concluded`, unless a git read of this tree got no answer: then nothing concluded from it
+    /// stands.
+    pub fn answered<T>(&self, concluded: T) -> Result<T, LintError> {
+        match self.git_fault() {
+            Some(why) => Err(LintError::GitSilent(why)),
+            None => Ok(concluded),
+        }
+    }
+
     /// `git -C <root> <args>`'s stdout, or its error. A git that could not answer is also kept
     /// in [`Tree::git_fault`], because a rule may read any error as "no such thing".
     pub fn git(&self, args: &[&str]) -> Result<Vec<u8>, String> {
+        self.git_fed(args, None)
+    }
+
+    /// [`Tree::git`], with `input` on git's stdin.
+    pub fn git_fed(&self, args: &[&str], input: Option<String>) -> Result<Vec<u8>, String> {
         if let Some(r) = &self.reader {
             return r(args);
         }
         let ran = match &self.run {
             Some(run) => run(args),
-            // batch-job: a local repo read that stalls for tens of seconds on a loaded host; 120 s hang guard
-            None => std::process::Command::new("timeout")
-                .arg(GIT_HANG_GUARD_SECS)
-                .arg("git")
-                .arg("-C")
-                .arg(&self.root)
-                .args(args)
-                .env("LC_ALL", "C")
-                .counted()
-                .output(),
+            None => self.spawn_git(args, input),
         };
         git::Failed::check(args, Some(GIT_HANG_GUARD_SECS), ran).map_err(|f| {
             if !f.says_no() {
@@ -216,7 +221,38 @@ impl Tree {
         })
     }
 
-    pub(crate) fn keep_git_fault(&self, f: &git::Failed) {
+    fn spawn_git(
+        &self,
+        args: &[&str],
+        input: Option<String>,
+    ) -> std::io::Result<std::process::Output> {
+        use std::io::Write as _;
+        use std::process::Stdio;
+        // batch-job: a local repo read that stalls for tens of seconds on a loaded host; 120 s hang guard
+        let mut child = std::process::Command::new("timeout")
+            .arg(GIT_HANG_GUARD_SECS)
+            .arg("git")
+            .arg("-C")
+            .arg(&self.root)
+            .args(args)
+            .env("LC_ALL", "C")
+            .stdin(input.as_ref().map_or_else(Stdio::null, |_| Stdio::piped()))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .counted()
+            .spawn()?;
+        // A writer of its own: git fills its stdout before it has read all of its stdin.
+        let writer = child.stdin.take().zip(input).map(|(mut stdin, input)| {
+            std::thread::spawn(move || stdin.write_all(input.as_bytes()))
+        });
+        let out = child.wait_with_output();
+        if let Some(w) = writer {
+            let _ = w.join();
+        }
+        out
+    }
+
+    fn keep_git_fault(&self, f: &git::Failed) {
         let mut kept = self.fault.lock().unwrap_or_else(|e| e.into_inner());
         kept.get_or_insert_with(|| f.report());
     }
@@ -345,6 +381,12 @@ pub struct DiffScope {
 
 impl DiffScope {
     pub fn from_tree(tree: &Tree) -> Result<DiffScope, LintError> {
+        let read = DiffScope::read(tree);
+        tree.answered(())?;
+        read
+    }
+
+    fn read(tree: &Tree) -> Result<DiffScope, LintError> {
         let base = tree.base_commit()?;
         let out = tree
             .git(&[
@@ -1090,6 +1132,12 @@ pub struct RuleResult {
     pub checked: Option<(usize, String)>,
     /// [`Rule::report`], read after the check.
     pub report: Option<String>,
+}
+
+/// [`run`], refused when any of those results was read from a git that did not answer.
+pub fn judge(tree: &Tree, rules: &[Box<dyn Rule>]) -> Result<Vec<RuleResult>, LintError> {
+    let results = run(tree, rules);
+    tree.answered(results)
 }
 
 /// Run `rules` over `tree`, results in `rules`' order. The rules are independent reads of

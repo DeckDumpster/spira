@@ -56,7 +56,8 @@ fn git_env_unset() -> Vec<String> {
     .collect()
 }
 
-/// spira-lint's exit when its own probe (git) failed, not when it found something.
+/// The lint step's exit for an input it could not get, or a root git says is no repository: not a
+/// finding.
 pub const LINT_PROBE_FAILED: i32 = 4;
 
 /// A fast-tier red. `harness` marks a tool failure that says nothing about the work.
@@ -70,8 +71,8 @@ pub struct Red {
     pub text: String,
 }
 
-/// The build fence's exit for "the compile did not judge the tree"; `gate::engine::NOVERDICT`
-/// is the same value (dwarf does not depend on gate).
+/// Either step's exit for "this did not judge the tree"; `gate::engine::NOVERDICT` is the same
+/// value (dwarf does not depend on gate).
 pub const FENCE_COULD_NOT_RUN: i32 = 75;
 
 /// The signal behind a `128+sig` exit, for the signals a stopped unit delivers.
@@ -168,7 +169,7 @@ pub fn red(
                     ),
                 });
             }
-            if name == "spira/build-fence.sh" && o.code == FENCE_COULD_NOT_RUN {
+            if o.code == FENCE_COULD_NOT_RUN {
                 return Some(Red {
                     harness: true,
                     killed_by: None,
@@ -559,6 +560,25 @@ mod tests {
         .unwrap();
         assert!(r.text.starts_with("spira-lint failed (rc=3)"), "{r:?}");
         assert!(!r.harness);
+    }
+
+    #[test_id(t1sgeuz)]
+    #[test]
+    fn a_lint_that_could_not_judge_the_tree_is_not_charged_to_the_branch() {
+        let w = tree("nojudge", true);
+        let r = red(
+            &G(0),
+            &E(FENCE_COULD_NOT_RUN, Mutex::new(vec![])),
+            &w.join("."),
+            &w.join("."),
+            "b",
+            "base",
+            "sp-a",
+            false,
+        )
+        .unwrap();
+        assert!(r.harness && r.could_not_run && certify_anyway(&r), "{r:?}");
+        assert!(r.text.starts_with("spira-lint could not run"), "{r:?}");
     }
 
     #[test_id(trx8god)]

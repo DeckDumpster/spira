@@ -38,7 +38,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use spira_lint::args::{parse_args, Args, Parsed, USAGE};
-use spira_lint::{all_rules, run, LintError, Tree};
+use spira_lint::{all_rules, judge, LintError, Tree};
 
 fn default_root() -> Result<PathBuf, LintError> {
     spira_lint::git::work_tree_root(|args| {
@@ -52,12 +52,6 @@ fn default_root() -> Result<PathBuf, LintError> {
 fn refuse(e: &LintError, answered: u8) -> ExitCode {
     eprintln!("spira-lint: {e}");
     ExitCode::from(e.exit_code(answered))
-}
-
-/// The exit when a rule's git read got no answer: whatever it concluded is void.
-fn git_refusal(tree: &Tree) -> Option<ExitCode> {
-    tree.git_fault()
-        .map(|why| refuse(&LintError::GitSilent(why), 3))
 }
 
 fn main() -> ExitCode {
@@ -180,21 +174,23 @@ fn real_main() -> ExitCode {
             ),
             Some("loop-blocking") => {
                 let text = spira_lint::rules::loop_blocking::render_allow(&tree, "sp-<bead>");
-                if let Some(code) = git_refusal(&tree) {
-                    return code;
-                }
-                print!("{text}");
-                return ExitCode::SUCCESS;
+                return match tree.answered(text) {
+                    Ok(text) => {
+                        print!("{text}");
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => refuse(&e, 3),
+                };
             }
             _ => {
                 eprintln!("spira-lint: --emit-allow is only supported with --only call-deadline, hash-iter-output, config-key-registered, state-from-text, bdq-read, store-door or loop-blocking\n{USAGE}");
                 return ExitCode::from(2);
             }
         };
-        let rendered = render(&tree);
-        if let Some(code) = git_refusal(&tree) {
-            return code;
-        }
+        let rendered = match tree.answered(render(&tree)) {
+            Ok(r) => r,
+            Err(e) => return refuse(&e, 3),
+        };
         return match rendered {
             Ok(text) => {
                 print!("{text}");
@@ -209,7 +205,7 @@ fn real_main() -> ExitCode {
     let scope = if diff {
         match spira_lint::DiffScope::from_tree(&tree) {
             Ok(s) => Some(s),
-            Err(e) => return git_refusal(&tree).unwrap_or_else(|| refuse(&e, 3)),
+            Err(e) => return refuse(&e, 3),
         }
     } else {
         None
@@ -217,10 +213,10 @@ fn real_main() -> ExitCode {
     let (mut findings, mut refused) = (0usize, false);
     let mut controls = Vec::new();
     let mut records = String::new();
-    let results = run(&tree, &rules);
-    if let Some(code) = git_refusal(&tree) {
-        return code;
-    }
+    let results = match judge(&tree, &rules) {
+        Ok(r) => r,
+        Err(e) => return refuse(&e, 3),
+    };
     for r in &results {
         if let Some((n, unit)) = &r.checked {
             controls.push(format!("fence: {} checked {n} {unit}", r.rule));

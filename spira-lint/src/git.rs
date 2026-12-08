@@ -66,8 +66,9 @@ impl Failed {
 
     /// git ran and answered a read of history with "no": a quiet exit 1, or a missing object.
     pub fn says_no(&self) -> bool {
-        matches!(&self.ran, Ok(o) if o.status.code() == Some(1))
-            || self.fatal_saying(NO_SUCH_OBJECT)
+        let quiet =
+            matches!(&self.ran, Ok(o) if o.status.code() == Some(1)) && self.stderr().is_empty();
+        quiet || self.fatal_saying(NO_SUCH_OBJECT)
     }
 
     /// `git <args>: <stderr>`, the form a rule reads an answered "no" in.
@@ -124,7 +125,7 @@ pub fn work_tree_root(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::Tree;
+    use crate::{judge, DiffScope, Entry, Finding, Rule, Tree};
     use std::path::Path;
     use std::process::ExitStatus;
 
@@ -155,6 +156,11 @@ pub(crate) mod tests {
             || exited(128, "fatal: unable to read tree\n"),
             "exit status 128",
             "fatal: unable to read tree",
+        ),
+        (
+            || exited(1, "error: could not read the index\n"),
+            "exit status 1",
+            "error: could not read the index",
         ),
     ];
 
@@ -235,5 +241,40 @@ pub(crate) mod tests {
                 "{fault}"
             );
         }
+    }
+
+    struct SwallowsTheRead;
+    impl Rule for SwallowsTheRead {
+        fn name(&self) -> &'static str {
+            "swallows"
+        }
+        fn applies_to(&self, _: &Entry) -> bool {
+            true
+        }
+        fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
+            let _ = tree.show("HEAD", "a");
+            Ok(Vec::new())
+        }
+    }
+
+    #[test_id(tmwh8i3)]
+    #[test]
+    fn a_verdict_reached_over_a_silent_git_is_refused_75_not_reported_clean() {
+        let tree = |ran: Ran| {
+            Tree::from_paths(Path::new("tree"), ["a"], [""; 0])
+                .with_base(Some("main".into()))
+                .with_git_run(Box::new(move |_| ran()))
+        };
+        let rules: Vec<Box<dyn Rule>> = vec![Box::new(SwallowsTheRead)];
+        assert!(judge(&tree(|| exited(1, "")), &rules).is_ok());
+        let silent: Ran = || exited(128, "fatal: unable to read tree\n");
+        let Err(e) = judge(&tree(silent), &rules) else {
+            panic!("a rule that swallowed a failed read passed")
+        };
+        assert_eq!(e.exit_code(3), COULD_NOT_ANSWER, "{e}");
+        let Err(e) = DiffScope::from_tree(&tree(silent)) else {
+            panic!("a diff scope read from a silent git")
+        };
+        assert_eq!(e.exit_code(3), COULD_NOT_ANSWER, "{e}");
     }
 }
