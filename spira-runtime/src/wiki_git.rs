@@ -453,7 +453,7 @@ mod overrides_tests {
             std::fs::write(tree.join("declared/a.override"), "BEAD=a").unwrap();
             let starts = tree.join("starts");
             testkit::write_exe(
-                &tree.join("overrides-stub"),
+                tree.join("overrides-stub"),
                 &format!(
                     "#!/bin/sh\necho x >> {}\n{also}\necho applied\n",
                     starts.display()
