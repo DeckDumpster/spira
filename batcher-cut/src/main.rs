@@ -388,24 +388,19 @@ impl LiveOps<'_> {
             pass: 0,
             serve: None,
         };
-        let failures = match endpass::settle_merges(&mut lc, mend_deadline()?)? {
+        let deadline = mend_deadline()?;
+        let failures = match endpass::settle_merges(&mut lc, deadline)? {
             Some(failures) => failures,
             None => endpass::unopened_merge_failures(&self.pending),
         };
         let owners = endpass::mended_owners(&failures);
         let mut mended = BTreeMap::new();
         if !owners.is_empty() {
-            let reply = io::lcq(
-                self.env,
-                &[
-                    "mending",
-                    "tips",
-                    "--batch",
-                    batch,
-                    "--beads",
-                    &owners.join(","),
-                ],
-            )?;
+            let env = self.env;
+            let ids = owners.join(",");
+            let reply = endpass::retried(&mut lc, deadline, |_| {
+                io::lcq(env, &["mending", "tips", "--batch", batch, "--beads", &ids])
+            })?;
             mended = endpass::mended_tips(&reply, &owners, members)?;
             for m in members {
                 if let Some(tip) = mended.get(&m.id) {
@@ -434,38 +429,29 @@ impl LiveOps<'_> {
         red: &str,
         serve: &mut dyn FnMut(),
     ) -> Result<batcher::mender::Failure, String> {
-        let pass = batch_pass(self.env, batch)?;
-        self.mend_pass.set(pass);
-        let mut lc = endpass::LcMenders {
-            env: self.env,
-            batch,
-            pass,
-            serve: Some(serve),
-        };
-        if !endpass::Menders::rows(&mut lc)?
-            .iter()
-            .any(|r| r.suite == red)
-        {
-            io::round_failed(self.env, self.repo, batch, red)?;
-            if !endpass::Menders::rows(&mut lc)?
-                .iter()
-                .any(|r| r.suite == red)
-            {
-                return Err(format!("no mender row of {red} was opened"));
-            }
-        }
         let deadline = if drive::is_test_phase(red) {
             cfg_parse::<i64>("SPIRA_MENDER_DEADLINE_SECS")?
         } else {
             mend_deadline()?
         };
-        endpass::answer(
-            &mut endpass::OneSuite {
-                inner: lc,
-                suite: red,
-            },
+        let env = self.env;
+        let mut lc = endpass::LcMenders {
+            env,
+            batch,
+            pass: 0,
+            serve: Some(serve),
+        };
+        let (repo, mend_pass) = (self.repo, &self.mend_pass);
+        endpass::open_and_answer(
+            &mut lc,
             red,
             deadline,
+            |lc| {
+                lc.pass = batch_pass(env, batch)?;
+                mend_pass.set(lc.pass);
+                Ok(())
+            },
+            || io::round_failed(env, repo, batch, red),
         )
     }
 
@@ -802,17 +788,20 @@ impl drive::RoundOps for LiveOps<'_> {
             return Ok(BTreeMap::new());
         };
         let ids: Vec<String> = members.iter().map(|m| m.id.clone()).collect();
-        let reply = io::lcq(
-            self.env,
-            &[
-                "mending",
-                "tips",
-                "--batch",
-                batch,
-                "--beads",
-                &ids.join(","),
-            ],
-        )?;
+        let env = self.env;
+        let mut lc = endpass::LcMenders {
+            env,
+            batch,
+            pass: self.mend_pass.get(),
+            serve: None,
+        };
+        let beads = ids.join(",");
+        let reply = endpass::retried(&mut lc, mend_deadline()?, |_| {
+            io::lcq(
+                env,
+                &["mending", "tips", "--batch", batch, "--beads", &beads],
+            )
+        })?;
         let tips = endpass::mended_tips(&reply, &ids, members)?;
         self.mended |= !tips.is_empty();
         Ok(tips)
