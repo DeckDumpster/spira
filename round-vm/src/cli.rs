@@ -347,11 +347,11 @@ pub fn main_with(args: Vec<String>) -> i32 {
                 .as_ref()
                 .and_then(|a| a.results_dir.clone())
                 .unwrap_or_else(|| cfg.run_dir.join("batch-results"));
-            let sig_run_dir = cfg.run_dir.clone();
-            let say = crate::progress::say_on(cfg.run_dir.clone(), || {
-                spira_pub::Publisher::new("round-vm")
-            });
-            let sig_say = say.clone();
+            let killable = crate::progress::Killable::new(crate::progress::say_on(
+                cfg.run_dir.clone(),
+                || spira_pub::Publisher::new("round-vm"),
+            ));
+            let say = killable.say();
             let sig_batch = run_args
                 .as_ref()
                 .and_then(|a| crate::run::topic_batch(a))
@@ -380,10 +380,8 @@ pub fn main_with(args: Vec<String>) -> i32 {
                         }
                     }
                 }
-                if let (Some(body), Some(batch)) =
-                    (crate::progress::mark_killed(&sig_run_dir), &sig_batch)
-                {
-                    sig_say(batch, &body);
+                if let Some(batch) = &sig_batch {
+                    killable.kill(batch);
                 }
                 eprintln!("round-vm run: signal {sig}: releasing this run's VM");
                 sig_pool.release_owned_by(me, &real_attempt);

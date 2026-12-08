@@ -1279,7 +1279,7 @@ impl RepoRound {
     }
 }
 
-/// A certification pass's live progress, from the progress file the cert path writes.
+/// A certification pass's live progress.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PassProgress {
     pub round: String,
@@ -1302,10 +1302,8 @@ pub struct PassProgress {
 }
 
 impl PassProgress {
-    /// Read the progress file in either writer's shape. round-vm (sp-3feiym) writes `round`
-    /// as the head sha, `pass` as a sha and `verdict: null`; the Concierge's interim writer
-    /// wrote a round name and a pass number. A strict parse of the one shape dropped the
-    /// other, and the pass row vanished whenever round-vm had written last (2026-10-09).
+    /// Lenient: round-vm's `pass` is a sha and its `verdict` may be null, and a strict parse drops
+    /// the pass row.
     pub fn from_json(v: &serde_json::Value) -> Option<PassProgress> {
         let n = |k: &str| v[k].as_i64();
         let counted = |k: &str| v["tests"][k].as_i64();
@@ -3487,15 +3485,13 @@ mod tests {
 
     #[test_id(tini5xy)]
     #[test]
-    fn the_progress_file_reads_in_round_vms_shape_and_the_interim_one() {
+    fn the_progress_reads_in_round_vms_shape() {
         let rvm = serde_json::json!({"round":"dfd19c066c083a9d27e5c96a5eb2d287ab3ec5fc","pass":"a8fed047ab22f7b53f78603e3a54657c6c921c8e","phase":"suites","verdict":null,"done":299,"total":451,"red":["test-x.sh"],"build_started":1,"suites_started":2,"cap":900,"updated_at":3});
         let p = PassProgress::from_json(&rvm).expect("round-vm's shape parses");
         assert_eq!(
             (p.done, p.total, p.pass, p.verdict.as_str()),
             (299, 451, 0, "")
         );
-        let old = serde_json::json!({"round":"r-auto-102","pass":4,"phase":"done","verdict":"green","done":451,"total":451,"red":[],"build_started":1,"suites_started":2,"cap":900,"updated_at":3});
-        assert_eq!(PassProgress::from_json(&old).unwrap().pass, 4);
     }
 
     #[test_id(tq3m8vz)]

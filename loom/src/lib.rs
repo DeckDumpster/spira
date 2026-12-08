@@ -2538,7 +2538,6 @@ pub(crate) mod in_process_tests {
         })
         .unwrap();
         plant_document(d.path(), &doc, now);
-        assert!(!d.path().join("round-progress.json").exists());
         let r = next_route(State(loom.clone()), "/".parse().unwrap()).await;
         let page = String::from_utf8(
             axum::body::to_bytes(r.into_body(), usize::MAX)

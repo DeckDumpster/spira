@@ -890,12 +890,6 @@ fn no_row_is_woken_by_a_file_moved_through_the_gate_queue() {
     ] {
         assert_eq!(woken(run.join(moved)), Vec::<&str>::new(), "{moved}");
     }
-    assert!(
-        !spira_runtime::tasks::all()
-            .flat_map(|t| (t.files)(&s))
-            .any(|f| f.ends_with("round-progress.json")),
-        "no row declares the progress file"
-    );
     let woken_by = |topic: &str| -> Vec<&str> {
         spira_runtime::tasks::all()
             .filter(|t| {

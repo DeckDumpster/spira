@@ -169,8 +169,7 @@ What this group offers:
   hunks, the gate's output, or the suites that implicated it. `broker` gives a dwarf a CI run's failures
   without giving it a credential.
 - **To [detection and repair](detection-and-repair.md).** `<run>/landing.log`, the per-round result and
-  event files, the retained topic `round/<repo>/<batch>` (which carries the running pass's progress, also
-  written to `<run>/round-progress.json`) and the reap log are the records watchers read. Menders are opened by suite failures recorded on a round.
+  event files, the retained topic `round/<repo>/<batch>` (which carries the running pass's progress) and the reap log are the records watchers read. Menders are opened by suite failures recorded on a round.
 - **To [the cockpit](cockpit.md).** `round-vm status --json`, the pool's status section, `queue round
   status` and `batcher pause-show`.
 - **To [intake](intake.md).** `broker token`, and the `forge` library as the only way to call the forge.
