@@ -14,7 +14,16 @@ fn lint_records_a_pass_only_for_a_commit_it_can_read() {
     let dir = tmp.path().to_path_buf();
     let home = spira_config::process::fixture_registry_home(&dir);
     let run = dir.join("run");
-    let toml = spira_config::process::fixture_toml(&dir, &[("SPIRA_RUN", run.to_str().unwrap())]);
+    let harness = dir.join("harness");
+    fs::create_dir_all(harness.join("spira/testenv")).unwrap();
+    fs::write(harness.join("spira/testenv/Containerfile"), "").unwrap();
+    let toml = spira_config::process::fixture_toml(
+        &dir,
+        &[
+            ("SPIRA_RUN", run.to_str().unwrap()),
+            ("SPIRA_TESTENV_LOAD_WAIT", "0"),
+        ],
+    );
     let repo = dir.join("repo");
     let plain = dir.join("plain");
     fs::create_dir_all(&repo).unwrap();
@@ -24,9 +33,8 @@ fn lint_records_a_pass_only_for_a_commit_it_can_read() {
     let head = testkit::git(&repo, &["rev-parse", "HEAD"])
         .trim()
         .to_string();
-    let lint = |args: &[&str]| {
+    let testenv_bin = |args: &[&str]| {
         let out = Command::new(testkit::bin_exe("testenv"))
-            .arg("lint")
             .args(args)
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap())
@@ -34,6 +42,7 @@ fn lint_records_a_pass_only_for_a_commit_it_can_read() {
             .env("GIT_DIR", repo.join(".git"))
             .env("SPIRA_HOME", &home)
             .env("SPIRA_TOML", &toml)
+            .env("SPIRA_TESTENV_HARNESS", &harness)
             .output()
             .expect("testenv starts");
         (
@@ -45,6 +54,7 @@ fn lint_records_a_pass_only_for_a_commit_it_can_read() {
             ),
         )
     };
+    let lint = |args: &[&str]| testenv_bin(&[&["lint"], args].concat());
     let receipt = |tip: &str| fs::read_to_string(run.join("lint-pass").join(tip)).ok();
     let missing = "1".repeat(40);
     for (tip, at) in [(&missing, &repo), (&head, &plain)] {
@@ -69,12 +79,20 @@ fn lint_records_a_pass_only_for_a_commit_it_can_read() {
     fs::write(repo.join(foreign::DECL), "image = \"i\"\n").unwrap();
     testkit::git(&repo, &["add", foreign::DECL]);
     testkit::git(&repo, &["commit", "-q", "-m", "declare"]);
-    let declaring = testkit::git(&repo, &["rev-parse", "HEAD"]);
+    let declaring = testkit::git(&repo, &["rev-parse", "HEAD"])
+        .trim()
+        .to_string();
     let blob = testkit::git(&repo, &["rev-parse", &format!("HEAD:{}", foreign::DECL)]);
     fs::remove_file(repo.join(".git/objects").join(&blob[..2]).join(&blob[2..])).unwrap();
     let (rc, text) = lint(&[&declaring, repo.to_str().unwrap()]);
     assert_eq!(rc, Some(2), "{text}");
     assert_eq!(receipt(&declaring), None);
+    let (rc, text) = testenv_bin(&["--suites", "gate", &declaring, repo.to_str().unwrap()]);
+    assert_eq!(rc, Some(2), "{text}");
+    assert!(
+        text.contains("reason=declaration") && text.contains("Git could not read"),
+        "{text}"
+    );
 
     let resolve = |_: &str| Some((repo.clone(), "main".to_string()));
     for tip in [&missing, &declaring] {

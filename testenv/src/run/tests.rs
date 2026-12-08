@@ -1078,18 +1078,6 @@ mod admission_wait {
         more_env: &[(&str, &str)],
         host: &dyn crate::tierhost::TierHost,
     ) -> ForeignRun {
-        foreign_run_after(name, tier_extra, deny, more_env, host, &|_| {})
-    }
-
-    /// [`foreign_run_on`], with `before` run on the committed repository ahead of the run.
-    fn foreign_run_after(
-        name: &str,
-        tier_extra: &str,
-        deny: Option<&str>,
-        more_env: &[(&str, &str)],
-        host: &dyn crate::tierhost::TierHost,
-        before: &dyn Fn(&Path),
-    ) -> ForeignRun {
         let root = testkit::TempDir::new(name);
         let (repo, harness, owner) = (root.join("repo"), root.join("harness"), root.join("owner"));
         for d in [&repo.join(".spira"), &harness.join("spira"), &owner] {
@@ -1102,7 +1090,6 @@ mod admission_wait {
         .unwrap();
         fs::write(repo.join("f"), "1").unwrap();
         git(&repo, "git init -q -b main && git add . && git commit -qm base && git checkout -qb topic && echo 2 > f && git add . && git commit -qm topic && git checkout -q main");
-        before(&repo);
         let deny_file = root.join("deny-list");
         let mut env: HashMap<String, String> = [
             ("SPIRA_RUN", root.join("run").display().to_string()),
@@ -1170,23 +1157,6 @@ mod admission_wait {
             calls,
             deny_file,
         }
-    }
-
-    #[test_id(tf84x1s)]
-    #[test]
-    fn a_run_whose_declaration_git_cannot_read_is_a_fault_and_never_a_repository_declaring_none() {
-        let run = foreign_run_after(
-            "testenv-decl-unreadable",
-            "",
-            None,
-            &[],
-            &crate::fixture::fake::NO_HOST,
-            &|repo| {
-                git(repo, "b=$(git rev-parse topic:.spira/testenv.toml) && rm -f .git/objects/$(echo $b | cut -c1-2)/$(echo $b | cut -c3-)")
-            },
-        );
-        assert!(run.seen.contains("reason=declaration"), "{}", run.seen);
-        assert!(run.calls.is_empty());
     }
 
     const NEEDS_PODMAN: &str = "needs = [\"podman\", \"systemd\"]\n";

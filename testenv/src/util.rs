@@ -124,17 +124,13 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 /// `git -C <dir> <args>` bounded to 5s: untrimmed stdout, or Git's own error line. Never inherits a
 /// caller's GIT_DIR, which would override `-C` and read another repository.
 pub fn git_bounded(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let o = Command::new("timeout")
-        .arg("5")
-        .arg("git")
+    let o = spira_config::bounded::bounded("git")
         .arg("-C")
         .arg(dir)
         .args(args)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
-        .stdin(Stdio::null())
-        .counted()
         .output()
         .map_err(|e| format!("cannot run git: {e}"))?;
     if o.status.success() {

@@ -38,14 +38,23 @@ impl From<Option<&str>> for Declaration {
 }
 
 pub fn read_declaration(repo: &Path, rev: &str) -> Declaration {
+    read_declaration_with(repo, rev, git_bounded)
+}
+
+/// [`read_declaration`] under the caller's own bound on each git call.
+pub fn read_declaration_with(
+    repo: &Path,
+    rev: &str,
+    git: impl Fn(&Path, &[&str]) -> Result<String, String>,
+) -> Declaration {
     // `ls-tree` answers an absent file with success and no entry, and a missing commit with failure.
     let commit = format!("{rev}^{{commit}}");
-    git_bounded(repo, &["ls-tree", "--full-tree", &commit, "--", DECL])
+    git(repo, &["ls-tree", "--full-tree", &commit, "--", DECL])
         .and_then(|entry| {
             if entry.is_empty() {
                 return Ok(Declaration::Absent);
             }
-            git_bounded(repo, &["show", &format!("{rev}:{DECL}")]).map(Declaration::Text)
+            git(repo, &["show", &format!("{rev}:{DECL}")]).map(Declaration::Text)
         })
         .unwrap_or_else(|why| Declaration::Unreadable {
             repo: repo.to_path_buf(),

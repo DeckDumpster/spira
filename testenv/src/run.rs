@@ -1499,7 +1499,7 @@ fn run_recorded(
         scratch: &s.scratch_root,
         slots: s.scratch_slots,
     };
-    let decl_text = match foreign::read_declaration(&repo.path, br) {
+    let decl_text = match foreign::read_declaration_with(&repo.path, br, git) {
         foreign::Declaration::Text(t) => Some(t),
         foreign::Declaration::Absent => None,
         foreign::Declaration::Unreadable { repo, why } => {
