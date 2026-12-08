@@ -292,8 +292,9 @@ unfinished batch, then closes it as `DROPPED`.
 
 ### Deadlines and the request ledger
 
-Every served request has a deadline: the configured default, `watch`'s own wait plus 500 ms, 10 seconds for
-sweeps and `work`, and 305 seconds for work verbs that broker a tool. At the deadline the client gets exit 2
+Every served request has a deadline: the configured default, `watch`'s own wait plus 1500 ms, 10 seconds for
+sweeps and `work`, and 305 seconds for work verbs that broker a tool. A watch's wait is counted from receipt, so
+one taken up late holds only for what is left, and its client waits 2 s past the cut. At the deadline the client gets exit 2
 with a deadline message. The worker thread is not killed; it runs on, and the store refuses any write begun
 after the deadline, so a late request cannot change state after its caller was told "cannot tell".
 
