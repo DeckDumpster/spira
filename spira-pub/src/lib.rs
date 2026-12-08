@@ -17,6 +17,7 @@ mod publisher;
 pub mod refs;
 pub mod report;
 mod retained;
+pub mod review;
 pub mod round;
 mod socket_watch;
 pub mod standing;

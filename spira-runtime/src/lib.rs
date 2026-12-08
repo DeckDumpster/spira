@@ -13,14 +13,13 @@ pub mod duty_rows;
 pub mod fixture;
 pub mod forge;
 pub mod held_inputs;
-pub mod hunk;
-pub mod margin_mail;
 pub mod modes;
 pub mod notify;
 pub mod pr_topics;
 pub mod reconcile_host;
 pub mod repin;
 pub mod resident_topics;
+pub mod review_topics;
 pub mod row_host;
 pub mod settings;
 pub mod sink;
@@ -385,7 +384,7 @@ pub struct Effects {
     pub enabled: OnceLock<String>,
     pub reconciling: AtomicBool,
     pub concierge_mail: Option<Arc<mail::env::Env>>,
-    /// The mail environment as the process was given it: alarm asks, probes and margin comments go under it.
+    /// The mail environment as the process was given it: alarm asks and probes go under it.
     pub base_mail: Option<Arc<mail::env::Env>>,
     /// The unit manager every `unit.*` effect runs on: `SystemdUnits` on Linux, `ProcessUnits`
     /// elsewhere (chosen in `main.rs`), `ScriptedUnits` in tests.

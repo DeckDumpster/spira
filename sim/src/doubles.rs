@@ -101,7 +101,6 @@ pub const TASK_EFFECTS: &[(&str, &[&str])] = &[
         "readiness-dependents",
         &["readiness-dependents.look", "readiness-dependents.run"],
     ),
-    ("view", &["view.observe", "view.flip", "view.forget"]),
     ("reconciler", &["reconciler.pass"]),
     ("hold-sweep", &["hold-sweep.observe", "hold-sweep.record"]),
     (

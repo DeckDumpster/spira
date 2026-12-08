@@ -37,9 +37,8 @@ One other terminal program in this group is built and shipped but started by not
 rendering of the cockpit snapshot). It occupies no pane and runs only when someone starts it by hand.
 
 Dashboard panes are found by a tmux pane option, `@cockpit`, set to `health` (the ops pane), never
-by index. A separate `cockpit` session links the first windows of the `brain` and `hunk` sessions so one
-attached client can switch between the Concierge and the diff reviewer; `cockpit/remote/cockpit-remote`
-builds that session and `cockpit/remote/cockpit` dials it from another machine over SSH.
+by index. A separate `cockpit` session holds a linked copy of `brain`'s first window, and is what the
+operator attaches to; `rebuild` creates it.
 
 Healing is done by `layout ensure`, run as `cockpit-ensure.service`. The scheduler's `cockpit.ensure` task
 decides when. Once a minute it reads, without starting a program: the tmux server processes, their direct
@@ -87,7 +86,8 @@ Signals reach the Concierge as broker topics, each published by the component th
 arrive in the session as channel events from the [`spira-sub`](../../spira-sub/README.md) plugin; no file
 or pane carries them. The session-start hook (`spira/hooks/session.sh`) tells a Concierge session which
 filters to hold: `watch/#`, `ask/#`, `mail/concierge/#`, `alarm/#`, `round/#`, `session/+/age/#`,
-`test/+/red` and `duty/concierge/#` delivered at once, and `pr/#` and `issue/#` in ten-minute batches.
+`test/+/red`, `duty/concierge/#` and `review/#` delivered at once, and `pr/#` and `issue/#` in ten-minute
+batches.
 
 ## What feeds the panes
 
@@ -131,10 +131,15 @@ The scheduler closes asks on its own in two cases, reusing the `resolve` library
 clearing condition has become true (`asks.moot`), and an ask carrying a verification command that now passes
 (`asks.verify`).
 
-## Reviews through the Margin reader
+## Reviews
 
-Two programs put text in front of the operator in the reader and track what comes back. Both go through
-`margin-client`, the only code that knows the reader's routes.
+Two programs put text in front of the operator and track what comes back, in the Margin reader or in a
+claude.ai doc. Both reach the reader through `margin-client`, the only code that knows its routes. Each
+review's life is said on the retained topic `review/<id>` (`<id>` is `cr`'s review number or
+`design-review`'s page key): opened, each comment, the end of the operator's pass, and the verdict. The
+Margin source publishes the operator's Margin comments. A doc's comments reach nothing on their own, so the
+Concierge reads them at the verdict, and `design-review verdict` refuses a doc review whose last comment read
+is not the one the store records.
 
 `cr` reviews standing code. It draws a unit (a module, a trait with its implementors, a boundary between
 crates, a script with its program, or a persona's hooks), weighted towards unreviewed, depended-on and
@@ -143,7 +148,7 @@ unit's files with that reading held back, the operator comments and publishes, a
 findings and a coverage ledger.
 
 `design-review` posts one wiki page as a document and posts each later revision as a new version of it, so
-comment threads survive edits.
+comment threads survive edits, or opens it for review in a claude.ai doc.
 
 ## Members
 
@@ -158,7 +163,6 @@ comment threads survive edits.
 | `cockpit.sh` | The operator's entry point: attach, heal or rebuild | This document |
 | `concierge.sh` | Start, resume, attach to, wake and stop the Concierge session | This document |
 | `cockpit/tmux-env.sh` | Removes a client session's identity variables from a tmux server's environment | This document |
-| `cockpit/remote/` | The `cockpit` session that links the Concierge and the diff reviewer, and the dialer for it | This document |
 
 Units: `systemd/cockpit-ensure.service` (oneshot, `layout ensure`) and `systemd/concierge.service` (oneshot,
 `concierge.sh start`). Neither has a timer; each is started by a scheduler task.

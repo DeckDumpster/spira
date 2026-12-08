@@ -73,7 +73,7 @@ The service's own keys follow. Each task row and each source adds its own; `chec
 | `SPIRA_POOL_CAP_STORE`, `_UNIT`, `_GIT`, `_FORGE`, `_HOST`, `_CONTAINER`; `SPIRA_RUNTIME_BROKER_CAP` | effect class caps |
 | `SPIRA_VICTORIALOGS_URL`, `SPIRA_METRICS_ENDPOINT` | where journal history and metrics are shipped |
 | `SPIRA_HOME_REPO`, `SPIRA_REPO_MAP`, `SPIRA_QUEUE_DIR` | repositories and queues |
-| `SPIRA_MAIL`, `SPIRA_MAIL_READERS`, `SPIRA_WIKI`, `SPIRA_ASK_LABEL`, `SPIRA_SCOPE_LABEL`, `SPIRA_VIEW_SESSION` | mailboxes, wiki, labels, the cockpit session |
+| `SPIRA_MAIL`, `SPIRA_MAIL_READERS`, `SPIRA_WIKI`, `SPIRA_ASK_LABEL`, `SPIRA_SCOPE_LABEL` | mailboxes, wiki, labels |
 | `SPIRA_GH`, `SPIRA_GH_API`, `SPIRA_BROKER_GH_TOKEN`, `SPIRA_BROKER_GH_CONFIG_DIR` | forge access |
 | `SPIRA_SUBMISSION_ADDR`, `_PORT`, `_CERT`, `_KEY`, `_PASSWORD_FILE`, `_USER`, `_FROM`, `_RCPT_DOMAIN` | the SMTP submission listener |
 | `SPIRA_MARGIN_URL`, `SPIRA_MARGIN_TOKEN_FILE` | the review reader's change feed |
@@ -94,6 +94,7 @@ Publishers are built at first use, one per client name. Conditions and states ar
 | `pr/<repo>/<n>` | `queue.step` (batch pull requests), `publish` (publish pull requests) | the state of a pull request, with failing checks in `fail` |
 | `issue/<repo>/<n>` | `intake.gh` | an issue seen by intake |
 | `alarm/<key>` | `heimdall` | an alarm |
+| `review/<id>` | `margin-comments` | a reader comment, or the end of a pass on a design page |
 
 ### Metrics
 
@@ -116,8 +117,6 @@ and `spira_gh_api_limit`.
 | `<run>/margin/done/<seq>` | margin source | marks for changes already delivered |
 | `<run>/reconciler.log` | reconciler runners | one line per recorded verdict or remedy |
 | `<run>/landing.log` | reconciler remedy | a line for a stranded-run remedy |
-| cockpit state `dismissed.absent` | `view.forget` (`World::view_forget`) | one `<session id> <since>` line per dismissed review session that is no longer live; removed when there is none |
-| cockpit state `dismissed` | `cockpit-remote` adds ids; `view.forget` only prunes | the dismissed review session ids, one per line. `view.forget` rewrites it by rename, and only to drop an id absent for longer than `COCKPIT_FORGET_SECS` (default one day) |
 
 At start it removes `<run>/task-ticked` if it exists.
 
@@ -226,7 +225,7 @@ from the snapshot and its saved state and requests `watch.publish`.
 |---|---|---|---|
 | `deploy.verdict` | `forge.changed` push and check; the give-up time it armed | a deploy verdict per merge; a note to the operator on a failed deploy; the home repository's red daily acceptance run | `watch/deploy-verdict/<repo>` from a failed deploy or a red acceptance run until a later success |
 | `cr-cadence` | cadence | keeps one scheduled code review open; a review gone stale; opening the next failed | `watch/cr-cadence/cr-<n>`, `/all`, `/event` |
-| `margin-comments` | `margin.changed` | each reader comment becomes mail to the `concierge` mailbox; a publish unseals the review | `watch/margin-comments/all` while the feed is unreachable past 3 minutes; `/event` for an act dropped after 20 tries |
+| `margin-comments` | `margin.changed` | each reader comment is published on `review/<id>`; a publish unseals a code review, or is said on a design page's `review/<id>` | `watch/margin-comments/all` while the feed is unreachable past 3 minutes; `/event` for an act dropped after 20 tries |
 | `asks` | `planning/`, `lifecycle/`, cadence | an open question the store already settles | `watch/asks/<ask>-<hash>` |
 | `design-asks` | same | a design document in draft or review that no open question names | `watch/design-asks/all` |
 | `brain-dirty` | cadence | a wiki path uncommitted past `SPIRA_BRAIN_DIRTY_AGE` | `watch/brain-dirty/all` |
@@ -242,7 +241,6 @@ from the snapshot and its saved state and requests `watch.publish`.
 | `publish-backlog` | cadence | a locally landing repository whose forge trails by too many commits or too long, or cannot be measured | `watch/publish-backlog/<repo>` |
 | `overrides` | boot, end of a landing, cadence | runs `overrides.sh apply`; the cadence pass is a probe | `watch/overrides/all` while the pass fails |
 | `readiness-dependents` | `lifecycle/` | has the dependents of each changed record judged again | none |
-| `view` | cadence | flips the cockpit between the review view and the wiki view | none |
 | `reconciler` | declared prefixes, files and units; backstop | the row engine: one step per duty | none; store rows and incidents |
 | `hold-sweep` | `lifecycle/`, `readiness/`, `planning/`, branch refs, verdict files | lifts, nudges and files for held beads | none; store rows |
 | `suspension-reminders` | `lifecycle/`, the control file | one reminder per due suspension | none; mail |
@@ -284,7 +282,7 @@ spira-lc work-exec <id>`. `forge.rs` makes one REST call per question with ETag 
 through `conditional_get`, which first asks `api_budget::exhausted_until`: when the last answer's rate
 headers said no calls remain and the reset time they named has not passed, it sends nothing and fails the
 read, counted as `refused`. The budget is whatever the forge last reported, so before any answer has been
-seen nothing is refused. `hunk.rs` asks the review tool's local daemon which sessions are live.
+seen nothing is refused.
 
 ### Wide events
 

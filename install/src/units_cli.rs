@@ -24,13 +24,12 @@ pub fn drift_report(drift: UnitDrift) -> Report {
     }
 }
 
-pub const USAGE: &str = "usage: units-install [<instance>] [--diff | --render | --laptop | --drift | --list-manifest | --list-enable | --list-optional | --list-templates | --list-union | --list-manifest-union]";
+pub const USAGE: &str = "usage: units-install [<instance>] [--diff | --render | --drift | --list-manifest | --list-enable | --list-optional | --list-templates | --list-union | --list-manifest-union]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Diff,
     Render,
-    Laptop,
     Drift,
     ListManifest,
     ListEnable,
@@ -40,10 +39,9 @@ pub enum Mode {
     ListManifestUnion,
 }
 
-const MODES: [(&str, Mode); 10] = [
+const MODES: [(&str, Mode); 9] = [
     ("--diff", Mode::Diff),
     ("--render", Mode::Render),
-    ("--laptop", Mode::Laptop),
     ("--drift", Mode::Drift),
     ("--list-manifest", Mode::ListManifest),
     ("--list-enable", Mode::ListEnable),
@@ -84,7 +82,6 @@ mod tests {
         for (flag, mode) in [
             ("--diff", Mode::Diff),
             ("--render", Mode::Render),
-            ("--laptop", Mode::Laptop),
             ("--drift", Mode::Drift),
             ("--list-manifest", Mode::ListManifest),
             ("--list-enable", Mode::ListEnable),

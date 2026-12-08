@@ -259,9 +259,8 @@ The cockpit gives the operator a view of Spira that is **read-only and honest**.
 | UC-cockpit-observability-43 | `ensure` detaches ghost clients idle longer than `COCKPIT_CLIENT_IDLE_SECS`, keeps the live client's height, and logs the tty. It does not move the operator's active pane when there is nothing to repair. | REC, COR | T1 selector cert + T2 one PTY case |
 | UC-cockpit-observability-44 | The health pane command carries `SPIRA_CONF`. Mouse mode is on by default, can be switched off with off/no/0, and never fails the caller. | CFG | T1 cert (command builder, shimmed tmux) |
 | UC-cockpit-observability-45 | A copy of the `layout` binary refuses `ensure` and names the installed path. | REC, CON | T1 cert (pinned socket) |
-| UC-cockpit-observability-46 | `rebuild`:<br>• from a dead server, creates the sessions, then runs `layout up` in `brain:0`, then the cockpit-remote build and sync, so the cockpit windows are **linked**;<br>• verifies itself and fails naming the session pane when the brief is missing;<br>• against a healthy server creates and kills nothing;<br>• reports an over-long socket as unusable. | REC, IDM | T1 (scripted tmux, order of commands asserted) |
+| UC-cockpit-observability-46 | `rebuild`:<br>• from a dead server, creates the sessions, then runs `layout up` in `brain:0`, then links `brain:0` into the `cockpit` session, so the cockpit windows are **linked**;<br>• verifies itself and fails naming the session pane when the brief is missing;<br>• against a healthy server creates and kills nothing;<br>• reports an over-long socket as unusable. | REC, IDM | T1 (scripted tmux, order of commands asserted) |
 | UC-cockpit-observability-47 | `tmux-env.sh` scrubs the Claude session identity from the server's global env. Panes opened afterwards do not inherit it, and a second run is idempotent. | CON, IDM | T2 bCI |
-| UC-cockpit-observability-48 | `cockpit-remote`:<br>• the dialer refuses an empty `COCKPIT_HOST`;<br>• `start` delegates to systemd when the unit is enabled (lock holder = MainPID) and forks with setsid otherwise;<br>• the orphan-lock probe names the holder's pid and path. | CON, REC, FC | T2 bCI (real flock, stub systemd) |
 | UC-cockpit-observability-50 | `ready.sh` loom grace pass: a loom that refuses the first probe and opens its port later is retried until it answers (pass, not FAIL). A loom that never answers is FAIL, bounded by `SPIRA_LOOM_READY_GRACE` rather than the default. | OBS, CTR | T1 cert (real probe loop, localhost port) |
 
 ## 3. Coverage map
@@ -310,7 +309,6 @@ Current cost is the ci_secs from main-push run 35947142904. The Rust sources car
 | 45 | test-layout-guard.sh (5); test-cockpit-collector-watchdog.sh (4) | T2 6; T1 4 | KEEP both. Fix guard: its installed-copy `ensure` talks to the **ambient tmux server** with no pinned socket, so pin `-L`. Fix watchdog: source the function instead of extracting it with awk, and a missing function gives SKIP with exit 0. |
 | 46 | the retired rebuild suite (8 groups) | T3 tmux, 18 | KEEP as the single tmux end-to-end. Fix the case that accepts `absent` as a pass for the long socket. Move remote.sh's source grep of rebuild.sh `COCKPIT_SESSIONS` here as a behaviour case. |
 | 47 | the retired tmux-env suite (8) | T2 tmux, 12 | KEEP. Run it on the shared server and shorten the 10×0.3 s poll. |
-| 48 | the retired cockpit-remote suite (10); test-cockpit-watcher-owner.sh (8) | T2: 1 + 3 | KEEP both. Remote: assert the dialer's rc, which is computed and never checked. The exec-bit and inventory greps move to T0. |
 
 ## 4. Duplicate clusters
 

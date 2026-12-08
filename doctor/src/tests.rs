@@ -1982,20 +1982,6 @@ fn operator_channel_missing_inotify_warns_when_not_operated() {
         .any(|l| l.level == Level::Warn && l.msg.contains("inotifywait")));
 }
 
-#[test_id(tp7f6jl)]
-#[test]
-fn operator_channel_hunk_checked_only_when_configured() {
-    let f = Fake::default();
-    f.which
-        .borrow_mut()
-        .insert("inotifywait".into(), "bin/inotifywait".into());
-    f.set("COCKPIT_SESSIONS", "chat hunk");
-    let out = check_operator_channel(&f);
-    assert!(out
-        .iter()
-        .any(|l| l.level == Level::Fail && l.msg.contains("hunk")));
-}
-
 // ============================================================================ concierge singleton
 
 #[test_id(tx9actj)]

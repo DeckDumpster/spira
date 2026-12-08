@@ -336,9 +336,9 @@ mod tests {
     #[test]
     fn an_off_row_is_refused() {
         let rows = vec![Row {
-            name: "view".into(),
+            name: "pages".into(),
             kind: Kind::Off,
-            target: "@SPIRA_VIEW@".into(),
+            target: "@SPIRA_WIKI@".into(),
             health: String::new(),
         }];
         let rc = cmd_tail(
@@ -348,7 +348,7 @@ mod tests {
             crate::filter::DEFAULT,
             0,
             &TailArgs {
-                name: "view",
+                name: "pages",
                 all: false,
                 takeover: false,
                 from_start: false,
@@ -386,13 +386,13 @@ mod tests {
         let target = d.join("watched.log");
         std::fs::write(&target, "line\n").unwrap();
         let rows = vec![Row {
-            name: "view".into(),
+            name: "pages".into(),
             kind: Kind::Log,
             target: target.to_str().unwrap().into(),
             health: String::new(),
         }];
         std::fs::create_dir_all(paths::watchd_dir(&run)).unwrap();
-        let lockf = paths::tail_lockfile(&run, "view");
+        let lockf = paths::tail_lockfile(&run, "pages");
         let mut first = lock::try_lock(&lockf).unwrap().unwrap();
         lock::record_holder(&mut first).unwrap();
 
@@ -403,14 +403,14 @@ mod tests {
             crate::filter::DEFAULT,
             0,
             &TailArgs {
-                name: "view",
+                name: "pages",
                 all: false,
                 takeover: false,
                 from_start: false,
             },
         );
         assert_eq!(rc, 3);
-        let why = second_reader_refusal("view", &lock::read_holder_pid(&lockf));
+        let why = second_reader_refusal("pages", &lock::read_holder_pid(&lockf));
         assert!(
             why.contains(&format!("pid {}", std::process::id())) && why.contains("--takeover"),
             "{why}"

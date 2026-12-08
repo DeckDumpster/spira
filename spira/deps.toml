@@ -295,14 +295,6 @@ version_probe = "inotifywait --version"
 absent = "no mail is delivered to registered readers mid-session — escalations and verdict replies wait for the next session start."
 
 [[dep]]
-name = "hunk"
-tier = "operator"
-provider = "spira-env"
-purpose = "the review pane: designs and diffs are read and commented on in hunk (npm hunkdiff, needs node)"
-version_min = ""
-version_probe = "hunk --version"
-
-[[dep]]
 name = "terraform"
 tier = "dev"
 provider = "spira-env"

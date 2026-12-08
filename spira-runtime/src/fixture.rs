@@ -77,7 +77,6 @@ pub fn lookup(secs: &'static str) -> impl Fn(&str) -> Result<String, String> {
             | "SPIRA_RUNTIME_PUBLISH_BACKLOG_RECHECK_SECS"
             | "SPIRA_RUNTIME_OVERRIDES_SECS"
             | "SPIRA_RUNTIME_READINESS_DEPENDENTS_SECS"
-            | "SPIRA_RUNTIME_VIEW_SECS"
             | "SPIRA_LOCAL_BACKLOG_COUNT"
             | "SPIRA_LOCAL_BACKLOG_AGE"
             | "SPIRA_RUNTIME_BEAD_SWEEP_SECS"
@@ -99,8 +98,6 @@ pub fn lookup(secs: &'static str) -> impl Fn(&str) -> Result<String, String> {
             | "SPIRA_FLOW_BASELINE_HOURS"
             | "SPIRA_FLOW_REWORK_WINDOW_HOURS" => "0.5",
             "SPIRA_SCOPE_LABEL" => "q",
-            "SPIRA_VIEW" => "bin/view",
-            "SPIRA_VIEW_SESSION" => "pit",
             "SPIRA_RUNTIME_SOCKET" => "d/control.sock",
             "SPIRA_UNITS" => "scripted",
             "SPIRA_VICTORIALOGS_URL" => "http://127.0.0.1:19428",
@@ -130,10 +127,10 @@ fn row_declares(k: &str) -> bool {
         || crate::tasks::all().any(|t| t.keys.iter().any(|ks| ks.contains(&k)))
 }
 
-/// The fixture's task modes: `design-asks` and `view` observe, and every other task acts.
+/// The fixture's task modes: `design-asks` observes, and every other task acts.
 fn fixture_modes() -> String {
     let mode = |n: &str| {
-        if n == "design-asks" || n == "view" {
+        if n == "design-asks" {
             "observe"
         } else {
             "act"

@@ -1,4 +1,4 @@
-//! The operator's comments in the Margin reader become mail to the Concierge, his Publish a `cr unseal`.
+//! The operator's comments in the Margin reader are published on `review/<id>`, their Publish a `cr unseal`.
 //! Driven by `margin.changed`; the boot timer only sweeps failed acts for another try.
 //! Topics: a condition, retained on `watch/margin-comments/all` while an overdue feed is
 //! unreachable; a dropped act is an event on `watch/margin-comments/event`.

@@ -1153,6 +1153,7 @@ const RUNTIME_STANDALONE_TESTS: &[&str] = &[
     "cockpit_tiers_idle",
     "fixture_door_after_early_reader",
     "intake_gh_quiet_observe",
+    "margin_review_topic",
     "persona_ops_brief",
     "publish_observe_open_prs",
     "queue_step_observe_carry",

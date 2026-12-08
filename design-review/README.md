@@ -1,10 +1,11 @@
 # design-review
 
-`design-review` posts one design page from the operator's wiki to the Margin reader so the operator can
-comment on it line by line, and keeps that page and its reader collection paired across revisions. Each
+`design-review` puts one design page from the operator's wiki in front of the operator, in the Margin reader
+or in a claude.ai doc, and says what becomes of it on the retained topic `review/<key>`. In Margin each
 revision of the page becomes a new version of the same document, so earlier comments keep their place. It
 is run by hand by the operator's session; no unit or other program starts it. It calls the reader through
-`margin-client` and reads the page from the wiki directory.
+`margin-client`, reads the page from the wiki directory, publishes through `spira-pub` and keeps the last
+comment seen in the lifecycle store.
 
 ## Interface
 
@@ -12,21 +13,31 @@ One program. Arguments are named; a positional argument is refused.
 
 | Verb | Effect |
 |---|---|
-| `design-review post --page <path>` | First time: post the page as a collection, with the cover note read from standard input, and print its URL. Later: post the page's new text as a new version |
-| `design-review reply --page <path> --thread <id>` | Post standard input as a reply in that thread and print the comment's URL |
-| `design-review close --page <path>` | Close the page's collection |
+| `design-review post --page <path>` | First time: post the page as a collection, with the cover note read from standard input, and print its URL. Later: post the page's new text as a new version. Says `opened` |
+| `design-review post --page <path> --doc <link>` | Open the page for review in that claude.ai doc, with the ask read from standard input. Nothing is posted to Margin. Says `opened` |
+| `design-review reply --page <path> --thread <id>` | Post standard input as a reply in that Margin thread and print the comment's URL |
+| `design-review comment --page <path> --id <id> --author <who> --anchor <text>` | Say a comment read off the review (its text on standard input) and record it as the last seen |
+| `design-review seen --page <path>` | The last comment recorded, or `none` |
+| `design-review verdict --page <path> --approved\|--closed [--last-comment <id>\|--no-comments]` | End the review: close its Margin collection and say the verdict. A doc review needs one of the last two flags, matching the record |
+| `design-review close --page <path>` | `verdict --closed` for a Margin review; refused for a doc review |
 | `design-review status` | One line per posted page: page, state, version, URL, time posted |
+
+`<key>` is the page path with `/` replaced by `__`.
 
 `--page` is a path relative to the wiki root and must lie under its `wiki/` directory.
 
-Configuration keys: `SPIRA_WIKI` (the wiki root), `SPIRA_RUN` (the run directory), and `SPIRA_MARGIN_URL`
-and `SPIRA_MARGIN_TOKEN_FILE`, read by `margin-client`.
+Configuration keys: `SPIRA_WIKI` (the wiki root), `SPIRA_RUN` (the run directory), `SPIRA_MARGIN_URL`
+and `SPIRA_MARGIN_TOKEN_FILE`, read by `margin-client`, and the keys `spira-pub` and the store client read.
 
 ## State it owns
 
-`<run>/design-review/<page with "/" replaced by "__">.json`: one record per page, written by rename. It
-holds the page path, collection id, document id, current version, URL, the SHA-256 of the text last posted,
-the state (`open` or `closed`) and the time posted in milliseconds.
+`<run>/design-review/<key>.json`: one record per page, written by rename. It holds the page path, surface
+(`margin` or `doc`), ask, collection id, document id (both empty for a doc), current version, URL, the
+SHA-256 of the text last posted, the state (`open`, `approved` or `closed`) and the time posted in
+milliseconds.
+
+In the lifecycle store, one `review-seen` fact per comment said, under `review:<key>:<8 hex of the doc
+link>`; the newest is the last comment seen. A new doc for the same page starts its own.
 
 ## How it works
 
@@ -36,12 +47,16 @@ the state (`open` or `closed`) and the time posted in milliseconds.
 |---|---|
 | Open, same hash | Nothing is posted; the URL is printed again |
 | Open, different hash | The text is posted as a new version of the recorded document; the record takes the new version and hash |
-| None, or closed | A new collection is created holding the page as one document of kind `prose`. The title is the page's first `# ` heading, or its file name. The cover note must be non-empty |
+| None, approved or closed | A new collection is created holding the page as one document of kind `prose`. The title is the page's first `# ` heading, or its file name. The cover note must be non-empty |
 
 After creating a collection it reads the collection back to learn the document's id and version, and writes
 the record. `reply` fetches the thread, checks that it stands on the recorded document, and posts the reply
-not held, so the operator sees it at once. `close` closes the collection in the reader and marks the record
-`closed`; a later `post` of that page starts a new collection.
+not held, so the operator sees it at once. `verdict` closes the collection in the reader, says the verdict
+and marks the record; a later `post` of that page starts a new review.
+
+A comment is said before it is recorded, so a record is evidence it was published. A verdict on a doc review
+is refused unless the comment it names is the recorded one: a comment on a claude.ai doc reaches nothing on
+its own, and an approval must be of the doc as commented.
 
 ## How it fails
 
@@ -49,8 +64,14 @@ Every refusal is one line on standard error beginning `design-review: `. The tex
 
 | Trigger | Message | Exit | What clears it |
 |---|---|---|---|
-| No verb | `no command; use one of post, reply, close, status (see -h)` | 2 | A verb |
-| Unknown verb | ``unknown command `<x>`; the commands are post, reply, close, status (see -h)`` | 2 | A listed verb |
+| No verb | `no command; use one of post, reply, comment, seen, verdict, close, status (see -h)` | 2 | A verb |
+| Unknown verb | ``unknown command `<x>`; the commands are post, reply, comment, seen, verdict, close, status (see -h)`` | 2 | A listed verb |
+| `post` of a page open on the other surface | `<page> is open as a <surface> review; give it its verdict before posting it as a <other> one` | 2 | `verdict` first |
+| A verdict on a doc review with neither read flag | `a verdict on a doc review needs the read of its comments: …` | 2 | Reading the doc and its comments |
+| The read flag disagrees with the record | `the read is not recorded: this verdict read through <x>, the store records <y> on <page>; …` | 2 | `comment` for each comment read |
+| `close` of a doc review | ``a doc review is closed by `verdict --closed` with the read of its comments`` | 2 | `verdict --closed` |
+| `comment` or `verdict` on a review that is not open | `<page> has no open review; its last one is <state>` | 2 | `post` |
+| The broker does not take an event | `posted, but review/<key> was not published: …; run the same post again`, or `review/<key> was not published: …` | 1 | The broker; run the verb again |
 | Unknown flag | ``unknown flag `<flag>` for `design-review <verb>` (see -h)`` | 2 | A flag the verb takes |
 | A positional argument | ``positional argument `<arg>` is not accepted; name it: `--page <arg>` `` | 2 | Naming it |
 | `--page` missing | `--page <path under the wiki> is required` | 2 | Giving `--page` |
@@ -75,8 +96,8 @@ the record.
 ## How it is tested
 
 Unit tests in `src/tests.rs` run each verb through `run` with a temporary wiki and run directory,
-`FakeMargin` in place of the reader, and a virtual clock. They assert how many collections and versions
-were posted, the record written, and each refusal. There is no integration target and no test against a
-live reader; the wire format is covered in `margin-client`.
+`FakeMargin` in place of the reader, and a virtual clock. `tests/review_topics.rs` runs the verbs against a
+real broker and control store: what each says, and that a doc verdict waits for the comment read. There is
+no test against a live reader; the wire format is covered in `margin-client`.
 
 See the group document: [Cockpit](../docs/components/cockpit.md).

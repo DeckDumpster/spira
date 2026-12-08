@@ -86,7 +86,7 @@ except Exception: print("")' 2>/dev/null)"
 # for a reader. It does not wait on WATCHD or a manifest. SPIRA_CONCIERGE is exported only by
 # concierge.sh's own launcher, so every other session on the box gets none of this.
 if [ -n "${SPIRA_CONCIERGE:-}" ]; then
-    _standing='watch/# ask/# mail/concierge/# alarm/# round/# session/+/age/# test/+/red duty/concierge/#'
+    _standing='watch/# ask/# mail/concierge/# alarm/# round/# session/+/age/# test/+/red duty/concierge/# review/#'
     _batched='pr/# issue/#'
     _batch=10m
     _sub="$(command -v spira-sub || printf spira-sub)"

@@ -7,7 +7,7 @@
 //! is invoked by bare name on the launcher `PATH`, exactly as `install.sh` did — none of
 //! them are this bead's scope.
 //!
-//! usage: spira-install [<instance>] [--dry-run] [--ephemeral] [--laptop] [--skip-build]
+//! usage: spira-install [<instance>] [--dry-run] [--ephemeral] [--skip-build]
 //!                       [--no-session-hook] [--system-user] [--proc-starts]
 //!                       [--channel-plugin]
 //!   --ephemeral skips the session hook and the channel plugin, which both write the client's
@@ -35,7 +35,6 @@ struct Opts {
     instance: Option<String>,
     dry: bool,
     ephemeral: bool,
-    laptop: bool,
     skip_build: bool,
     no_session_hook: bool,
     system_user: bool,
@@ -48,7 +47,6 @@ fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<Opts, Strin
         instance: None,
         dry: false,
         ephemeral: false,
-        laptop: false,
         skip_build: false,
         no_session_hook: false,
         system_user: false,
@@ -59,7 +57,6 @@ fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<Opts, Strin
         match a.as_str() {
             "--dry-run" | "--dry" => o.dry = true,
             "--ephemeral" => o.ephemeral = true,
-            "--laptop" => o.laptop = true,
             "--skip-build" => o.skip_build = true,
             "--no-session-hook" => o.no_session_hook = true,
             "--system-user" => o.system_user = true,
@@ -1489,46 +1486,6 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
 
     // ---- phase 6: cockpit -------------------------------------------------------------------
     phase("phase 6: cockpit");
-    let home = nonempty_env("SPIRA_HOME").unwrap_or_default();
-    let release_dir = Path::new(&home)
-        .parent()
-        .map(|p| p.to_path_buf())
-        .unwrap_or_default();
-    let cockpit_dir = release_dir.join("cockpit/remote");
-    let link_root = match nonempty_env("SPIRA_RELEASES").map(|r| PathBuf::from(r).join("current")) {
-        Some(cur) if cur.exists() => cur.join("cockpit/remote"),
-        _ => cockpit_dir.clone(),
-    };
-    let bin_dir = nonempty_env("HOME")
-        .map(|h| PathBuf::from(h).join(".local/bin"))
-        .unwrap_or_default();
-    for prog in ["cockpit", "cockpit-remote"] {
-        let found = cockpit_dir.join(prog);
-        let src = link_root.join(prog);
-        let link = bin_dir.join(prog);
-        if !found.is_file() {
-            eprintln!(
-                "  WARN: {prog} not found at {} — {} NOT linked",
-                found.display(),
-                link.display()
-            );
-            continue;
-        }
-        if std::fs::read_link(&link).map(|t| t == src).unwrap_or(false) {
-            skip(&format!("{} -> {}", link.display(), src.display()));
-            continue;
-        }
-        if opts.dry {
-            would(&format!("link: {} -> {}", link.display(), src.display()));
-        } else {
-            let _ = std::fs::create_dir_all(&bin_dir);
-            let _ = std::fs::remove_file(&link);
-            if std::os::unix::fs::symlink(&src, &link).is_ok() {
-                info(&format!("linked {} -> {}", link.display(), src.display()));
-                changes += 1;
-            }
-        }
-    }
     if which_prog("tmux").is_some()
         && spira_config::bounded::bounded("tmux")
             .args(["list-panes", "-a"])

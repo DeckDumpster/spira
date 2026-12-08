@@ -293,6 +293,8 @@ pub struct Ports {
     pub registry: Box<dyn Registry>,
     pub config: Config,
     pub env_seed: Option<String>,
+    /// Where `review/<number>` is said.
+    pub say: spira_pub::review::Say,
 }
 
 /// An in-memory tree for tests and simulation.

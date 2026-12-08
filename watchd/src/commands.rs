@@ -450,12 +450,12 @@ mod tests {
     fn status_marks_off_rows_with_dashes_and_lists_them_not_installed() {
         let d = TempDir::new("watchd-cmd");
         let c = ctx(d.path().to_str().unwrap());
-        let rows = vec![row("view", Kind::Off, "@SPIRA_VIEW@", "")];
+        let rows = vec![row("pages", Kind::Off, "@SPIRA_WIKI@", "")];
         let ops = Fake::default();
         let out = cmd_status(&rows, &ops, &c, false);
-        assert!(out.contains("view"), "{out}");
+        assert!(out.contains("pages"), "{out}");
         assert!(out.contains("NOT INSTALLED"), "{out}");
-        assert!(out.contains("@SPIRA_VIEW@ is not set"), "{out}");
+        assert!(out.contains("@SPIRA_WIKI@ is not set"), "{out}");
     }
 
     #[test_id(tflhapv)]
