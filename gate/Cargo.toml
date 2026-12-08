@@ -50,6 +50,11 @@ path = "tests/yield_topic.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "spawn_tally_reuse"
+path = "tests/spawn_tally_reuse.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "input_trees"
 path = "tests/input_trees.rs"
 required-features = ["integration"]
@@ -77,9 +82,4 @@ required-features = ["integration"]
 [[test]]
 name = "fence_checkout"
 path = "tests/fence_checkout.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "spawn_tally_reuse"
-path = "tests/spawn_tally_reuse.rs"
 required-features = ["integration"]
