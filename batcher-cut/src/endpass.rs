@@ -378,7 +378,7 @@ impl<M: Menders> Menders for &mut M {
         (**self).now()
     }
     fn sleep(&mut self, secs: i64) {
-        (**self).sleep(secs) // clock-safe: forwards to the wrapped clock
+        (**self).sleep(secs)
     }
     fn rows(&mut self) -> Result<Vec<Row>, String> {
         (**self).rows()
@@ -887,7 +887,7 @@ mod tests {
             self.inner.now()
         }
         fn sleep(&mut self, secs: i64) {
-            self.inner.sleep(secs) // clock-safe: Fake's virtual clock
+            self.inner.t += secs;
         }
         fn rows(&mut self) -> Result<Vec<Row>, String> {
             self.reads += 1;
