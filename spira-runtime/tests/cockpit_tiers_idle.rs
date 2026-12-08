@@ -107,8 +107,6 @@ fn rig(name: &str) -> Rig {
 
     let map = spira_config::process::fixture_repo_map(dir.path(), &["spira"]);
     let text = |p: &std::path::Path| p.display().to_string();
-    // The status files are touched once per 60 s tier interval: an hour keeps that touch out of
-    // the idle passes however slow the box.
     let toml = spira_config::process::fixture_toml(
         dir.path(),
         &[
@@ -119,7 +117,6 @@ fn rig(name: &str) -> Rig {
             ("SPIRA_LC_SOCKET", &text(&socket)),
             ("SPIRA_BROKER_SOCKET", &text(broker.socket())),
             ("SPIRA_VICTORIALOGS_URL", ""),
-            ("SPIRA_RUNTIME_COCKPIT_TIER_60S_SECS", "3600"),
         ],
     );
     let home = spira_config::process::fixture_home();

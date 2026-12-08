@@ -238,8 +238,8 @@ Read more: [messaging and law](components/messaging-and-law.md), [foundations](c
 
 The control store's file is at the path named by `SPIRA_LC_STORE_PATH`, the planning store's data
 directory at the one named by `SPIRA_DOLT_DATA`, and the round machine pool's state under
-`SPIRA_ROUND_VM_STATE_DIR`. Sockets, the ops document `snapshot.json` and per-session status files live in
-the user's runtime directory, which is memory-backed. In each repository, a bead's branch is `spira/<bead>`
+`SPIRA_ROUND_VM_STATE_DIR`. Sockets and the ops document `snapshot.json` live in the user's runtime
+directory, which is memory-backed. In each repository, a bead's branch is `spira/<bead>`
 and finished branches are archived under `refs/archive/`.
 
 Only `hel` may delete a worktree or a bead branch. Its single path refuses while anyone holds the worktree

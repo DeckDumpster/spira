@@ -683,6 +683,9 @@ mod tests {
         let paths = p("r/spira-releases/current");
         let mut doc = json!({});
         install_bypassing_exec_check(&mut doc, &paths);
+        let (lines, ok) = status(&doc, &paths);
+        assert!(ok, "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("statusLine")), "{lines:?}");
         for (command, want, ok) in [
             (OLD_METER, "  STALE   statusLine", false),
             (
