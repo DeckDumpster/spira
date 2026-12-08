@@ -58,6 +58,12 @@ mender reads; none of them ejects anyone.
 | mended | the round is rebuilt on the mended tips |
 | environment, unsure, or none | the round is held and nobody is charged |
 
+A mender row the deadline expired gave no answer, but its mender may have left a commit on a member's
+branch. `RoundOps::carry_expired_mend` takes such a branch head as that member's tip, the round is rebuilt
+and the red is run again; a red that is still red goes to a mender like any other. A head is taken only if
+it was committed after the row was picked up, is built on the tip the round holds, and needs no ask. With no
+branch moved the round is held.
+
 If the base moved under a pass, `RoundOps::base_moved` rebuilds the round on the new base once.
 `attribute_round` ends with a `RoundEnd`:
 

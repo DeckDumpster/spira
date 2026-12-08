@@ -162,6 +162,14 @@ impl Answer {
     }
 }
 
+/// What the mender rows that ran out of time left on the members' branches.
+#[derive(Debug, Default)]
+pub struct Carried {
+    /// The rows that expired: the rerun on `tips` decides them.
+    pub reds: Vec<String>,
+    pub tips: BTreeMap<Id, String>,
+}
+
 /// Everything the round does besides running suites.
 pub trait RoundOps {
     fn eject(&mut self, member: &Member, suites: &[String], owner: bool) -> Result<(), String>;
@@ -220,6 +228,15 @@ pub trait RoundOps {
     /// Each member's tip a mend of this round left on its branch.
     fn mended_tips(&mut self, _members: &[Member]) -> Result<BTreeMap<Id, String>, String> {
         Ok(BTreeMap::new())
+    }
+    /// For those of `reds` whose mender row expired: each member's branch head that moved past
+    /// its round tip after the row was picked up, recorded as the round's tip for that member.
+    fn carry_expired_mend(
+        &mut self,
+        _reds: &[&str],
+        _members: &[Member],
+    ) -> Result<Carried, String> {
+        Ok(Carried::default())
     }
     /// Where a mender leaves its rerun requests and the round answers them.
     fn probe_dir(&self) -> Option<std::path::PathBuf> {
@@ -628,6 +645,18 @@ fn held<O: RoundOps>(ops: &mut O, members: &[Member], why: &str) -> RoundEnd {
     RoundEnd::Faulted(why)
 }
 
+/// Moves each member named in `tips` to it; true when any tip changed.
+fn take_tips(members: &mut [Member], tips: &BTreeMap<Id, String>) -> bool {
+    let mut moved = false;
+    for m in members {
+        if let Some(tip) = tips.get(&m.id).filter(|t| **t != m.tip) {
+            m.tip = tip.clone();
+            moved = true;
+        }
+    }
+    moved
+}
+
 /// Every red of a round comes through here: its mender is asked, and what it answers is done.
 /// `Err` is how the round ends. Returns leave first; any red with no answer to execute then
 /// holds the round.
@@ -661,14 +690,18 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
     }
     let mut returned: BTreeMap<Id, (Vec<String>, Vec<String>)> = BTreeMap::new();
     let mut flips: Vec<(String, String)> = vec![];
-    let mut unjudged: Vec<String> = vec![];
+    // Each with its mender row when the mender gave no verdict on it.
+    let mut unjudged: Vec<(Option<&str>, String)> = vec![];
     let mut mended = false;
     for (red, answer) in answers {
         let name = &red.name;
         let said = match answer {
             Ok(said) => said,
             Err(why) => {
-                unjudged.push(format!("{name} red: its mender gave no answer ({why})"));
+                unjudged.push((
+                    Some(mender_row(name)),
+                    format!("{name} red: its mender gave no answer ({why})"),
+                ));
                 continue;
             }
         };
@@ -684,7 +717,10 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
                     .filter(|id| members.iter().any(|m| &m.id == *id))
                     .collect();
                 if named.is_empty() {
-                    unjudged.push(format!("{what}, naming no member of this round"));
+                    unjudged.push((
+                        said.members.is_empty().then(|| mender_row(name)),
+                        format!("{what}, naming no member of this round"),
+                    ));
                 }
                 for id in named {
                     let (suites, why) = returned.entry(id.clone()).or_default();
@@ -701,10 +737,13 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
                 .filter(|ids| ids.len() <= MAX_FLIP_TESTS)
             {
                 Some(ids) => flips.extend(flips_with(ids, &said.diagnosis)),
-                None => unjudged.push(format!("{what}, with no test the registry can disable")),
+                None => unjudged.push((
+                    None,
+                    format!("{what}, with no test the registry can disable"),
+                )),
             },
             Said::Mended => mended = true,
-            Said::Environment | Said::Unsure => unjudged.push(what),
+            Said::Environment | Said::Unsure => unjudged.push((None, what)),
         }
     }
     let names: Vec<&str> = reds.iter().map(|r| r.name.as_str()).collect();
@@ -757,21 +796,24 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
             return Ok(Err(RoundEnd::FlipLimit { tests }));
         }
         if let Err(e) = ops.disable_flips(&flips) {
-            unjudged.push(format!(
-                "cannot disable the flip {}: {e}",
-                disabled.join(", ")
+            unjudged.push((
+                None,
+                format!("cannot disable the flip {}: {e}", disabled.join(", ")),
             ));
         }
     }
     let mut moved = !out.is_empty();
+    let silent: Vec<&str> = unjudged.iter().filter_map(|(row, _)| *row).collect();
+    if !silent.is_empty() {
+        let carried = ops.carry_expired_mend(&silent, &rest)?;
+        if take_tips(&mut rest, &carried.tips) {
+            moved = true;
+            unjudged.retain(|(row, _)| !row.is_some_and(|r| carried.reds.iter().any(|c| c == r)));
+        }
+    }
     if mended {
         let tips = ops.mended_tips(&rest)?;
-        for m in &mut rest {
-            if let Some(tip) = tips.get(&m.id).filter(|t| **t != m.tip) {
-                m.tip = tip.clone();
-                moved = true;
-            }
-        }
+        moved |= take_tips(&mut rest, &tips);
     }
     // A held tree carries what was executed; one nothing moved keeps its head, and so stays held.
     if moved || (mended && unjudged.is_empty()) {
@@ -783,7 +825,8 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
         }
     }
     if !unjudged.is_empty() {
-        return Ok(Err(held(ops, &rest, &unjudged.join("; "))));
+        let why: Vec<String> = unjudged.into_iter().map(|(_, why)| why).collect();
+        return Ok(Err(held(ops, &rest, &why.join("; "))));
     }
     Ok(Ok(Judged {
         members: rest,
@@ -1296,6 +1339,9 @@ mod tests {
         mid_pass: Vec<Failure>,
         adds: Vec<(&'static str, &'static str)>,
         graph: Option<PackageGraph>,
+        /// The rows that expired, and the tips their members' branches have moved to.
+        expired: Vec<&'static str>,
+        moved_branches: BTreeMap<Id, String>,
     }
 
     impl Ops {
@@ -1407,6 +1453,20 @@ mod tests {
         }
         fn mended_tips(&mut self, _: &[Member]) -> Result<BTreeMap<Id, String>, String> {
             Ok(self.tips.clone())
+        }
+        fn carry_expired_mend(
+            &mut self,
+            reds: &[&str],
+            _: &[Member],
+        ) -> Result<Carried, String> {
+            Ok(Carried {
+                reds: reds
+                    .iter()
+                    .filter(|r| self.expired.contains(r))
+                    .map(|r| r.to_string())
+                    .collect(),
+                tips: self.moved_branches.clone(),
+            })
         }
     }
 
@@ -1679,6 +1739,63 @@ mod tests {
             nobody_leaves(&ops);
             assert_eq!(f.reran, 0, "{row}");
         }
+    }
+
+    fn expired_row(moved: &[(&str, &str)]) -> Ops {
+        Ops {
+            expired: vec!["test-a.sh"],
+            moved_branches: moved
+                .iter()
+                .map(|(m, t)| (m.to_string(), t.to_string()))
+                .collect(),
+            ..Ops::saying("test-a.sh", said(Outcome::Returned, &[], "early diagnosis"))
+        }
+    }
+
+    #[test_id(t6okj3e)]
+    #[test]
+    fn a_fix_left_on_a_member_branch_by_an_expired_mender_is_verified_and_lands_uncharged() {
+        let mut f = Fake::of(vec![red(&["test-a.sh"])]);
+        let mut ops = expired_row(&[("m2", "m2-late-mend")]);
+        let end = run(&mut f, &mut ops, three());
+        assert_eq!(
+            ops.rebuilt[0][1],
+            ("m2".to_string(), "m2-late-mend".to_string())
+        );
+        assert_eq!(
+            f.mains[1],
+            (MainKind::Verify, vec!["test-a.sh".to_string()])
+        );
+        assert_eq!(landed(&end), ["m1", "m2", "m3"]);
+        nobody_leaves(&ops);
+        assert!(ops.incidents.is_empty(), "{:?}", ops.incidents);
+    }
+
+    #[test_id(tky6dhp)]
+    #[test]
+    fn an_expired_mender_whose_member_branches_did_not_move_holds_the_round_at_its_tips() {
+        let mut f = Fake::of(vec![red(&["test-a.sh"])]);
+        let mut ops = expired_row(&[]);
+        let why = held_why(run(&mut f, &mut ops, three()));
+        assert!(why.contains("naming no member"), "{why}");
+        assert_eq!(f.mains.len(), 1, "nothing changed, so nothing is run again");
+        assert!(ops.rebuilt.is_empty(), "{:?}", ops.rebuilt);
+        assert_eq!(ops.incidents[0].0, "unattributed");
+        nobody_leaves(&ops);
+    }
+
+    #[test_id(t6x63ev)]
+    #[test]
+    fn a_moved_branch_does_not_answer_a_red_whose_mender_row_did_not_expire() {
+        let mut f = Fake::of(vec![red(&["test-a.sh", "test-b.sh"])]);
+        let mut ops = expired_row(&[("m2", "m2-late-mend")]);
+        let why = held_why(run(&mut f, &mut ops, three()));
+        assert!(
+            why.contains("test-b.sh") && !why.contains("test-a.sh"),
+            "{why}"
+        );
+        assert_eq!(f.mains.len(), 1);
+        nobody_leaves(&ops);
     }
 
     #[test_id(tpvdr00)]

@@ -823,6 +823,86 @@ impl drive::RoundOps for LiveOps<'_> {
         Ok(tips)
     }
 
+    fn carry_expired_mend(
+        &mut self,
+        reds: &[&str],
+        members: &[Member],
+    ) -> Result<drive::Carried, String> {
+        let Some(batch) = self.batch else {
+            return Ok(Default::default());
+        };
+        let pass = self.mend_pass.get();
+        let rows: Vec<endpass::Row> = endpass::all_rows(self.env, batch)?
+            .into_iter()
+            .filter(|r| r.pass == pass && r.expired && reds.contains(&r.suite.as_str()))
+            .collect();
+        if rows.is_empty() {
+            return Ok(Default::default());
+        }
+        let ids: Vec<String> = members.iter().map(|m| m.id.clone()).collect();
+        let reply = io::lcq(
+            self.env,
+            &[
+                "mending",
+                "tips",
+                "--batch",
+                batch,
+                "--beads",
+                &ids.join(","),
+            ],
+        )?;
+        let recorded = endpass::mended_tips(&reply, &ids, members)?;
+        let found = batcher_cut::expired::moved_branches(
+            &self.repo.path,
+            &self.start_sha,
+            &rows,
+            members,
+            &recorded,
+        )?;
+        for why in &found.left {
+            println!("batcher {}: expired mend not taken: {why}", self.repo.name);
+        }
+        let mut tips = BTreeMap::new();
+        for m in found.moves {
+            let pass = pass.to_string();
+            let moved = format!("{}:{}:{}", m.bead, m.from, m.to);
+            let carried = io::lcq(
+                self.env,
+                &[
+                    "mending",
+                    "carry",
+                    batch,
+                    "--pass",
+                    &pass,
+                    "--suite",
+                    &m.suite,
+                    "--members",
+                    &moved,
+                    "--actor",
+                    "batcher",
+                ],
+            );
+            match carried {
+                Ok(_) => {
+                    println!(
+                        "batcher {}: {} is taken at {} from an expired mend of {batch} pass {pass} {}",
+                        self.repo.name, m.bead, m.to, m.suite
+                    );
+                    tips.insert(m.bead, m.to);
+                }
+                Err(why) => println!(
+                    "batcher {}: expired mend not taken: {} at {}: {why}",
+                    self.repo.name, m.bead, m.to
+                ),
+            }
+        }
+        self.mended |= !tips.is_empty();
+        Ok(drive::Carried {
+            reds: rows.into_iter().map(|r| r.suite).collect(),
+            tips,
+        })
+    }
+
     fn mender_returns(&self) -> Vec<batcher::mender::Failure> {
         let Some(batch) = self.batch else {
             return vec![];

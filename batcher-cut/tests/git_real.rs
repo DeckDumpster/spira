@@ -906,3 +906,92 @@ fn two_waiting_branches_that_append_to_one_list_are_cut_together_or_neither_and_
         "{text}"
     );
 }
+
+mod expired_mend {
+    use super::*;
+    use batcher_cut::endpass::Row;
+    use batcher_cut::expired::{moved_branches, Found, Move};
+
+    /// A base with the fence list, and member `sp-a` whose branch changed `a.rs`.
+    fn round(d: &Path) -> (String, Member) {
+        init(d);
+        fs::create_dir_all(d.join("spira")).unwrap();
+        fs::write(d.join("spira/mend-fences"), "# fences\ngate/\n").unwrap();
+        let base = commit(d, "base");
+        let tip = branch(d, "spira/sp-a", &[("a.rs", "one\n")]);
+        (base, member("sp-a", &tip))
+    }
+
+    fn mend(d: &Path, path: &str) -> String {
+        testkit::git(d, &["checkout", "-q", "spira/sp-a"]);
+        fs::write(d.join(path), "two\n").unwrap();
+        let tip = commit(d, "mend");
+        testkit::git(d, &["checkout", "-q", "main"]);
+        tip
+    }
+
+    fn made(d: &Path, rev: &str) -> i64 {
+        testkit::git(d, &["log", "-1", "--format=%ct", rev])
+            .parse()
+            .unwrap()
+    }
+
+    fn picked(at: i64) -> Row {
+        Row {
+            pass: 1,
+            suite: "unit-tests".into(),
+            state: "RETURNED".into(),
+            deadline: Some(at + 300),
+            diagnosis: String::new(),
+            returned: vec![],
+            ask_open: false,
+            picked_at: Some(at),
+            expired: true,
+        }
+    }
+
+    fn look(d: &Path, base: &str, m: &Member, at: i64) -> Found {
+        moved_branches(d, base, &[picked(at)], std::slice::from_ref(m), &BTreeMap::new()).unwrap()
+    }
+
+    #[test_id(t34aca5)]
+    #[test]
+    fn a_commit_made_after_the_pickup_is_taken_and_an_earlier_or_absent_one_is_not() {
+        let _env = testkit::env_read();
+        let dir = testkit::TempDir::new("expired-mend");
+        let d = dir.path();
+        let (base, m) = round(d);
+        assert_eq!(look(d, &base, &m, 0), Found::default(), "unmoved");
+        let to = mend(d, "a.rs");
+        let at = made(d, &to);
+        assert_eq!(
+            look(d, &base, &m, at).moves,
+            [Move {
+                bead: "sp-a".into(),
+                from: m.tip.clone(),
+                to,
+                suite: "unit-tests".into(),
+            }]
+        );
+        let earlier = look(d, &base, &m, at + 1);
+        assert!(earlier.moves.is_empty(), "{earlier:?}");
+        assert!(earlier.left[0].contains("before"), "{earlier:?}");
+    }
+
+    #[test_id(tuye1fk)]
+    #[test]
+    fn a_late_commit_that_needs_an_ask_or_leaves_the_round_tip_behind_is_not_taken() {
+        let _env = testkit::env_read();
+        let dir = testkit::TempDir::new("expired-mend-ask");
+        let d = dir.path();
+        let (base, m) = round(d);
+        mend(d, "elsewhere.rs");
+        let found = look(d, &base, &m, 0);
+        assert!(found.moves.is_empty(), "{found:?}");
+        assert!(found.left[0].contains("outside every member"), "{found:?}");
+        testkit::git(d, &["branch", "-f", "spira/sp-a", &base]);
+        let found = look(d, &base, &m, 0);
+        assert!(found.moves.is_empty(), "{found:?}");
+        assert!(found.left[0].contains("not built on"), "{found:?}");
+    }
+}

@@ -69,6 +69,9 @@ pub struct MendingRow {
     /// Every path reading and rerun the mender asked for, with its answer, in call order.
     #[serde(default)]
     pub probes: Vec<ProbeRecord>,
+    /// Returned by `Expire`: no verdict was given, unlike a `Return`.
+    #[serde(default)]
+    pub expired: bool,
     pub version: Version,
 }
 
@@ -195,6 +198,7 @@ impl MendingRow {
             awaiting_ask: None,
             returned: Vec::new(),
             probes: Vec::new(),
+            expired: false,
             version: 0,
         }
     }
@@ -438,6 +442,7 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
         }
         (MendingState::Mending, MendingEventKind::Expire { at }) if row.overdue(*at) => {
             new.state = MendingState::Returned;
+            new.expired = true;
             Outcome::applied(new)
         }
         _ => illegal(row, kind),
@@ -972,6 +977,32 @@ mod tests {
             None,
             "a waiting failure has no clock"
         );
+    }
+
+    #[test_id(ty48hpe)]
+    #[test]
+    fn a_mend_after_the_deadline_is_refused_and_only_an_expiry_marks_the_row_expired() {
+        let r = picked(1000);
+        assert_eq!(
+            refusal(&r, MendingEventKind::Mended { at: 1300 }),
+            Refusal::DeadlinePassed {
+                deadline: 1300,
+                at: 1300
+            }
+        );
+        assert_eq!(r.deadline, Some(1300));
+        let expired = step(&r, MendingEventKind::Expire { at: 1300 });
+        assert!(expired.expired && expired.returned.is_empty());
+        assert_eq!(expired.deadline, Some(1300));
+        let returned = step(
+            &r,
+            MendingEventKind::Return {
+                at: 1299,
+                diagnosis: "d".into(),
+                members: vec![],
+            },
+        );
+        assert!(!returned.expired);
     }
 
     #[test_id(tibwmbw)]
