@@ -266,10 +266,11 @@ fn p(p: &Path) -> String {
 }
 
 impl<'a> RealLib<'a> {
-    /// The streak just counted, on the bead's [`spira_pub::topics::NOVERDICTS`] topic.
+    /// The streak just counted, on the [`spira_pub::topics::NOVERDICTS`] topic of `key`: what
+    /// its counter is filed under, the bead or, host-wide, the reason.
     fn say_noverdict(
         &self,
-        id: &str,
+        key: &str,
         branch: &str,
         repo: &str,
         reason: &str,
@@ -281,7 +282,7 @@ impl<'a> RealLib<'a> {
             name: "landing-pass".into(),
         };
         let value = serde_json::json!({"branch": branch, "reason": reason, "outcome": outcome, "count": count, "at": unix_now()});
-        to.say(&spira_pub::topics::noverdict(repo, id), Some(&value));
+        to.say(&spira_pub::topics::noverdict(repo, key), Some(&value));
     }
 
     /// The store, in-process: the beads reader's client.
@@ -535,7 +536,7 @@ impl<'a> Lib for RealLib<'a> {
                 .unwrap_or(0)
                 + 1;
             let _ = crate::util::atomic_write(&file, &n.to_string());
-            self.say_noverdict(id, branch, repo, reason, outcome, n);
+            self.say_noverdict(reason, branch, repo, reason, outcome, n);
             let existing = std::fs::read_to_string(&branches_file).unwrap_or_default();
             if !existing.lines().any(|l| l == branch) {
                 let mut f = existing;
@@ -2403,9 +2404,17 @@ mod store_tests {
             "{value}"
         );
 
-        let files = crate::records::Files::new(t.path()).publishing(bus);
-        files.clear_noverdict("spira", "spira/sp-a");
+        let files = crate::records::Files::new(t.path());
+        files.clear_noverdict(&bus, "spira", "sp-a", "spira/sp-a");
         assert_eq!(broker.retained("gate/+/+/noverdict"), []);
+
+        lib.noverdict("sp-a", "spira/sp-a", "spira", "budget", "NO_VERDICT", "");
+        let held = broker.retained("gate/+/+/noverdict");
+        assert_eq!(
+            held.iter().map(|h| h.0.as_str()).collect::<Vec<_>>(),
+            ["gate/spira/budget/noverdict"],
+            "a host-wide streak is its class's, which no one bead's pass lifts"
+        );
     }
 
     #[test_id(tvwjyx6)]

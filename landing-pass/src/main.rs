@@ -169,7 +169,7 @@ fn pr() -> i32 {
         lc: None,
     };
     let procs = RealProcs { run: s.run.clone() };
-    let files = Files::new(&s.run).publishing(Default::default());
+    let files = Files::new(&s.run);
     let lib = RealLib {
         seam: SeamRunner {
             home: s.home.clone(),
@@ -295,7 +295,8 @@ fn land() -> i32 {
         lc_state: std::cell::OnceCell::new(),
         out: &out,
         gate_say: landing_pass::gateq::say_on(|| spira_pub::Publisher::new("landing-pass")),
-        files: Files::new(&s.run).publishing(Default::default()),
+        files: Files::new(&s.run),
+        bus: Default::default(),
         start,
         pid,
         swept: Cell::new(0),

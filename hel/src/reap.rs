@@ -915,7 +915,7 @@ fn destroy_branch_with_state(
 
 fn clear_counters(run: &Path, reaplog_path: &Path, id: &str, br: &str, repo: &Path) {
     let to = spira_pub::report::Reporter::new("hel");
-    let cleared = spira_pub::noverdict::clear(&to, run, || registered_name(repo), br);
+    let cleared = spira_pub::noverdict::clear(&to, run, || registered_name(repo), id, br);
     if !cleared.is_empty() {
         reaplog(
             reaplog_path,
@@ -933,10 +933,10 @@ fn clear_counters(run: &Path, reaplog_path: &Path, id: &str, br: &str, repo: &Pa
 fn registered_name(repo: &Path) -> Option<String> {
     let home = spira_config::resolve::locate_home_for_process().ok()?;
     let reg = spira_config::repos::Registry::from_env(std::env::vars().collect(), &home);
-    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let repo = repo.to_str()?;
     reg.all().into_iter().find(|n| {
         reg.root(n)
-            .is_some_and(|r| real(Path::new(&r)) == real(repo))
+            .is_some_and(|r| spira_config::repos::same_repo(&r, repo))
     })
 }
 

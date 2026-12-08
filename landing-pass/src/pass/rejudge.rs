@@ -147,7 +147,7 @@ impl Pass<'_> {
         self.note_gate_run(br, tip, &g);
         match g.outcome {
             GateOutcome::Fail => {
-                self.files.clear_noverdict(name, br);
+                self.files.clear_noverdict(&self.bus, name, id, br);
                 self.files.note_gate_judged(br);
                 self.settle_unjudged(name, br, tip, "fail");
                 let (step, message) = g.red_at();

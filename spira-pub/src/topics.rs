@@ -56,15 +56,16 @@ pub fn stop(scope: &str) -> String {
 /// verdict, at}`. Four levels, so [`GATE_JOBS`] does not read it as a job.
 pub const GATE_YIELDS: &str = "gate/+/yield/record";
 
-/// A bead's standing no-verdict streak, retained and cleared with its counters: `{branch, reason,
+/// A standing no-verdict streak, retained and cleared with its counters, keyed by the bead or, for
+/// a host-wide reason, by the reason: `{branch, reason,
 /// outcome, count, at}`.
 pub const NOVERDICTS: &str = "gate/+/+/noverdict";
 
-pub fn noverdict(repo: &str, bead: &str) -> String {
+pub fn noverdict(repo: &str, key: &str) -> String {
     format!(
         "gate/{}/{}/noverdict",
         crate::segment(repo),
-        crate::segment(bead)
+        crate::segment(key)
     )
 }
 

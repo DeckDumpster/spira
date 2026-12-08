@@ -220,7 +220,7 @@ cmd_record() {
         # would be a ratio of how many times each branch was gated.
         local seen; seen="$(get "$f" seen)" || seen=1
         case "$seen" in ''|*[!0-9]*) seen=1 ;; esac
-        sed -i "s/^seen=.*/seen=$((seen+1))/; s/^last=.*/last=$now/" "$f" 2>/dev/null && say "$f"
+        sed -i "s/^seen=.*/seen=$((seen+1))/; s/^last=.*/last=$now/" "$f" 2>/dev/null
         return 0
     fi
     { printf 'at=%s\n'      "$now"

@@ -12,11 +12,11 @@ pub fn clear(
     to: &Reporter,
     run: &Path,
     repo: impl FnOnce() -> Option<String>,
+    bead: &str,
     branch: &str,
 ) -> Vec<String> {
     let removed = spira_config::branch_key::clear_noverdict(run, branch);
     if !removed.is_empty() {
-        let bead = branch.rsplit('/').next().unwrap_or(branch);
         match repo() {
             Some(repo) => to.say(&topics::noverdict(&repo, bead), None),
             None => eprintln!(
