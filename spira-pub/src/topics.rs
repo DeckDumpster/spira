@@ -129,6 +129,9 @@ pub fn filter_selects(filter: &str, topic: &str) -> bool {
     )
 }
 
+/// Every gate job's topic: each of its moves is retained there.
+pub const GATE_JOBS: &str = "gate/+/+";
+
 /// The fields that make two state values of `topic` the same value; none means all of it. A
 /// restarted bridge says a bead's state again without who moved it or from where, and a round's
 /// event stands while its pass's progress moves beside it.

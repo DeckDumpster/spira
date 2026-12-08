@@ -289,7 +289,7 @@ pub static TASKS: &[Task] = &[
         files: watch_transitions::files,
         units: |_| vec![],
         forge: &[],
-        topics: &[],
+        topics: &[spira_pub::round::FILTER, spira_pub::topics::GATE_JOBS],
         period: None,
         effects: watch_transitions::EFFECTS,
         runners: &[
