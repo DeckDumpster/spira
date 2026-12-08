@@ -1147,6 +1147,7 @@ fn a_linked_binary_keeps_its_debug_sections_compressed_and_a_panic_still_names_f
 /// Targets of spira-runtime that stay beside its one `it` binary: each edits the process
 /// environment or counts process-wide state, which a binary shared by cargo's threads cannot hold.
 const RUNTIME_STANDALONE_TESTS: &[&str] = &[
+    "batcher_conflict",
     "batcher_cut_blockers",
     "batcher_image_build",
     "cadence_keys",
