@@ -678,13 +678,10 @@ mod tests {
         }
     }
 
-    fn heard(
-        q: GateQueue,
-    ) -> (
-        GateQueue,
-        std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>>,
-    ) {
-        let said: std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>> = Default::default();
+    type Heard = std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>>;
+
+    fn heard(q: GateQueue) -> (GateQueue, Heard) {
+        let said = Heard::default();
         let into = said.clone();
         (
             q.announcing(std::sync::Arc::new(move |t, p| {
