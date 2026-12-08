@@ -124,14 +124,19 @@ fn a_compile_whose_work_test_died_stops_holding_the_clock() {
     );
 }
 
-/// Holds time still until the session has said what it was given, then passes the cap.
+/// Holds time still until the session has said what it was given, then passes the cap. The
+/// launcher's first reading is its start, so it is 0 even if the session has already spoken.
 struct AfterItSpoke {
     log: PathBuf,
     asked: RefCell<Option<PathBuf>>,
+    started: Cell<bool>,
 }
 
 impl SessionClock for AfterItSpoke {
     fn now(&self) -> Duration {
+        if !self.started.replace(true) {
+            return Duration::ZERO;
+        }
         let spoke = std::fs::read_to_string(&self.log).is_ok_and(|l| l.ends_with(".\n"));
         secs(if spoke { 1000 } else { 0 })
     }
@@ -156,6 +161,7 @@ fn the_session_is_told_the_directory_its_clock_watches() {
     let clock = AfterItSpoke {
         log: spec.log.clone(),
         asked: RefCell::new(None),
+        started: Cell::new(false),
     };
     assert_eq!(RealLauncher.run_on(&spec, &Stop::default(), &clock), 124);
     let asked = clock.asked.into_inner().expect("the clock was asked");
