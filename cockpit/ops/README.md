@@ -85,8 +85,9 @@ script starts the `health` program; it prints the ops pane's tree and can be run
 its library modules are what other crates use.
 
 Units and callers: `cockpit.sh` runs `rebuild` and `layout ensure`. `systemd/cockpit-ensure.service` runs
-`layout ensure` as a oneshot, and the scheduler's `cockpit.ensure` task starts that unit. Once a minute
-(first after a two-minute boot delay) the task reads, without starting a program:
+`layout ensure` as a oneshot, and the scheduler's `cockpit.ensure` task starts that unit. On a look
+(the first after a two-minute boot delay, then when a watched input changes or its unit ends, at least a
+minute apart) the task reads, without starting a program:
 
 | Observed | Source |
 |---|---|
@@ -96,9 +97,9 @@ Units and callers: `cockpit.sh` runs `rebuild` and `layout ensure`. `systemd/coc
 | The modification times of two binaries | `<release>/bin/lc-view` and `<release>/bin/layout` |
 | Four configuration values | `COCKPIT_RIGHT_PCT`, `COCKPIT_MOUSE`, `COCKPIT_CLIPBOARD`, `COCKPIT_CLIENT_IDLE_SECS` |
 
-It starts the unit on its first tick, when that observation differs from the one the last start ran
-against, or when the last start is older than `COCKPIT_CLIENT_IDLE_SECS` (never when that is 0). A failed
-run is not retried until an observed input moves. The task reads no `/proc`; a change that ends
+It starts the unit on its first tick, and afterwards only when that observation differs from the one the
+last start ran against; elapsed time starts nothing. A failed run is not retried until an observed input
+moves. The task reads no `/proc`; a change that ends
 no process reaches it through the stamp. The `reconciler` crate's cockpit check reads the same two
 records and the installed hooks.
 
