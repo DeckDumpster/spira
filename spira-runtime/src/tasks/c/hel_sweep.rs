@@ -1105,9 +1105,9 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
     }
 }
 
-/// What the observe reads off the disk: the halt stamp, the holder records, the repository map and each worktree directory.
+/// What the observe reads off the disk: the holder records, the repository map and each worktree directory.
 pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
-    let mut files = vec![s.world.run_dir.join("world.halted")];
+    let mut files = vec![];
     files.extend(
         hel::reap::HOLDER_RECORDS
             .iter()

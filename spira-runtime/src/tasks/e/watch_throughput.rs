@@ -294,7 +294,6 @@ pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
         .map(|e| e.path())
         .filter(|p| p.is_dir());
     let mut out = vec![
-        run.join("world.halted"),
         run.join("release/machine"),
         spira_world::freeze::maintenance_path(run),
         queue.clone(),
@@ -1008,13 +1007,13 @@ mod tests {
             vec![halt, waiting_since(since), waiting_since(since)],
         );
         crate::fixture::fixture_config_door();
-        let halted_file = (t.files)(&crate::settings::fixture())
-            .into_iter()
-            .find(|f| f.ends_with("world.halted"))
-            .expect("the halt marker is declared");
+        assert!(t.topics.contains(&spira_pub::topics::WORLD_STATE));
+        let lifted = runtime::TopicChanged {
+            topic: spira_pub::topics::WORLD_STATE.into(),
+            payload: "{}".into(),
+        };
         rig.advance(10_000).unwrap();
-        rig.deliver_files(&[&halted_file.to_string_lossy()])
-            .unwrap();
+        rig.deliver(runtime::TOPIC_STREAM, lifted.kind()).unwrap();
         rig.advance(60_000).unwrap();
         assert_eq!(
             asked(&rig, FILE),

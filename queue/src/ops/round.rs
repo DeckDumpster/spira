@@ -2791,7 +2791,7 @@ fn stop(w: &World, repo: Option<&str>, by: &str, reason: &Text, until: &str) -> 
         }
     };
     let lanes = [ROUNDS_LANE.to_string()];
-    match scoped_stop::pause_repo_typed(
+    let stopped = scoped_stop::pause_repo_typed(
         &c.s.run,
         &c.r.name,
         &lanes,
@@ -2801,7 +2801,9 @@ fn stop(w: &World, repo: Option<&str>, by: &str, reason: &Text, until: &str) -> 
         w.clock.now(),
         tsd::stop::Reason::Operator,
         None,
-    ) {
+    );
+    w.rounds.stop(&c.s.run, &c.r.name);
+    match stopped {
         Ok(s) => {
             w.out(format!(
                 "queue {label}: {} rounds stopped by {} until {} — {}; an open round is not touched, a landing does not lift this; lift with: queue round start {} --by <owner> --reason <why>",
@@ -2835,7 +2837,9 @@ fn start(w: &World, repo: Option<&str>, by: &str, reason: &Text) -> i32 {
         ));
         return OK;
     };
-    match scoped_stop::unpause_repo(&c.s.run, &c.r.name, &[ROUNDS_LANE.to_string()]) {
+    let lifted = scoped_stop::unpause_repo(&c.s.run, &c.r.name, &[ROUNDS_LANE.to_string()]);
+    w.rounds.stop(&c.s.run, &c.r.name);
+    match lifted {
         Ok(_) => {
             let lift = tsd::stop::StopRecord {
                 kind: tsd::stop::Kind::Release,

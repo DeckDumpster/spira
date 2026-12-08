@@ -17,6 +17,7 @@ pub mod report;
 mod retained;
 pub mod round;
 mod socket_watch;
+pub mod standing;
 mod telemetry;
 pub mod topics;
 

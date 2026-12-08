@@ -89,12 +89,7 @@ impl Reporter {
     /// `value` retained on `topic`, or with none the topic's value forgotten; `Ok` once the
     /// broker has taken it.
     pub fn retain(&self, topic: &str, value: Option<&serde_json::Value>) -> Result<(), PubError> {
-        let publisher = self.bus.publisher(&self.name)?;
-        match value {
-            Some(value) => publisher.publish(Class::State, topic, value)?,
-            None => publisher.clear(topic)?,
-        }
-        publisher.flush(FLUSH)
+        retain_on(&self.bus.publisher(&self.name)?, topic, value)
     }
 
     /// One report as chatter on `watch/<name>/event`. `Err` is a report the broker did not take;
@@ -115,6 +110,19 @@ impl Reporter {
             why
         })
     }
+}
+
+/// [`Reporter::retain`] over a publisher the caller dialled.
+pub fn retain_on(
+    publisher: &Publisher,
+    topic: &str,
+    value: Option<&serde_json::Value>,
+) -> Result<(), PubError> {
+    match value {
+        Some(value) => publisher.publish(Class::State, topic, value)?,
+        None => publisher.clear(topic)?,
+    }
+    publisher.flush(FLUSH)
 }
 
 #[cfg(test)]

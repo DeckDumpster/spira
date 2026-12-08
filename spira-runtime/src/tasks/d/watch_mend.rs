@@ -6,7 +6,7 @@
 //!
 //! ## Tick
 //!
-//! - No period. A tick runs when a store key under `mendings/`, `mends/` or `history/` changes, when `scoped-stops/` changes, and at the time the answer names: the earliest future MENDING deadline, or the time a bead over the daily cap sheds its oldest counted mend.
+//! - No period. A tick runs when a store key under `mendings/`, `mends/` or `history/` changes, on a `stop/<scope>` message, and at the time the answer names: the earliest future MENDING deadline, or the time a bead over the daily cap sheds its oldest counted mend.
 //! - Single-flight: a tick while the observe is in flight re-arms only.
 //!
 //! ## Observe
@@ -373,7 +373,7 @@ pub fn log_append(cfg: &Config, line: &str) -> Result<String, String> {
 
 /// `scoped_stop::unpause_repo` for the stop the decide found reached; a stop already gone or
 /// re-set since (a different `since`) is left alone.
-pub fn lift_stop(cfg: &Config, input: &str) -> Result<String, String> {
+pub fn lift_stop(cfg: &Config, dial: &crate::compose::Dial, input: &str) -> Result<String, String> {
     let lift: Lift =
         serde_json::from_str(input).map_err(|e| format!("watch.mend.lift_stop: {e}"))?;
     let run = std::path::Path::new(&cfg.run);
@@ -383,7 +383,9 @@ pub fn lift_stop(cfg: &Config, input: &str) -> Result<String, String> {
     {
         return Ok(format!("no stop on {} since {}", lift.repo, lift.since));
     }
-    scoped_stop::unpause_repo(run, &lift.repo, &[]).map(|_| format!("lifted {}", lift.repo))
+    let lifted = scoped_stop::unpause_repo(run, &lift.repo, &[]);
+    dial.say_stop(spira_pub::standing::repo_stop_now(run, &lift.repo));
+    lifted.map(|_| format!("lifted {}", lift.repo))
 }
 
 /// The row's runners: each reads the pinned config through the door.

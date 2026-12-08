@@ -666,16 +666,10 @@ pub fn carry_of(view: &Projection) -> Carry {
         .unwrap_or_default()
 }
 
-/// What a sweep decides from: the prompt `watch.tower` writes, the rune, the halt and drain
-/// markers, and the capacity pause.
+/// What a sweep reads off the disk and is woken by: the prompt `watch.tower` writes and the rune.
 pub fn files(s: &crate::Settings) -> Vec<PathBuf> {
     let run = &s.world.run_dir;
-    let mut files = vec![
-        run.join("ops-sweep-prompt.txt"),
-        run.join("world.halted"),
-        run.join("world.draining"),
-        run.join("capacity-pause"),
-    ];
+    let mut files = vec![run.join("ops-sweep-prompt.txt")];
     files.extend(
         spira_config::resolve::locate_home_for_process()
             .ok()
