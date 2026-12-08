@@ -13,11 +13,7 @@ use std::path::PathBuf;
 /// What a task under `$SPIRA_RUN` reads that no store key reports: the run directory (each marker and pid file directly in it) and the two subdirectories that hold more.
 fn run_files(s: &Settings) -> Vec<PathBuf> {
     let run = &s.world.run_dir;
-    vec![
-        run.clone(),
-        spira_config::scoped_stop::dir(run),
-        run.join(spira_config::stack_conflict::DIR),
-    ]
+    vec![run.clone(), run.join(spira_config::stack_conflict::DIR)]
 }
 
 /// The run directory files the watchdog, the reconciler and the cockpit tiers rewrite on their own cadence, none of which a row declaring the run directory decides from.
@@ -71,8 +67,7 @@ fn sentinel_call_files(s: &Settings) -> Vec<PathBuf> {
             .ok()
             .map(|home| spira_config::runes::runes_dir(&home)),
     );
-    files.extend(super::dirs_to_depth(&spira_config::holds::dir(run), 2));
-    files.extend(["capacity-pause.d", "worktree"].map(|d| run.join(d)));
+    files.push(run.join("worktree"));
     files.extend(super::dirs_to_depth(&run.join("worktree"), 1));
     for base in spira_config::build_dir::configured_bases() {
         files.extend(super::dirs_to_depth(&base, 2));
@@ -130,7 +125,7 @@ pub static TASKS: &[Task] = &[
         files: sentinel_call_files,
         units: |_| vec![],
         forge: &[],
-        topics: &[],
+        topics: super::HEARS_WORLD_AND_STOPS,
         period: None,
         effects: sentinel_call::EFFECTS,
         runners: &[
@@ -184,7 +179,12 @@ pub static TASKS: &[Task] = &[
         },
         units: |_| vec![],
         forge: &[],
-        topics: &[super::ALL_REF_TOPICS, spira_pub::topics::DENY_LIST],
+        topics: &[
+            super::ALL_REF_TOPICS,
+            spira_pub::topics::DENY_LIST,
+            spira_pub::topics::WORLD_STATE,
+            spira_pub::topics::STOPS,
+        ],
         period: None,
         effects: sentinel_pass::EFFECTS,
         runners: &[
@@ -322,6 +322,8 @@ pub static TASKS: &[Task] = &[
             spira_pub::topics::GATE_JOBS,
             super::LAND_REF_TOPICS,
             super::SPIRA_BRANCH_TOPICS,
+            spira_pub::topics::WORLD_STATE,
+            spira_pub::topics::STOPS,
         ],
         period: None,
         effects: batcher_local::EFFECTS,
@@ -420,7 +422,11 @@ pub static TASKS: &[Task] = &[
         },
         units: |_| vec![],
         forge: &[runtime::ForgeKind::Check, runtime::ForgeKind::PullRequest],
-        topics: &[super::LAND_REF_TOPICS],
+        topics: &[
+            super::LAND_REF_TOPICS,
+            spira_pub::topics::WORLD_STATE,
+            spira_pub::topics::STOPS,
+        ],
         period: None,
         effects: queue_step::EFFECTS,
         runners: {
@@ -463,7 +469,11 @@ pub static TASKS: &[Task] = &[
         },
         units: |_| vec![],
         forge: &[runtime::ForgeKind::PullRequest, runtime::ForgeKind::Push],
-        topics: &[super::LAND_REF_TOPICS],
+        topics: &[
+            super::LAND_REF_TOPICS,
+            spira_pub::topics::WORLD_STATE,
+            spira_pub::topics::STOPS,
+        ],
         period: None,
         effects: publish::EFFECTS,
         runners: {

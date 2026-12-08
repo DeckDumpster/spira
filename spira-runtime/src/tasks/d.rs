@@ -110,10 +110,10 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: watch_sop_lint::WatchSopLint::boot,
         cadence_ms: |_| watch_sop_lint::CADENCE_MS,
-        files: |s| vec![s.world.run_dir.join("world.halted")],
+        files: |_| vec![],
         units: |_| vec![],
         forge: &[],
-        topics: &[],
+        topics: super::HEARS_WORLD,
         period: None,
         effects: watch_sop_lint::EFFECTS,
         runners: &[
@@ -134,10 +134,10 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: watch_mend::WatchMend::boot,
         cadence_ms: |_| watch_mend::CADENCE_MS,
-        files: |s| vec![s.world.run_dir.join("scoped-stops")],
+        files: |_| vec![],
         units: |_| vec![],
         forge: &[],
-        topics: &[],
+        topics: super::HEARS_STOPS,
         period: None,
         effects: watch_mend::EFFECTS,
         runners: &[
@@ -145,8 +145,8 @@ pub static TASKS: &[Task] = &[
             (watch_mend::LOG_APPEND, |_, _, s| {
                 watch_mend::log_append(&watch_mend::Config::pinned()?, &s.input)
             }),
-            (watch_mend::LIFT_STOP, |_, _, s| {
-                watch_mend::lift_stop(&watch_mend::Config::pinned()?, &s.input)
+            (watch_mend::LIFT_STOP, |e, _, s| {
+                watch_mend::lift_stop(&watch_mend::Config::pinned()?, &e.dial, &s.input)
             }),
         ],
         keys: &[watch_mend::KEYS],
@@ -228,7 +228,11 @@ pub static TASKS: &[Task] = &[
         files: tower_files,
         units: |_| vec![],
         forge: &[],
-        topics: &[spira_pub::topics::GATE_JOBS, super::ALL_REF_TOPICS],
+        topics: &[
+            spira_pub::topics::GATE_JOBS,
+            super::ALL_REF_TOPICS,
+            spira_pub::topics::WORLD_STATE,
+        ],
         period: None,
         effects: watch_tower::EFFECTS,
         runners: &[
@@ -267,8 +271,6 @@ fn skew_files(s: &Settings) -> Vec<PathBuf> {
 fn tower_files(s: &Settings) -> Vec<PathBuf> {
     let run = &s.world.run_dir;
     let mut files: Vec<PathBuf> = [
-        "world.halted",
-        "world.draining",
         "cockpit/cockpit.env",
         "cockpit.env",
         "gate.log",
@@ -384,7 +386,7 @@ mod tests {
         for t in no_period() {
             let (prefixes, files) = (t.reads.prefixes(), (t.files)(&s));
             assert!(
-                !prefixes.is_empty() || !files.is_empty(),
+                !prefixes.is_empty() || !files.is_empty() || !t.topics.is_empty(),
                 "{} declares no cause",
                 t.name
             );
@@ -425,6 +427,19 @@ mod tests {
                     "{}: a change to {}",
                     t.name,
                     file.display()
+                );
+            }
+            for filter in t.topics {
+                causes += 1;
+                let change = runtime::TopicChanged {
+                    topic: filter.replace('#', "k"),
+                    payload: "{}".into(),
+                };
+                assert_eq!(
+                    wake(&|r| r.deliver(runtime::TOPIC_STREAM, change.kind()).unwrap()),
+                    1,
+                    "{}: a message on {filter}",
+                    t.name
                 );
             }
         }
@@ -619,22 +634,20 @@ mod tests {
             files(watch_skew::NAME).contains(&releases)
                 && files(watch_skew::NAME).contains(&releases.join(".tags"))
         );
-        for f in [
-            "world.halted",
-            "world.draining",
-            "gate.log",
-            "noverdict",
-            "dwarf-ledger.log",
-        ] {
+        for f in ["gate.log", "noverdict", "dwarf-ledger.log"] {
             assert!(
                 files(watch_tower::NAME).contains(&s.world.run_dir.join(f)),
                 "{f}"
             );
         }
-        assert_eq!(
-            files(watch_sop_lint::NAME),
-            [s.world.run_dir.join("world.halted")]
-        );
+        assert!(files(watch_sop_lint::NAME).is_empty());
+        for name in [watch_tower::NAME, watch_sop_lint::NAME] {
+            let row = TASKS.iter().find(|t| t.name == name).unwrap();
+            assert!(
+                row.topics.contains(&spira_pub::topics::WORLD_STATE),
+                "{name}"
+            );
+        }
     }
 
     fn skew_config() -> watch_skew::Config {

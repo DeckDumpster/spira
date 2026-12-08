@@ -692,21 +692,13 @@ fn recorded_after(before: &Carry, next: Carry) -> Carry {
     Carry { rev, ..next }
 }
 
-/// What a sweep decides from besides its topic: the rune, the halt and drain markers, and the
-/// capacity pause.
-pub fn files(s: &crate::Settings) -> Vec<PathBuf> {
-    let run = &s.world.run_dir;
-    let mut files = vec![
-        run.join("world.halted"),
-        run.join("world.draining"),
-        run.join("capacity-pause"),
-    ];
-    files.extend(
-        spira_config::resolve::locate_home_for_process()
-            .ok()
-            .map(|home| home.join("runes").join(format!("{RUNE}.rune"))),
-    );
-    files
+/// What a sweep reads off the disk and is woken by: the rune.
+pub fn files(_: &crate::Settings) -> Vec<PathBuf> {
+    spira_config::resolve::locate_home_for_process()
+        .ok()
+        .map(|home| home.join("runes").join(format!("{RUNE}.rune")))
+        .into_iter()
+        .collect()
 }
 
 /// When the pass that just ended wants another: the pause's end after a refusal for it, a cadence

@@ -124,11 +124,6 @@ pub fn filing_key(last_close: u64) -> String {
     format!("warden-sweep/{last_close}")
 }
 
-/// The files the decision reads: the halt.
-pub fn files(s: &crate::Settings) -> Vec<std::path::PathBuf> {
-    vec![s.world.run_dir.join("world.halted")]
-}
-
 /// When the newest bead under `labels` closed, from the store's own `closed_at`.
 fn last_close(lc: &LcClient, labels: &str) -> u64 {
     let Ok(listed) = lc.call(&[

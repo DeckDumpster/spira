@@ -15313,3 +15313,31 @@ fn absolve_withdraws_a_red_a_round_left_on_the_tip_with_no_ejected_red() {
     assert_eq!(absolve("tb"), 0, "{}", t.err());
     assert_eq!(t.lc.bead_row("sp-b").unwrap().round_red_tip, None);
 }
+
+#[cfg(feature = "integration")]
+#[test_id(tuptlt6)]
+#[test]
+fn a_round_stop_is_published_and_its_start_publishes_empty() {
+    let broker = testkit::broker::Broker::up();
+    let mut t = round_world();
+    t.rounds = bus_up_on(broker.socket());
+    let stop = [
+        "round",
+        "stop",
+        "--by",
+        "concierge",
+        "--reason",
+        "fixes unlanded",
+        "--until",
+        "fixed",
+    ];
+    assert_eq!(t.run(&stop), 0, "{}", t.err());
+    t.rounds.flush(std::time::Duration::from_secs(30)).unwrap();
+    let held = broker.retained("stop/#");
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert!(held[0].0.starts_with("stop/") && held[0].1.contains("fixes unlanded"));
+    let start = ["round", "start", "--by", "concierge", "--reason", "fixed"];
+    assert_eq!(t.run(&start), 0, "{}", t.err());
+    t.rounds.flush(std::time::Duration::from_secs(30)).unwrap();
+    assert_eq!(broker.retained("stop/#"), []);
+}

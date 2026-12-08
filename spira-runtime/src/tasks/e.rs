@@ -32,7 +32,7 @@ pub static TASKS: &[Task] = &[
         files: inbox_notify::files,
         units: inbox_notify::units,
         forge: &[],
-        topics: &[],
+        topics: super::HEARS_WORLD,
         period: None,
         effects: inbox_notify::EFFECTS,
         runners: &[
@@ -258,7 +258,7 @@ pub static TASKS: &[Task] = &[
         files: watch_throughput::files,
         units: |_| vec![],
         forge: &[],
-        topics: &[super::LAND_REF_TOPICS],
+        topics: &[super::LAND_REF_TOPICS, spira_pub::topics::WORLD_STATE],
         period: None,
         effects: watch_throughput::EFFECTS,
         runners: &[
@@ -293,6 +293,7 @@ pub static TASKS: &[Task] = &[
             spira_pub::round::FILTER,
             spira_pub::topics::GATE_JOBS,
             super::LAND_REF_TOPICS,
+            spira_pub::topics::WORLD_STATE,
         ],
         period: None,
         effects: watch_transitions::EFFECTS,

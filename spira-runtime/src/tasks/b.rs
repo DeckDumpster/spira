@@ -130,10 +130,10 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: ReconcileSection::boot,
         cadence_ms: cadence_ms::<ReconcileSection>,
-        files: run_files::<{ RUN_SECTION }>,
+        files: section_files,
         units: |_| vec![],
         forge: &[],
-        topics: &[],
+        topics: super::HEARS_WORLD,
         period: None,
         effects: reconcile_section::EFFECTS,
         runners: &[(reconcile_section::PUBLISH, |e, _, _| {
@@ -149,10 +149,10 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: ReconcileContent::boot,
         cadence_ms: cadence_ms::<ReconcileContent>,
-        files: run_files::<{ RUN_HALT }>,
+        files: |_| vec![],
         units: |_| vec![],
         forge: &[],
-        topics: &[],
+        topics: super::HEARS_WORLD,
         period: None,
         effects: reconcile_content::EFFECTS,
         runners: &[
@@ -179,7 +179,7 @@ pub static TASKS: &[Task] = &[
         files: heimdall_files,
         units: |_| vec![],
         forge: &[],
-        topics: &[],
+        topics: super::HEARS_WORLD,
         period: None,
         effects: reconcile_heimdall::EFFECTS,
         runners: &[
@@ -335,28 +335,15 @@ pub static TASKS: &[Task] = &[
     },
 ];
 
-const RUN_HALT: u8 = 0;
-const RUN_SECTION: u8 = 1;
-
-/// The run dir's files a row reads: `world.halted`, and for the section row the tsd families its publish reads in the store.
-fn run_files<const WHICH: u8>(s: &crate::Settings) -> Vec<std::path::PathBuf> {
-    let run = &s.world.run_dir;
-    let mut out = vec![run.join("world.halted")];
-    if WHICH == RUN_SECTION {
-        out.extend(
-            [tsd::pass::FAMILY, "round-attribution"].map(|family| tsd::family_path(run, family)),
-        );
-    }
-    out
+/// The tsd families the section row's publish reads in the store.
+fn section_files(s: &crate::Settings) -> Vec<std::path::PathBuf> {
+    [tsd::pass::FAMILY, "round-attribution"]
+        .map(|family| tsd::family_path(&s.world.run_dir, family))
+        .to_vec()
 }
 
 fn heimdall_files(s: &crate::Settings) -> Vec<std::path::PathBuf> {
-    let run = &s.world.run_dir;
-    vec![
-        run.join("world.halted"),
-        run.join("world.draining"),
-        run.join("dwarf"),
-    ]
+    vec![s.world.run_dir.join("dwarf")]
 }
 
 fn mail_files(s: &crate::Settings) -> Vec<std::path::PathBuf> {

@@ -236,12 +236,9 @@ pub fn decide(snap: &Snapshot, config: &BTreeMap<String, String>) -> Decision {
     })
 }
 
-/// The files a pass is decided from: the halt, the watermark and the repository map.
+/// The files a pass is decided from: the watermark and the repository map.
 pub fn files(s: &crate::Settings) -> Vec<std::path::PathBuf> {
-    let mut files = vec![
-        s.world.run_dir.join("world.halted"),
-        s.world.run_dir.join("mimir.watermark"),
-    ];
+    let mut files = vec![s.world.run_dir.join("mimir.watermark")];
     files.extend(crate::tasks::repo_map_files(s));
     files
 }

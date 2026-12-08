@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use spira_config::admission::Procs;
 use spira_config::session;
 use spira_config::session_containers::{self, Reaped};
+use spira_pub::report::Reporter;
 
 pub const DEFAULT_WHY: &str = "slain by the operator";
 
@@ -264,6 +265,23 @@ pub struct Report {
 pub trait Holds {
     /// The id of the hold placed on `bead`'s slay.
     fn place(&self, bead: &str) -> Result<String, String>;
+}
+
+/// The hold `slay` records: the file under `run`, then its `stop/` topic.
+pub struct OverloadHolds<'a> {
+    pub run: &'a Path,
+    pub actor: fn() -> Result<String, String>,
+    pub to: Reporter,
+}
+
+impl Holds for OverloadHolds<'_> {
+    fn place(&self, bead: &str) -> Result<String, String> {
+        let who = (self.actor)()?;
+        let hold = spira_config::holds::Hold::overload(&who, bead, spira_config::holds::now_ms()?);
+        spira_config::holds::place(self.run, &hold)?;
+        spira_pub::standing::hold(&self.to, self.run, &hold.id);
+        Ok(hold.id)
+    }
 }
 
 /// `slay`, and for an overload one hold placed first: the dwarf's unit ending wakes the scheduler,

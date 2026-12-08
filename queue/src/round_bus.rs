@@ -114,6 +114,18 @@ impl RoundBus {
             .as_ref()
     }
 
+    /// `repo`'s scoped stop on `stop/<repo>`, as its file now stands. A failed publish is logged
+    /// by the publisher and changes nothing here.
+    pub fn stop(&self, run: &Path, repo: &str) {
+        if let Some(p) = self.publisher(run) {
+            let (topic, value) = spira_pub::standing::repo_stop_now(run, repo);
+            let _ = match value {
+                Some(v) => p.publish(Class::State, &topic, &v),
+                None => p.clear(&topic),
+            };
+        }
+    }
+
     /// Waits until the broker has taken everything announced.
     #[cfg(all(test, feature = "integration"))]
     pub(crate) fn flush(&self, deadline: std::time::Duration) -> Result<(), PubError> {

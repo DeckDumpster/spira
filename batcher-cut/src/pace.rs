@@ -3,6 +3,7 @@
 //! `<run>/rounds-pace/<repo>/` so one repo's hold never touches another's; a person sets and
 //! lifts one with `batcher pause-set` and `batcher pause-lift`, which record who did.
 
+use spira_pub::report::{Bus, Reporter};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
@@ -212,6 +213,7 @@ pub struct Orphans<'a> {
 }
 
 pub struct Files {
+    bus: Bus,
     run: PathBuf,
     repo: String,
     dir: PathBuf,
@@ -220,10 +222,15 @@ pub struct Files {
 impl Files {
     pub fn new(run: &Path, repo: &str) -> Files {
         Files {
+            bus: Bus::Configured,
             run: run.to_path_buf(),
             repo: repo.to_string(),
             dir: run.join("rounds-pace").join(repo),
         }
+    }
+    /// Publishing on `bus` instead of the configured broker.
+    pub fn on(self, bus: Bus) -> Files {
+        Files { bus, ..self }
     }
     pub fn pause_file(&self) -> PathBuf {
         self.dir.join("pause")
@@ -448,7 +455,7 @@ impl Files {
             "the fault is fixed; then world.sh unpause --repo {} --lanes rounds",
             self.repo
         );
-        scoped_stop::pause_repo(
+        let stopped = scoped_stop::pause_repo(
             &self.run,
             &self.repo,
             &["rounds".to_string()],
@@ -456,8 +463,13 @@ impl Files {
             why,
             &until,
             now,
-        )
-        .map(|_| ())
+        );
+        let to = Reporter {
+            bus: self.bus.clone(),
+            name: "batcher-cut".into(),
+        };
+        spira_pub::standing::repo_stop(&to, &self.run, &self.repo);
+        stopped.map(|_| ())
     }
     fn abandon_refused_path(&self) -> PathBuf {
         self.dir.join("abandon-refused")
@@ -1374,5 +1386,20 @@ mod tests {
         let (next, fx) = advance(&st, &Outcome::LandRefused);
         assert!(!fx.pause && !fx.stop);
         assert_eq!(next, st);
+    }
+
+    #[cfg(feature = "integration")]
+    #[test_id(tk34dh0)]
+    #[test]
+    fn the_rounds_stop_the_batcher_sets_is_published() {
+        let broker = testkit::broker::Broker::up();
+        let d = testkit::TempDir::new("pace-stop-topic");
+        Files::new(d.path(), "fixrepo")
+            .on(Bus::At(broker.socket().into()))
+            .stop_rounds("two infra faults", 1000)
+            .unwrap();
+        let held = broker.retained("stop/#");
+        assert_eq!(held.len(), 1, "{held:?}");
+        assert!(held[0].0 == "stop/fixrepo" && held[0].1.contains("two infra faults"));
     }
 }

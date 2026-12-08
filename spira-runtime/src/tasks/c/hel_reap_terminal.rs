@@ -388,9 +388,9 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
     }
 }
 
-/// What the observe reads off the disk: the halt stamp and the worktree root.
+/// What the observe reads off the disk: the worktree root.
 pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
-    let mut files = vec![s.world.run_dir.join("world.halted")];
+    let mut files = vec![];
     files.extend(crate::tasks::dirs_to_depth(
         &s.world.run_dir.join("worktree"),
         1,

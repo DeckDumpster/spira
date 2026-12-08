@@ -738,6 +738,58 @@ mod overload_holds {
         }
     }
 
+    #[test_id(tma6cut)]
+    #[test]
+    fn the_lift_effects_publish_empty_on_the_topic_of_what_they_lift() {
+        let broker = testkit::broker::Broker::up();
+        let socket = broker.socket().to_path_buf();
+        let run = testkit::TempDir::new("lift-topics");
+        let h = hold("sp-a");
+        spira_config::holds::place(run.path(), &h).unwrap();
+        let stop = spira_config::scoped_stop::pause_repo(
+            run.path(),
+            "fixrepo",
+            &["rounds".to_string()],
+            "ci",
+            "red",
+            "fixed",
+            5,
+        )
+        .unwrap();
+        let topics = [format!("stop/{}", h.id), "stop/fixrepo".to_string()];
+        testkit::broker::retain(&socket, &topics.clone().map(|t| (t, "{}".into())));
+        let dial = spira_runtime::compose::Dial::new(move |name| {
+            let mut options = spira_pub::Options::new(
+                &socket,
+                std::sync::Arc::new(ports::VirtualClock::new(0)),
+                Box::new(ports::SeededRng::new(1)),
+            );
+            options.connect_deadline = std::time::Duration::from_secs(3600);
+            spira_pub::Publisher::with(name, options)
+        });
+        let e = spira_runtime::Effects {
+            dial: dial.clone(),
+            world: spira_runtime::world::World {
+                run_dir: run.path().to_path_buf(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(broker.retained("stop/#").len(), 2, "positive control");
+        let lift = spira_runtime::tasks::a::sentinel_call::HoldLift {
+            id: h.id.clone(),
+            band: Band::default(),
+            at_ms: 9,
+        };
+        hold_lift(&e, &serde_json::to_string(&lift).unwrap()).unwrap();
+        let cfg = spira_runtime::tasks::d::watch_mend::Config {
+            run: run.path().display().to_string(),
+        };
+        let reached = format!(r#"{{"repo":"fixrepo","since":{}}}"#, stop.since);
+        spira_runtime::tasks::d::watch_mend::lift_stop(&cfg, &dial, &reached).unwrap();
+        assert_eq!(broker.retained("stop/#"), []);
+    }
+
     #[test_id(tig2698)]
     #[test]
     fn a_hold_is_a_file_a_restarted_task_reads_back_and_the_lift_effect_records_it() {

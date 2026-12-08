@@ -268,11 +268,9 @@ pub struct Carry {
     pub lastpass: i64,
 }
 
-/// The files a trigger decides from: the halt and the repository map.
+/// The files a trigger decides from: the repository map.
 pub fn files(s: &crate::Settings) -> Vec<std::path::PathBuf> {
-    let mut files = vec![s.world.run_dir.join("world.halted")];
-    files.extend(crate::tasks::repo_map_files(s));
-    files
+    crate::tasks::repo_map_files(s)
 }
 
 /// The idempotency key of a filing made from the pass that ended at `lastpass`.

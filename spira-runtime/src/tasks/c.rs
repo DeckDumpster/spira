@@ -43,7 +43,11 @@ pub static TASKS: &[Task] = &[
         files: hel_sweep::files,
         units: |_| vec![],
         forge: &[runtime::ForgeKind::PullRequest],
-        topics: &[super::LAND_REF_TOPICS, super::SPIRA_BRANCH_TOPICS],
+        topics: &[
+            super::LAND_REF_TOPICS,
+            super::SPIRA_BRANCH_TOPICS,
+            spira_pub::topics::WORLD_STATE,
+        ],
         period: None,
         effects: hel_sweep::EFFECTS,
         runners: &[
@@ -105,7 +109,7 @@ pub static TASKS: &[Task] = &[
         files: hel_reap_terminal::files,
         units: |_| vec![],
         forge: &[],
-        topics: &[],
+        topics: super::HEARS_WORLD,
         period: None,
         effects: hel_reap_terminal::EFFECTS,
         runners: &[
@@ -138,7 +142,7 @@ pub static TASKS: &[Task] = &[
         files: hel_reap_stale::files,
         units: |_| vec![],
         forge: &[],
-        topics: &[super::LAND_REF_TOPICS],
+        topics: &[super::LAND_REF_TOPICS, spira_pub::topics::WORLD_STATE],
         period: None,
         effects: hel_reap_stale::EFFECTS,
         runners: &[

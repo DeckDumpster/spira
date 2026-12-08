@@ -721,7 +721,8 @@ impl<'a> Run<'a> {
             rune: self.f(),
             dir: self.s.claude_config_dir.as_deref(),
         };
-        let v = crate::capacity::check_and_probe(&self.conf, self.d.exec, self.now(), &acct);
+        let v =
+            crate::capacity::check_and_probe(&self.conf, self.d.exec, self.now(), &acct, &self.bus);
         for l in &v.log {
             self.log(l);
         }
