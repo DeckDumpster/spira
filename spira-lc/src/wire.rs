@@ -90,12 +90,11 @@ impl Wire {
             last_used: Instant::now(),
             lost: false,
         };
-        wire.handshake(user, password, database).map_err(|e| {
-            let silent = matches!(&e, ScriptFailure::CannotTell(m) if m == crate::db::DEADLINE_MESSAGE);
+        wire.handshake(user, password, database).inspect_err(|e| {
+            let silent = matches!(e, ScriptFailure::CannotTell(m) if m == crate::db::DEADLINE_MESSAGE);
             if wire.lost || silent {
                 reach.lost();
             }
-            e
         })?;
         Ok(wire)
     }
