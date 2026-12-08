@@ -36,7 +36,7 @@ impl Reach {
 
     /// This thread's request is doing content work until the guard drops.
     pub(crate) fn working(&self) -> Working<'_> {
-        let request = state_store::phases::tracked();
+        let request = state_store::phases::current();
         if let Some(r) = &request {
             let mut s = self.state();
             if s.unreachable {

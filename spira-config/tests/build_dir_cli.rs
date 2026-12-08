@@ -542,6 +542,35 @@ fn a_file_outside_every_crate_that_a_crate_read_is_cleaned_on_release_when_touch
     assert_eq!(cargo_log(&b), "");
 }
 
+#[test_id(tp6an86)]
+#[test]
+fn a_changed_file_that_a_units_dep_info_names_under_a_sibling_tree_cleans_its_crate_at_lease() {
+    let b = setup("bdcli-sibling-extras");
+    let sibling = std::fs::canonicalize(&b.tree)
+        .unwrap()
+        .with_file_name("other-tree");
+    std::fs::write(b.tree.join("doc.txt"), "doc\n").unwrap();
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    std::fs::create_dir_all(d.join("debug/deps")).unwrap();
+    std::fs::write(
+        d.join("debug/deps/crate_a-1.d"),
+        format!(
+            "x: a/src/lib.rs {}/a/src/../../doc.txt\n",
+            sibling.display()
+        ),
+    )
+    .unwrap();
+    let built = unit(&d, "crate-a-1", Some(std::time::UNIX_EPOCH));
+    clean_tree(&b, &d);
+    assert!(!built.exists(), "a file newly read is a change");
+    let built = unit(&d, "crate-a-1", Some(std::time::UNIX_EPOCH));
+    let other = unit(&d, "crate-b-2", Some(std::time::UNIX_EPOCH));
+    std::fs::write(b.tree.join("doc.txt"), "changed\n").unwrap();
+    clean_tree(&b, &d);
+    assert!(!built.exists() && other.exists());
+}
+
 fn unit(dir: &Path, name: &str, stamp: Option<std::time::SystemTime>) -> PathBuf {
     let u = dir.join("debug/.fingerprint").join(name);
     std::fs::create_dir_all(&u).unwrap();

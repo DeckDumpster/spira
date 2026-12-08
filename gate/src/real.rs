@@ -1,7 +1,7 @@
 //! The production [`World`]: git, the helper scripts, lib.sh, flock, the filesystem.
 
 use crate::compose::{self, Changed};
-use crate::ports::{Conflict, Ctx, Merge, TargetOutcome, World};
+use crate::ports::{BuildsFor, Conflict, Ctx, Merge, TargetOutcome, World};
 use crate::telemetry::{BuildDir, BuilderMiss, PoolMiss};
 use spira_config::bounded::Counted as _;
 use spira_config::fact_kind;
@@ -168,6 +168,13 @@ fn newest_build_dir(json: &str) -> Option<(String, PathBuf)> {
     (!tip.is_empty() && !dir.is_empty()).then(|| (tip.to_string(), PathBuf::from(dir)))
 }
 
+/// Whether the target root can take another `bytes` of pooled build output within its limits.
+fn room_for(root: &Path, lim: &crate::target::Limits, bytes: u64) -> bool {
+    let mib = bytes >> 20;
+    (crate::warm::size(root) >> 20) + mib <= lim.cap_mib
+        && crate::target::free_mib(root).is_none_or(|free| free >= mib + lim.shed_free_mib)
+}
+
 /// The variable naming the harness install a child tool reads.
 pub const HOME_ENV: &str = "SPIRA_HOME";
 
@@ -180,6 +187,13 @@ pub struct Real {
     leases: RefCell<
         std::collections::HashMap<PathBuf, (spira_config::build_dir::Lease, String, String)>,
     >,
+    /// The gate trees whose own build directory carries the selective clean's record, with the
+    /// PATH it ran under: only such a directory is handed on.
+    recorded: RefCell<std::collections::HashMap<PathBuf, String>>,
+    /// The target root of each gate tree building in a builder's directory, and its limits.
+    pooled: RefCell<std::collections::HashMap<PathBuf, (PathBuf, crate::target::Limits)>>,
+    /// Stands in for the configured build bases.
+    pub bases: Option<Vec<PathBuf>>,
 }
 
 pub(crate) fn base_red_tune(e: &mut incident::intake::Env, repo: &str, test: &str) {
@@ -331,7 +345,24 @@ impl Real {
             tree_lock: RefCell::new(None),
             cancel: RefCell::new(None),
             leases: RefCell::new(std::collections::HashMap::new()),
+            recorded: RefCell::new(std::collections::HashMap::new()),
+            pooled: RefCell::new(std::collections::HashMap::new()),
+            bases: None,
         }
+    }
+
+    /// The selective clean of the gate's own build directory `dir` for `tree`.
+    fn clean_own(
+        &self,
+        tree: &Path,
+        dir: &Path,
+        path: &str,
+        release: bool,
+        repo: &str,
+    ) -> Result<(), String> {
+        use spira_config::build_dir as bd;
+        let script = self.home.join(bd::CLEAN_SCRIPT);
+        bd::clean(&script, tree, dir, path, release, "gate", Some(repo)).map(drop)
     }
 
     /// Lease the builder's directory, clean and age for this tree, and link `debug` into it. Any
@@ -341,7 +372,15 @@ impl Real {
         tree: &Path,
         b: &crate::ports::Builder,
     ) -> Result<String, (BuilderMiss, String)> {
-        self.build_in_bases(tree, b, &spira_config::build_dir::configured_bases())
+        let configured;
+        let bases = match &self.bases {
+            Some(b) => b,
+            None => {
+                configured = spira_config::build_dir::configured_bases();
+                &configured
+            }
+        };
+        self.build_in_bases(tree, b, bases)
     }
 
     fn build_in_bases(
@@ -387,10 +426,13 @@ impl Real {
             }
         };
         let linked = (|| -> Result<usize, String> {
-            self.clean_leased(&mut lease, tree, b)?;
+            // Aging comes first: a file made newer after the clean's record would have the
+            // release drop every unit of its crate that this gate did not rebuild.
             let (_, newer) = crate::warm::normalize(tree, &b.tip)?;
+            self.clean_leased(&mut lease, tree, b)?;
             let (link, debug) = (tree.join("target").join("debug"), lease.dir().join("debug"));
             fs::create_dir_all(&debug).map_err(|e| format!("{}: {e}", debug.display()))?;
+            crate::warm::purge_foreign_tree_units(&debug, tree);
             let own = fs::read_link(&link).ok();
             let next = tree.join("target").join(".debug.builder");
             let _ = fs::remove_file(&next);
@@ -1417,9 +1459,10 @@ impl World for Real {
         run: &str,
         lim: &crate::target::Limits,
         builder: Option<&crate::ports::Builder>,
-        repo: &str,
+        of: BuildsFor<'_>,
     ) -> Result<TargetOutcome, String> {
         use crate::target;
+        let BuildsFor { repo, path } = of;
         let Some(root) = target::root(
             explicit_root,
             run,
@@ -1438,6 +1481,9 @@ impl World for Real {
         let build_dir = match builder.map(|b| self.build_in(tree, b)) {
             Some(Ok(l)) => {
                 line.push_str(&format!("\n{l}"));
+                self.pooled
+                    .borrow_mut()
+                    .insert(tree.to_path_buf(), (root.clone(), lim.clone()));
                 BuildDir::Builder
             }
             tried => {
@@ -1448,7 +1494,30 @@ impl World for Real {
                         b.dir.display()
                     ));
                 }
-                match crate::warm::warm_start(&root, repo, &p.dir.join("debug"), tree) {
+                let clean = |dir: &Path| self.clean_own(tree, dir, path, false, repo);
+                let debug = p.dir.join("debug");
+                let room = |bytes| room_for(&root, lim, bytes);
+                let started = crate::warm::warm_start(&root, repo, &debug, tree, &room, &clean);
+                let adopted = matches!(&started, Some((crate::warm::Adopted::From(_), _)));
+                let recorded = if adopted {
+                    Ok(())
+                } else {
+                    for f in crate::warm::RECORD {
+                        let _ = fs::remove_file(p.dir.join(f));
+                    }
+                    clean(&p.dir)
+                };
+                match recorded {
+                    Ok(()) => {
+                        self.recorded
+                            .borrow_mut()
+                            .insert(tree.to_path_buf(), path.to_string());
+                    }
+                    Err(e) => line.push_str(&format!(
+                        "\ngate: the build directory is not recorded and will not be handed on ({e})"
+                    )),
+                }
+                match started {
                     Some((adopted, warm)) => {
                         line.push_str(&format!("\n{warm}"));
                         match adopted {
@@ -1456,6 +1525,10 @@ impl World for Real {
                             crate::warm::Adopted::Discarded => BuildDir::Cold {
                                 builder: miss,
                                 pool: PoolMiss::Discarded,
+                            },
+                            crate::warm::Adopted::Failed => BuildDir::Cold {
+                                builder: miss,
+                                pool: PoolMiss::Failed,
                             },
                         }
                     }
@@ -1524,12 +1597,25 @@ impl World for Real {
         cap_mib: u64,
         repo: &str,
     ) {
-        if hand_on {
-            if let Some(line) = crate::warm::donate_tree(tree, repo, cap_mib) {
-                self.eprint(&line);
+        let recorded = self.recorded.borrow_mut().remove(tree);
+        if let (true, Some(path)) = (hand_on, recorded) {
+            let own = fs::read_link(tree.join("target").join("debug")).ok();
+            if let Some(dir) = own.as_deref().and_then(Path::parent) {
+                match self.clean_own(tree, dir, &path, true, repo) {
+                    Ok(()) => {
+                        if let Some(line) = crate::warm::donate_tree(tree, repo, cap_mib) {
+                            self.eprint(&line);
+                        }
+                    }
+                    Err(e) => self.eprint(&format!(
+                        "gate: could not record the tree {} holds ({e}) — not handed on",
+                        dir.display()
+                    )),
+                }
             }
         }
         crate::target::release_tree(tree, keep_release);
+        let pooled = self.pooled.borrow_mut().remove(tree);
         if let Some((mut lease, path, bead)) = self.leases.borrow_mut().remove(tree) {
             lease.note_root(tree);
             if let Err(e) = spira_config::build_dir::clean(
@@ -1542,6 +1628,13 @@ impl World for Real {
                 Some(repo),
             ) {
                 self.eprint(&format!("gate: could not record the tree {} holds ({e}) — the next lease cleans its workspace crates", lease.dir().display()));
+            } else if let (true, Some((root, lim))) = (hand_on, pooled) {
+                let room = |bytes| room_for(&root, &lim, bytes);
+                let dir = lease.dir();
+                if let Some(line) = crate::warm::donate_copy(&root, repo, dir, tree, cap_mib, &room)
+                {
+                    self.eprint(&line);
+                }
             }
             self.release_lease(lease, &bead);
         }
@@ -1851,6 +1944,12 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn builds_for(repo: &'static str) -> crate::ports::BuildsFor<'static> {
+        static PATH: std::sync::LazyLock<String> =
+            std::sync::LazyLock::new(|| std::env::var("PATH").unwrap_or_default());
+        crate::ports::BuildsFor { repo, path: &PATH }
     }
 
     struct Pool {
@@ -2280,6 +2379,208 @@ mod tests {
         );
     }
 
+    /// Another gate tree of `p`'s repository, at its HEAD.
+    fn gate_tree(p: &Pool, name: &str) -> std::path::PathBuf {
+        let tree = p.t.path().join("trees").join(name);
+        git_in(
+            &p.tree,
+            &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()],
+        );
+        tree
+    }
+
+    fn git_in(tree: &std::path::Path, a: &[&str]) -> String {
+        let o = std::process::Command::new("git")
+            .arg("-C")
+            .arg(tree)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(a)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{a:?}");
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    }
+
+    /// The build-directory preparation of one gate over `tree`.
+    fn prepare(p: &Pool, tree: &std::path::Path, b: Option<&crate::ports::Builder>) -> BuildDir {
+        let lim = crate::target::Limits {
+            cap_mib: 1 << 20,
+            shed_free_mib: 0,
+        };
+        p.real
+            .target_on_tmpfs(
+                tree,
+                p.t.path().join("root").to_str().unwrap(),
+                p.t.path().to_str().unwrap(),
+                &lim,
+                b,
+                builds_for("r"),
+            )
+            .unwrap()
+            .build_dir
+    }
+
+    /// A gate that built something and finished.
+    fn finished_gate(p: &Pool, name: &str) {
+        let tree = gate_tree(p, name);
+        prepare(p, &tree, None);
+        std::fs::create_dir_all(tree.join("target/debug/deps")).unwrap();
+        std::fs::write(tree.join("target/debug/deps/libx.rlib"), "x").unwrap();
+        p.real.release_target(&tree, false, true, 1 << 20, "r");
+    }
+
+    /// `p` with its tree tracking a symlink, and the gate configured with `p`'s build bases.
+    fn gated(link: bool) -> (Pool, crate::ports::Builder) {
+        let mut p = pool("exit 0\n");
+        if link {
+            std::os::unix::fs::symlink("f", p.tree.join("link")).unwrap();
+            git_in(&p.tree, &["add", "link"]);
+            git_in(&p.tree, &["commit", "-qm", "link"]);
+            p.tip = git_in(&p.tree, &["rev-parse", "HEAD"]);
+        }
+        p.real.bases = Some(p.bases.clone());
+        let b = builder(&p);
+        (p, b)
+    }
+
+    // Exception to the no-binary unit rule, as for `pool()`: the preparation reads git.
+    #[test_id(tvw76cb)]
+    #[test]
+    fn a_builder_directory_serves_a_tree_that_tracks_a_symlink() {
+        let (p, b) = gated(true);
+        assert_eq!(prepare(&p, &p.tree, Some(&b)), BuildDir::Builder);
+    }
+
+    #[test_id(tjhltap)]
+    #[test]
+    fn a_submitted_builders_directory_is_not_taken_by_the_next_session_before_its_gate() {
+        use spira_config::build_dir as bd;
+        let (p, b) = gated(false);
+        bd::lease_for(&p.bases, "sp-a", "r", 4, bd::HolderKind::Hand)
+            .unwrap()
+            .release_reserved("sp-a")
+            .1
+            .unwrap();
+        let _next = bd::lease_for(&p.bases, "sp-next", "r", 4, bd::HolderKind::Hand).unwrap();
+        assert_eq!(prepare(&p, &p.tree, Some(&b)), BuildDir::Builder);
+    }
+
+    #[test_id(tug1g06)]
+    #[test]
+    fn a_gate_whose_beads_session_still_holds_its_directory_adopts_the_warm_one() {
+        use spira_config::build_dir as bd;
+        let (p, b) = gated(true);
+        finished_gate(&p, ".gate.r.first");
+        let _session = bd::lease_dir(
+            &p.bases,
+            &p.slot,
+            "sp-a",
+            bd::HolderKind::Gate,
+            "sp-a",
+            std::time::Duration::ZERO,
+        )
+        .unwrap()
+        .ok()
+        .unwrap();
+        let got = prepare(&p, &p.tree, Some(&b));
+        assert!(matches!(got, BuildDir::Warm { .. }), "{got:?}");
+    }
+
+    #[test_id(trp7wne)]
+    #[test]
+    fn a_gate_that_starts_while_another_uses_the_only_warm_directory_is_warm_too() {
+        let (p, _) = gated(false);
+        finished_gate(&p, ".gate.r.first");
+        let running = gate_tree(&p, ".gate.r.running");
+        let first = prepare(&p, &running, None);
+        assert!(matches!(first, BuildDir::Warm { .. }), "{first:?}");
+        let second = gate_tree(&p, ".gate.r.second");
+        let got = prepare(&p, &second, None);
+        assert!(matches!(got, BuildDir::Warm { .. }), "{got:?}");
+    }
+
+    #[test_id(tbibnea)]
+    #[test]
+    fn the_warm_directory_serves_a_tree_that_tracks_a_symlink() {
+        let (p, _) = gated(true);
+        finished_gate(&p, ".gate.r.first");
+        let next = gate_tree(&p, ".gate.r.next");
+        let got = prepare(&p, &next, None);
+        assert!(matches!(got, BuildDir::Warm { .. }), "{got:?}");
+    }
+
+    #[test_id(ty37b5r)]
+    #[test]
+    fn a_warm_directory_whose_recorded_commit_cannot_be_read_or_resolved_is_discarded() {
+        for recorded in ["", "0000000000000000000000000000000000000000"] {
+            let (p, _) = gated(false);
+            finished_gate(&p, ".gate.r.first");
+            let repo_pool = p.t.path().join("root").join(crate::warm::POOL).join("r");
+            let entry = std::fs::read_dir(&repo_pool)
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .find(|e| e.is_dir())
+                .unwrap();
+            std::fs::write(entry.join("built-from"), recorded).unwrap();
+            let next = gate_tree(&p, ".gate.r.next");
+            assert_eq!(
+                prepare(&p, &next, None),
+                BuildDir::Cold {
+                    builder: BuilderMiss::None,
+                    pool: PoolMiss::Discarded
+                },
+                "{recorded:?}"
+            );
+            assert!(!entry.exists(), "the untrusted entry stays in the pool");
+            assert!(!next.join("target/debug/deps").exists());
+        }
+    }
+
+    #[test_id(t2sbyev)]
+    #[test]
+    fn a_gate_that_built_in_its_builders_directory_leaves_the_next_gate_a_warm_one() {
+        let (p, b) = gated(false);
+        assert_eq!(prepare(&p, &p.tree, Some(&b)), BuildDir::Builder);
+        std::fs::create_dir_all(p.tree.join("target/debug/deps")).unwrap();
+        std::fs::write(p.tree.join("target/debug/deps/libx.rlib"), "x").unwrap();
+        p.real.release_target(&p.tree, false, true, 1 << 20, "r");
+        assert!(
+            p.slot.join("debug/deps/libx.rlib").is_file(),
+            "the builder keeps its directory"
+        );
+        let next = gate_tree(&p, ".gate.r.next");
+        let got = prepare(&p, &next, None);
+        assert!(matches!(got, BuildDir::Warm { .. }), "{got:?}");
+        assert!(next.join("target/debug/deps/libx.rlib").is_file());
+    }
+
+    #[test_id(t9h9786)]
+    #[test]
+    fn a_warm_directory_that_cannot_be_copied_is_reported_failed_and_left_in_the_pool() {
+        use std::os::unix::fs::PermissionsExt;
+        let (p, _) = gated(false);
+        finished_gate(&p, ".gate.r.first");
+        let repo_pool = p.t.path().join("root").join(crate::warm::POOL).join("r");
+        let entry = std::fs::read_dir(&repo_pool)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|e| e.is_dir())
+            .unwrap();
+        let locked = entry.join("debug/deps/libx.rlib");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o0)).unwrap();
+        let next = gate_tree(&p, ".gate.r.next");
+        assert_eq!(
+            prepare(&p, &next, None),
+            BuildDir::Cold {
+                builder: BuilderMiss::None,
+                pool: PoolMiss::Failed
+            }
+        );
+        assert!(locked.exists());
+    }
+
     #[test_id(ttbrvcg)]
     #[test]
     fn the_newest_build_dir_fact_names_the_tip_and_directory_of_the_last_submit() {
@@ -2333,7 +2634,7 @@ mod tests {
                 t.path().to_str().unwrap(),
                 &lim,
                 None,
-                "r",
+                builds_for("r"),
             )
             .unwrap()
             .line;
@@ -2483,15 +2784,23 @@ mod tests {
             cap_mib: 1 << 20,
             shed_free_mib: 0,
         };
+        fs::write(t.path().join("target-clean.sh"), "exit 0\n").unwrap();
         let r = super::super::Real::new(t.path().to_path_buf());
         let run = t.path().to_str().unwrap();
-        r.target_on_tmpfs(&a, root.to_str().unwrap(), run, &lim, None, "r")
+        r.target_on_tmpfs(&a, root.to_str().unwrap(), run, &lim, None, builds_for("r"))
             .unwrap();
         fs::create_dir_all(a.join("target/debug/deps")).unwrap();
         fs::write(a.join("target/debug/deps/libx.rlib"), "x").unwrap();
         r.release_target(&a, false, true, 1 << 20, "r");
         let other = r
-            .target_on_tmpfs(&c, root.to_str().unwrap(), run, &lim, None, "other")
+            .target_on_tmpfs(
+                &c,
+                root.to_str().unwrap(),
+                run,
+                &lim,
+                None,
+                builds_for("other"),
+            )
             .unwrap();
         assert!(!other.line.contains("warm from"), "{}", other.line);
         assert_eq!(
@@ -2502,7 +2811,7 @@ mod tests {
             }
         );
         let out = r
-            .target_on_tmpfs(&b, root.to_str().unwrap(), run, &lim, None, "r")
+            .target_on_tmpfs(&b, root.to_str().unwrap(), run, &lim, None, builds_for("r"))
             .unwrap();
         assert!(out.line.contains("warm from"), "{}", out.line);
         assert!(
@@ -2535,7 +2844,7 @@ mod tests {
                 t.path().to_str().unwrap(),
                 &lim,
                 None,
-                "r",
+                builds_for("r"),
             )
             .unwrap();
         assert_eq!(
@@ -2574,6 +2883,7 @@ mod tests {
             cap_mib: 3,
             shed_free_mib: 0,
         };
+        fs::write(t.path().join("target-clean.sh"), "exit 0\n").unwrap();
         let r = super::super::Real::new(t.path().to_path_buf());
         r.target_on_tmpfs(
             &a,
@@ -2581,7 +2891,7 @@ mod tests {
             t.path().to_str().unwrap(),
             &lim,
             None,
-            "r",
+            builds_for("r"),
         )
         .unwrap();
         fs::create_dir_all(a.join("target/debug/deps")).unwrap();

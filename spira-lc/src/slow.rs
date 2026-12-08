@@ -1032,7 +1032,7 @@ pub fn record(took: Duration, sql: &str) {
 /// A statement's line; `lost` when its connection was lost under it.
 pub fn record_statement(took: Duration, sql: &str, lost: bool) {
     let unreachable =
-        lost || state_store::phases::tracked().is_some_and(|r| r.content_unreachable());
+        lost || state_store::phases::current().is_some_and(|r| r.content_unreachable());
     let verb = VERB.with(|v| v.borrow().clone());
     if limits().is_some_and(|l| l.waits(&verb)) {
         return;
