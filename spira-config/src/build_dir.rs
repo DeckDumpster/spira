@@ -24,7 +24,9 @@
 //!   ([`CLEAN_SCRIPT`]) cleans only the workspace crates whose bytes differ from the tree that
 //!   directory was last made consistent with. Any clean but a release's also drops each workspace
 //!   unit built after that last recorded run (`.unit-tests-built-stamp`): the record cannot name
-//!   what such a build was made from. A submitted builder's release reserves its folder
+//!   what such a build was made from. It then re-points each workspace unit left, whose files
+//!   all match the record, at the new tree and marks it fresh; any other is removed ([`repoint`]).
+//!   A submitted builder's release reserves its folder
 //!   (`<n>.gate`, naming the bead) for that bead's gate: a reserved idle folder is taken only
 //!   when no unreserved one is idle, and any take or deletion removes the reservation. A release
 //!   judges every crate changed since that record by unit: a `.fingerprint` unit stamped after the
@@ -56,6 +58,8 @@
 //!
 //! Dependencies still come from sccache, which is shared, content-addressed and append-only, so
 //! no lease can make another session's dependencies cold.
+
+mod repoint;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::io::AsRawFd;
@@ -2324,6 +2328,8 @@ pub fn clean_series(
 }
 
 const BUILT_RECORD: &str = ".unit-tests-built-manifest";
+/// Written before a lease's clean hashes anything: its mtime is the time [`repoint`] gives.
+const CLEAN_BEGAN: &str = ".unit-tests-clean-began";
 const BUILT_STAMP: &str = ".unit-tests-built-stamp";
 /// Why [`BUILT_RECORD`] is gone; [`CLEAN_SCRIPT`] reads it into a `missing-record` act's inputs.
 const BUILT_GONE: &str = ".unit-tests-built-gone";
@@ -2331,7 +2337,8 @@ const BUILT_GONE: &str = ".unit-tests-built-gone";
 /// Run the shared selective clean (`script`, [`CLEAN_SCRIPT`]) for the tree at `root` against
 /// the build directory `dir`: only the workspace crates whose bytes differ from the tree the
 /// directory was last made consistent with are cleaned, and `root`'s manifest is recorded.
-/// `release` (a lease's end) also cleans every crate with a file modified since the record. `path` is the PATH cargo is
+/// `release` (a lease's end) also cleans every crate with a file modified since the record. Any
+/// other run then re-points the units left at `root` ([`repoint`]). `path` is the PATH cargo is
 /// found on. Ok(the script's output) or Err(why).
 /// `who` and `repo` are the lease's own: what the clean removed is pushed to the metrics store
 /// under them, from the script's report.
@@ -2346,7 +2353,13 @@ pub fn clean(
 ) -> Result<String, String> {
     // A script that never starts writes nothing: an earlier run's report must not be pushed again.
     let _ = std::fs::remove_file(dir.join(CLEAN_REPORT));
-    let r = run_clean(script, root, dir, path, release, CLEAN_DEADLINE_SECS);
+    let before = (!release && root.join("Cargo.toml").is_file()).then(|| before_clean(dir));
+    let mut r = run_clean(script, root, dir, path, release, CLEAN_DEADLINE_SECS);
+    if let (Some(before), true) = (before, r.is_ok()) {
+        if let Err(e) = repoint_after_clean(root, dir, before) {
+            r = Err(e);
+        }
+    }
     if let Some(report) = clean_report(dir) {
         let series = clean_series(
             &report,
@@ -2363,6 +2376,66 @@ pub fn clean(
         let _ = std::fs::write(dir.join(BUILT_GONE), "release-clean-failed\n");
     }
     r
+}
+
+/// The record as the clean found it, and the time on the filesystem's clock before it ran.
+fn before_clean(dir: &Path) -> (String, Option<SystemTime>) {
+    let record = std::fs::read_to_string(dir.join(BUILT_RECORD)).unwrap_or_default();
+    let began = std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::write(dir.join(CLEAN_BEGAN), ""))
+        .and_then(|()| std::fs::metadata(dir.join(CLEAN_BEGAN))?.modified());
+    (record, began.ok())
+}
+
+/// [`repoint::repoint`] over the folder, adding what it removed to the clean's report.
+fn repoint_after_clean(
+    root: &Path,
+    dir: &Path,
+    (record, began): (String, Option<SystemTime>),
+) -> Result<(), String> {
+    // No report is a tree that is no cargo workspace: there is nothing to judge.
+    let Some(mut report) = clean_report(dir) else {
+        return Ok(());
+    };
+    let members = members(root);
+    if members.is_empty() {
+        return Ok(());
+    }
+    let judged = (|| {
+        let root = root.canonicalize().map_err(|e| e.to_string())?;
+        let dir = dir.canonicalize().map_err(|e| e.to_string())?;
+        let began = began.ok_or("cannot tell when the clean began")?;
+        let units = fingerprint_dirs(&dir);
+        let record = repoint::read_record(&record);
+        repoint::repoint(&root, &dir, &units, &members, record, began)
+    })();
+    let result = match judged {
+        Ok(removed) => {
+            if !removed.crates.is_empty() {
+                report.acts.push(CleanAct {
+                    branch: "unmatched-units".into(),
+                    cause: "not-shown-to-match".into(),
+                    inputs: Vec::new(),
+                    crates: removed.crates.into_iter().collect(),
+                    bytes: Some(removed.bytes),
+                    files: Some(removed.files),
+                });
+            }
+            Ok(())
+        }
+        Err(e) => {
+            report.rc = 2;
+            report.failed = Some(CleanFailure {
+                step: "repoint".into(),
+                error: e.clone(),
+            });
+            Err(e)
+        }
+    };
+    if let Ok(bytes) = serde_json::to_vec(&report) {
+        let _ = std::fs::write(dir.join(CLEAN_REPORT), bytes);
+    }
+    result
 }
 
 fn run_clean(
@@ -2426,6 +2499,11 @@ fn run_clean(
 
 /// The names of the packages the workspace at `root` lists as members.
 fn member_names(root: &Path) -> Vec<String> {
+    members(root).into_iter().map(|m| m.name).collect()
+}
+
+/// The packages the workspace at `root` lists as members.
+fn members(root: &Path) -> Vec<repoint::Member> {
     let read = |p: PathBuf| std::fs::read_to_string(p).ok()?.parse::<toml::Table>().ok();
     let Some(manifest) = read(root.join("Cargo.toml")) else {
         return Vec::new();
@@ -2441,7 +2519,7 @@ fn member_names(root: &Path) -> Vec<String> {
             .collect()
     };
     let excluded = list("exclude");
-    let mut names = Vec::new();
+    let mut found = Vec::new();
     for entry in list("members") {
         let mut paths = vec![root.to_path_buf()];
         for part in entry.split('/') {
@@ -2467,11 +2545,12 @@ fn member_names(root: &Path) -> Vec<String> {
                 .filter(|_| !skip)
                 .and_then(|t| t.get("package")?.get("name")?.as_str().map(str::to_string))
             {
-                names.push(name);
+                let dir = p.strip_prefix(root).unwrap_or(&p).to_path_buf();
+                found.push(repoint::Member { dir, name });
             }
         }
     }
-    names
+    found
 }
 
 /// `pattern` with `*` standing for any run of characters, matched against all of `text`.
