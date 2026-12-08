@@ -13,6 +13,9 @@ use super::{audit, object_like, sub_request, Outcome, Read, Store, MERGE_ATTEMPT
 use crate::control::keys;
 use crate::control::records::{decode, encode, Audit, LifecycleRecord};
 
+/// Marked ids one `show` reads.
+pub(crate) const MARKED_PAGE: usize = super::RECORD_CHUNK;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Marker {
     /// The `create_rev` of the switch that placed the hold.
@@ -128,37 +131,38 @@ impl<B: Backend> Store<B> {
         Ok(Some(on.value))
     }
 
-    /// Every unsettled hold the switch placed, by id, and whether it still stands.
-    pub fn incoming_marked(&self) -> Result<Vec<(String, bool)>> {
-        const CHUNK: usize = super::RECORD_CHUNK;
+    /// One page of the unsettled holds the switch placed, by id after `after`, each with whether
+    /// it still stands; and the id the next page follows.
+    pub fn incoming_marked(
+        &self,
+        after: Option<&str>,
+    ) -> Result<(Vec<(String, bool)>, Option<String>)> {
         let rev = self.contract.head()?;
-        let mut out = Vec::new();
-        let mut cursor: Option<String> = None;
-        loop {
-            let page =
-                self.contract
-                    .range_at(keys::INCOMING_HELD, cursor.as_deref(), CHUNK, rev)?;
-            let mut marked = Vec::new();
-            for item in &page {
-                if let Some(id) = keys::id_of(keys::INCOMING_HELD, &item.key) {
-                    marked.push((id.to_string(), decode::<Marker>(&item.key, &item.value)?));
-                }
+        let after = after.map(keys::incoming_held);
+        let page = self
+            .contract
+            .range_at(keys::INCOMING_HELD, after.as_deref(), MARKED_PAGE, rev)?;
+        let mut marked = Vec::new();
+        for item in &page {
+            if let Some(id) = keys::id_of(keys::INCOMING_HELD, &item.key) {
+                marked.push((id.to_string(), decode::<Marker>(&item.key, &item.value)?));
             }
-            let rows: Vec<String> = marked.iter().map(|(id, _)| keys::lifecycle(id)).collect();
-            let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
-            let items = self.contract.get_many_at(&rows, rev)?;
-            for ((id, marker), item) in marked.into_iter().zip(items) {
-                let stands = match item {
-                    Some(i) => marker.stands_on(&decode::<LifecycleRecord>(&i.key, &i.value)?.row),
-                    None => false,
-                };
-                out.push((id, stands));
-            }
-            if page.len() < CHUNK {
-                return Ok(out);
-            }
-            cursor = page.last().map(|i| i.key.clone());
         }
+        let rows: Vec<String> = marked.iter().map(|(id, _)| keys::lifecycle(id)).collect();
+        let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+        let items = self.contract.get_many_at(&rows, rev)?;
+        let next = (page.len() == MARKED_PAGE)
+            .then(|| marked.last().map(|(id, _)| id.clone()))
+            .flatten();
+        let mut out = Vec::with_capacity(marked.len());
+        for ((id, marker), item) in marked.into_iter().zip(items) {
+            let stands = match item {
+                Some(i) => marker.stands_on(&decode::<LifecycleRecord>(&i.key, &i.value)?.row),
+                None => false,
+            };
+            out.push((id, stands));
+        }
+        Ok((out, next))
     }
 
     /// Settles the hold the switch placed on `id`: unheld when it still stands as placed, left
@@ -263,12 +267,8 @@ impl<B: Backend> Store<B> {
                 applied.push(held.audit);
             }
             let t = self.gated(t, id, Some(&cur.value), &next)?;
-            // `replayed` knows an applied request by its `apply` part.
-            let part = match attempt {
-                0 => "apply".to_string(),
-                n => format!("apply/{n}"),
-            };
-            let r = self.audited_txn(t, &applied, &[lost], req, &part)?;
+            // No refusal rides on the compare: only a moved record is a lost race.
+            let r = self.audited_txn(t, &applied, &[], req, &super::apply_part(attempt))?;
             if r.succeeded {
                 let record = self.record_at(id, r.rev)?.map_or(next, |r| r.value);
                 return Ok(Outcome::Applied {
@@ -277,6 +277,7 @@ impl<B: Backend> Store<B> {
                 });
             }
             if self.contract.get(&key)?.map(|i| i.mod_rev) != Some(cur.mod_rev) {
+                let r = self.audited_txn(Txn::new(), &[lost], &[], req, "lost")?;
                 return Ok(Outcome::LostRace { rev: r.rev });
             }
         }

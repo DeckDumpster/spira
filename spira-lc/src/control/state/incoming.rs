@@ -1,5 +1,6 @@
-//! `incoming-hold set|show|off|lift`: the switch `world hold-incoming` turns on. A release is
-//! `off`, then one `lift` per marked id, so no call grows with the number of holds.
+//! `incoming-hold set|show|off|lift`: the switch `world hold-incoming` turns on. `show` answers
+//! the marked ids a page at a time and `lift` settles one, so no call grows with the number of
+//! holds.
 
 use spira_store::incoming_hold::{Shown, Switch};
 use state_store::{Backend, Request};
@@ -11,7 +12,7 @@ use crate::{flag, CANNOT_TELL, REFUSED};
 /// The verbs this module answers.
 pub const VERBS: &[&str] = &["incoming-hold"];
 
-const USAGE: &str = "usage: incoming-hold set --owner O --why T --review-by <ISO> | show | off | lift <id> --actor A";
+const USAGE: &str = "usage: incoming-hold set --owner O --why T --review-by <ISO> | show [--after ID] | off | lift <id> --actor A";
 
 pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
     let rest = args.get(2..).unwrap_or_default();
@@ -50,11 +51,14 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
         Some("show") => {
             let read = || -> state_store::Result<Shown> {
                 let on = store.incoming_switch()?.map(|s| s.value);
-                let marked = store.incoming_marked()?;
+                let (marked, next) = store.incoming_marked(flag(rest, "--after").as_deref())?;
                 Ok(Shown {
-                    overdue: on.as_ref().is_some_and(|s| overdue(&s.review_by, call.now)),
+                    overdue: on.as_ref().is_some_and(|s| {
+                        bead::claimdesc::review_due(&s.review_by).is_none_or(|due| call.now >= due)
+                    }),
                     standing: marked.iter().filter(|(_, stands)| *stands).count(),
                     marked: marked.into_iter().map(|(id, _)| id).collect(),
+                    next,
                     on,
                 })
             };
@@ -78,16 +82,6 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
         }
         _ => (CANNOT_TELL, USAGE.into()),
     }
-}
-
-/// A bare date falls due at the end of that UTC day, as a hold's `review-by:` does.
-fn overdue(review_by: &str, now: i64) -> bool {
-    let due = if review_by.len() == 10 {
-        bead::claimdesc::parse_iso(&format!("{review_by}T00:00:00Z")).map(|t| t + 86_400)
-    } else {
-        bead::claimdesc::parse_iso(review_by)
-    };
-    due.is_none_or(|d| now >= d)
 }
 
 #[cfg(test)]

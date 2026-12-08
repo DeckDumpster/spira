@@ -13,15 +13,18 @@ pub struct Switch {
     pub review_by: String,
 }
 
-/// `incoming-hold show`.
+/// `incoming-hold show [--after ID]`: the switch and one page of what it holds.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Shown {
     pub on: Option<Switch>,
     pub overdue: bool,
-    /// Holds the switch placed that still stand as it placed them.
+    /// This page's holds that still stand as the switch placed them.
     pub standing: usize,
-    /// Every id the switch placed a hold on that no release has settled.
+    /// This page's ids the switch placed a hold on that no release has settled.
     pub marked: Vec<String>,
+    /// The `--after` of the next page; `None` on the last.
+    #[serde(default)]
+    pub next: Option<String>,
 }
 
 /// `incoming-hold lift <id>`.

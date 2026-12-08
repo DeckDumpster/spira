@@ -200,6 +200,39 @@ pub fn parse_iso(s: &str) -> Option<i64> {
     Some(epoch - off)
 }
 
+/// The epoch second a hold's `review-by:` token falls due: an instant `YYYY-MM-DDTHH:MM:SSZ`, or
+/// a bare date, due at the end of that UTC day. `None` for anything else.
+pub fn review_due(token: &str) -> Option<i64> {
+    let b = token.as_bytes();
+    let instant = match b.len() {
+        10 => false,
+        20 => true,
+        _ => return None,
+    };
+    let punctuated = |i: usize| match i {
+        4 | 7 => Some(b'-'),
+        10 => Some(b'T'),
+        13 | 16 => Some(b':'),
+        19 => Some(b'Z'),
+        _ => None,
+    };
+    if !(0..b.len()).all(|i| punctuated(i).map_or(b[i].is_ascii_digit(), |p| b[i] == p)) {
+        return None;
+    }
+    let n = |r: std::ops::Range<usize>| token[r].parse::<i64>().ok();
+    let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
+    if y < 1 || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    if !instant {
+        return Some((days_from_civil(y, m, 1) + d) * 86_400);
+    }
+    if n(11..13)? > 23 || n(14..16)? > 59 || n(17..19)? > 59 {
+        return None;
+    }
+    parse_iso(token)
+}
+
 /// An overridden edit is its own acknowledgment: re-stamp the baseline so the close-time check
 /// does not reopen a close nobody did anything wrong on, file the note, and tell the holder.
 /// `show` answers the bead's JSON; `write` runs one metadata or note write (never a description

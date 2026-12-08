@@ -92,6 +92,14 @@ const MERGE_ATTEMPTS: usize = 5;
 /// Records a page read holds at once.
 pub(crate) const RECORD_CHUNK: usize = 200;
 
+/// The request part of a transition's `attempt`th write.
+fn apply_part(attempt: usize) -> String {
+    match attempt {
+        0 => "apply".to_string(),
+        n => format!("apply/{n}"),
+    }
+}
+
 fn sub_request(req: &Request, part: &str, evidence: Value) -> Request {
     Request {
         id: format!("{}/{part}", req.id),
@@ -851,21 +859,25 @@ impl<B: Backend> Store<B> {
 
     /// The outcome of a request already applied, read at its own revision.
     fn replayed(&self, id: &str, req: &Request) -> Result<Option<Outcome>> {
-        let applied = state_store::request_key(&format!("{}/apply", req.id));
-        let Some(r) = self.contract.get(&applied)? else {
-            return Ok(None);
-        };
-        let rev = r.value.data["main"].as_u64().unwrap_or(0);
-        if r.value.data["succeeded"].as_bool() != Some(true) {
-            return Ok(None);
+        for attempt in 0..MERGE_ATTEMPTS {
+            let applied =
+                state_store::request_key(&format!("{}/{}", req.id, apply_part(attempt)));
+            let Some(r) = self.contract.get(&applied)? else {
+                break;
+            };
+            if r.value.data["succeeded"].as_bool() != Some(true) {
+                continue;
+            }
+            let rev = r.value.data["main"].as_u64().unwrap_or(0);
+            let record = self.record_at(id, rev)?.ok_or_else(|| Error::NotFound {
+                key: keys::lifecycle(id),
+            })?;
+            return Ok(Some(Outcome::Applied {
+                rev,
+                record: Box::new(record.value),
+            }));
         }
-        let record = self.record_at(id, rev)?.ok_or_else(|| Error::NotFound {
-            key: keys::lifecycle(id),
-        })?;
-        Ok(Some(Outcome::Applied {
-            rev,
-            record: Box::new(record.value),
-        }))
+        Ok(None)
     }
 
     /// A claim is one txn: it compares the record's `mod_rev`, takes `locks/lifecycle/<id>`, and
@@ -1338,6 +1350,8 @@ mod rounds;
 pub use asks::{AskClose, AskRecord};
 pub use direct::{Carrier, Edge, RepoSet};
 pub use duties::{DutyFilter, DutyMove, DutyRecord, NewDuty};
+#[cfg(test)]
+pub(crate) use incoming::MARKED_PAGE;
 #[cfg(test)]
 pub use mending::MendRecord;
 pub use mending::{MendingRecord, Move, Stepped};

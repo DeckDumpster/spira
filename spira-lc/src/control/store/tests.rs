@@ -1920,4 +1920,27 @@ fn a_birth_or_promotion_that_read_the_switch_off_and_commits_after_it_went_on_is
     switch_on_mid_write("set-2");
     s.promote("sp-promoted", "op", 100, &req("p-1")).unwrap();
     assert_eq!(held("sp-promoted"), (BeadState::Ready, true));
+
+    operator.clear_incoming(&req("off-2")).unwrap();
+    s.create_open("sp-resent", None, 100, &req("c-3")).unwrap();
+    let promote = ev(BeadState::Open, 0, BeadEventKind::Promote, "queue", 100);
+    switch_on_mid_write("set-3");
+    let first = s.apply("sp-resent", &promote, &req("p-2")).unwrap();
+    assert!(matches!(first, Outcome::Applied { .. }), "{first:?}");
+    let resent = s.apply("sp-resent", &promote, &req("p-2")).unwrap();
+    assert_eq!(resent, first, "a resend is answered as the write it was");
+    let history = s
+        .contract()
+        .range_at(
+            &keys::history("sp-resent"),
+            None,
+            100,
+            s.contract().head().unwrap(),
+        )
+        .unwrap();
+    assert!(!history.is_empty());
+    assert!(
+        history.iter().all(|h| !h.value.data.to_string().contains("StaleVersion")),
+        "{history:?}"
+    );
 }

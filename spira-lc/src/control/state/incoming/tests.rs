@@ -242,6 +242,49 @@ fn a_second_set_is_refused_naming_the_owner_the_time_and_the_exit() {
     assert_eq!(code, crate::REFUSED, "{out}");
 }
 
+#[test_id(t7p1gor)]
+#[test]
+fn a_tip_filed_on_a_row_born_before_the_switch_is_held_and_released() {
+    let r = Rig::new();
+    r.ok(&["create-bead", "sp-open"]);
+    r.ok(&["create-bead", "sp-ready", "--ready"]);
+    r.ok(&SET);
+    for id in ["sp-open", "sp-ready"] {
+        assert!(r.record(id).row.holds.is_empty(), "turning it on touched {id}");
+        r.ok(&["create-bead", id, "--submitted-tip", TIP]);
+        assert_eq!(r.record(id).row.state, BeadState::Submitted, "{id}");
+        r.assert_born_held(id);
+    }
+    r.ok(&["incoming-hold", "off"]);
+    for id in ["sp-open", "sp-ready"] {
+        let out = r.ok(&["incoming-hold", "lift", id, "--actor", "op"]);
+        assert!(out.contains("lifted"), "{id}: {out}");
+        assert!(r.record(id).row.holds.is_empty(), "{id}");
+    }
+}
+
+#[test_id(tlvb8zb)]
+#[test]
+fn show_answers_its_marked_ids_a_page_at_a_time() {
+    let r = Rig::new();
+    r.ok(&SET);
+    let total = crate::control::store::MARKED_PAGE + 1;
+    for n in 0..total {
+        r.ok(&["create-bead", &format!("sp-{n:04}"), "--ready"]);
+    }
+    let page = |args: &[&str]| -> spira_store::incoming_hold::Shown {
+        serde_json::from_str(&r.ok(args)).unwrap()
+    };
+    let first = page(&["incoming-hold", "show"]);
+    let after = first.next.clone().expect("a second page");
+    let second = page(&["incoming-hold", "show", "--after", &after]);
+    assert_eq!(
+        (first.marked.len(), second.marked.len(), second.next),
+        (crate::control::store::MARKED_PAGE, 1, None)
+    );
+    assert_eq!(first.standing + second.standing, total);
+}
+
 /// The store's handlers behind the client `world` calls, and behind the caller verbs.
 struct Door(std::sync::Arc<Rig>);
 
@@ -319,5 +362,5 @@ fn release_lifts_only_the_switchs_standing_holds_and_names_every_row() {
     assert_eq!(r.record("sp-hand").row.manual_hold, hand_hold);
     assert!(r.record("sp-hand").row.holds.contains(&HoldKind::Manual));
     assert!(r.store.incoming_switch().unwrap().is_none());
-    assert!(r.store.incoming_marked().unwrap().is_empty());
+    assert!(r.store.incoming_marked(None).unwrap().0.is_empty());
 }

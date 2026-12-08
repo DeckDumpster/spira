@@ -183,62 +183,12 @@ fn join(rows: &std::collections::BTreeMap<String, String>) -> String {
     serde_json::to_string(&carry).unwrap_or_default()
 }
 
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = y - i64::from(m <= 2);
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
 /// The epoch second a `review-by:<date | instant> <text>` hold falls due, and its text.
 /// A bare date is due at the end of that UTC day.
 pub fn review(reason: &str) -> Option<(i64, String)> {
     let rest = reason.strip_prefix("review-by:")?;
     let (token, tail) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-    let b = token.as_bytes();
-    let shaped = |at: usize| b.get(at).is_some_and(u8::is_ascii_digit);
-    let in_range = |t: &str| {
-        let f = |r: std::ops::Range<usize>| t[r].parse::<u8>().unwrap_or(u8::MAX);
-        (1..=12).contains(&f(5..7))
-            && (1..=31).contains(&f(8..10))
-            && f(11..13) < 24
-            && f(14..16) < 60
-            && f(17..19) < 60
-    };
-    let date_shape = b.len() >= 10
-        && (0..10).all(|i| {
-            if i == 4 || i == 7 {
-                b[i] == b'-'
-            } else {
-                shaped(i)
-            }
-        });
-    let due = match b.len() {
-        10 if date_shape => {
-            let (y, m, d) = (
-                token[0..4].parse::<i64>().ok()?,
-                token[5..7].parse::<i64>().ok()?,
-                token[8..10].parse::<i64>().ok()?,
-            );
-            if y < 1 || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
-                return None;
-            }
-            (days_from_civil(y, m, 1) + d) * 86_400
-        }
-        20 if date_shape
-            && b[10] == b'T'
-            && b[13] == b':'
-            && b[16] == b':'
-            && b[19] == b'Z'
-            && [11, 12, 14, 15, 17, 18].iter().all(|&i| shaped(i))
-            && in_range(token) =>
-        {
-            bead::claimdesc::parse_iso(token)?
-        }
-        _ => return None,
-    };
+    let due = bead::claimdesc::review_due(token)?;
     Some((due, tail.trim_start().chars().take(70).collect()))
 }
 

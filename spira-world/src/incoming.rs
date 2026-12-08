@@ -15,6 +15,18 @@ fn ask<T: DeserializeOwned>(client: &LcClient, argv: &[&str]) -> Result<T, Strin
     serde_json::from_str(reply.out.trim()).map_err(|e| format!("spira-lc answered no JSON: {e}"))
 }
 
+/// Every page of `incoming-hold show`, as one.
+fn shown(client: &LcClient) -> Result<Shown, String> {
+    let mut all: Shown = ask(client, &["incoming-hold", "show"])?;
+    while let Some(after) = all.next.take() {
+        let page: Shown = ask(client, &["incoming-hold", "show", "--after", &after])?;
+        all.standing += page.standing;
+        all.marked.extend(page.marked);
+        all.next = page.next;
+    }
+    Ok(all)
+}
+
 /// Turns the switch on, answering it; `Err` is the store's refusal or why it could not be asked.
 pub fn hold(
     client: &LcClient,
@@ -66,7 +78,7 @@ pub fn release(
         }
     }
     off();
-    let marked = match ask::<Shown>(client, &["incoming-hold", "show"]) {
+    let marked = match shown(client) {
         Ok(shown) => shown.marked,
         Err(e) => {
             say(format!("spira: release-incoming INCOMPLETE — its holds could not be read ({e}); run: world release-incoming"));
@@ -97,7 +109,7 @@ pub fn release(
 
 /// What `status` says of the switch: nothing while it is off with nothing left to settle.
 pub fn status_lines(client: &LcClient) -> Vec<String> {
-    let shown = match ask::<Shown>(client, &["incoming-hold", "show"]) {
+    let shown = match shown(client) {
         Ok(shown) => shown,
         Err(e) => return vec![format!("spira: incoming hold UNKNOWN — {e}")],
     };
@@ -130,7 +142,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    /// A store that turns the switch off, lists two holds and cannot lift the second.
+    /// A store that turns the switch off, lists two holds over two pages and cannot lift the second.
     struct HalfDown;
 
     impl Transport for HalfDown {
@@ -140,13 +152,18 @@ mod tests {
             _: Option<&str>,
             _: Duration,
         ) -> Result<Reply, String> {
-            let (code, out) = match (argv[1].as_str(), argv.get(2).map(String::as_str)) {
+            let (code, out) = match (argv[1].as_str(), argv.last().map(String::as_str)) {
                 ("off", _) => (0, "null".to_string()),
-                ("show", _) => (
+                ("show", Some("show")) => (
                     0,
-                    r#"{"on":null,"overdue":false,"standing":2,"marked":["sp-a","sp-b"]}"#.into(),
+                    r#"{"on":null,"overdue":false,"standing":1,"marked":["sp-a"],"next":"sp-a"}"#
+                        .into(),
                 ),
-                ("lift", Some("sp-a")) => (0, r#"{"outcome":"lifted"}"#.into()),
+                ("show", Some("sp-a")) => (
+                    0,
+                    r#"{"on":null,"overdue":false,"standing":1,"marked":["sp-b"]}"#.into(),
+                ),
+                ("lift", _) if argv[2] == "sp-a" => (0, r#"{"outcome":"lifted"}"#.into()),
                 _ => (2, "cannot tell: down".into()),
             };
             Ok(Reply {

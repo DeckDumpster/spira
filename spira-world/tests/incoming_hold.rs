@@ -173,7 +173,15 @@ fn release_incoming_lifts_what_the_switch_still_holds_and_names_every_row() {
     let r = Rig::new("incoming-release");
     let (code, said) = r.world(&["hold-incoming", "--why", "only critical", "--owner", "op-ryn"]);
     assert_eq!(code, 0, "{said}");
-    assert_eq!(r.published().expect("stop/incoming")["owner"], "op-ryn");
+    let switch = r.published().expect("stop/incoming");
+    assert_eq!(switch["owner"], "op-ryn");
+    let since = switch["since"].as_i64().unwrap();
+    // The client reads its clock before the store stamps `since`.
+    let defaulted: Vec<String> = (since + 7140..=since + 7201)
+        .map(spira_world::clock::utc_iso)
+        .collect();
+    let review_by = switch["review_by"].as_str().unwrap().to_string();
+    assert!(defaulted.contains(&review_by), "{switch}");
     for id in ["sp-lift", "sp-hand", "sp-ask", "sp-unheld"] {
         r.ok(&["create-bead", id, "--ready"]);
         assert_eq!(r.row(id)["holds"], "[\"manual\"]", "{id}");
