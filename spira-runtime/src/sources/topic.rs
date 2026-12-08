@@ -4,7 +4,7 @@
 //! subscribed goes out as `topic.feed`. Nothing here polls: a lost broker is waited for by the
 //! creation of its socket, and by a capped backoff only while the socket is there and refuses.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::os::fd::{AsRawFd, RawFd};
 use std::path::PathBuf;
@@ -295,6 +295,8 @@ async fn follow(broker: &mut dyn Broker, filters: &[String], tx: &mpsc::Sender<S
         up: None,
     };
     let mut retry = BACKOFF_FIRST;
+    // Kept across subscriptions: each replays the end of every unit's last run.
+    let mut ends = BTreeMap::<String, String>::new();
     loop {
         let why = match broker.connect(filters).await {
             Err(why) => why,
@@ -313,8 +315,15 @@ async fn follow(broker: &mut dyn Broker, filters: &[String], tx: &mpsc::Sender<S
                     if m.retain && !held.insert(m.topic.clone()) {
                         continue;
                     }
-                    // The cockpit's unit probes must read again before the run this end causes.
                     if spira_pub::units::unit_of(&m.topic).is_some() {
+                        let run = serde_json::from_slice::<spira_pub::units::Ran>(&m.payload)
+                            .map(|ran| ran.invocation_id);
+                        if let Ok(run) = run {
+                            if ends.insert(m.topic.clone(), run.clone()) == Some(run) {
+                                continue;
+                            }
+                        }
+                        // The cockpit's unit probes must read again before the run this end causes.
                         cockpit_collect::probes::inputs::units_moved();
                     }
                     let change = TopicChanged {

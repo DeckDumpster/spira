@@ -48,12 +48,12 @@ impl Scripted {
         }
     }
 
-    fn drop_broker(&self) {
+    pub(crate) fn drop_broker(&self) {
         let mut wire = self.0.lock().unwrap();
         (wire.down, wire.session) = (true, None);
     }
 
-    fn restore(&self) {
+    pub(crate) fn restore(&self) {
         self.0.lock().unwrap().down = false;
         self.1.notify_one();
     }

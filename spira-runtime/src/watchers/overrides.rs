@@ -622,4 +622,14 @@ mod tests {
         rig.advance(crate::wiki_git::HOLD_MS * 2).unwrap();
         assert_eq!(crate::watchers::asked_for(&rig, APPLY), 1);
     }
+
+    #[test_id(tz0n775)]
+    #[test]
+    fn the_declared_landing_run_unit_is_the_one_the_landing_leg_runs_as() {
+        use crate::tasks::a::sentinel_pass::{LANDING_KEY, LANDING_RUN_UNIT, NAME};
+        assert_eq!(
+            Ok(LANDING_RUN_UNIT.to_string()),
+            runtime::units::unit_name(NAME, LANDING_KEY).map_err(|e| e.to_string())
+        );
+    }
 }

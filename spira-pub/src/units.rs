@@ -21,6 +21,9 @@ impl Ran {
     }
 }
 
+/// How long the broker keeps an end: one-off units leave names nothing will say again.
+pub const KEPT_SECS: u32 = 7 * 24 * 3600;
+
 pub fn topic(unit: &str) -> String {
     format!("unit/{}/ran", segment(unit))
 }

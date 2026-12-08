@@ -159,3 +159,70 @@ async fn one_unit_end_runs_cockpit_ensure_once_while_the_scheduler_runs() {
     r.settle();
     assert_eq!(r.runs() - before, 1);
 }
+
+#[test_id(t9q69c2)]
+#[tokio::test]
+async fn a_landing_end_inside_overrides_gap_runs_the_land_pass_at_once() {
+    let mut s = spira_runtime::settings::fixture();
+    s.overrides.interval_ms = 3_600_000;
+    let broker = Scripted::default();
+    let mut r = Running::start(&s, "overrides", &broker);
+    r.hear().await;
+    r.settle();
+    r.settle();
+
+    broker.publish(&spira_pub::units::topic(LANDING), &end(LANDING, "a1"), true);
+    r.hear().await;
+    r.engine.run_until_idle().unwrap();
+    r.clock.advance(5_000);
+    r.engine.run_until_idle().unwrap();
+    let asked: Vec<String> = r
+        .engine
+        .pending_effects()
+        .into_iter()
+        .map(|p| p.spec.key.clone())
+        .collect();
+    assert!(
+        asked.iter().any(|k| k.starts_with("overrides:land:")),
+        "{asked:?}"
+    );
+}
+
+#[test_id(t0lrc18)]
+#[tokio::test]
+async fn a_reconnect_replaying_an_end_already_heard_says_it_no_second_time() {
+    let s = spira_runtime::settings::fixture();
+    let broker = Scripted::default();
+    let topic = spira_pub::units::topic(LANDING);
+    broker.publish(&topic, &end(LANDING, "a1"), true);
+    let mut r = Running::start(&s, "overrides", &broker);
+    r.hear().await;
+    r.hear().await;
+    let reconnect = |broker: &Scripted| {
+        broker.drop_broker();
+        broker.restore();
+    };
+
+    reconnect(&broker);
+    next(&mut r.rx).await;
+    next(&mut r.rx).await;
+    broker.publish(
+        "unit/marker.service/ran",
+        &end("marker.service", "m1"),
+        false,
+    );
+    let said = next(&mut r.rx).await;
+    assert!(
+        format!("{:?}", said.kind).contains("marker.service"),
+        "{:?}",
+        said.kind
+    );
+
+    broker.drop_broker();
+    next(&mut r.rx).await;
+    broker.publish(&topic, &end(LANDING, "a2"), true);
+    broker.restore();
+    next(&mut r.rx).await;
+    let said = next(&mut r.rx).await;
+    assert!(format!("{:?}", said.kind).contains("a2"), "{:?}", said.kind);
+}
