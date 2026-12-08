@@ -388,10 +388,14 @@ mod tests {
         root: PathBuf,
         target: PathBuf,
         unit: PathBuf,
+        /// The checkout the unit was built in, since deleted.
+        gone: PathBuf,
     }
 
-    /// Member `a` reading `shared/x.txt`, built in the checkout `/gone`.
-    fn fixture(name: &str, env_dep: &str, bytes: &[u8]) -> Fixture {
+    const INCLUDE: &str = "a/src/../../shared/x.txt";
+
+    /// Member `a` reading `shared/x.txt`, built in the checkout [`Fixture::gone`].
+    fn fixture(name: &str) -> Fixture {
         let d = testkit::TempDir::new(name);
         let (root, target) = (d.path().join("tree"), d.path().join("target"));
         for (path, text) in [("a/src/lib.rs", "lib"), ("shared/x.txt", "x")] {
@@ -400,25 +404,37 @@ mod tests {
         }
         let unit = target.join("debug/.fingerprint/a-0123456789abcdef");
         std::fs::create_dir_all(&unit).unwrap();
-        std::fs::write(unit.join("dep-lib-a"), bytes).unwrap();
         std::fs::create_dir_all(target.join("debug/deps")).unwrap();
-        std::fs::write(
-            target.join("debug/deps/a-0123456789abcdef.d"),
-            format!("x.rlib: a/src/lib.rs a/src/../../shared/x.txt\n{env_dep}"),
-        )
-        .unwrap();
-        Fixture {
+        let gone = d.path().join("gone");
+        let f = Fixture {
             _d: d,
             root,
             target,
             unit,
-        }
+            gone,
+        };
+        f.built(&f.dep_info(&[]), "");
+        f
     }
 
-    const BUILT: &[(bool, &str)] = &[
-        (true, "src/lib.rs"),
-        (false, "/gone/a/src/../../shared/x.txt"),
-    ];
+    impl Fixture {
+        fn dep_info(&self, env: &[(&str, &str)]) -> Vec<u8> {
+            let include = self.gone.join(INCLUDE);
+            info(
+                &[(true, "src/lib.rs"), (false, include.to_str().unwrap())],
+                env,
+            )
+        }
+
+        fn built(&self, dep_info: &[u8], env_dep: &str) {
+            std::fs::write(self.unit.join("dep-lib-a"), dep_info).unwrap();
+            std::fs::write(
+                self.target.join("debug/deps/a-0123456789abcdef.d"),
+                format!("x.rlib: a/src/lib.rs {INCLUDE}\n{env_dep}"),
+            )
+            .unwrap();
+        }
+    }
 
     fn run(f: &Fixture) -> Removed {
         let hash = |s: &str| -> String {
@@ -450,13 +466,13 @@ mod tests {
     #[test_id(t3xbdea)]
     #[test]
     fn a_matching_unit_names_this_checkouts_files_and_takes_the_given_time() {
-        let f = fixture("repoint-match", "", &info(BUILT, &[]));
+        let f = fixture("repoint-match");
         assert!(run(&f).crates.is_empty());
         let path = f.unit.join("dep-lib-a");
         let now = parse(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(
             now.files[1].path,
-            f.root.join("a/src/../../shared/x.txt"),
+            f.root.join(INCLUDE),
             "the include follows the checkout"
         );
         assert_eq!(
@@ -470,15 +486,19 @@ mod tests {
     fn a_unit_whose_files_cannot_be_shown_to_match_is_removed() {
         let unknown_layout = b"\x01\x00\x00\x00\xff\x02".to_vec();
         let unrecorded = info(&[(true, "src/other.rs")], &[]);
-        let outside_any_checkout = info(&[(false, "/etc/hosts")], &[]);
-        let changed = info(BUILT, &[]);
+        let elsewhere = testkit::TempDir::new("repoint-elsewhere");
+        let outside = elsewhere.path().join("notes.txt");
+        let outside_any_checkout = info(&[(false, outside.to_str().unwrap())], &[]);
         for (name, bytes, edit) in [
-            ("layout", unknown_layout, None),
-            ("unrecorded", unrecorded, None),
-            ("outside", outside_any_checkout, None),
-            ("changed", changed, Some("shared/x.txt")),
+            ("layout", Some(unknown_layout), None),
+            ("unrecorded", Some(unrecorded), None),
+            ("outside", Some(outside_any_checkout), None),
+            ("changed", None, Some("shared/x.txt")),
         ] {
-            let f = fixture(&format!("repoint-{name}"), "", &bytes);
+            let f = fixture(&format!("repoint-{name}"));
+            if let Some(bytes) = bytes {
+                f.built(&bytes, "");
+            }
             if let Some(p) = edit {
                 std::fs::write(f.root.join(p), "new").unwrap();
             }
@@ -490,12 +510,18 @@ mod tests {
     #[test_id(t9vsez9)]
     #[test]
     fn a_unit_with_another_checkouts_path_baked_in_by_a_cargo_set_variable_is_removed() {
-        let var = "# env-dep:CARGO_MANIFEST_DIR=/gone/a\n";
-        let f = fixture("repoint-baked", var, &info(BUILT, &[]));
+        let f = fixture("repoint-baked");
+        let baked = f.gone.join("a");
+        let baked = baked.to_str().unwrap();
+        let var = format!("# env-dep:CARGO_MANIFEST_DIR={baked}\n");
+        f.built(&f.dep_info(&[]), &var);
         assert_eq!(run(&f).crates.len(), 1);
 
-        let tracked = info(BUILT, &[("CARGO_MANIFEST_DIR", "/gone/a")]);
-        let f = fixture("repoint-tracked", var, &tracked);
+        let f = fixture("repoint-tracked");
+        let baked = f.gone.join("a");
+        let baked = baked.to_str().unwrap();
+        let var = format!("# env-dep:CARGO_MANIFEST_DIR={baked}\n");
+        f.built(&f.dep_info(&[("CARGO_MANIFEST_DIR", baked)]), &var);
         assert!(
             run(&f).crates.is_empty(),
             "a variable cargo compares is cargo's to judge"
