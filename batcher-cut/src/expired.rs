@@ -45,8 +45,8 @@ fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// Why `from..to` would have needed an ask from an on-time mender.
-fn needs_ask(
+/// Why a mend of `from..to` would be reported to the Concierge.
+fn reportable(
     repo: &Path,
     base: &str,
     members: &[Member],
@@ -75,8 +75,8 @@ fn needs_ask(
 
 /// The members whose branch has moved past their round tip by a commit made since one of the
 /// expired `rows` was picked up. A move already `recorded` was assessed when it was recorded.
-/// Any other must be built on the recorded tip and need no ask: running out of time attaches
-/// none.
+/// Any other must be built on the recorded tip and have nothing to report: a carry records no
+/// report.
 pub fn moved_branches(
     repo: &Path,
     base: &str,
@@ -115,11 +115,13 @@ pub fn moved_branches(
             continue;
         };
         if *from != to {
-            let why = needs_ask(repo, base, members, from, &to)?;
+            let why = reportable(repo, base, members, from, &to)?;
             if !why.is_empty() {
-                found
-                    .left
-                    .push(format!("{} at {to} needs an ask: {}", m.id, why.join("; ")));
+                found.left.push(format!(
+                    "{} at {to} would need reporting: {}",
+                    m.id,
+                    why.join("; ")
+                ));
                 continue;
             }
         }
