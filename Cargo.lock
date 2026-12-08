@@ -2698,6 +2698,7 @@ dependencies = [
 name = "steward"
 version = "1.0.0"
 dependencies = [
+ "hel",
  "regex",
  "runtime",
  "serde_json",

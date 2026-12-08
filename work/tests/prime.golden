@@ -290,7 +290,7 @@ Refusals:
   - {err}
     Fix: `git rm -r --cached .runtime`, commit, and run `work submit` again
   - refused: {err}
-    Fix: drop the change to `.spira/product.md` from the branch; the brief changes by a ruling: put the change to the operator in an ask, and once he has answered it (in the pane, by mail, or in chat and recorded with `resolve --ask <ask-id> --chat-answer`) `steward rule <repo> --ask <ask-id> --brief-file <path>` commits it
+    Fix: drop the change to `.spira/product.md` from the branch; the brief changes by a ruling: put the change to the operator in an ask, and once he has answered it (in the pane, by mail, or in chat and recorded with `resolve --ask <ask-id> --chat-answer`) `steward rule <repo> --ask <ask-id> --item <item-id> --brief-file <path>` commits it on that item's branch
   - refused: {err}
     Fix: land the change that stops the active release reading it first; submit the removal once a release carrying that change is in effect (`rule.sh show a-removal-the-round-machinery-reads-lands-in-two-steps`)
   - {flag} is read from the worktree, never taken from the caller

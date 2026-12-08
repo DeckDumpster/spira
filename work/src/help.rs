@@ -433,7 +433,7 @@ pub static ENTRIES: &[Entry] = &[
         refusals: &[
             Refusal { id: R::SubmitNoTip, text: "no tip could be read from the worktree", fix: "run it from your worktree after committing; your branch is spira/<bead>" },
             Refusal { id: R::SubmitScratch, text: "{err}", fix: "`git rm -r --cached .runtime`, commit, and run `work submit` again" },
-            Refusal { id: R::SubmitBrief, text: "refused: {err}", fix: "drop the change to `.spira/product.md` from the branch; the brief changes by a ruling: put the change to the operator in an ask, and once he has answered it (in the pane, by mail, or in chat and recorded with `resolve --ask <ask-id> --chat-answer`) `steward rule <repo> --ask <ask-id> --brief-file <path>` commits it" },
+            Refusal { id: R::SubmitBrief, text: "refused: {err}", fix: "drop the change to `.spira/product.md` from the branch; the brief changes by a ruling: put the change to the operator in an ask, and once he has answered it (in the pane, by mail, or in chat and recorded with `resolve --ask <ask-id> --chat-answer`) `steward rule <repo> --ask <ask-id> --item <item-id> --brief-file <path>` commits it on that item's branch" },
             Refusal { id: R::SubmitReads, text: "refused: {err}", fix: "land the change that stops the active release reading it first; submit the removal once a release carrying that change is in effect (`rule.sh show a-removal-the-round-machinery-reads-lands-in-two-steps`)" },
             Refusal { id: R::SubmitTipArg, text: "{flag} is read from the worktree, never taken from the caller", fix: "drop {flag}; commit and run `work submit` bare" },
         ],

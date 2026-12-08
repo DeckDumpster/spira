@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::process::Command;
 use steward::git::GitRepo;
-use steward::rule::{self, AskRecord, Failure, Ports, Prepared, Refused};
+use steward::rule::{self, AskRecord, Failure, ItemRecord, Ports, Prepared, Refused};
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let o = Command::new("git")
@@ -65,11 +65,21 @@ impl Ports for World {
     fn exists_at_landing_ref(&self, path: &str) -> bool {
         self.git.exists_at_land_ref(path)
     }
-    fn prepare(&self, ask: &str, brief: &str, message: &str) -> Result<Prepared, String> {
-        self.git.prepare(ask, brief, message)
+    fn item(&self, _: &str) -> Result<Option<ItemRecord>, String> {
+        Ok(Some(ItemRecord {
+            repo: "demo".into(),
+            state: "READY".into(),
+            held_by: None,
+        }))
     }
-    fn discard(&self, branch: &str) {
-        self.git.discard(branch)
+    fn foreign_commits(&self, item: &str) -> Result<usize, String> {
+        self.git.foreign_commits(item)
+    }
+    fn prepare(&self, item: &str, brief: &str, message: &str) -> Result<Prepared, String> {
+        self.git.prepare(item, brief, message)
+    }
+    fn discard(&self, prepared: &Prepared) {
+        self.git.discard(prepared)
     }
     fn land(&self, branch: &str) -> Result<(), String> {
         self.landed.borrow_mut().push(branch.into());
@@ -77,11 +87,23 @@ impl Ports for World {
     }
 }
 
+fn rule_on(w: &World, brief: &str) -> Result<String, Failure> {
+    rule::run(w, "demo", "sp-ask1", "sp-item1", brief)
+}
+
+fn commit_on(dir: &Path, branch: &str) -> String {
+    git(dir, &["checkout", "-q", "-b", branch]);
+    git(dir, &["commit", "-q", "--allow-empty", "-m", "theirs"]);
+    git(dir, &["checkout", "-q", "main"]);
+    git(dir, &["rev-parse", branch])
+}
+
 #[test_id(tw0vxz0)]
 #[test]
 fn an_answered_ask_makes_one_commit_of_the_brief_alone_quoting_the_answer() {
     let w = world("ANSWERED", "pat");
-    let branch = rule::run(&w, "sp-ask1", BRIEF).ok().unwrap();
+    let branch = rule_on(&w, BRIEF).ok().unwrap();
+    assert_eq!(branch, "spira/sp-item1");
     let dir = w.git.dir.as_path();
     assert_eq!(
         git(dir, &["rev-list", "--count", &format!("main..{branch}")]),
@@ -118,7 +140,7 @@ fn an_answered_ask_makes_one_commit_of_the_brief_alone_quoting_the_answer() {
 fn a_pointer_absent_from_the_landing_ref_refuses_and_makes_no_branch() {
     let w = world("ANSWERED", "pat");
     let bad = BRIEF.replace("`src/a.rs`; code", "`src/gone.rs`; code");
-    match rule::run(&w, "sp-ask1", &bad) {
+    match rule_on(&w, &bad) {
         Err(Failure::Refused(Refused::BriefFails(f))) => {
             assert!(f.iter().any(|l| l.contains("src/gone.rs")), "{f:?}")
         }
@@ -136,11 +158,58 @@ fn a_pointer_absent_from_the_landing_ref_refuses_and_makes_no_branch() {
 fn an_unanswered_ask_refuses_before_any_branch_exists() {
     let w = world("OPEN", "");
     assert!(matches!(
-        rule::run(&w, "sp-ask1", BRIEF),
+        rule_on(&w, BRIEF),
         Err(Failure::Refused(Refused::Unanswered { .. }))
     ));
     assert_eq!(
         git(w.git.dir.as_path(), &["branch", "--list", "spira/*"]),
         ""
+    );
+}
+
+#[test_id(td6mxhu)]
+#[test]
+fn an_item_branch_with_a_commit_off_the_landing_ref_is_refused_and_left_unchanged() {
+    let w = world("ANSWERED", "pat");
+    let dir = w.git.dir.as_path();
+    let theirs = commit_on(dir, "spira/sp-item1");
+    assert!(matches!(
+        rule_on(&w, BRIEF),
+        Err(Failure::Refused(Refused::BranchHasWork { commits: 1, .. }))
+    ));
+    assert_eq!(git(dir, &["rev-parse", "spira/sp-item1"]), theirs);
+    assert!(w.landed.borrow().is_empty());
+}
+
+#[test_id(toh3dfy)]
+#[test]
+fn an_item_branch_behind_the_landing_ref_takes_the_ruling_and_discard_puts_it_back() {
+    let w = world("ANSWERED", "pat");
+    let dir = w.git.dir.as_path();
+    git(dir, &["branch", "spira/sp-item1"]);
+    let old = git(dir, &["rev-parse", "main"]);
+    git(dir, &["commit", "-q", "--allow-empty", "-m", "moved on"]);
+    let prepared = w.git.prepare("sp-item1", BRIEF, "m").unwrap();
+    assert_eq!(
+        git(dir, &["rev-parse", "spira/sp-item1^"]),
+        git(dir, &["rev-parse", "main"])
+    );
+    w.git.discard(&prepared);
+    assert_eq!(git(dir, &["rev-parse", "spira/sp-item1"]), old);
+}
+
+#[test_id(txsyuk9)]
+#[test]
+fn rule_without_an_item_prints_the_usage_line_and_exits_2() {
+    let out = Command::new(env!("CARGO_BIN_EXE_steward"))
+        .env_clear()
+        .args(["rule", "demo", "--ask", "sp-ask1", "--brief-file", "b.md"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{said}");
+    assert!(
+        said.starts_with("usage:") && said.contains("--item <item-id>"),
+        "{said}"
     );
 }

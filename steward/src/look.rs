@@ -2,13 +2,12 @@
 
 use crate::brief;
 use crate::rule::{CANNOT_TELL, REFUSED};
-use crate::BRIEF_PATH;
+use crate::{BRANCH_PREFIX, BRIEF_PATH};
 use std::path::Path;
 use testenv::runtime::ContainerRuntime;
 use testenv::shots;
 
 pub const CAPTURE_FAILED: i32 = 1;
-const BRANCH_PREFIX: &str = "spira/";
 
 pub struct Outcome {
     pub code: i32,

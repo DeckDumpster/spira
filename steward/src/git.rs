@@ -1,7 +1,7 @@
 //! The ruling's commit, built with plumbing so the checkout's own index and worktree are never touched.
 
 use crate::rule::Prepared;
-use crate::BRIEF_PATH;
+use crate::{BRANCH_PREFIX, BRIEF_PATH};
 use std::path::PathBuf;
 
 pub struct GitRepo {
@@ -35,13 +35,32 @@ impl GitRepo {
         .is_ok()
     }
 
-    pub fn prepare(&self, ask: &str, brief: &str, message: &str) -> Result<Prepared, String> {
-        let branch = format!("{}{ask}", crate::BRANCH_PREFIX);
+    /// The tip of `refs/heads/<branch>`, or `None` with no such branch.
+    fn tip(&self, branch: &str) -> Result<Option<String>, String> {
+        let name = format!("refs/heads/{branch}");
+        let out = self.git(&["for-each-ref", "--format=%(objectname)", &name], &[])?;
+        Ok(Some(out).filter(|o| !o.is_empty()))
+    }
+
+    pub fn foreign_commits(&self, item: &str) -> Result<usize, String> {
+        match self.tip(&format!("{BRANCH_PREFIX}{item}"))? {
+            None => Ok(0),
+            Some(tip) => self.beyond(&self.land_ref, &tip),
+        }
+    }
+
+    fn beyond(&self, base: &str, tip: &str) -> Result<usize, String> {
+        let n = self.git(&["rev-list", "--count", &format!("{base}..{tip}")], &[])?;
+        n.parse().map_err(|e| format!("git rev-list: {n:?}: {e}"))
+    }
+
+    pub fn prepare(&self, item: &str, brief: &str, message: &str) -> Result<Prepared, String> {
+        let branch = format!("{BRANCH_PREFIX}{item}");
         let gitdir = self.git(&["rev-parse", "--absolute-git-dir"], &[])?;
         let (index, brief_file, message_file) = (
-            format!("{gitdir}/steward-index-{ask}"),
-            format!("{gitdir}/steward-brief-{ask}"),
-            format!("{gitdir}/steward-message-{ask}"),
+            format!("{gitdir}/steward-index-{item}"),
+            format!("{gitdir}/steward-brief-{item}"),
+            format!("{gitdir}/steward-message-{item}"),
         );
         std::fs::write(&brief_file, brief).map_err(|e| format!("{brief_file}: {e}"))?;
         std::fs::write(&message_file, message).map_err(|e| format!("{message_file}: {e}"))?;
@@ -53,6 +72,12 @@ impl GitRepo {
             ],
             &[],
         )?;
+        let previous = self.tip(&branch)?;
+        if let Some(tip) = &previous {
+            if self.beyond(&base, tip)? > 0 {
+                return Err(format!("{branch} gained commits since it was checked"));
+            }
+        }
         let blob = self.git(&["hash-object", "-w", &brief_file], &[])?;
         let env = [
             ("GIT_INDEX_FILE", index.as_str()),
@@ -77,8 +102,9 @@ impl GitRepo {
                 &["commit-tree", &tree, "-p", &base, "-F", &message_file],
                 &env,
             )?;
+            let was = previous.as_deref().unwrap_or("");
             self.git(
-                &["update-ref", &format!("refs/heads/{branch}"), &commit, ""],
+                &["update-ref", &format!("refs/heads/{branch}"), &commit, was],
                 &env,
             )?;
             let changed = self.git(
@@ -94,6 +120,8 @@ impl GitRepo {
             )?;
             Ok(Prepared {
                 branch: branch.clone(),
+                commit,
+                previous: previous.clone(),
                 changed: changed.lines().map(String::from).collect(),
             })
         })();
@@ -103,7 +131,11 @@ impl GitRepo {
         built
     }
 
-    pub fn discard(&self, branch: &str) {
-        let _ = self.git(&["update-ref", "-d", &format!("refs/heads/{branch}")], &[]);
+    pub fn discard(&self, prepared: &Prepared) {
+        let name = format!("refs/heads/{}", prepared.branch);
+        let _ = match &prepared.previous {
+            Some(was) => self.git(&["update-ref", &name, was, &prepared.commit], &[]),
+            None => self.git(&["update-ref", "-d", &name, &prepared.commit], &[]),
+        };
     }
 }

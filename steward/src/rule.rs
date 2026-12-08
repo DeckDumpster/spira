@@ -2,7 +2,8 @@
 //! He records it himself, or a session records the words he gave in chat (channel `chat`).
 
 use crate::brief;
-use crate::BRIEF_PATH;
+use crate::{BRANCH_PREFIX, BRIEF_PATH};
+use spira_store::lc_state;
 use std::fmt;
 
 pub const REFUSED: i32 = 3;
@@ -28,8 +29,37 @@ pub fn parse_ask(json: &str) -> Result<AskRecord, String> {
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemRecord {
+    pub repo: String,
+    pub state: String,
+    /// Who holds it now: a lease not provably lapsed, a takeover or a live process.
+    pub held_by: Option<String>,
+}
+
+/// The item's row in `spira-lc list --ids`'s JSON.
+pub fn parse_item(json: &str, id: &str, now: i64) -> Result<Option<ItemRecord>, String> {
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(json.trim()).map_err(|e| format!("spira-lc list: {e}"))?;
+    let Some(v) = rows.iter().find(|v| v["bead_id"].as_str() == Some(id)) else {
+        return Ok(None);
+    };
+    let row = lc_state::row_of(v)?;
+    let leased = row
+        .holder
+        .filter(|_| row.lease_until.is_none_or(|until| until > now));
+    Ok(Some(ItemRecord {
+        repo: v["repo"].as_str().unwrap_or_default().to_string(),
+        state: row.state,
+        held_by: v["takeover"]["by"].as_str().map(String::from).or(leased),
+    }))
+}
+
 pub struct Prepared {
     pub branch: String,
+    pub commit: String,
+    /// Where the branch was before the commit; `None` if the commit created it.
+    pub previous: Option<String>,
     pub changed: Vec<String>,
 }
 
@@ -37,9 +67,13 @@ pub trait Ports {
     fn ask(&self, id: &str) -> Result<Option<AskRecord>, String>;
     fn operator(&self) -> Result<String, String>;
     fn exists_at_landing_ref(&self, path: &str) -> bool;
-    /// Commits `brief` as `.spira/product.md` on a new branch off the landing ref; reports every path that commit changes.
-    fn prepare(&self, ask: &str, brief: &str, message: &str) -> Result<Prepared, String>;
-    fn discard(&self, branch: &str);
+    fn item(&self, id: &str) -> Result<Option<ItemRecord>, String>;
+    /// How many commits the item's branch has that the landing ref does not; 0 with no branch.
+    fn foreign_commits(&self, item: &str) -> Result<usize, String>;
+    /// Commits `brief` as `.spira/product.md` on the item's branch off the landing ref; reports every path that commit changes.
+    fn prepare(&self, item: &str, brief: &str, message: &str) -> Result<Prepared, String>;
+    /// Puts the branch back where it was before `prepare`.
+    fn discard(&self, prepared: &Prepared);
     /// Hands the branch to the repository's own landing path (the queue).
     fn land(&self, branch: &str) -> Result<(), String>;
 }
@@ -56,6 +90,23 @@ pub enum Refused {
         by: String,
         operator: String,
     },
+    NoSuchItem {
+        item: String,
+        repo: String,
+    },
+    ItemNotOpen {
+        item: String,
+        state: String,
+    },
+    ItemHeld {
+        item: String,
+        by: String,
+    },
+    BranchHasWork {
+        item: String,
+        repo: String,
+        commits: usize,
+    },
     BriefFails(Vec<String>),
     OtherPaths(Vec<String>),
 }
@@ -66,11 +117,18 @@ impl fmt::Display for Refused {
             Refused::NoSuchAsk(a) => write!(f, "refused: {a} is not an ask in the store. Exit: name the ask the operator answered (`--ask <ask-id>`)"),
             Refused::Unanswered { ask, state } => write!(
                 f,
-                "refused: ask {ask} is not answered (state {state}), and the brief changes only on the operator's recorded answer. Exit: get his answer on an open ask (a new one if this one is closed): he answers it in the pane or by mail, or, when he answered in chat, record his words with `resolve --ask <ask-id> --chat-answer \"<his words>\" --account \"<what you did>\"`; then run `steward rule <repo> --ask {ask} --brief-file <path>`, naming that ask"
+                "refused: ask {ask} is not answered (state {state}), and the brief changes only on the operator's recorded answer. Exit: get his answer on an open ask (a new one if this one is closed): he answers it in the pane or by mail, or, when he answered in chat, record his words with `resolve --ask <ask-id> --chat-answer \"<his words>\" --account \"<what you did>\"`; then run `steward rule <repo> --ask {ask} --item <item-id> --brief-file <path>`, naming that ask"
             ),
             Refused::NotTheOperator { ask, by, operator } => write!(
                 f,
                 "refused: ask {ask} was closed by {by:?}, not by the operator {operator:?}; only his answer is a ruling. Exit: ask him in a new ask and rule on that one"
+            ),
+            Refused::NoSuchItem { item, repo } => write!(f, "refused: {item} is not an item of {repo}, and only an item's branch can be certified and landed. Exit: name an open item of {repo} with `--item <item-id>`, filing one for this ruling if none exists"),
+            Refused::ItemNotOpen { item, state } => write!(f, "refused: {item} is {state}, not READY or REWORK. Exit: name a READY or REWORK item with `--item <item-id>`, filing one for this ruling if none exists"),
+            Refused::ItemHeld { item, by } => write!(f, "refused: {item} is held by a live session ({by}). Exit: run again once that session has ended or released it, or name another item with `--item <item-id>`"),
+            Refused::BranchHasWork { item, repo, commits } => write!(
+                f,
+                "refused: {BRANCH_PREFIX}{item} has {commits} commit(s) not on the landing ref, and a ruling never replaces another's work. Exit: if they are this ruling from an earlier run, run `queue submit {BRANCH_PREFIX}{item} {repo}`; otherwise name an item whose branch has none with `--item <item-id>`"
             ),
             Refused::BriefFails(faults) => write!(f, "refused: the new brief fails `steward brief-check`:\n{}\nExit: fix each fault in the brief file and run again", faults.join("\n")),
             Refused::OtherPaths(paths) => write!(
@@ -85,13 +143,18 @@ impl fmt::Display for Refused {
 pub enum Failure {
     Refused(Refused),
     CannotTell(String),
+    NotLanded {
+        branch: String,
+        repo: String,
+        why: String,
+    },
 }
 
 impl Failure {
     pub fn exit(&self) -> i32 {
         match self {
             Failure::Refused(_) => REFUSED,
-            Failure::CannotTell(_) => CANNOT_TELL,
+            Failure::CannotTell(_) | Failure::NotLanded { .. } => CANNOT_TELL,
         }
     }
 }
@@ -101,6 +164,10 @@ impl fmt::Display for Failure {
         match self {
             Failure::Refused(r) => r.fmt(f),
             Failure::CannotTell(e) => write!(f, "cannot tell: {e}"),
+            Failure::NotLanded { branch, repo, why } => write!(
+                f,
+                "cannot tell: {why}\nThe ruling is committed on {branch}, which is left in place. Exit: clear what the queue reports, then run `queue submit {branch} {repo}`"
+            ),
         }
     }
 }
@@ -114,8 +181,46 @@ pub fn message(ask: &str, operator: &str, record: &AskRecord) -> String {
     format!("steward: rule the product brief on ask {ask}\n\nAsk: {ask}\nAnswer ({operator}{how}): \"{}\"\n", record.quote.trim())
 }
 
+fn check_item(p: &dyn Ports, repo: &str, item: &str) -> Result<(), Failure> {
+    let refuse = |r| Err(Failure::Refused(r));
+    let record = p.item(item).map_err(Failure::CannotTell)?;
+    let Some(record) = record.filter(|r| r.repo == repo) else {
+        return refuse(Refused::NoSuchItem {
+            item: item.into(),
+            repo: repo.into(),
+        });
+    };
+    if !lc_state::is_claimable(&record.state) {
+        return refuse(Refused::ItemNotOpen {
+            item: item.into(),
+            state: record.state,
+        });
+    }
+    if let Some(by) = record.held_by {
+        return refuse(Refused::ItemHeld {
+            item: item.into(),
+            by,
+        });
+    }
+    let commits = p.foreign_commits(item).map_err(Failure::CannotTell)?;
+    if commits > 0 {
+        return refuse(Refused::BranchHasWork {
+            item: item.into(),
+            repo: repo.into(),
+            commits,
+        });
+    }
+    Ok(())
+}
+
 /// The branch the ruling's commit is on, handed to the queue.
-pub fn run(p: &dyn Ports, ask: &str, brief_text: &str) -> Result<String, Failure> {
+pub fn run(
+    p: &dyn Ports,
+    repo: &str,
+    ask: &str,
+    item: &str,
+    brief_text: &str,
+) -> Result<String, Failure> {
     let tell = Failure::CannotTell;
     let record = p
         .ask(ask)
@@ -135,6 +240,7 @@ pub fn run(p: &dyn Ports, ask: &str, brief_text: &str) -> Result<String, Failure
             operator,
         }));
     }
+    check_item(p, repo, item)?;
     let faults = brief::check(brief_text, &|path| {
         path == BRIEF_PATH || p.exists_at_landing_ref(path)
     });
@@ -144,10 +250,10 @@ pub fn run(p: &dyn Ports, ask: &str, brief_text: &str) -> Result<String, Failure
         )));
     }
     let prepared = p
-        .prepare(ask, brief_text, &message(ask, &operator, &record))
+        .prepare(item, brief_text, &message(ask, &operator, &record))
         .map_err(Failure::CannotTell)?;
     if prepared.changed != [BRIEF_PATH] {
-        p.discard(&prepared.branch);
+        p.discard(&prepared);
         return Err(Failure::Refused(Refused::OtherPaths(
             prepared
                 .changed
@@ -156,7 +262,11 @@ pub fn run(p: &dyn Ports, ask: &str, brief_text: &str) -> Result<String, Failure
                 .collect(),
         )));
     }
-    p.land(&prepared.branch).map_err(Failure::CannotTell)?;
+    p.land(&prepared.branch).map_err(|why| Failure::NotLanded {
+        branch: prepared.branch.clone(),
+        repo: repo.into(),
+        why,
+    })?;
     Ok(prepared.branch)
 }
 
@@ -170,6 +280,9 @@ mod tests {
     struct Fake {
         ask: Option<AskRecord>,
         changed: Vec<String>,
+        item: Option<ItemRecord>,
+        foreign: usize,
+        queue_fails: bool,
         log: RefCell<Vec<String>>,
     }
 
@@ -183,6 +296,13 @@ mod tests {
                     channel: "pane".into(),
                 }),
                 changed: vec![BRIEF_PATH.into()],
+                item: Some(ItemRecord {
+                    repo: "demo".into(),
+                    state: "READY".into(),
+                    held_by: None,
+                }),
+                foreign: 0,
+                queue_fails: false,
                 log: RefCell::default(),
             }
         }
@@ -193,6 +313,12 @@ mod tests {
                 quote: "words".into(),
                 channel: "pane".into(),
             });
+            self
+        }
+        fn item_in(mut self, state: &str, held_by: Option<&str>) -> Fake {
+            let item = self.item.as_mut().unwrap();
+            item.state = state.into();
+            item.held_by = held_by.map(String::from);
             self
         }
         fn closed_on(mut self, channel: &str) -> Fake {
@@ -211,24 +337,41 @@ mod tests {
         fn exists_at_landing_ref(&self, path: &str) -> bool {
             path == "src/a.rs"
         }
-        fn prepare(&self, _: &str, _: &str, message: &str) -> Result<Prepared, String> {
+        fn item(&self, _: &str) -> Result<Option<ItemRecord>, String> {
+            Ok(self.item.clone())
+        }
+        fn foreign_commits(&self, _: &str) -> Result<usize, String> {
+            Ok(self.foreign)
+        }
+        fn prepare(&self, item: &str, _: &str, message: &str) -> Result<Prepared, String> {
             self.log.borrow_mut().push(format!("prepare {message}"));
             Ok(Prepared {
-                branch: "spira/steward-sp-a".into(),
+                branch: format!("spira/{item}"),
+                commit: "c1".into(),
+                previous: None,
                 changed: self.changed.clone(),
             })
         }
-        fn discard(&self, branch: &str) {
-            self.log.borrow_mut().push(format!("discard {branch}"));
+        fn discard(&self, prepared: &Prepared) {
+            self.log
+                .borrow_mut()
+                .push(format!("discard {}", prepared.branch));
         }
         fn land(&self, branch: &str) -> Result<(), String> {
             self.log.borrow_mut().push(format!("land {branch}"));
+            if self.queue_fails {
+                return Err("queue submit: failed the gate".into());
+            }
             Ok(())
         }
     }
 
+    fn rule(f: &Fake, brief: &str) -> Result<String, Failure> {
+        run(f, "demo", "sp-a", "sp-i", brief)
+    }
+
     fn refused(f: &Fake, brief: &str) -> Refused {
-        match run(f, "sp-a", brief) {
+        match rule(f, brief) {
             Err(Failure::Refused(r)) => r,
             other => panic!(
                 "expected a refusal, got {:?}",
@@ -252,7 +395,7 @@ mod tests {
             );
             assert!(
                 r.to_string()
-                    .contains("steward rule <repo> --ask sp-a --brief-file"),
+                    .contains("steward rule <repo> --ask sp-a --item <item-id> --brief-file"),
                 "{r}"
             );
             assert!(
@@ -273,8 +416,8 @@ mod tests {
             .closed_on("chat");
         f.ask.as_mut().unwrap().quote = "yes, this new brief is good. approved.".into();
         assert_eq!(
-            run(&f, "sp-a", BRIEF).map_err(|e| e.to_string()),
-            Ok("spira/steward-sp-a".to_string())
+            rule(&f, BRIEF).map_err(|e| e.to_string()),
+            Ok("spira/sp-i".to_string())
         );
         let log = f.log.borrow();
         assert_eq!(log.len(), 2, "{log:?}");
@@ -286,7 +429,7 @@ mod tests {
         ] {
             assert!(log[0].contains(part), "{part}: {log:?}");
         }
-        assert_eq!(log[1], "land spira/steward-sp-a");
+        assert_eq!(log[1], "land spira/sp-i");
     }
 
     #[test_id(tbti67n)]
@@ -355,17 +498,14 @@ mod tests {
             refused(&f, BRIEF),
             Refused::OtherPaths(vec!["src/a.rs".into()])
         );
-        assert_eq!(f.log.borrow().last().unwrap(), "discard spira/steward-sp-a");
+        assert_eq!(f.log.borrow().last().unwrap(), "discard spira/sp-i");
     }
 
     #[test_id(t9nqskn)]
     #[test]
     fn an_answered_ask_commits_once_quoting_the_ask_and_the_words_then_lands() {
         let f = Fake::answered();
-        assert_eq!(
-            run(&f, "sp-a", BRIEF).ok().as_deref(),
-            Some("spira/steward-sp-a")
-        );
+        assert_eq!(rule(&f, BRIEF).ok().as_deref(), Some("spira/sp-i"));
         let log = f.log.borrow();
         assert_eq!(log.len(), 2, "{log:?}");
         assert!(
@@ -374,7 +514,97 @@ mod tests {
                 && log[0].contains("\"take your defaults\""),
             "{log:?}"
         );
-        assert_eq!(log[1], "land spira/steward-sp-a");
+        assert_eq!(log[1], "land spira/sp-i");
+    }
+
+    #[test_id(tkvpcej)]
+    #[test]
+    fn an_item_that_is_not_an_open_unheld_item_of_the_repository_is_refused_with_its_exit() {
+        let missing = Fake {
+            item: None,
+            ..Fake::answered()
+        };
+        let mut elsewhere = Fake::answered();
+        elsewhere.item.as_mut().unwrap().repo = "other".into();
+        let mut cases = vec![missing, elsewhere];
+        for state in ["WORKING", "SUBMITTED", "CERTIFIED", "IN_DELIVERY"] {
+            cases.push(Fake::answered().item_in(state, None));
+        }
+        for state in ["READY", "REWORK"] {
+            cases.push(Fake::answered().item_in(state, Some("dwarf-1")));
+        }
+        for f in cases {
+            let r = refused(&f, BRIEF).to_string();
+            assert!(r.contains("sp-i") && r.contains("Exit:"), "{r}");
+            assert!(f.log.borrow().is_empty(), "{r}");
+        }
+        assert!(rule(&Fake::answered().item_in("REWORK", None), BRIEF).is_ok());
+    }
+
+    #[test_id(t9x75in)]
+    #[test]
+    fn an_item_branch_holding_other_commits_is_refused_and_nothing_is_committed() {
+        let f = Fake {
+            foreign: 2,
+            ..Fake::answered()
+        };
+        let r = refused(&f, BRIEF).to_string();
+        assert!(
+            r.contains("spira/sp-i") && r.contains("2 commit") && r.contains("Exit:"),
+            "{r}"
+        );
+        assert!(f.log.borrow().is_empty());
+    }
+
+    #[test_id(tdwbted)]
+    #[test]
+    fn a_queue_failure_keeps_the_branch_and_says_how_to_submit_it_again() {
+        let f = Fake {
+            queue_fails: true,
+            ..Fake::answered()
+        };
+        let Err(failure) = rule(&f, BRIEF) else {
+            panic!("expected the queue failure")
+        };
+        assert_eq!(failure.exit(), CANNOT_TELL);
+        let said = failure.to_string();
+        assert!(
+            said.contains("failed the gate") && said.contains("`queue submit spira/sp-i demo`"),
+            "{said}"
+        );
+        assert!(
+            !f.log.borrow().iter().any(|l| l.starts_with("discard")),
+            "{:?}",
+            f.log.borrow()
+        );
+    }
+
+    #[test_id(tyiibrp)]
+    #[test]
+    fn the_item_row_names_its_repository_state_and_live_holder() {
+        let row =
+            |extra: &str| format!(r#"[{{"bead_id":"sp-i","state":"READY","repo":"demo"{extra}}}]"#);
+        let held = |extra: &str| {
+            parse_item(&row(extra), "sp-i", 100)
+                .unwrap()
+                .unwrap()
+                .held_by
+        };
+        assert_eq!(held(""), None);
+        assert_eq!(held(r#","holder":"d","lease_until":99"#), None);
+        assert_eq!(
+            held(r#","holder":"d","lease_until":101"#).as_deref(),
+            Some("d")
+        );
+        assert_eq!(held(r#","holder":"d""#).as_deref(), Some("d"));
+        assert_eq!(
+            held(r#","takeover":{"by":"concierge","owner":"s"}"#).as_deref(),
+            Some("concierge")
+        );
+        let item = parse_item(&row(""), "sp-i", 100).unwrap().unwrap();
+        assert_eq!((item.repo.as_str(), item.state.as_str()), ("demo", "READY"));
+        assert_eq!(parse_item("[]", "sp-i", 100), Ok(None));
+        assert!(parse_item("nope", "sp-i", 100).is_err());
     }
 
     #[test_id(tsjb4bc)]
