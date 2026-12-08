@@ -3817,7 +3817,7 @@ mod tests {
         if !extra.contains(&"--body-file") {
             args.extend(argv(&["--body-file", &body.to_string_lossy()]));
         }
-        if !extra.contains(&"--kind") {
+        if !extra.contains(&"--kind") && !extra.contains(&"--for") {
             args.extend(argv(&["--for", "builder"]));
         }
         args.extend(argv(extra));
@@ -4171,6 +4171,29 @@ mod tests {
     }
 
     const BRIEF: &str = "## Conventions\n- use the helper\n";
+
+    #[test_id(tkpvoih)]
+    #[test]
+    fn the_filings_the_broker_makes_for_the_steward_pass_the_filing_guards() {
+        for (persona, label) in [("steward", "steward"), ("skuld", "draft")] {
+            let dir = testkit::TempDir::new("bead-steward-broker-files");
+            let d = install(vec![("content create", 0, "sp-new\n")]);
+            assert_eq!(
+                file_as(dir.path(), None, &["--for", persona, "--priority", "1"]),
+                0,
+                "{persona}: {}",
+                said()
+            );
+            let created = sent(&d)
+                .into_iter()
+                .find(|a| a[1] == "create")
+                .expect("a create");
+            assert!(
+                created.iter().any(|a| a.split(',').any(|l| l == label)),
+                "{created:?}"
+            );
+        }
+    }
 
     #[test_id(tnmphkh)]
     #[test]

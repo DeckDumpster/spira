@@ -3082,9 +3082,25 @@ fn a_skuld_request_done_with_drafts_dispatches_a_steward_only_where_the_repo_has
         let (rc, out) = say(&["A", "return", "--quote", "the A thing", "--stdin", "no"]);
         assert_eq!(rc, 3, "{out}");
         assert!(out.contains("cites none"), "{out}");
-        let (rc, out) = say(&["A", "fits"]);
+        let (rc, out) = say(&[
+            "A",
+            "return",
+            "--quote",
+            "the A thing",
+            "--stdin",
+            "brief: \"## Purpose\"",
+        ]);
         assert_eq!(rc, 0, "{out}");
-        assert!(lc.shows(&request).contains("steward_verdict."), "{out}");
+        let calls = std::fs::read_to_string(&filed).unwrap_or_default();
+        assert!(
+            calls.contains("file Redraft: A --for skuld --repo deck --priority"),
+            "{calls}"
+        );
+        let held = lc.shows(&request);
+        assert!(
+            held.contains("skuld_declined.") && held.contains("steward_verdict."),
+            "{held}"
+        );
     }
 }
 
