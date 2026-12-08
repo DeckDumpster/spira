@@ -200,7 +200,7 @@ fn execute(
         ),
         Kind::MissingInput => {
             let body = format!(
-                "bead: {bead}\n\n## Question\n{}\n\nAn agent read the item's history and its recent claims and found an input missing. It is {}.\n\nDiagnosis: {}\n\nEvidence: {}\n\nThe item is held until this is answered.\n\n## Default\n{}\n\n## Class basis\nOnly the operator can supply the input the item was blocked on; the lifecycle will not re-call it until then.\n",
+                "bead: {bead}\n\n## Question\n{}\n\nAn agent read the item's history and its recent claims and found an input missing. It is {}.\n\nDiagnosis: {}\n\nEvidence: {}\n\nThe item is held until this is answered.\n\n## Default\n{}\n\n## What was read\nlaw-a-retry-must-change-an-input stops the claims until an input changes. It does not supply the input, and the diagnosis above found it in neither the item nor its history.\n\n## Class basis\nOnly the operator can supply the input the item was blocked on; the lifecycle will not re-call it until then.\n",
                 answer.detail,
                 ep.what(),
                 answer.diagnosis,
@@ -546,6 +546,7 @@ mod tests {
             mail.contains("the diagnosis") && mail.contains("claim 2's note"),
             "{mail}"
         );
+        assert!(mail.contains("## What was read\n"), "{mail}");
         assert!(!mail.contains("Spira: sp-x is stranded"), "{mail}");
         assert!(
             rig.calls()

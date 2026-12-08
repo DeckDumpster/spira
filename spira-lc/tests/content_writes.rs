@@ -3594,6 +3594,8 @@ fn work_blocked_delivers_a_classed_sectioned_ask_and_holds_the_bead_ask() {
             "policy",
             "--class-basis",
             why,
+            "--read",
+            "no statute sets a retention time",
             "--actor",
             "builder",
         ],
@@ -3623,7 +3625,7 @@ fn work_blocked_delivers_a_classed_sectioned_ask_and_holds_the_bead_ask() {
     assert_eq!(header("X-Spira-Default"), default);
     assert_eq!(header("X-Spira-Work-Bead"), id);
     let sections =
-        format!("## Question\n{question}\n\n## Default\n{default}\n\n## Class basis\n{why}\n");
+        format!("## Question\n{question}\n\n## Default\n{default}\n\n## Class basis\n{why}\n\n## What was read\nno statute sets a retention time\n");
     assert!(body.contains(&sections), "{body}");
 
     let decision = header("X-Spira-Bead");

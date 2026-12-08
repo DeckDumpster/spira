@@ -9,7 +9,7 @@ use crate::cmds::{self, SendArgs};
 use crate::env::Env;
 use crate::message;
 
-const BODY: &str = "## Question\nProceed with option A?\n\n## Default\nproceed with option A\n\n## Class basis\nneeds a policy ruling\n";
+const BODY: &str = "## Question\nProceed with option A?\n\n## Default\nproceed with option A\n\n## Class basis\nneeds a policy ruling\n\n## What was read\nthe statutes\n";
 
 fn env(root: &std::path::Path, allow_blocking: bool) -> Env {
     Env {

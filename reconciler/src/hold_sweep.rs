@@ -399,7 +399,7 @@ impl Live<'_> {
             }
             diagnosis::Kind::MissingInput => {
                 let body = format!(
-                    "bead: {bead}\n\n## Question\n{}\n\nAn agent read the item's failed claims and its history and found an input missing. Diagnosis: {}\n\nEvidence: {}\n\nThe item is held until this is answered.\n\n## Default\n{}\n\n## Class basis\nOnly the operator can supply the input the item was blocked on; the lifecycle will not re-call it until then.\n",
+                    "bead: {bead}\n\n## Question\n{}\n\nAn agent read the item's failed claims and its history and found an input missing. Diagnosis: {}\n\nEvidence: {}\n\nThe item is held until this is answered.\n\n## Default\n{}\n\n## What was read\nlaw-a-retry-must-change-an-input stops the claims until an input changes. It does not supply the input, and the diagnosis above found it in neither the item nor its history.\n\n## Class basis\nOnly the operator can supply the input the item was blocked on; the lifecycle will not re-call it until then.\n",
                     answer.detail, answer.diagnosis, answer.evidence, answer.default
                 );
                 let question = Mail {
@@ -1479,7 +1479,8 @@ mod tests {
             assert!(
                 mail.body.contains("the detail of it")
                     && mail.body.contains("what the claims show")
-                    && mail.body.contains("## Default"),
+                    && mail.body.contains("## Default")
+                    && mail.body.contains("## What was read\n"),
                 "{}",
                 mail.body
             );

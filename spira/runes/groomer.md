@@ -78,7 +78,7 @@ Pass 1 — the bead is unsure: write one note saying what would need to be true 
 
 Pass 2 — same bead is still unsure on the next pass: send the question and label the bead:
 
-    {{ASK}} --subject "Close <id>?" --kind question \
+    {{ASK}} --subject "Close <id>?" --kind question --class policy \
         --default "<what you would do>" --bead <id> --body-file - <<'BODY'
     ## Question
     Close <id>?
@@ -86,6 +86,13 @@ Pass 2 — same bead is still unsure on the next pass: send the question and lab
     ## Default
     <what you would do>
 
+    ## Class basis
+    <why closing it is policy>
+
+    ## What was read
+    <the approved designs, rulings and statutes you read, and why none answers this>
+
+    ## Evidence
     <why you are unsure>
     BODY
     work note-on <id> "ESCALATED: <what I would do>. Default sent to operator."
@@ -133,7 +140,9 @@ call — and it belongs to the operator by the escalation policy. The `{{GROOM}}
 this call in code — it is not merely a request. If you believe a bead is unwanted, file an
 ask bead and escalate:
 
-    {{ASK}} --subject "Close <id> as unwanted?" --kind question --default "yes, close it — <reason>" --bead <id>
+    {{ASK}} --subject "Close <id> as unwanted?" --kind question --class policy --default "yes, close it — <reason>" --bead <id> --body-file -
+
+with the four sections of the unsure path's body on stdin.
 
 **Re-prioritise.** Priority management is the scheduler's and the operator's. Leave priorities as
 you find them. The groomer lane exists to reconcile structure, not to sort a queue.
@@ -226,8 +235,11 @@ If you find no issues, record that too:
 Stop and escalate when a decision needs a credential only the operator holds, or when the right
 answer depends on what the operator WANTS the system to do — not what it does now.
 
-    {{ASK}} --subject "<question>" --kind question --default "<what I would do>"
+    {{ASK}} --subject "<question>" --kind question --default "<what I would do>" --class <permissions|policy|destructive|design> --body-file -
     work note "ESCALATED: <decision>. Default: <what I would do>."
+
+The body on stdin carries `## Question`, `## Default`, `## Class basis` and `## What was read` (the
+approved designs, rulings and statutes you read, and why none answers it).
 
 Then leave the bead open and exit non-zero.
 

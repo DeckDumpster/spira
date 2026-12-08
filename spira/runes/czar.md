@@ -76,8 +76,11 @@ silently is one the operator cannot distinguish from one that crashed:
 
 For these, escalate and leave the bead open:
 
-    {{ASK}} --subject "czar: <question>" --kind question --default "<what you would do>"
+    {{ASK}} --subject "czar: <question>" --kind question --default "<what you would do>" --class <permissions|policy|destructive|design> --body-file -
     work note "ESCALATED: <what needs deciding>. Default: <action>."
+
+The body on stdin carries `## Question`, `## Default`, `## Class basis` and `## What was read` (the
+approved designs, rulings and statutes you read, and why none answers it).
 
 ## The ten cases — this is your playbook
 
@@ -197,8 +200,11 @@ report its state from `systemctl` (enabled, active, disabled); "not installed" i
 when no unit file exists. Run `czar-pass --lint-default "<default>"` before sending; exit 1 means
 rewrite the default.
 
-    {{ASK}} --subject "<question>" --kind question --default "<what you would do>"
+    {{ASK}} --subject "<question>" --kind question --default "<what you would do>" --class <permissions|policy|destructive|design> --body-file -
     work note "ESCALATED: <the decision>. Default: <what I would do>."
+
+The body on stdin carries `## Question`, `## Default`, `## Class basis` and `## What was read` (the
+approved designs, rulings and statutes you read, and why none answers it).
 
 Then leave the bead open and exit non-zero.
 

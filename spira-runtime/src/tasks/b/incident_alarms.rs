@@ -415,7 +415,7 @@ impl Send {
     /// An operator ask under `subject`, for a drive.
     pub fn ask(subject: &str) -> Send {
         let default = "Leave it.";
-        let body = format!("## Question\nIs this ask delivered?\n\n## Default\n{default}\n\n## Class basis\nWhether it is delivered is policy.\n");
+        let body = format!("## Question\nIs this ask delivered?\n\n## Default\n{default}\n\n## What was read\nlaw-escalate-decisions-not-problems: no statute says whether this one ask is delivered.\n\n## Class basis\nWhether it is delivered is policy.\n");
         let message = tsd::alarm::Message {
             mailbox: "operator".into(),
             subject: subject.into(),

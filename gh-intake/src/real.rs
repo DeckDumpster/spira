@@ -1268,6 +1268,7 @@ mod tests {
             "sp-x",
             "gh:o/r#1",
         );
+        assert!(body.contains("## What was read\n"), "{body}");
         mail.send_question(
             "gh-intake <intake@spira>",
             "Reply on the issue?",

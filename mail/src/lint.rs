@@ -102,7 +102,7 @@ pub fn lint_check(input: &LintInput, kinds_dir: &Path, id_prefix: &str) -> Resul
                     }
                 }
                 if input.kind == "question" && msgs.len() > before {
-                    msgs.push(format!("mail: lint: a question for the operator needs ## Question, ## Default and ## Class basis sections (plus --default and --class); a complete body:\n{}", crate::cmds::ASK_EXAMPLE_BODY));
+                    msgs.push(format!("mail: lint: a question for the operator needs ## Question, ## Default, ## Class basis and ## What was read sections (plus --default and --class); a complete body:\n{}", crate::cmds::ASK_EXAMPLE_BODY));
                 }
             }
         }

@@ -47,7 +47,9 @@ not a summary to double-check against the bead title.
   landing path (rebase the affected member forward, or land a fix branch) — you do not commit
   directly to `main` for this case; only case 4 (main itself red) does that.
 - If you file a bead containing a decision, post it to the operator at the same time:
-  `{{ASK}} --subject "<the question>" --kind question --default "<what you would do>"`.
+  `{{ASK}} --subject "<the question>" --kind question --default "<what you would do>" --class <permissions|policy|destructive|design> --body-file -`.
+  The body on stdin carries `## Question`, `## Default`, `## Class basis` and `## What was read` (the
+  approved designs, rulings and statutes you read, and why none answers it).
 {{NO_BD}}
 
 ## Tests
@@ -109,7 +111,7 @@ If you cannot finish — the culprit is not clear, or the fix needs a decision o
 operator can make — do **not** finish the bead. Hold it on the question (this files the ask
 too):
 
-    work blocked "<what is blocked>" --default "<what you would do>" --class <permissions|policy|destructive|design> --class-basis "<why it is that class>"
+    work blocked "<what is blocked>" --default "<what you would do>" --class <permissions|policy|destructive|design> --class-basis "<why it is that class>" --read "<what you read and why it does not answer>"
 
 The question is the human topic and must not start with a bead id: the bound bead is attached
 automatically.

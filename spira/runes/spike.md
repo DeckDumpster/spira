@@ -96,7 +96,10 @@ operator holds — or turns on a change to the declared desired state, or a dest
 irreversible action on production data — post the decision the moment you know it, rather
 than leaving it in the bead to be found:
 
-    {{ASK}} --subject "<the question>" --kind question --default "<what you would do>"
+    {{ASK}} --subject "<the question>" --kind question --default "<what you would do>" --class <permissions|policy|destructive|design> --body-file -
+
+The body on stdin carries `## Question`, `## Default`, `## Class basis` and `## What was read` (the
+approved designs, rulings and statutes you read, and why none answers it).
 
 An escalation is a decision request, not a problem report: the decision as a question with a
 default, what is blocked until it is answered and what is not, and what the wrong choice
@@ -164,7 +167,8 @@ recommended mechanism and the statutes you checked, with the recommendation as i
 
     {{ASK}} --subject "<the decision the spec asks for>" --kind question --class design --default "<the recommended mechanism>" --body-file -
 
-with a `## Class basis` section on stdin. When the operator approves it, the Concierge files
+with filled `## Question`, `## Default`, `## Class basis` and `## What was read` sections on stdin, the
+last naming the approved designs, rulings and statutes you read and why none answers it. When the operator approves it, the Concierge files
 the builder beads, each with a `## Build` section; you file none.
 
 ### Two closings, picked by whether there is a decision to approve

@@ -142,11 +142,12 @@ pub fn unknown_class_refusal(class: &str) -> Option<String> {
 
 /// A body that satisfies both the kind's required sections and the routing's class basis;
 /// `send` appends the `Default:`/`Class:` lines the bead lint reads from `--default` and `--class`.
-pub const ASK_EXAMPLE_BODY: &str = "## Question\n<the decision, as a question>\n\n## Default\n<what you will do if no answer comes>\n\n## Class basis\n<why this is one of the classes>\n";
+pub const ASK_EXAMPLE_BODY: &str = "## Question\n<the decision, as a question>\n\n## Default\n<what you will do if no answer comes>\n\n## Class basis\n<why this is one of the classes>\n\n## What was read\n<the approved designs, operator rulings and statutes you read, and why none of them answers this>\n";
 
 /// Every way a dwarf's decision ask for the operator does not qualify, empty if it does. A class
 /// is supported only when declared, one of `ESCALATION_CLASSES`, and argued in a non-empty
-/// `## Class basis` section (law-escalate-decisions-not-problems).
+/// `## Class basis` section (law-escalate-decisions-not-problems). `## What was read` is only
+/// required to be filled (law-an-approved-text-answers-the-question); nothing judges it.
 pub fn ask_shape_gaps(class: &str, default: &str, body: &str) -> Vec<String> {
     let mut gaps = Vec::new();
     if default.trim().is_empty() {
@@ -157,7 +158,7 @@ pub fn ask_shape_gaps(class: &str, default: &str, body: &str) -> Vec<String> {
     } else if let Some(why) = unknown_class_refusal(class) {
         gaps.push(why);
     }
-    for section in ["Question", "Default", "Class basis"] {
+    for section in ["Question", "Default", "Class basis", "What was read"] {
         if kinds::section_empty(section, body) {
             gaps.push(format!("body has no filled '## {section}' section"));
         }
@@ -168,7 +169,7 @@ pub fn ask_shape_gaps(class: &str, default: &str, body: &str) -> Vec<String> {
 /// The refusal text for `gaps`, naming the whole shape and a complete example.
 pub fn ask_shape_message(gaps: &[String]) -> String {
     format!(
-        "{}. An ask for the operator needs --kind question, --default, --class <{}> and a body with all of these sections:\n{ASK_EXAMPLE_BODY}",
+        "{}. An ask for the operator needs --kind question, --default, --class <{}> and a body with all of these sections, ## What was read among them:\n{ASK_EXAMPLE_BODY}",
         gaps.join("; "),
         class_names().replace(", ", "|")
     )
@@ -178,7 +179,8 @@ pub fn ask_shape_message(gaps: &[String]) -> String {
 pub fn class_refusal(class: &str, default: &str, body: &str) -> Option<String> {
     let routing_ok = !default.trim().is_empty()
         && canonical_class(class).is_some()
-        && !kinds::section_empty("Class basis", body);
+        && !kinds::section_empty("Class basis", body)
+        && !kinds::section_empty("What was read", body);
     (!routing_ok).then(|| ask_shape_message(&ask_shape_gaps(class, default, body)))
 }
 
@@ -958,7 +960,7 @@ pub fn ensure(env: &Env, mailbox: &str) -> Result<(), String> {
 mod class_tests {
     use super::class_refusal;
 
-    const BASIS: &str = "## Question\nq\n\n## Class basis\nneeds a credential I lack\n";
+    const BASIS: &str = "## Question\nq\n\n## Class basis\nneeds a credential I lack\n## What was read\nthe statutes\n";
 
     #[test_id(tp1xauu)]
     #[test]
@@ -1016,6 +1018,7 @@ mod class_tests {
             "'## Question'",
             "'## Default'",
             "'## Class basis'",
+            "'## What was read'",
             "design",
             super::super::ASK_EXAMPLE_BODY,
         ] {
@@ -1209,7 +1212,7 @@ mod probe_tests {
             &FakeBd::new(vec![BdOut::ok("[]"), BdOut::ok("sp-new1\n"), BdOut::ok("")]),
             &e,
             &q,
-            "## Class basis\nit is policy\n".into(),
+            "## Class basis\nit is policy\n## What was read\nthe statutes\n".into(),
         )
         .unwrap();
         assert_eq!(r.x_bead.as_deref(), Some("sp-new1"));
@@ -1253,7 +1256,7 @@ mod probe_tests {
             &bd,
             &env(t.path()),
             &args("probe: is the ask channel alive", true),
-            "## Class basis\nit is policy\n".into(),
+            "## Class basis\nit is policy\n## What was read\nthe statutes\n".into(),
         )
         .unwrap();
         let all = out.steps.join("\n");
@@ -1395,7 +1398,7 @@ mod probe_tests {
             &bd,
             "grant it",
             "policy",
-            "## Question\nq\n\n## Class basis\nit is policy\n",
+            "## Question\nq\n\n## Class basis\nit is policy\n## What was read\nthe statutes\n",
             "question",
         );
         let id = out.delivered_path.file_name().unwrap().to_str().unwrap();
@@ -1595,7 +1598,7 @@ mod probe_tests {
     #[test_id(t1s6c3i)]
     #[test]
     fn question_asks_that_fail_the_shape_are_refused_with_nothing_delivered() {
-        let basis = "## Class basis\nit is policy\n";
+        let basis = "## Class basis\nit is policy\n## What was read\nthe statutes\n";
         let cases = [
             ("question", "d", "", basis),
             ("question", "", "policy", basis),
@@ -1627,7 +1630,7 @@ mod probe_tests {
     #[test_id(tykk7dp)]
     #[test]
     fn non_ask_operator_mail_is_rerouted_to_the_concierge() {
-        let basis = "## Class basis\nit is policy\n";
+        let basis = "## Class basis\nit is policy\n## What was read\nthe statutes\n";
         let cases = [
             ("fyi", "d", "policy", basis),
             ("alert", "d", "policy", basis),
@@ -1719,7 +1722,7 @@ mod probe_tests {
             &FakeBd::new(vec![]),
             &env(t.path()),
             &a,
-            "## Class basis\nit is policy\n".into(),
+            "## Class basis\nit is policy\n## What was read\nthe statutes\n".into(),
         )
         .unwrap();
         let text = written_message(t.path());
@@ -1757,7 +1760,7 @@ mod probe_tests {
             &bd,
             &env(t.path()),
             &a,
-            "## Class basis\nit is policy\n".into(),
+            "## Class basis\nit is policy\n## What was read\nthe statutes\n".into(),
         )
         .unwrap_err();
         assert!(e.contains("X-Spira-Default"), "{e}");
@@ -1772,7 +1775,7 @@ mod probe_tests {
             &FakeBd::new(vec![]),
             &env(t.path()),
             &args("Rotate the key?", false),
-            "## Class basis\nit is policy\n".into(),
+            "## Class basis\nit is policy\n## What was read\nthe statutes\n".into(),
         )
         .unwrap();
         assert_eq!(root_mailbox_entries(t.path(), "operator"), 1);
@@ -1786,7 +1789,7 @@ mod probe_tests {
         let mut e = env(t.path());
         e.db = "db".into();
         let open = r#"[{"id":"sp-open1","title":"Rotate the key 12?","labels":["needs-x","work-bead:sp-w1"]}]"#;
-        let body = "## Class basis\nit is policy\n";
+        let body = "## Class basis\nit is policy\n## What was read\nthe statutes\n";
         let same_subject = send(
             &FakeBd::new(vec![BdOut::ok(open)]),
             &e,
@@ -1841,7 +1844,7 @@ mod probe_tests {
             &FakeBd::new(vec![]),
             &env(t.path()),
             &args("Close sp-abcd1?", false),
-            "## Class basis\nit is policy\n".into(),
+            "## Class basis\nit is policy\n## What was read\nthe statutes\n".into(),
         )
         .unwrap();
         assert!(out.delivered_path.exists());
@@ -2000,7 +2003,7 @@ mod probe_tests {
             &bd,
             "grant it",
             "permissions",
-            "## Question\nq\n\n## Class basis\nneeds a credential\n",
+            "## Question\nq\n\n## Class basis\nneeds a credential\n## What was read\nthe statutes\n",
             "question",
         );
         let calls = bd.calls();
@@ -2040,7 +2043,8 @@ mod probe_tests {
         }
     }
 
-    const ASK_BODY: &str = "## Question\nq\n\n## Class basis\nneeds a credential\n";
+    const ASK_BODY: &str =
+        "## Question\nq\n\n## Class basis\nneeds a credential\n## What was read\nthe statutes\n";
 
     fn closed(bd: &FakeBd) -> bool {
         bd.calls()
@@ -2061,6 +2065,62 @@ mod probe_tests {
             send(&bd, &ask_env(t.path()), &ask, ASK_EXAMPLE_BODY.into())
                 .unwrap_or_else(|e| panic!("{class}: {e}"));
             assert_eq!(root_mailbox_entries(t.path(), "operator"), 1, "{class}");
+        }
+    }
+
+    #[test_id(tkxuxkd)]
+    #[test]
+    fn an_ask_for_the_operator_is_sent_only_when_it_says_what_was_read() {
+        let unread = "## Question\nq\n\n## Default\nd\n\n## Class basis\nit is policy\n";
+        let read = "law-example covers rounds, not this case";
+        for kind in ["question", "decision"] {
+            for body in [
+                unread.to_string(),
+                format!("{unread}\n## What was read\n\n"),
+            ] {
+                let t = testkit::TempDir::new("mail-unread");
+                let bd = FakeBd::new(vec![BdOut::ok("[]"), BdOut::ok("sp-new1\n")]);
+                let ask = SendArgs {
+                    kind,
+                    class: "policy",
+                    ..ask_args()
+                };
+                let err = send(&bd, &ask_env(t.path()), &ask, body).unwrap_err();
+                assert!(err.contains("'## What was read'"), "{kind}: {err}");
+                assert!(err.contains(ASK_EXAMPLE_BODY), "{kind}: {err}");
+                assert_eq!(root_mailbox_entries(t.path(), "operator"), 0, "{kind}");
+                assert_eq!(root_mailbox_entries(t.path(), "concierge"), 0, "{kind}");
+                assert!(bd.calls().is_empty(), "{kind}: {:?}", bd.calls());
+            }
+            let t = testkit::TempDir::new("mail-read");
+            let bd = FakeBd::new(vec![BdOut::ok("[]"), BdOut::ok("sp-new1\n"), BdOut::ok("")]);
+            let ask = SendArgs {
+                kind,
+                class: "policy",
+                ..ask_args()
+            };
+            let body = format!("{unread}\n## What was read\n{read}\n");
+            send(&bd, &ask_env(t.path()), &ask, body).unwrap();
+            let m = body_of(t.path());
+            assert!(m.contains(&format!("## What was read\n{read}\n")), "{m}");
+        }
+    }
+
+    #[test_id(tc4h32e)]
+    #[test]
+    fn a_concierge_question_and_an_overridden_one_need_no_account_of_what_was_read() {
+        let body = "## Question\nq\n\n## Default\nd\n";
+        for (mailbox, overridden) in [("concierge", None), ("operator", Some("test".to_string()))] {
+            let t = testkit::TempDir::new("mail-unread-admitted");
+            let mut e = env(t.path());
+            e.operator_considered = overridden;
+            let ask = SendArgs {
+                mailbox,
+                class: "",
+                ..args("Dispatch the run?", false)
+            };
+            send(&FakeBd::new(vec![]), &e, &ask, body.into()).unwrap();
+            assert_eq!(root_mailbox_entries(t.path(), mailbox), 1, "{mailbox}");
         }
     }
 
@@ -2089,7 +2149,8 @@ mod probe_tests {
     #[test]
     fn a_question_to_the_concierge_opens_no_ask_row_and_the_same_one_to_the_operator_opens_one() {
         let unclassed = "## Question\nDispatch the run?\n\n## Default\nwait\n";
-        let classed = format!("{unclassed}\n## Class basis\nit is policy\n");
+        let classed =
+            format!("{unclassed}\n## Class basis\nit is policy\n## What was read\nthe statutes\n");
         for (mailbox, class, body, rows) in [
             ("concierge", "", unclassed, 0),
             ("operator", "policy", classed.as_str(), 1),
@@ -2255,7 +2316,7 @@ mod probe_tests {
             bead: "sp-work9",
             ..args("Which way?", false)
         };
-        let body = "## Class basis\nit is policy\n";
+        let body = "## Class basis\nit is policy\n## What was read\nthe statutes\n";
         let out = send(&FakeBd::new(vec![]), &e, &ask, body.into()).unwrap();
         assert!(
             out.delivered_path.to_string_lossy().contains("/new/"),
@@ -2305,7 +2366,7 @@ mod probe_tests {
             &FakeBd::new(vec![]),
             &e,
             &args("Pick VMIDs from a configured range?", false),
-            "## Class basis\nit is policy\n".into(),
+            "## Class basis\nit is policy\n## What was read\nthe statutes\n".into(),
         )
         .unwrap_err();
         assert!(
@@ -2317,7 +2378,8 @@ mod probe_tests {
             &FakeBd::new(vec![]),
             &e,
             &args("Which?", true),
-            "pick x from a configured range\n## Class basis\np\n".into(),
+            "pick x from a configured range\n## Class basis\np\n## What was read\nthe statutes\n"
+                .into(),
         )
         .unwrap_err();
         assert!(err.contains("law-alloc"), "a dry run refuses too: {err}");
@@ -2332,7 +2394,7 @@ mod probe_tests {
             &FakeBd::new(vec![]),
             &e,
             &args("Pick VMIDs from a configured range?", false),
-            "## Class basis\nit is policy\n".into(),
+            "## Class basis\nit is policy\n## What was read\nthe statutes\n".into(),
         )
         .unwrap();
         let m = body_of(t.path());
@@ -2397,7 +2459,7 @@ mod probe_tests {
             &FakeBd::new(vec![]),
             &e,
             &args("Ask the allocator?", false),
-            "## Class basis\nit is policy\n".into(),
+            "## Class basis\nit is policy\n## What was read\nthe statutes\n".into(),
         )
         .unwrap();
         assert!(body_of(t.path()).contains("Statute check: law-touch"));
@@ -2406,7 +2468,7 @@ mod probe_tests {
             &FakeBd::new(vec![]),
             &guarded(t.path(), None),
             &args("Tidy?", false),
-            "## Class basis\nit is policy\n".into(),
+            "## Class basis\nit is policy\n## What was read\nthe statutes\n".into(),
         )
         .unwrap();
         assert!(!body_of(t.path()).contains("Statute check"));
@@ -2422,7 +2484,7 @@ mod probe_tests {
             &FakeBd::new(vec![]),
             &e,
             &args("Tidy?", false),
-            "## Class basis\np\n".into(),
+            "## Class basis\np\n## What was read\nthe statutes\n".into(),
         )
         .unwrap_err();
         assert!(err.contains("cannot read the statute registry"), "{err}");
@@ -2431,7 +2493,7 @@ mod probe_tests {
             &FakeBd::new(vec![]),
             &e,
             &args("Pick x from a configured range", false),
-            "## Class basis\np\n".into(),
+            "## Class basis\np\n## What was read\nthe statutes\n".into(),
         )
         .unwrap();
     }

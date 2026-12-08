@@ -106,7 +106,7 @@ impl Candidate {
         }
         if let Some(class) = &self.class {
             b.push_str(&format!(
-                "\n## Class basis\nThe {} section's kind escalates its pages as {class}.\n",
+                "\n## What was read\nlaw-escalate-decisions-not-problems and the runbook entries above: the condition is still open, and neither says which answer this one takes.\n\n## Class basis\nThe {} section's kind escalates its pages as {class}.\n",
                 self.section
             ));
         }
@@ -331,11 +331,12 @@ mod tests {
         ] {
             assert!(b.contains(want), "{want} missing from {b}");
         }
-        assert!(!b.contains("## Class basis"));
+        assert!(!b.contains("## Class basis") && !b.contains("## What was read"));
         c.class = Some("policy".into());
         c.steps.clear();
         let b = c.body();
         assert!(b.contains("## Class basis") && b.contains("none\n"), "{b}");
+        assert!(b.contains("## What was read\n"), "{b}");
         assert_eq!(
             c.reference(),
             "page:DwarfFleet/repo-b:StackedOnUndrivenParent"
