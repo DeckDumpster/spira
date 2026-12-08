@@ -4549,11 +4549,8 @@ pub enum Certified {
     Failed(CutError),
 }
 
-/// The members whose changed files the red output names; a lone member owns any red.
+/// The members whose changed files the red output names; sole membership is not evidence.
 pub fn implicated(output: &str, changed: &[(String, Vec<String>)]) -> Vec<String> {
-    if let [(id, _)] = changed {
-        return vec![id.clone()];
-    }
     changed
         .iter()
         .filter(|(_, paths)| paths.iter().any(|p| output.contains(p.as_str())))
@@ -7589,7 +7586,17 @@ mod land_exit_tests {
         let out = "Diff in crates/x/src/parent.rs:30:\n";
         assert_eq!(implicated(out, &changed), vec!["sp-b".to_string()]);
         assert!(implicated("boom", &changed).is_empty());
-        assert_eq!(implicated("boom", &changed[..1]), vec!["sp-a".to_string()]);
+        assert!(implicated("boom", &changed[..1]).is_empty());
+    }
+
+    #[test_id(tb4zmvn)]
+    #[test]
+    fn a_sole_member_is_implicated_only_when_the_refusal_names_its_file() {
+        let changed = vec![("sp-a".to_string(), vec!["docs/example.md".to_string()])];
+        let unrelated = "queue land-local: release h failed to build or verify: could not create release scratch directory";
+        assert!(implicated(unrelated, &changed).is_empty());
+        let named = "queue land-local: release h failed to build or verify: docs/example.md does not parse";
+        assert_eq!(implicated(named, &changed), vec!["sp-a".to_string()]);
     }
 
     #[test_id(tju3g39)]
