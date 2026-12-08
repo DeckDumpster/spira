@@ -1012,3 +1012,26 @@ fn work_that_outlived_its_deadline_is_reported_with_every_phase_it_finished() {
     );
     assert_eq!(line, "spira-lc serve: publish-section finished 5270 ms after receipt, past its deadline: run_rows_us=40 loop_transitions_us=5100000");
 }
+
+#[test_id(tp6jy02)]
+#[test]
+fn a_ledgered_writes_span_says_how_long_the_ledger_lock_and_its_disk_took() {
+    let _env = testkit::env_read();
+    let sink = Spans::new();
+    let r = rig(false, three_seconds());
+    let dir = testkit::TempDir::new("lc-span-ledger");
+    let door = Arc::new(super::Door {
+        ledger: super::Ledger::keeping(std::time::Duration::from_secs(60), dir.join("kept"))
+            .unwrap(),
+        work: Arc::clone(&r.door.work),
+        deadlines: three_seconds(),
+        task_reads: None,
+    });
+    let argv = ["content", "note", "sp-a", "x"];
+    let (code, out) = send_spanned(&door, Some(&sink.sink), &argv, None, Some("req-1"));
+    assert_eq!(code, 0, "{out}");
+    let spans = sink.received();
+    for phase in ["ledger_lock_wait", "ledger_io"] {
+        serve_us(&spans[0], &format!("spira.phase.{phase}_us"));
+    }
+}
