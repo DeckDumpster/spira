@@ -242,6 +242,8 @@ impl KeptAnswers {
             }
             *at = Instant::now();
         }
+        #[cfg(test)]
+        run_hold(&SWEEP_HOLD);
         for entry in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
             if entry
                 .metadata()
@@ -251,6 +253,24 @@ impl KeptAnswers {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
+    }
+}
+
+#[cfg(test)]
+type Hold = std::thread::LocalKey<std::cell::RefCell<Option<Box<dyn FnOnce()>>>>;
+
+#[cfg(test)]
+thread_local! {
+    /// Run once on this thread with the slots mutex held, just before it parks on an in-flight id.
+    static PARK_HOLD: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// Run once by this thread's next sweep, before it walks the directory.
+    static SWEEP_HOLD: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn run_hold(hold: &'static Hold) {
+    if let Some(f) = hold.with(|h| h.borrow_mut().take()) {
+        f();
     }
 }
 
@@ -383,6 +403,8 @@ impl Ledger {
                     if left.is_zero() {
                         return Err(NoAnswer::Timeout);
                     }
+                    #[cfg(test)]
+                    run_hold(&PARK_HOLD);
                     slots = self
                         .0
                         .changed
