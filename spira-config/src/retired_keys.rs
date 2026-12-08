@@ -1062,4 +1062,8 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
         key: "runtime_reconciler_flow_secs",
         bead: "sp-n8cvdq.1",
     },
+    RetiredKey {
+        key: "runtime_content_close_full_secs",
+        bead: "sp-iqggab",
+    },
 ];

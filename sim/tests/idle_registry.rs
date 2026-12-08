@@ -49,7 +49,7 @@ fn assert_table_rows_are_answered(world: &Doubles) {
     decodes::<e::watch_off_box::Snapshot>(world, e::watch_off_box::OBSERVE, "");
     decodes::<b::incident_alarms::Snapshot>(world, b::incident_alarms::OBSERVE, "");
     decodes::<c::roundvm_section::Snapshot>(world, c::roundvm_section::OBSERVE, "");
-    decodes::<b::reconcile_content::Snapshot>(world, b::reconcile_content::OBSERVE, "full");
+    decodes::<b::reconcile_content::Snapshot>(world, b::reconcile_content::OBSERVE, "since:40");
     decodes::<b::reconcile_section::Snapshot>(world, b::reconcile_section::PUBLISH, "");
     decodes::<c::sweep_archive::Snapshot>(world, c::sweep_archive::OBSERVE, "");
     decodes::<c::sweep_reclaim::Snapshot>(world, c::sweep_reclaim::OBSERVE, "");
