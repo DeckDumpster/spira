@@ -1,6 +1,7 @@
 #[macro_use]
 extern crate spira_test_id;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use testkit::gone;
 use std::process::Command;
 
 const SLEEP_SECS: u64 = 600;
@@ -112,10 +113,6 @@ impl Fixture {
             ),
         }
     }
-}
-
-fn gone(pid: u32) -> bool {
-    !Path::new(system_paths::PROC).join(pid.to_string()).exists()
 }
 
 #[test_id(tcbwupc)]
