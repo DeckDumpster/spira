@@ -99,6 +99,7 @@ maximum; **replace** means the rune's text replaces the agent's system prompt in
 | `mimir` | `SPIRA_MIMIR_LABEL` | reactive, single-flight | 70 min, 3600 s cap | replace; read-only tools | Reads the failure distribution and cuts work from it. |
 | `pilgrim` | `SPIRA_PILGRIM_LABEL` | reactive, single-flight | 70 min, 4200 s cap | replace; walks the real system; follow-ups filed for `builder` | Walks a shipped feature as a customer and files defects. |
 | `skuld` | `SPIRA_SKULD_LABEL` | reactive | 45 min, 2400 s cap | replace; restricted shell patterns | Drafts work items; never files them. |
+| `steward` | `SPIRA_STEWARD_LABEL` | reactive | 35 min, 1800 s cap | replace; restricted shell patterns | Judges each draft for a repository with a product brief; never files or edits. |
 | `warden` | `SPIRA_WARDEN_LABEL` | reactive, single-flight | 35 min, 1800 s cap | replace | Judges whether landed work is in force. |
 | `concierge` | none | not called (`RUNE_CALL=operator`) | none | the operator's own session | Claims nothing. |
 

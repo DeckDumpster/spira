@@ -59,7 +59,11 @@ one lane plus `repo:<name>`. It then runs the guards in order and stops at the f
 4. A persona whose rune sets `RUNE_REQUIRES_BUILD_SPEC` needs a `## Build` heading with content.
 5. A persona whose rune sets `RUNE_REQUIRES_SKULD` needs `--drafted-by <request>`, and the body must match
    the text under `### Draft: <title>` in that request's notes exactly. The fence binds a filing made by
-   the Concierge session (`SPIRA_CONCIERGE=1`), except one whose parent process is `rule`.
+   the Concierge session (`SPIRA_CONCIERGE=1`), except one whose parent process is `rule`. For a
+   repository whose landing ref holds `.spira/product.md`, that draft's title and text also need a steward
+   verdict of fits or fits-with; fits-with appends its `## Fits with` section. `--express` skips the verdict
+   and files a steward pass that reads the item once it lands. A steward session (`SPIRA_RUNE=steward`)
+   files nothing.
 6. A `Depends:` line in the body must agree with the `--depends-on` flags, and each named bead must exist.
 
 The repository map is read through `spira-config`'s parser, so the lane vocabulary has one spelling. A map
@@ -134,6 +138,8 @@ timestamp is always the wall clock. Key files older than twice the window are pr
 | `schema.sh name <key>` or `schema.sh kinds` cannot run (spawn error, non-zero exit, deadline kill, signal) | `bead: cannot read schema name <key>: <schema.sh> name <key>: <observation>: <stderr>; retry`, `bead: cannot list kinds: …; retry` | 75 | Retry once schema.sh runs. |
 | Statute registry unreadable | `bead: refusing: cannot read the statute registry <path>: <error>` | 2 | Restore the registry. |
 | No draft | `a builder bead the Concierge files needs --drafted-by <request-id>: …` | 2 | Get a Skuld draft and file its text. |
+| No steward verdict | `"<title>" has no steward verdict, and its repository has a product brief; …` | 2 | Wait for the steward's verdict, or the operator overrules. |
+| Filing by a steward | `bead: refusing: a steward session cannot file work; …` | 2 | `work verdict`, or `work ask`. |
 | Draft request missing | `--drafted-by <id>: no such bead; get a draft or review: …` | 2 | Name the request. |
 | `Depends:` line disagrees with flags | `bead: refusing: <why>` | 2 | Make the two agree. |
 | `--depends-on` names nothing | `bead: --depends-on <id>: no such bead` | 2 | Name an existing bead. |
