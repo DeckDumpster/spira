@@ -18,6 +18,7 @@ mod retained;
 mod socket_watch;
 mod telemetry;
 pub mod topics;
+pub mod units;
 
 pub use publisher::{
     check_topic, configured_seed, configured_socket, Log, Options, Publisher, Republish,

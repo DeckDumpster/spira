@@ -5,6 +5,7 @@ use crate::{
     accounting_dropin_path, ensure_io_accounting, io_controller_available, own_controllers_file,
     written_ids, Backlog, Proc, Record, Triggers, FAMILY,
 };
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -82,6 +83,63 @@ fn start_fields(m: &watch::Started, instance: &str) -> Vec<(String, serde_json::
     ]
 }
 
+/// How long the broker has to take the ends just published before they are offered again.
+const TAKEN_WITHIN: Duration = Duration::from_secs(2);
+
+/// Each unit's last end, published retained; `bus` of `None` publishes nothing.
+#[derive(Default)]
+struct Ends {
+    bus: Option<spira_pub::Publisher>,
+    /// Ends the broker has not taken, by topic.
+    owed: BTreeMap<String, spira_pub::units::Ran>,
+    /// The start of the newest run said of each unit, so an older run recorded late does not
+    /// replace it.
+    newest: HashMap<String, u64>,
+}
+
+impl Ends {
+    fn new(bus: Option<spira_pub::Publisher>) -> Ends {
+        Ends {
+            bus,
+            ..Ends::default()
+        }
+    }
+
+    fn hear(&mut self, r: &Record) {
+        let started = r.started_us.unwrap_or(r.ended_us);
+        if self.newest.get(&r.unit).is_some_and(|n| *n > started) {
+            return;
+        }
+        self.newest.insert(r.unit.clone(), started);
+        self.owed.insert(
+            spira_pub::units::topic(&r.unit),
+            spira_pub::units::Ran {
+                unit: r.unit.clone(),
+                result: r.result.clone(),
+                exit_code: r.exit_code.clone(),
+                exit_status: r.exit_status,
+                ended_at: crate::stamp(r.ended_us),
+                invocation_id: r.invocation_id.clone(),
+            },
+        );
+    }
+
+    /// Publishes what is owed, keeping all of it until the broker has taken it.
+    fn say(&mut self) {
+        let Some(bus) = self.bus.as_ref().filter(|_| !self.owed.is_empty()) else {
+            return;
+        };
+        // A publisher logs its own failures.
+        let queued = self.owed.iter().try_for_each(|(topic, ran)| {
+            let payload = serde_json::json!(ran);
+            bus.publish(spira_pub::Class::State, topic, &payload)
+        });
+        if queued.and(bus.flush(TAKEN_WITHIN)).is_ok() {
+            self.owed.clear();
+        }
+    }
+}
+
 /// The listener's state: what it has stored, what the store still owes, and the manager it reads.
 struct Watcher {
     conn: crate::dbus::Conn,
@@ -95,6 +153,7 @@ struct Watcher {
     metrics: spira_otel::metrics::MetricsSink,
     instance: String,
     marked_at: u64,
+    ends: Ends,
 }
 
 impl Watcher {
@@ -109,6 +168,7 @@ impl Watcher {
         resume: &[serde_json::Value],
         marks: &[serde_json::Value],
         proc: &'static dyn Proc,
+        ends: Ends,
     ) -> Result<Watcher, String> {
         let mut conn = conn;
         watch::arm(&mut conn)?;
@@ -131,6 +191,7 @@ impl Watcher {
             ),
             instance: instance.into(),
             marked_at: spira_config::vtime::now_epoch(),
+            ends,
         };
         let caught = watch::catch_up(&mut w.conn, &mut w.tracker, now_us)?;
         w.record_all(caught);
@@ -146,6 +207,8 @@ impl Watcher {
             if !self.seen.insert(r.invocation_id.clone()) {
                 continue;
             }
+            self.ends.hear(&r);
+            self.ends.say();
             let trig = self.triggers.of(&r.unit);
             let fields = crate::record_fields(&r, trig.as_deref(), &self.instance);
             let (dropped, stored) = self.rows.offer(
@@ -183,6 +246,7 @@ impl Watcher {
     }
 
     fn flush(&mut self) {
+        self.ends.say();
         for (b, family) in [
             (&mut self.marks, started_family(&self.family)),
             (&mut self.rows, self.family.clone()),
@@ -221,6 +285,7 @@ fn watch_cmd(family: &str) -> Result<(), String> {
     let resume = resume_rows(endpoint.as_deref(), family, now);
     let marks = resume_rows(endpoint.as_deref(), &started_family(family), now);
     let conn = crate::dbus::Conn::connect(&crate::dbus::bus_path()?)?;
+    let bus = spira_pub::Publisher::new("unit-run").map_err(|e| e.to_string())?;
     let mut w = Watcher::begin(
         conn,
         endpoint.as_deref(),
@@ -229,6 +294,7 @@ fn watch_cmd(family: &str) -> Result<(), String> {
         &resume,
         &marks,
         &Spawn,
+        Ends::new(Some(bus)),
     )?;
     eprintln!(
         "unit-run watch: armed on the user manager; storing {family} rows in the metrics store"
@@ -259,13 +325,23 @@ fn ensure_accounting(dir: Option<String>) -> Result<(), String> {
     Ok(())
 }
 
+/// Every config key `watch` reads.
+const KEYS: &[&str] = &[
+    "SPIRA_INSTANCE",
+    "SPIRA_METRICS_ENDPOINT",
+    "SPIRA_RUN",
+    "SPIRA_BROKER_SOCKET",
+    "SPIRA_PUB_CONNECT_DEADLINE_MS",
+    "SPIRA_SEED",
+];
+
 /// The `unit-run` program; returns its exit code.
 pub fn run_cli() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let r = match args.first().map(String::as_str) {
-        Some("check-config") => return spira_config::process::check_config_verb("unit-run", &[]),
+        Some("check-config") => return spira_config::process::check_config_verb("unit-run", KEYS),
         Some("watch") => {
-            if let Err(e) = spira_config::process::check_config(&[]) {
+            if let Err(e) = spira_config::process::check_config(KEYS) {
                 eprintln!("unit-run: {e}");
                 return 1;
             }
@@ -334,6 +410,7 @@ mod tests {
             &resume,
             &marks,
             &NO_SYSTEMCTL,
+            Ends::default(),
         )
         .unwrap()
     }
@@ -444,6 +521,7 @@ mod tests {
             &[],
             &[],
             &NO_SYSTEMCTL,
+            Ends::default(),
         )
         .unwrap();
         *manager.lock().unwrap() = Arc::try_unwrap(bus(Some("active"), false))
@@ -477,5 +555,108 @@ mod tests {
             .unwrap();
         drop(life(&store, &manager));
         assert_eq!(rows(&store, FAMILY).len(), 1);
+    }
+
+    /// A `PropertiesChanged` of the scripted unit's `iface`.
+    fn changed(
+        iface: &str,
+        fill: impl FnOnce(&mut Vec<u8>),
+    ) -> Vec<u8> {
+        let mut body = Vec::new();
+        crate::fakebus::str_(&mut body, iface);
+        crate::fakebus::array(&mut body, 8, fill);
+        crate::fakebus::array(&mut body, 4, |_| {});
+        crate::dbus::encode_signal(
+            5,
+            crate::fakebus::P,
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+            "sa{sv}as",
+            &body,
+        )
+    }
+
+    #[test_id(thjr5js)]
+    #[test]
+    fn a_units_end_is_published_retained_with_its_result_exit_status_end_time_and_invocation() {
+        use crate::fakebus::{entry, str_, u32_, UNIT_IFACE};
+        use std::io::Write;
+        let broker = testkit::broker::Broker::up();
+        let mut options = spira_pub::Options::new(
+            broker.socket(),
+            Arc::new(ports::VirtualClock::new(0)),
+            Box::new(ports::SeededRng::new(1)),
+        );
+        options.connect_deadline = Duration::from_secs(3600);
+        let ends = Ends::new(Some(
+            spira_pub::Publisher::with("unit-run", options).unwrap(),
+        ));
+        let store = FakeStore::start();
+        let manager = bus(None, false);
+        let (a, b) = UnixStream::pair().unwrap();
+        let mut signals = b.try_clone().unwrap();
+        serve(b, manager.clone());
+        let mut w = Watcher::begin(
+            crate::dbus::Conn::over(a),
+            Some(store.addr()),
+            FAMILY,
+            "test-instance",
+            &[],
+            &[],
+            &NO_SYSTEMCTL,
+            ends,
+        )
+        .unwrap();
+        let state = |s: &'static str| {
+            changed(UNIT_IFACE, move |b| {
+                entry(b, "ActiveState", "s", |b| str_(b, s))
+            })
+        };
+        let ended_us = manager.lock().unwrap().ended_us;
+        *manager.lock().unwrap() = Bus {
+            listed: Some("active"),
+            ..Arc::try_unwrap(bus(None, false))
+                .ok()
+                .unwrap()
+                .into_inner()
+                .unwrap()
+        };
+        signals.write_all(&state("active")).unwrap();
+        w.pump(Duration::from_secs(5)).unwrap();
+        {
+            let mut m = manager.lock().unwrap();
+            (m.props_ended, m.ended_us) = (true, ended_us);
+        }
+        signals
+            .write_all(&changed("org.freedesktop.systemd1.Service", |b| {
+                entry(b, "Result", "s", |b| str_(b, "exit-code"));
+                entry(b, "ExecMainCode", "i", |b| u32_(b, 1));
+                entry(b, "ExecMainStatus", "i", |b| u32_(b, 3));
+            }))
+            .unwrap();
+        signals.write_all(&state("failed")).unwrap();
+        w.pump(Duration::from_secs(5)).unwrap();
+        w.pump(Duration::from_secs(5)).unwrap();
+        drop(w);
+
+        let held: Vec<(String, serde_json::Value)> = broker
+            .retained("unit/+/ran")
+            .into_iter()
+            .map(|(t, p)| (t, serde_json::from_str(&p).unwrap()))
+            .collect();
+        assert_eq!(
+            held,
+            [(
+                "unit/job-x.service/ran".to_string(),
+                serde_json::json!({
+                    "unit": "job-x.service",
+                    "result": "exit-code",
+                    "exit_code": "exited",
+                    "exit_status": 3,
+                    "ended_at": tsd::iso_utc(ended_us / 1_000_000),
+                    "invocation_id": "07070707070707070707070707070707",
+                })
+            )]
+        );
     }
 }
