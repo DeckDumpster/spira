@@ -432,6 +432,17 @@ pub fn verdict(
     Ok(answer)
 }
 
+/// The event a returned tip is sent back with; its reason bars that tip from being certified again.
+pub(crate) fn return_event(tip: &str, why: &str) -> lifecycle::bead::BeadEventKind {
+    lifecycle::bead::BeadEventKind::GateRed {
+        tip: tip.to_string(),
+        reason: lifecycle::reason::GateRedReason::PolicyViolation,
+        step: Some(steward::RUNE.to_string()),
+        message: Some(why.to_string()),
+        deny: None,
+    }
+}
+
 /// The real broker: the content store, `bead.sh`, the repository registry and `steward machinery`.
 pub struct Live;
 
@@ -585,14 +596,7 @@ impl World for Live {
     }
 
     fn send_back(&mut self, item: &str, tip: &str, why: &str) -> Result<(), String> {
-        let event = lifecycle::bead::BeadEventKind::GateRed {
-            tip: tip.to_string(),
-            reason: lifecycle::reason::GateRedReason::PolicyViolation,
-            step: Some(steward::RUNE.to_string()),
-            message: Some(why.to_string()),
-            deny: None,
-        };
-        match crate::plane::apply(item, steward::RUNE, event) {
+        match crate::plane::apply(item, steward::RUNE, return_event(tip, why)) {
             (0, _) => Ok(()),
             (code, said) => Err(format!("rc={code}: {said}")),
         }
