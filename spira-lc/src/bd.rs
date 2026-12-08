@@ -781,7 +781,8 @@ mod no_read_fork_tests {
     #[test]
     fn this_module_forks_bd_for_no_read_verb() {
         let code = include_str!("bd.rs").split("#[cfg(test)]").next().unwrap();
-        for read in ["\"show\"", "\"list\"", "\"kv\"", "\"dep\", \"list\"", "fn run("] {
+        let code = testkit::unwrapped_source(code);
+        for read in ["\"show\"", "\"list\"", "\"kv\"", "\"dep\",\"list\"", "fnrun("] {
             assert!(!code.contains(read), "bd.rs forks bd for {read}");
         }
     }

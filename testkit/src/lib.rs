@@ -425,6 +425,17 @@ pub fn manifest_dir() -> PathBuf {
     run_time_var("CARGO_MANIFEST_DIR")
 }
 
+/// Rust source with comment lines, whitespace and trailing commas removed, so that a test which
+/// searches source text for a call finds it however the call is wrapped.
+pub fn unwrapped_source(src: &str) -> String {
+    let code: String = src
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .flat_map(str::split_whitespace)
+        .collect();
+    code.replace(",)", ")").replace(",]", "]")
+}
+
 /// Where the built binary `name` sits relative to a test executable in `<target>/<profile>/deps/`.
 fn bin_beside(test_exe: &Path, name: &str) -> PathBuf {
     let profile = test_exe.parent().and_then(Path::parent);
@@ -758,6 +769,13 @@ fn utc(at: SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(tq2trqr)]
+    #[test]
+    fn unwrapped_source_reads_a_wrapped_call_as_the_unwrapped_one() {
+        let wrapped = "f(&[\n    \"list\",\n    // why\n    \"--all\",\n]);";
+        assert_eq!(unwrapped_source(wrapped), unwrapped_source("f(&[\"list\", \"--all\"]);"));
+    }
 
     fn crate_with(manifest: &str, bins: &[&str]) -> TempDir {
         let t = TempDir::new("testkit-declared-bin");

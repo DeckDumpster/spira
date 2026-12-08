@@ -324,7 +324,7 @@ mod full_repositories {
 #[test_id(tgxbzzb)]
 #[test]
 fn no_call_site_reads_the_unfiltered_store() {
-    let src = include_str!("store.rs");
+    let src = testkit::unwrapped_source(include_str!("store.rs"));
     assert_eq!(src.matches("once(\"list\")").count(), 1, "one spira-lc list site");
     assert!(src.contains("once(\"list\").chain(filter.iter().copied())"));
 }

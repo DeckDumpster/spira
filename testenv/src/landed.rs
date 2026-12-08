@@ -72,8 +72,8 @@ mod tests {
     #[test]
     fn no_commit_subject_search_survives() {
         // sp-2c1n0 guard: the subject oracle (`git log --grep` for `spira: land <id>`) is gone.
-        let src = include_str!("landed.rs");
-        let needle = ["\"log\"", "\"--grep\""].join(", ");
+        let src = testkit::unwrapped_source(include_str!("landed.rs"));
+        let needle = ["\"log\"", "\"--grep\""].join(",");
         assert!(!src.contains(&needle), "a commit-subject landed search came back");
     }
 }
