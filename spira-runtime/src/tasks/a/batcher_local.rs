@@ -5868,12 +5868,20 @@ pub mod edge {
     /// base, each member merged in topological order, the core's `combine` over the merges.
     pub fn assemble(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
-        let repo = repo_of(&env, &leg)?;
-        let Some(_lock) = io::try_lock(&env, &repo.name)? else {
+        json(&assemble_on(&env, &repo_of(&env, &leg)?, &leg)?)
+    }
+
+    /// [`assemble`] on a resolved repo.
+    pub fn assemble_on(
+        env: &Env,
+        repo: &batcher_cut::io::Repo,
+        leg: &Leg,
+    ) -> Result<Assembled, String> {
+        let Some(_lock) = io::try_lock(env, &repo.name)? else {
             return Err(format!("{}: another operation holds the lock", repo.name));
         };
         refuse_if_cut_held(&env.queue_dir, &repo.name)?;
-        let base = io::resolve_base_sha(&repo)?;
+        let base = io::resolve_base_sha(repo)?;
         let sorted = batcher::core::topo_order(&core_members(&leg.members));
         let sequenced = batcher::core::stack_sequencing(&sorted);
         let (wt, at) = if leg.onto.is_empty() {
@@ -5893,10 +5901,10 @@ pub mod edge {
                 leg.onto.clone(),
             )
         };
-        let cleared = io::worktree_reset(&repo, &wt, &at)?;
+        let cleared = io::worktree_reset(repo, &wt, &at)?;
         let merges: BTreeMap<String, batcher::core::MergeResult> = sorted
             .iter()
-            .map(|m| (m.id.clone(), io::merge_member(&env, &wt, &m.id, &m.tip)))
+            .map(|m| (m.id.clone(), io::merge_member(env, &wt, &m.id, &m.tip)))
             .collect();
         let combined = batcher::core::combine(&batcher::core::CombineInput {
             pool: &sorted,
@@ -5912,10 +5920,10 @@ pub mod edge {
             .collect::<Vec<_>>();
         let base_conflicts = conflicts
             .iter()
-            .filter(|(_, tip)| io::base_conflict(&repo, &base, tip).is_some())
+            .filter(|(_, tip)| io::base_conflict(repo, &base, tip).is_some())
             .map(|(id, _)| id.clone())
             .collect();
-        json(&Assembled {
+        Ok(Assembled {
             merged: combined
                 .merged
                 .iter()
@@ -6128,8 +6136,13 @@ pub mod edge {
 
     pub fn withdraw(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
-        io::lc_withdraw(&env, &leg.bead);
+        withdraw_on(&env, &leg);
         Ok("{}".into())
+    }
+
+    /// [`withdraw`] in a resolved environment.
+    pub fn withdraw_on(env: &Env, leg: &Leg) {
+        io::lc_withdraw(env, &leg.bead);
     }
 
     /// `rebase-stale <bead> <repo>`, as a unit.
