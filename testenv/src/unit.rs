@@ -19,7 +19,7 @@ pub const CLEAN_REPORT_REL: &str = "target/unit-tests.clean.json";
 pub const BUILT_REL: &str = "target/unit-tests.built";
 /// The reason of a run whose compile outlived [`HANG_KEY`].
 pub const BUILD_HANG: &str = "build-hang";
-pub const HANG_KEY: &str = "SPIRA_TESTENV_BUILD_HANG_SECS";
+pub const HANG_KEY: &str = spira_config::unit_tier::COMPILE_HANG_KEY;
 pub const BINS_REL: &str = "target/unit-tests.bins";
 pub const BUILD_REL: &str = "target/unit-tests.build";
 pub const FILTER_REL: &str = "target/unit-tests.filter";

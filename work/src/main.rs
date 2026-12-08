@@ -674,15 +674,23 @@ fn cargo_metadata() -> Option<String> {
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
+/// `timeout`'s code for a deadline.
+const COMPILE_CUT: i32 = 124;
+
 /// `work test [cargo test args]`: `work::test_plan`'s commands, each under the worktree's test
 /// sandbox. The first that fails ends the run with its code.
 fn test(args: &[String]) -> i32 {
+    use std::sync::mpsc::RecvTimeoutError;
     let refuse = |id: R, vars: &[(&str, &str)]| {
         eprintln!("{}", refusal(id, "test", vars));
         REFUSED
     };
     let Some(root) = git_line(&["rev-parse", "--show-toplevel"]) else {
         return refuse(R::TestWorktree, &[]);
+    };
+    let hang = match work::compile_hang_guard(spira_config::process::cfg) {
+        Ok(h) => h,
+        Err(e) => return refuse(R::TestDeadline, &[("err", &e)]),
     };
     let Some(meta) = cargo_metadata() else {
         return refuse(R::TestCargo, &[]);
@@ -733,27 +741,64 @@ fn test(args: &[String]) -> i32 {
         );
     }
     let runner = root.join("tools/test-sandbox/runner");
-    let ran = work::run_plan(&plan, |argv| {
-        let argv = work::nextest_words(argv, &config);
+    let ran = work::run_plan(&plan, |command| {
+        let argv = work::nextest_words(command, &config);
         println!(
             "work test: {} --around {}",
             runner.display(),
             argv.join(" ")
         );
-        // batch-job: a build takes as long as the crates need; a test is bounded by its own deadline.
+        // batch-job: the compile is bounded by the hang guard below, a test by its own deadline.
         let mut child = spira_config::bounded::bounded_for(&runner, "0")
             .arg("--around")
             .args(&argv)
             .current_dir(root)
             .stderr(std::process::Stdio::piped())
             .spawn()?;
-        let mut log = String::new();
+        let began = std::time::Instant::now();
+        let (send, lines) = std::sync::mpsc::channel();
         if let Some(err) = child.stderr.take() {
-            for line in std::io::BufRead::lines(std::io::BufReader::new(err)).map_while(Result::ok)
-            {
-                eprintln!("{line}");
-                log.push_str(&line);
-                log.push('\n');
+            // Lossy: a reader that stopped at a non-UTF-8 line would leave the compile unguarded.
+            std::thread::spawn(move || {
+                std::io::BufRead::split(std::io::BufReader::new(err), b'\n')
+                    .map_while(Result::ok)
+                    .try_for_each(|line| send.send(String::from_utf8_lossy(&line).into_owned()))
+            });
+        } else {
+            drop(send);
+        }
+        let mut log = String::new();
+        let mut compiling = true;
+        loop {
+            let line = if compiling {
+                // Read the clock first: a compile that never stops printing is still cut.
+                match hang.checked_sub(began.elapsed()) {
+                    Some(left) => lines.recv_timeout(left),
+                    None => Err(RecvTimeoutError::Timeout),
+                }
+            } else {
+                lines.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            };
+            match line {
+                Ok(line) => {
+                    eprintln!("{line}");
+                    compiling = compiling && !work::ends_compile(command, &line);
+                    log.push_str(&line);
+                    log.push('\n');
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {
+                    child.kill_tree();
+                    child.wait()?;
+                    eprintln!(
+                        "work test: {} was still running after {} seconds, at the hang guard {} = {}; it was ended and no test ran",
+                        work::compile_step(command),
+                        began.elapsed().as_secs(),
+                        work::COMPILE_HANG_KEY,
+                        hang.as_secs()
+                    );
+                    return Ok(COMPILE_CUT);
+                }
             }
         }
         let status = child.wait()?;

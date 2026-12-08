@@ -1,9 +1,9 @@
 TYPE=u64
 GROUP=testenv
-DOC=Hang guard, in seconds, on each compile in a testenv run: the workspace build and the unit tier's. No suite cap or --deadline counts a compile; one still running at this is cut as VERDICT FAULT reason=build-hang, never a test verdict.
+DOC=Hang guard, in seconds, on each compile a check runs: testenv's (the workspace build and the unit tier's) and work test's (the test-bins build and the test compile). No suite cap or --deadline counts a compile; testenv cuts one still running at this as VERDICT FAULT reason=build-hang, never a test verdict, and work test ends it, exits 124 and runs no test.
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
-    # Hang guard, in seconds, on a testenv run's compiles: the workspace build in place, and the
-    # unit tier's (spira/unit-tests.sh up to its first test binary). It is a guard against a hang, not a budget: set it far above a cold build on a
-    # loaded host.
+    # Hang guard, in seconds, on a check's compiles: testenv's workspace build in place and unit
+    # tier (spira/unit-tests.sh up to its first test binary), and work test's. It is a guard
+    # against a hang, not a budget: set it far above a cold build on a loaded host.
     : "${SPIRA_TESTENV_BUILD_HANG_SECS:=3600}"
 SPIRA_CONF_DEFAULT_EOF

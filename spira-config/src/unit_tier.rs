@@ -517,6 +517,9 @@ pub fn nextest_status(l: &str) -> bool {
         && rest.contains(']')
 }
 
+/// The hang guard on each compile a check runs: testenv's and `work test`'s.
+pub const COMPILE_HANG_KEY: &str = "SPIRA_TESTENV_BUILD_HANG_SECS";
+
 /// The workspace package whose binary nextest runs around every test.
 pub const WRAPPER_PACKAGE: &str = "spira-config";
 

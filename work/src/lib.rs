@@ -21,6 +21,7 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
 use std::process::Output;
+use std::time::Duration;
 pub use tip::{merge_sibling_tip, read_tip};
 
 pub const CANNOT_TELL: i32 = 2;
@@ -731,6 +732,50 @@ pub fn test_plan(
     Ok(plan)
 }
 
+fn positive_key(
+    get: impl Fn(&str) -> Result<String, String>,
+    k: &str,
+    without: &str,
+) -> Result<u64, String> {
+    let v = get(k).map_err(|e| format!("{k}: {e}"))?;
+    v.trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or_else(|| format!("{k} = {v:?} must be a positive number — refusing to {without}"))
+}
+
+pub use spira_config::unit_tier::COMPILE_HANG_KEY;
+
+/// The hang guard on each compile step; a missing, unparsable or zero value is refused by name.
+pub fn compile_hang_guard(
+    get: impl Fn(&str) -> Result<String, String>,
+) -> Result<Duration, String> {
+    positive_key(get, COMPILE_HANG_KEY, "compile with no hang guard").map(Duration::from_secs)
+}
+
+/// What a plan command compiles, as the guard's line names it.
+pub fn compile_step(argv: &[String]) -> &'static str {
+    match argv.get(1).map(String::as_str) {
+        Some("build") => "test-bins build",
+        _ => "test compile",
+    }
+}
+
+/// Whether a stderr line of `argv` says its compile is over: nextest's `Starting <n> tests across`.
+/// A `build` command is all compile, so none of its lines does.
+pub fn ends_compile(argv: &[String], line: &str) -> bool {
+    if compile_step(argv) == "test-bins build" {
+        return false;
+    }
+    let line = forge::ports::strip_escapes(line);
+    let mut words = line.split_whitespace();
+    words.next() == Some("Starting")
+        && words.next().is_some_and(|n| n.parse::<u64>().is_ok())
+        && words.next().is_some_and(|w| w.starts_with("test"))
+        && words.next() == Some("across")
+}
+
 /// The per-test deadlines of the gate, read from its keys: each is (seconds per period, periods).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TestDeadlines {
@@ -741,10 +786,7 @@ pub struct TestDeadlines {
 impl TestDeadlines {
     /// Reads the four keys through `get`; one missing, unparsable or zero is refused by name.
     pub fn read(get: impl Fn(&str) -> Result<String, String>) -> Result<TestDeadlines, String> {
-        let key = |k: &str| -> Result<u64, String> {
-            let v = get(k).map_err(|e| format!("{k}: {e}"))?;
-            v.trim().parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(|| format!("{k} = {v:?} must be a positive number — refusing to run tests with no per-test deadline"))
-        };
+        let key = |k: &str| positive_key(&get, k, "run tests with no per-test deadline");
         Ok(TestDeadlines {
             unit: (
                 key("SPIRA_UNIT_TEST_DEADLINE_SECS")?,
@@ -795,7 +837,7 @@ pub fn nextest_words(argv: &[String], config: &std::path::Path) -> Vec<String> {
 
 /// One line per test the nextest `log` shows ended at its deadline.
 pub fn ended_at_deadline(log: &str, deadlines: &TestDeadlines) -> Vec<String> {
-    spira_config::unit_tier::results(log)
+    spira_config::unit_tier::results(&forge::ports::strip_escapes(log))
         .into_iter()
         .filter(|t| t.outcome == spira_otel::testresult::Outcome::Timeout)
         .map(|t| {
@@ -2888,6 +2930,42 @@ mod row_dirs_tests {
         assert!(TestDeadlines::read(keys("none", "")).is_ok());
     }
 
+    #[test_id(twqvln1)]
+    #[test]
+    fn a_missing_zero_or_unparsable_compile_guard_is_refused_naming_it() {
+        for v in ["<missing>", "0", "", "soon"] {
+            let e = compile_hang_guard(keys(COMPILE_HANG_KEY, v)).unwrap_err();
+            assert!(e.starts_with(COMPILE_HANG_KEY), "{v}: {e}");
+        }
+        assert_eq!(
+            compile_hang_guard(keys("none", "")),
+            Ok(Duration::from_secs(3))
+        );
+    }
+
+    #[test_id(t3w007h)]
+    #[test]
+    fn only_nextests_starting_line_ends_a_test_compile_and_nothing_ends_a_build() {
+        let argv = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        let test = argv("cargo test -p a");
+        for line in [
+            "    Starting 2 tests across 1 binary",
+            "    Starting 1 test across 1 binary (3 tests skipped)",
+            "\u{1b}[32;1m    Starting\u{1b}[0m \u{1b}[1m2\u{1b}[0m tests across \u{1b}[1m1\u{1b}[0m binary",
+        ] {
+            assert!(ends_compile(&test, line), "{line:?}");
+            assert!(!ends_compile(&argv("cargo build -p a"), line), "{line:?}");
+        }
+        for line in [
+            "   Compiling starting v0.1.0",
+            "warning: fx@0.1.0: Starting 2 tests across 1 binary",
+            "    Starting the build",
+            "    Finished `test` profile",
+        ] {
+            assert!(!ends_compile(&test, line), "{line:?}");
+        }
+    }
+
     #[test_id(tpjg5hq)]
     #[test]
     fn a_tests_target_takes_the_integration_deadline_and_lib_and_bins_the_unit_one() {
@@ -2934,6 +3012,20 @@ mod row_dirs_tests {
                 "work test: fx t::unit_sleeper was ended at the deadline of 10 seconds",
                 "work test: fx::it it_sleeper was ended at the deadline of 180 seconds"
             ]
+        );
+    }
+
+    #[test_id(tsz55ir)]
+    #[test]
+    fn a_coloured_timeout_line_is_still_reported() {
+        let log = "     \u{1b}[31;1mTIMEOUT\u{1b}[0m [  10.005s] (1/1) \u{1b}[35;1mfx\u{1b}[0m t::unit_sleeper\n";
+        let d = TestDeadlines {
+            unit: (5, 2),
+            tests: (60, 3),
+        };
+        assert_eq!(
+            ended_at_deadline(log, &d),
+            ["work test: fx t::unit_sleeper was ended at the deadline of 10 seconds"]
         );
     }
 
