@@ -19,8 +19,56 @@ pub use spira_config::foreign_cache::sanitise;
 use spira_config::foreign_cache::{self, CACHE_CARGO, CACHE_TARGET};
 
 use crate::runtime::{ContainerRuntime, Overlay, RunRequest, RC_CANCELLED, RC_DEADLINE};
+use crate::util::git_bounded;
 
 pub const DECL: &str = ".spira/testenv.toml";
+
+/// What reading a commit's [`DECL`] found. `Absent` is only ever said of a commit that exists: a
+/// read that failed must never pass as a repository declaring nothing.
+pub enum Declaration {
+    Text(String),
+    Absent,
+    Unreadable { repo: PathBuf, why: String },
+}
+
+impl From<Option<&str>> for Declaration {
+    fn from(text: Option<&str>) -> Self {
+        text.map_or(Self::Absent, |t| Self::Text(t.to_string()))
+    }
+}
+
+pub fn read_declaration(repo: &Path, rev: &str) -> Declaration {
+    read_declaration_with(repo, rev, git_bounded)
+}
+
+/// [`read_declaration`] under the caller's own bound on each git call.
+pub fn read_declaration_with(
+    repo: &Path,
+    rev: &str,
+    git: impl Fn(&Path, &[&str]) -> Result<String, String>,
+) -> Declaration {
+    // `ls-tree` answers an absent file with success and no entry, and a missing commit with failure.
+    let commit = format!("{rev}^{{commit}}");
+    git(repo, &["ls-tree", "--full-tree", &commit, "--", DECL])
+        .and_then(|entry| {
+            if entry.is_empty() {
+                return Ok(Declaration::Absent);
+            }
+            git(repo, &["show", &format!("{rev}:{DECL}")]).map(Declaration::Text)
+        })
+        .unwrap_or_else(|why| Declaration::Unreadable {
+            repo: repo.to_path_buf(),
+            why,
+        })
+}
+
+/// The refusal every reader of an unreadable declaration gives.
+pub fn unreadable(rev: &str, repo: &Path, why: &str) -> String {
+    format!(
+        "{rev}: Git could not read {DECL} in {}: {why}",
+        repo.display()
+    )
+}
 
 /// podman's own failure (no such image, cannot start): the harness, not the tier.
 pub const RC_PODMAN: i32 = 125;

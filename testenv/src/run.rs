@@ -1499,7 +1499,14 @@ fn run_recorded(
         scratch: &s.scratch_root,
         slots: s.scratch_slots,
     };
-    let decl_text = git(&repo.path, &["show", &format!("{br}:{}", foreign::DECL)]).ok();
+    let decl_text = match foreign::read_declaration_with(&repo.path, br, git) {
+        foreign::Declaration::Text(t) => Some(t),
+        foreign::Declaration::Absent => None,
+        foreign::Declaration::Unreadable { repo, why } => {
+            stderr(&format!("batch: {}", foreign::unreadable(br, &repo, &why)));
+            return Finish::fault(2, "declaration", 0);
+        }
+    };
     let share_tree = decl_text.as_ref().and_then(|_| {
         foreign::share_tree(
             &spira_config::foreign_cache::root(&s.run),

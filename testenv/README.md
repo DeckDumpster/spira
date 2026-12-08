@@ -52,7 +52,7 @@ Other verbs:
 | Verb | What it does |
 |---|---|
 | `test-bins <package>...` | Print the test binaries the named packages need. |
-| `lint [--verify] <tip> [<repo>]` | Run the tiers a repository lists under `lint` in its declaration against that exact tip and record a pass for it. A repository that declares none records `none`. `--verify` only reads the record. Exit 1 red, 2 fault; a fault records nothing. |
+| `lint [--verify] <tip> [<repo>]` | Run the tiers a repository lists under `lint` in its declaration against that exact tip and record a pass for it. A repository that declares none records `none`; a declaration Git cannot read is a fault, never an absent one. `--verify` only reads the record. Exit 1 red, 2 fault; a fault records nothing. |
 | `owed <tip> <repo>` | Say which declared tiers a tip's diff obliges it to have passed, from each tier's `paths`. |
 | `preflight --suites <list> [--dir <d>]` | Check that the host has what the suites' `# host-requires:` headers name. Exit 1 missing, 2 usage. |
 | `status [--json] <results-dir>` | Print the state of a run, its suites and its verdict, from its event file and nothing else. |
@@ -479,6 +479,7 @@ next run boots cold.
 | `reason=build-hang` | A compile was still running at `SPIRA_TESTENV_BUILD_HANG_SECS`. | Retry; inspect the build log. |
 | `reason=container-died`, `exec-storm`, `user-account`, `exec-lost`, `disk-full` | The container or podman failed under the suites. The line names the container, and says "state unknown" when the lookup itself failed rather than claim an exit status it never read. | Retry; the tree was not judged. |
 | `reason=container-run`, `cache-wait`, `no-test-entry`, `test-entry-invalid` | For a repository with its own tiers: podman failed, the warm cache stayed held, or the declaration is absent or does not parse. | Fix the declaration or wait. |
+| `reason=declaration` | Git could not read the declaration of the commit under test. The line above carries Git's error. | Repair the repository or retry; the tree was not judged. |
 | `reason=over-cap` | The run exceeded its cap and stopped itself, or the cap check killed it. | Narrow the selection or raise the cap. |
 | `reason=interrupted` | The run received a signal. | None. |
 | `reason=preflight` | A suite about to run names a host requirement the host lacks. The missing items are listed above the line. | Install them; `testenv preflight` checks ahead of time. |
@@ -492,7 +493,7 @@ and a missing binary, to `NO_VERDICT`.
 
 Unit tests sit beside each module and cover suite lists, scheduling, keys, result parsing, phases, settings
 refusals and the warm-slot state machine using fake clocks, temporary directories and scripted command
-results. Integration tests behind the `integration` feature (`lint_registry`, `target_reap_cli`,
+results. Integration tests behind the `integration` feature (`lint_registry`, `lint_unreadable`, `target_reap_cli`,
 `test_sandbox`, `unit_tests_script`, `watch_topics`) run the real binaries. The run's orchestration is tested
 against a fake container runtime, and the container driver against a fake host, so neither needs podman.
 The test-database module tests its key, config rendering, port rewriting, process identity and the

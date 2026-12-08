@@ -32,6 +32,11 @@ path = "tests/lint_registry.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "lint_unreadable"
+path = "tests/lint_unreadable.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "target_reap_cli"
 path = "tests/target_reap_cli.rs"
 required-features = ["integration"]

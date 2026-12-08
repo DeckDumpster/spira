@@ -6,7 +6,7 @@ use spira_config::bounded::Counted as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::foreign;
+use crate::foreign::{self, read_declaration, Declaration};
 
 pub const USAGE: &str = "usage: testenv lint [--verify] <40-hex tip> [<repo-name-or-path>]";
 const RC_RED: i32 = 1;
@@ -51,7 +51,7 @@ pub fn ensure(
     run: &Path,
     tip: &str,
     verify: bool,
-    decl_text: Option<&str>,
+    decl: impl Into<Declaration>,
     run_tiers: &dyn Fn(&[String]) -> (i32, String),
 ) -> (i32, String) {
     if !is_full_sha(tip) {
@@ -66,7 +66,15 @@ pub fn ensure(
     if verify {
         return (RC_RED, format!("refused: {tip} has not passed its repository's compile-and-lint check — run `testenv lint {tip}` first"));
     }
-    let tiers = match declared(decl_text) {
+    let decl_text = match decl.into() {
+        Declaration::Text(t) => Some(t),
+        Declaration::Absent => None,
+        Declaration::Unreadable { repo, why } => {
+            let said = foreign::unreadable(tip, &repo, &why);
+            return (RC_FAULT, format!("lint: {said} — nothing recorded"));
+        }
+    };
+    let tiers = match declared(decl_text.as_deref()) {
         Ok(t) => t,
         Err(e) => return (RC_FAULT, format!("lint: {e}")),
     };
@@ -106,21 +114,6 @@ pub fn ensure(
     }
 }
 
-fn git_show(repo: &Path, tip: &str) -> Option<String> {
-    let o = Command::new("timeout")
-        .arg("5")
-        .arg("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["show", &format!("{tip}:{}", foreign::DECL)])
-        .counted()
-        .output()
-        .ok()?;
-    o.status
-        .success()
-        .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
-}
-
 pub fn main(args: &[String], run: &Path, resolve: &dyn Fn(&str) -> Option<PathBuf>) -> i32 {
     let verify = args.iter().any(|a| a == "--verify");
     let pos: Vec<&String> = args.iter().filter(|a| *a != "--verify").collect();
@@ -140,7 +133,7 @@ pub fn main(args: &[String], run: &Path, resolve: &dyn Fn(&str) -> Option<PathBu
             }
         }
     };
-    let decl = git_show(&repo, tip);
+    let decl = read_declaration(&repo, tip);
     let exe = match std::env::current_exe() {
         Ok(e) => e,
         Err(e) => {
@@ -167,7 +160,7 @@ pub fn main(args: &[String], run: &Path, resolve: &dyn Fn(&str) -> Option<PathBu
             Err(e) => (RC_FAULT, format!("cannot run testenv: {e}")),
         }
     };
-    let (rc, msg) = ensure(run, tip, verify, decl.as_deref(), &run_tiers);
+    let (rc, msg) = ensure(run, tip, verify, decl, &run_tiers);
     if rc == 0 {
         println!("{msg}");
     } else {
@@ -245,5 +238,24 @@ mod tests {
             ensure(&run, "abc", false, None, &|_| (0, String::new())).0,
             2
         );
+    }
+
+    #[test_id(tjneub5)]
+    #[test]
+    fn an_unreadable_declaration_is_a_fault_and_records_nothing() {
+        let tmp = dir("unreadable");
+        let run = tmp.path().to_path_buf();
+        let never = |_: &[String]| panic!("no tier runs for an unreadable declaration");
+        let unreadable = || Declaration::Unreadable {
+            repo: PathBuf::from("some/repo"),
+            why: "fatal: Not a valid object name".to_string(),
+        };
+        let (rc, msg) = ensure(&run, TIP, false, unreadable(), &never);
+        assert_eq!(rc, 2, "{msg}");
+        for named in [TIP, "some/repo", "fatal: Not a valid object name"] {
+            assert!(msg.contains(named), "{named}: {msg}");
+        }
+        assert_eq!(recorded(&run, TIP), None);
+        assert_eq!(ensure(&run, TIP, true, unreadable(), &never).0, 1);
     }
 }

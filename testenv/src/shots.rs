@@ -9,8 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use crate::foreign::{self, Decl, Shots};
+use crate::foreign::{self, read_declaration, Decl, Declaration, Shots};
 use crate::runtime::{ContainerRuntime, RunRequest};
+use crate::util::git_bounded;
 
 pub const USAGE: &str = "usage: testenv shots <repo> <path>... [--widths 390,1280]\n       testenv shots --batch <repo> <base> <head>";
 pub const BEFORE: &str = "batch-before";
@@ -118,18 +119,7 @@ pub fn capture(
 }
 
 pub fn git(repo: &Path, args: &[&str]) -> Option<String> {
-    let o = Command::new("timeout")
-        .arg("5")
-        .arg("git")
-        .arg("-C")
-        .arg(repo)
-        .args(args)
-        .counted()
-        .output()
-        .ok()?;
-    o.status
-        .success()
-        .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+    git_bounded(repo, args).ok()
 }
 
 pub(crate) fn changed_paths(repo: &Path, tip: &str, bases: &[&str]) -> Option<String> {
@@ -294,8 +284,15 @@ fn batch(
     rt: Option<&dyn ContainerRuntime>,
     harness: Option<&Path>,
 ) -> (i32, String) {
-    let Some(decl_text) = git(repo, &["show", &format!("{head}:{}", foreign::DECL)]) else {
-        return (0, "shots: its repository declares no shots capture".into());
+    let decl_text = match read_declaration(repo, head) {
+        Declaration::Text(t) => t,
+        Declaration::Absent => {
+            return (0, "shots: its repository declares no shots capture".into())
+        }
+        Declaration::Unreadable { repo, why } => {
+            let said = foreign::unreadable(head, &repo, &why);
+            return (RC_FAULT, format!("shots: {said}"));
+        }
     };
     let decl = match Decl::parse(&decl_text) {
         Ok(d) => d,
@@ -344,9 +341,10 @@ fn batch(
 
 /// `.spira/testenv.toml` as committed at `sha`: `Ok(None)` when the commit has none.
 pub fn decl_at(repo: &Path, sha: &str) -> Result<Option<Decl>, String> {
-    match git(repo, &["show", &format!("{sha}:{}", foreign::DECL)]) {
-        Some(text) => Decl::parse(&text).map(Some).map_err(|e| e.to_string()),
-        None => Ok(None),
+    match read_declaration(repo, sha) {
+        Declaration::Text(text) => Decl::parse(&text).map(Some),
+        Declaration::Absent => Ok(None),
+        Declaration::Unreadable { repo, why } => Err(foreign::unreadable(sha, &repo, &why)),
     }
 }
 
