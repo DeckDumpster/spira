@@ -38,6 +38,7 @@ kinds! {
     SUITE_DROPPED = "suite-dropped",
     DOCTOR_PROBE = "__doctor_probe__",
     CHECK_WAIVED_DISABLED = "check-waived-disabled",
+    REVIEW_SEEN = "review-seen",
 }
 
 impl FactKind {

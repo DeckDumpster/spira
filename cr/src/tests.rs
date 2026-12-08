@@ -180,6 +180,7 @@ fn ports_with_tree(tree: Box<dyn SourceTree>) -> Ports {
         registry: Box::new(crate::ports::FixtureRegistry::default()),
         config: cfg(),
         env_seed: None,
+        say: Box::new(|_, _| Ok(())),
     }
 }
 

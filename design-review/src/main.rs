@@ -1,4 +1,4 @@
-//! `design-review post | reply | close | status` — see `design-review -h`.
+//! `design-review post | reply | comment | seen | verdict | close | status` — see `design-review -h`.
 
 use design_review::{run, Ports};
 use runtime::ports::WallClock;
@@ -12,7 +12,12 @@ fn main() -> std::process::ExitCode {
             .ok()
             .as_deref(),
         "design-review",
-        verb.filter(|v| matches!(*v, "post" | "reply" | "close" | "status"))
+        verb.filter(|v| {
+            matches!(
+                *v,
+                "post" | "reply" | "comment" | "seen" | "verdict" | "close" | "status"
+            )
+        })
             .unwrap_or("none"),
     );
     let margin: Box<dyn margin_client::Margin> =
@@ -21,7 +26,7 @@ fn main() -> std::process::ExitCode {
             Err(e) => Box::new(margin_client::Unconfigured(e)),
         };
     let ports = (|| -> Result<Ports, String> {
-        let stdin = if matches!(verb, Some("post" | "reply")) {
+        let stdin = if matches!(verb, Some("post" | "reply" | "comment")) {
             let mut s = String::new();
             std::io::stdin()
                 .read_to_string(&mut s)
@@ -36,6 +41,8 @@ fn main() -> std::process::ExitCode {
             margin,
             clock: Box::new(WallClock),
             stdin,
+            say: spira_pub::review::say_on(spira_pub::report::Bus::Configured, "design-review"),
+            store: spira_store::lc_call::LcClient::configured(),
         })
     })();
     let out = match ports {

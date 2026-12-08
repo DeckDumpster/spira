@@ -350,6 +350,7 @@ dependencies = [
  "sha2",
  "spira-config",
  "spira-otel",
+ "spira-pub",
  "spira-store",
  "spira-test-id",
  "test-registry",
@@ -428,8 +429,12 @@ dependencies = [
  "serde_json",
  "sha2",
  "spira-config",
+ "spira-lc",
  "spira-otel",
+ "spira-pub",
+ "spira-store",
  "spira-test-id",
+ "state-store-sqlite",
  "testkit",
 ]
 

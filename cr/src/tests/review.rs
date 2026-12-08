@@ -2006,3 +2006,33 @@ fn a_resumed_seal_stored_as_one_undivided_array_is_not_refused_for_its_missing_h
     let o = w.cr(&["seal", "--review", "001"]);
     assert_eq!(o.code, 0, "{}", o.stderr);
 }
+
+#[test_id(ty9x37h)]
+#[test]
+fn a_reviews_publish_and_close_are_said_on_its_topic_and_a_broker_that_refuses_only_warns() {
+    let mut w = world();
+    let said: Rc<std::cell::RefCell<Vec<(String, String)>>> = Rc::default();
+    let heard = said.clone();
+    w.ports.say = Box::new(move |topic, value| {
+        let kind = value["kind"].as_str().unwrap_or_default().to_string();
+        heard.borrow_mut().push((topic.into(), kind));
+        Ok(())
+    });
+    assert_eq!(w.open_and_seal().code, 0);
+    w.margin.publish("col1", NOW + 1);
+    assert_eq!(w.cr(&["unseal", "--review", "001"]).code, 0);
+    assert_eq!(w.cr(&["close", "--review", "001"]).code, 0);
+    let kinds: Vec<String> = said.borrow().iter().map(|(_, k)| k.clone()).collect();
+    assert_eq!(kinds, ["opened", "published", "closed"]);
+    assert!(said.borrow().iter().all(|(t, _)| t == "review/001"));
+
+    let mut down = world();
+    down.ports.say = Box::new(|_, _| Err("broker down".into()));
+    let o = down.open_and_seal();
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert!(
+        o.stderr.contains("review/001 was not published: broker down"),
+        "{}",
+        o.stderr
+    );
+}

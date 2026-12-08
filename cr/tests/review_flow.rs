@@ -1,5 +1,6 @@
 //! `cr open` then `cr seal` over a real git repository: the posted files are the source
-//! commit's bytes, even after the landing ref has moved on, and the ledger row is committed.
+//! commit's bytes, even after the landing ref has moved on, the ledger row is committed and
+//! `review/<number>` says it opened.
 
 #[macro_use]
 extern crate spira_test_id;
@@ -38,7 +39,7 @@ fn git(dir: &Path, args: &[&str]) -> Vec<u8> {
 
 #[test_id(tz9b937)]
 #[test]
-fn seal_stages_the_source_commit_bytes_after_the_landing_ref_has_moved() {
+fn seal_posts_the_source_commit_bytes_after_the_ref_moved_and_says_the_review_opened() {
     let repo = testkit::TempDir::new("cr-flow-repo");
     let run_dir = testkit::TempDir::new("cr-flow-run");
     let p = repo.path();
@@ -65,6 +66,7 @@ fn seal_stages_the_source_commit_bytes_after_the_landing_ref_has_moved() {
         &["commit", "-q", "--allow-empty", "-m", "root"],
     );
     let margin = FakeMargin::default();
+    let broker = testkit::broker::Broker::up();
     let _env = testkit::env(&[
         ("GIT_AUTHOR_NAME", Some("a")),
         ("GIT_AUTHOR_EMAIL", Some("a@a")),
@@ -92,6 +94,10 @@ fn seal_stages_the_source_commit_bytes_after_the_landing_ref_has_moved() {
             status_limit: 10,
         },
         env_seed: None,
+        say: spira_pub::review::say_on(
+            spira_pub::report::Bus::At(broker.socket().into()),
+            "cr",
+        ),
     };
     let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let o = run(
@@ -114,6 +120,15 @@ fn seal_stages_the_source_commit_bytes_after_the_landing_ref_has_moved() {
     sealing.stdin = comment;
     let o = run(&args(&["seal", "--review", "001"]), &sealing);
     assert_eq!(o.code, 0, "{}", o.stderr);
+
+    let held = broker.retained("review/001");
+    assert_eq!(held.len(), 1, "seal published nothing: {held:?}");
+    let said: serde_json::Value = serde_json::from_str(&held[0].1).unwrap();
+    assert_eq!(
+        (&said["kind"], &said["surface"], said["link"].as_str()),
+        (&"opened".into(), &"margin".into(), Some(o.stdout.trim()))
+    );
+    assert!(said["ask"].as_str().unwrap().ends_with(". l"), "{said}");
 
     let (_, _, docs) = margin.collection_posted(0);
     assert_eq!(docs.len(), r.unit.files.len());

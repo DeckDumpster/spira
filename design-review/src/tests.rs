@@ -4,9 +4,12 @@ use runtime::ports::VirtualClock;
 
 const PAGE: &str = "wiki/projects/p/designs/d.md";
 
+type Said = std::rc::Rc<std::cell::RefCell<Vec<(String, serde_json::Value)>>>;
+
 struct Fx {
     dir: testkit::TempDir,
     fake: FakeMargin,
+    said: Said,
 }
 
 fn fx() -> Fx {
@@ -16,6 +19,7 @@ fn fx() -> Fx {
     Fx {
         dir,
         fake: FakeMargin::default(),
+        said: Said::default(),
     }
 }
 
@@ -26,6 +30,14 @@ fn go(f: &Fx, argv: &[&str], stdin: &str) -> Outcome {
         margin: Box::new(f.fake.clone()),
         clock: Box::new(VirtualClock::new(7_000)),
         stdin: stdin.into(),
+        say: {
+            let said = f.said.clone();
+            Box::new(move |topic, value| {
+                said.borrow_mut().push((topic.into(), value.clone()));
+                Ok(())
+            })
+        },
+        store: Err("no store in this test".into()),
     };
     run(
         &argv.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
@@ -176,6 +188,8 @@ fn a_reply_names_a_thread_of_this_page_and_a_posted_page_and_help_lists_every_ve
     f.fake.post_collection("two", "c", &docs, None).unwrap();
     let r = Record {
         page: PAGE.into(),
+        surface: "margin".into(),
+        ask: String::new(),
         collection: "col2".into(),
         document: "col2-d2".into(),
         version: 1,
@@ -200,9 +214,47 @@ fn a_reply_names_a_thread_of_this_page_and_a_posted_page_and_help_lists_every_ve
     assert!(f.fake.comments_posted().is_empty());
     let help = go(&f, &["-h"], "").stdout;
     assert!(
-        ["post", "reply", "close", "status"]
+        ["post", "reply", "comment", "seen", "verdict", "close", "status"]
             .iter()
             .all(|v| help.contains(v)),
         "{help}"
     );
+}
+
+#[test_id(t9ejwe2)]
+#[test]
+fn closing_a_margin_review_says_closed_on_its_topic_once() {
+    let f = fx();
+    go(&f, &["post", "--page", PAGE], "cover");
+    assert_eq!(go(&f, &["close", "--page", PAGE], "").code, 0);
+    assert_eq!(go(&f, &["close", "--page", PAGE], "").code, 0);
+    let said = f.said.borrow();
+    let kinds: Vec<&str> = said.iter().filter_map(|(_, v)| v["kind"].as_str()).collect();
+    assert_eq!(kinds, ["opened", "closed"]);
+    assert!(said
+        .iter()
+        .all(|(t, _)| t == "review/wiki__projects__p__designs__d.md"));
+}
+
+#[test_id(tqwcks6)]
+#[test]
+fn a_post_the_broker_does_not_take_keeps_the_collection_and_says_to_post_again() {
+    let f = fx();
+    let ports = Ports {
+        run_dir: f.dir.path().join("run"),
+        wiki: f.dir.path().join("w"),
+        margin: Box::new(f.fake.clone()),
+        clock: Box::new(VirtualClock::new(7_000)),
+        stdin: "cover".into(),
+        say: Box::new(|_, _| Err("broker down".into())),
+        store: Err("no store".into()),
+    };
+    let argv = ["post", "--page", PAGE].map(String::from);
+    let o = run(&argv, &ports);
+    assert_eq!(o.code, 1);
+    assert!(o.stderr.contains("post again"), "{}", o.stderr);
+    assert!(!o.stdout.is_empty(), "the link is still printed");
+    assert_eq!(go(&f, &["post", "--page", PAGE], "").code, 0);
+    assert_eq!(f.fake.collections_posted(), 1);
+    assert_eq!(f.said.borrow()[0].1["ask"], "cover");
 }

@@ -8,6 +8,9 @@ use margin_client::{Doc, Margin};
 use runtime::ports::Clock;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use spira_config::fact_kind::REVIEW_SEEN;
+use spira_pub::review::{self, Say};
+use spira_store::lc_call::LcClient;
 use std::path::{Component, Path, PathBuf};
 
 #[cfg(test)]
@@ -19,6 +22,10 @@ pub struct Ports {
     pub margin: Box<dyn Margin>,
     pub clock: Box<dyn Clock>,
     pub stdin: String,
+    /// Where `review/<key>` is said.
+    pub say: Say,
+    /// The store holding the last comment seen on each review; a verb that needs none runs without.
+    pub store: Result<LcClient, String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -31,6 +38,12 @@ pub struct Outcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
     pub page: String,
+    /// `doc` or `margin`.
+    #[serde(default = "margin_surface")]
+    pub surface: String,
+    #[serde(default)]
+    pub ask: String,
+    /// Empty for a doc review, as `document` is.
     pub collection: String,
     pub document: String,
     pub version: u64,
@@ -41,14 +54,25 @@ pub struct Record {
     pub posted_at_ms: u64,
 }
 
-const HELP: &str = "design-review — post a brain design page to the Margin reader for review\n\n  post   --page <path under the wiki>   post the page (cover note on stdin the first time), or its new text as a new version\n  reply  --page <path> --thread <id>     answer a thread with stdin\n  close  --page <path>                   close the page's collection\n  status                                 one line per posted page\n";
+fn margin_surface() -> String {
+    review::MARGIN.into()
+}
+
+const HELP: &str = "design-review — put a brain design page in front of the operator and say what became of it on review/<key>\n\n  post    --page <path under the wiki>   post the page to Margin (cover note on stdin the first time), or its new text as a new version\n  post    --page <path> --doc <link>     open it for review in a claude.ai doc (the ask on stdin the first time)\n  reply   --page <path> --thread <id>    answer a Margin thread with stdin\n  comment --page <path> --id <comment> --author <who> --anchor <text>   publish a comment read off the review (comment on stdin)\n  seen    --page <path>                  the last comment recorded for the review, or none\n  verdict --page <path> --approved|--closed [--last-comment <id>|--no-comments]   execute the verdict; a doc review needs the comment read\n  close   --page <path>                  close a Margin review\n  status                                 one line per posted page\n";
+
+const VERBS: &str = "post, reply, comment, seen, verdict, close, status";
+
+/// A page's review id: its topic `review/<key>` and its record's file name.
+pub fn key(page: &str) -> String {
+    page.replace('/', "__")
+}
 
 pub fn root(run_dir: &Path) -> PathBuf {
     run_dir.join("design-review")
 }
 
 fn record_path(run_dir: &Path, page: &str) -> PathBuf {
-    root(run_dir).join(format!("{}.json", page.replace('/', "__")))
+    root(run_dir).join(format!("{}.json", key(page)))
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -125,11 +149,9 @@ fn refuse(code: i32, msg: &str) -> Outcome {
     }
 }
 
-fn flags(
-    verb: &str,
-    argv: &[String],
-    valued: &[&str],
-) -> Result<std::collections::BTreeMap<String, String>, String> {
+type Flags = std::collections::BTreeMap<String, String>;
+
+fn flags(verb: &str, argv: &[String], valued: &[&str], bare: &[&str]) -> Result<Flags, String> {
     let mut values = std::collections::BTreeMap::new();
     let mut it = argv.iter().skip(1);
     while let Some(a) = it.next() {
@@ -138,6 +160,8 @@ fn flags(
                 a.clone(),
                 it.next().ok_or(format!("{a} needs a value"))?.clone(),
             );
+        } else if bare.contains(&a.as_str()) {
+            values.insert(a.clone(), String::new());
         } else if a.starts_with('-') {
             return Err(format!(
                 "unknown flag `{a}` for `design-review {verb}` (see -h)"
@@ -187,20 +211,65 @@ pub fn run(argv: &[String], ports: &Ports) -> Outcome {
     let verb = argv.first().map(String::as_str);
     let result = match verb {
         Some("-h" | "--help") => return out(HELP.to_string()),
-        Some("post") => flags("post", argv, &["--page"]).map(|f| post(f.get("--page"), ports)),
-        Some("reply") => flags("reply", argv, &["--page", "--thread"])
+        Some("post") => flags("post", argv, &["--page", "--doc"], &[])
+            .map(|f| post(f.get("--page"), f.get("--doc"), ports)),
+        Some("reply") => flags("reply", argv, &["--page", "--thread"], &[])
             .map(|f| reply(f.get("--page"), f.get("--thread"), ports)),
-        Some("close") => flags("close", argv, &["--page"]).map(|f| close(f.get("--page"), ports)),
-        Some("status") => flags("status", argv, &[]).map(|_| status(ports)),
+        Some("comment") => flags(
+            "comment",
+            argv,
+            &["--page", "--id", "--author", "--anchor"],
+            &[],
+        )
+        .map(|f| comment(&f, ports)),
+        Some("seen") => flags("seen", argv, &["--page"], &[]).map(|f| seen(f.get("--page"), ports)),
+        Some("verdict") => flags(
+            "verdict",
+            argv,
+            &["--page", "--last-comment"],
+            &["--approved", "--closed", "--no-comments"],
+        )
+        .map(|f| verdict(&f, ports)),
+        Some("close") => {
+            flags("close", argv, &["--page"], &[]).map(|f| close(f.get("--page"), ports))
+        }
+        Some("status") => flags("status", argv, &[], &[]).map(|_| status(ports)),
         Some(other) => Err(format!(
-            "unknown command `{other}`; the commands are post, reply, close, status (see -h)"
+            "unknown command `{other}`; the commands are {VERBS} (see -h)"
         )),
-        None => Err("no command; use one of post, reply, close, status (see -h)".to_string()),
+        None => Err(format!("no command; use one of {VERBS} (see -h)")),
     };
     result.unwrap_or_else(|e| refuse(2, &e))
 }
 
-fn post(page: Option<&String>, ports: &Ports) -> Outcome {
+/// Saves a posted review and says it opened. The post stands when the broker does not take it,
+/// and the same post says it again.
+fn opened(r: &Record, said: String, ports: &Ports) -> Outcome {
+    if let Err(e) = save(&ports.run_dir, r) {
+        return refuse(1, &e);
+    }
+    let topic = review::topic(&key(&r.page));
+    match (ports.say)(&topic, &review::opened(&r.surface, &r.url, &r.ask)) {
+        Ok(()) => out(said),
+        Err(e) => Outcome {
+            stdout: said,
+            ..refuse(
+                1,
+                &format!("posted, but {topic} was not published: {e}; run the same post again"),
+            )
+        },
+    }
+}
+
+/// The ask given on stdin, else the one the open review already carries.
+fn ask_of(ports: &Ports, held: &str) -> String {
+    match ports.stdin.trim() {
+        "" => held.to_string(),
+        given => given.to_string(),
+    }
+}
+
+fn post(page: Option<&String>, doc: Option<&String>, ports: &Ports) -> Outcome {
     let Some(page) = page else {
         return refuse(2, "--page <path under the wiki> is required");
     };
@@ -216,10 +285,50 @@ fn post(page: Option<&String>, ports: &Ports) -> Outcome {
         Ok(r) => r,
         Err(e) => return refuse(1, &e),
     };
+    let surface = if doc.is_some() {
+        review::DOC
+    } else {
+        review::MARGIN
+    };
+    let open = record.filter(|r| r.state == "open");
+    if let Some(r) = open.as_ref().filter(|r| r.surface != surface) {
+        return refuse(
+            2,
+            &format!(
+                "{page} is open as a {} review; give it its verdict before posting it as a {surface} one",
+                r.surface
+            ),
+        );
+    }
     let sha = sha_hex(&text);
-    match record {
-        Some(r) if r.state == "open" && r.sha256 == sha => out(format!("{}\n", r.url)),
-        Some(r) if r.state == "open" => {
+    if let Some(link) = doc {
+        let ask = ask_of(ports, open.as_ref().map_or("", |r| r.ask.as_str()));
+        if link.trim().is_empty() {
+            return refuse(2, "--doc needs the doc's link");
+        }
+        if ask.is_empty() {
+            return refuse(2, "the ask is empty; give it on stdin");
+        }
+        let r = Record {
+            page: page.clone(),
+            surface: surface.into(),
+            ask,
+            collection: String::new(),
+            document: String::new(),
+            version: open.map_or(1, |r| r.version),
+            url: link.trim().to_string(),
+            sha256: sha,
+            state: "open".into(),
+            posted_at_ms: ports.clock.now_ms(),
+        };
+        return opened(&r, format!("{}\n", r.url), ports);
+    }
+    match open {
+        Some(r) if r.sha256 == sha => {
+            let said = format!("{}\n", r.url);
+            opened(&r, said, ports)
+        }
+        Some(r) => {
             let version = match ports.margin.post_version(&r.document, &text) {
                 Ok(v) => v,
                 Err(e) => return refuse(1, &e),
@@ -227,15 +336,14 @@ fn post(page: Option<&String>, ports: &Ports) -> Outcome {
             let next = Record {
                 version,
                 sha256: sha,
+                ask: ask_of(ports, &r.ask),
                 posted_at_ms: ports.clock.now_ms(),
                 ..r
             };
-            match save(&ports.run_dir, &next) {
-                Ok(()) => out(format!("{} version {version}\n", next.url)),
-                Err(e) => refuse(1, &e),
-            }
+            let said = format!("{} version {version}\n", next.url);
+            opened(&next, said, ports)
         }
-        _ => {
+        None => {
             if ports.stdin.trim().is_empty() {
                 return refuse(2, "the cover note is empty; give it on stdin");
             }
@@ -262,6 +370,8 @@ fn post(page: Option<&String>, ports: &Ports) -> Outcome {
             };
             let r = Record {
                 page: page.clone(),
+                surface: surface.into(),
+                ask: ports.stdin.trim().to_string(),
                 collection: c.id,
                 document: d.id.clone(),
                 version: d.version,
@@ -270,11 +380,191 @@ fn post(page: Option<&String>, ports: &Ports) -> Outcome {
                 state: "open".into(),
                 posted_at_ms: ports.clock.now_ms(),
             };
-            match save(&ports.run_dir, &r) {
-                Ok(()) => out(format!("{}\n", r.url)),
-                Err(e) => refuse(1, &e),
-            }
+            let said = format!("{}\n", r.url);
+            opened(&r, said, ports)
         }
+    }
+}
+
+/// The store key of a review's comments: another doc of the same page starts its own.
+fn seen_key(r: &Record) -> String {
+    let doc: String = sha_hex(&r.url).chars().take(8).collect();
+    format!("review:{}:{doc}", key(&r.page).replace(',', "-"))
+}
+
+/// The longest comment id a store read gives back whole.
+const ID_MAX: usize = 120;
+
+fn store_call(ports: &Ports, argv: &[&str]) -> Result<String, String> {
+    let store = ports.store.as_ref().map_err(Clone::clone)?;
+    let reply = store.call(argv).map_err(String::from)?;
+    if reply.code != 0 {
+        return Err(format!(
+            "the store refused (exit {}): {}{}",
+            reply.code, reply.out, reply.err
+        ));
+    }
+    Ok(reply.out)
+}
+
+/// The last comment recorded as read off this review.
+fn last_seen(r: &Record, ports: &Ports) -> Result<Option<String>, String> {
+    let argv = [
+        "fact",
+        "list",
+        "--ids",
+        &seen_key(r),
+        "--kinds",
+        REVIEW_SEEN.as_str(),
+    ];
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&store_call(ports, &argv)?)
+        .map_err(|e| format!("fact list: {e}"))?;
+    Ok(rows
+        .last()
+        .and_then(|f| f["new_value"].as_str())
+        .map(str::to_string))
+}
+
+fn open_review(page: Option<&String>, ports: &Ports) -> Result<Record, Outcome> {
+    let r = recorded(page, ports)?;
+    if r.state != "open" {
+        return Err(refuse(
+            2,
+            &format!("{} has no open review; its last one is {}", r.page, r.state),
+        ));
+    }
+    Ok(r)
+}
+
+fn comment(f: &Flags, ports: &Ports) -> Outcome {
+    let need = |name: &str| f.get(name).map(|v| v.trim()).filter(|v| !v.is_empty());
+    let (Some(id), Some(author), Some(anchor)) =
+        (need("--id"), need("--author"), need("--anchor"))
+    else {
+        return refuse(2, "--id, --author and --anchor (the text commented on) are required");
+    };
+    if id.chars().count() > ID_MAX || id.chars().any(char::is_control) {
+        return refuse(2, &format!("--id is one line of at most {ID_MAX} characters"));
+    }
+    if ports.stdin.trim().is_empty() {
+        return refuse(2, "the comment is empty; give its text on stdin");
+    }
+    let r = match open_review(f.get("--page"), ports) {
+        Ok(r) => r,
+        Err(o) => return o,
+    };
+    let c = review::Comment {
+        id,
+        author,
+        anchor,
+        comment: &ports.stdin,
+    };
+    let topic = review::topic(&key(&r.page));
+    // Said before it is recorded: a comment on record is one that was published.
+    if let Err(e) = (ports.say)(&topic, &review::comment(&r.surface, &r.url, &c, &[])) {
+        return refuse(1, &format!("{topic} was not published: {e}"));
+    }
+    let record = [
+        "fact",
+        "add",
+        &seen_key(&r),
+        "--kind",
+        REVIEW_SEEN.as_str(),
+        "--actor",
+        "concierge",
+        "--cause",
+        id,
+    ];
+    match store_call(ports, &record) {
+        Ok(_) => out(String::new()),
+        Err(e) => refuse(1, &format!("published, but not recorded as seen: {e}")),
+    }
+}
+
+fn seen(page: Option<&String>, ports: &Ports) -> Outcome {
+    let r = match recorded(page, ports) {
+        Ok(r) => r,
+        Err(o) => return o,
+    };
+    match last_seen(&r, ports) {
+        Ok(last) => out(format!("{}\n", last.as_deref().unwrap_or("none"))),
+        Err(e) => refuse(1, &e),
+    }
+}
+
+/// The comment read a verdict on a doc review states, held against the store's record of it.
+/// Answers the last comment read, or `none`.
+fn comment_read(r: &Record, f: &Flags, ports: &Ports) -> Result<String, Outcome> {
+    let claimed = match (f.get("--last-comment"), f.contains_key("--no-comments")) {
+        (Some(id), false) => Some(id.trim().to_string()),
+        (None, true) => None,
+        _ => {
+            return Err(refuse(
+                2,
+                &format!(
+                    "a verdict on a doc review needs the read of its comments: read the doc and every comment on it, publish each new one (design-review comment --page {} --id <id> --author <who> --anchor <text>), then pass --last-comment <id>, or --no-comments when the doc has none",
+                    r.page
+                ),
+            ))
+        }
+    };
+    let held = last_seen(r, ports).map_err(|e| refuse(1, &e))?;
+    if claimed != held {
+        let held = held.map_or("no comment".to_string(), |h| format!("comment {h}"));
+        let claimed = claimed.map_or("no comment".to_string(), |c| format!("comment {c}"));
+        return Err(refuse(
+            2,
+            &format!(
+                "the read is not recorded: this verdict read through {claimed}, the store records {held} on {}; publish each comment read with design-review comment, the last one last",
+                r.page
+            ),
+        ));
+    }
+    Ok(claimed.unwrap_or_else(|| "none".into()))
+}
+
+fn verdict(f: &Flags, ports: &Ports) -> Outcome {
+    let kind = match (f.contains_key("--approved"), f.contains_key("--closed")) {
+        (true, false) => review::APPROVED,
+        (false, true) => review::CLOSED,
+        _ => return refuse(2, "give exactly one of --approved and --closed"),
+    };
+    let r = match open_review(f.get("--page"), ports) {
+        Ok(r) => r,
+        Err(o) => return o,
+    };
+    let read = if r.surface == review::DOC {
+        match comment_read(&r, f, ports) {
+            Ok(read) => Some(read),
+            Err(o) => return o,
+        }
+    } else {
+        None
+    };
+    end(r, kind, read.as_deref(), ports)
+}
+
+/// Ends a review: its Margin collection closed, the verdict said, the record kept.
+fn end(r: Record, kind: &str, read: Option<&str>, ports: &Ports) -> Outcome {
+    if r.surface == review::MARGIN {
+        if let Err(e) = ports.margin.close(&r.collection) {
+            return refuse(1, &e);
+        }
+    }
+    let topic = review::topic(&key(&r.page));
+    let more: Vec<(&str, &str)> = read.map(|c| ("read_through", c)).into_iter().collect();
+    if let Err(e) = (ports.say)(&topic, &review::verdict(kind, &r.surface, &r.url, &more)) {
+        return refuse(1, &format!("{topic} was not published: {e}; run it again"));
+    }
+    match save(
+        &ports.run_dir,
+        &Record {
+            state: kind.into(),
+            ..r
+        },
+    ) {
+        Ok(()) => out(String::new()),
+        Err(e) => refuse(1, &e),
     }
 }
 
@@ -319,19 +609,16 @@ fn close(page: Option<&String>, ports: &Ports) -> Outcome {
         Ok(r) => r,
         Err(o) => return o,
     };
-    if let Err(e) = ports.margin.close(&r.collection) {
-        return refuse(1, &e);
+    if r.state != "open" {
+        return out(String::new());
     }
-    match save(
-        &ports.run_dir,
-        &Record {
-            state: "closed".into(),
-            ..r
-        },
-    ) {
-        Ok(()) => out(String::new()),
-        Err(e) => refuse(1, &e),
+    if r.surface == review::DOC {
+        return refuse(
+            2,
+            "a doc review is closed by `verdict --closed` with the read of its comments",
+        );
     }
+    end(r, review::CLOSED, None, ports)
 }
 
 fn status(ports: &Ports) -> Outcome {
