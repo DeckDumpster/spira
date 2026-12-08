@@ -179,7 +179,15 @@ impl Git for FakeGit {
         true
     }
     fn tree_merge(&self, _: &Path, _: &str, b: &str, _: &str, _: &str) -> Result<(), String> {
-        if self.merge_conflict.borrow().contains(b) {
+        self.rec(format!("tree_merge {b}"));
+        let conflicting = self.merge_conflict.borrow();
+        if self
+            .refs
+            .borrow()
+            .iter()
+            .any(|(br, tip)| tip == b && conflicting.contains(br))
+            || conflicting.contains(b)
+        {
             return Err("f.txt".into());
         }
         self.head.set(self.head.get() + 1);
@@ -704,6 +712,10 @@ impl crate::lifecycle::Lc for FakeLc {
             return Err("spira-lc unhold exited 3: refused".into());
         }
         self.unholds.borrow_mut().push(format!("{id} {kind}"));
+        Ok("applied".into())
+    }
+    fn resubmit(&self, id: &str, tip: &str) -> Result<String, String> {
+        self.resubmits.borrow_mut().push(format!("{id} {tip}"));
         Ok("applied".into())
     }
     fn resubmit_submitted(&self, id: &str, tip: &str) -> Result<String, String> {
@@ -6159,6 +6171,10 @@ fn a_selected_push_tip_with_a_fits_at_it_lands_as_the_steward_read_it() {
     h.run();
     assert_eq!(h.lib.count("push origin landing:main"), 1);
     assert_eq!(h.lib.count("rebase spira/sp-a"), 0);
+    assert!(
+        h.git.calls.borrow().iter().any(|c| c == "tree_merge t1"),
+        "the admitted sha is what merges, not whatever the branch holds by then"
+    );
 }
 
 #[test_id(tlic5wc)]

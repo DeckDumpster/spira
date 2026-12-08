@@ -14,7 +14,8 @@ backticked file path it names present in that tree. A failure exits 1 and prints
 | Rulings | carries a `YYYY-MM-DD` date and the operator's words in quotes |
 | Known departures | names an item id, or reads `accepted, because ...` |
 
-`steward look <repo> <branch> <screen>...` captures the named screens of `spira/<id>`'s tip through
+`steward look <repo> <branch>[@<commit>] <screen>...` captures the named screens of `spira/<id>`'s tip,
+or of the commit named (a landed one, its branch gone), through
 `testenv shots`' capture path (its `[shots]` declaration, image and widths) into `<run>/shots/<id>/<tip>/`,
 with the screens captured listed in its `look` file.
 A screen is a Surfaces entry's label; the page captured is the entry's backticked URL path (a span starting

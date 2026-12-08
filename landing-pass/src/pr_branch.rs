@@ -241,6 +241,7 @@ pub fn run(
     let tip = c.git.rev_parse(repo, br).unwrap_or_default();
     if let Err(why) = admission(&tip) {
         (c.log)(&why);
+        crate::steward::follow(c.lc, id, &tip, c.log);
         return 5;
     }
 
@@ -732,6 +733,9 @@ mod tests {
     #[derive(Default)]
     struct FFacts {
         facts: RefCell<Vec<(String, String)>>,
+        /// The tip the row holds, and every move of it.
+        row_tip: RefCell<Option<String>>,
+        moved: RefCell<Vec<String>>,
     }
     impl crate::lifecycle::Lc for FFacts {
         fn steward_facts(&self, _: &str) -> Result<spira_config::change_pass::Facts, String> {
@@ -760,13 +764,26 @@ mod tests {
             unimplemented!()
         }
         fn resubmit_submitted(&self, _: &str, _: &str) -> Result<String, String> {
-            unimplemented!()
+            Err("state=CERTIFIED is not SUBMITTED".into())
+        }
+        fn resubmit(&self, id: &str, tip: &str) -> Result<String, String> {
+            self.moved.borrow_mut().push(format!("{id} {tip}"));
+            Ok("applied".into())
         }
         fn unhold(&self, _: &str, _: &str) -> Result<String, String> {
             unimplemented!()
         }
         fn waiting(&self) -> Result<Vec<crate::lifecycle::Waiting>, String> {
-            unimplemented!()
+            Ok(self
+                .row_tip
+                .borrow()
+                .iter()
+                .map(|tip| crate::lifecycle::Waiting {
+                    repo: "spira".into(),
+                    id: "sp-a".into(),
+                    tip: tip.clone(),
+                })
+                .collect())
         }
     }
 
@@ -1392,5 +1409,27 @@ mod tests {
         assert_eq!(f.run("spira/sp-a", "sp-a", "t1"), 0);
         assert!(f.lib.has("force_push origin spira/sp-a"));
         assert!(!f.lib.has("rebase"));
+    }
+
+    #[test_id(tzyeca5)]
+    #[test]
+    fn a_conflicting_selected_pull_request_moves_the_row_to_the_rebased_tip_for_its_own_pass() {
+        let f = selected_pr();
+        *f.tools.pr_state.borrow_mut() = Some("open".into());
+        *f.tools.pr_mergeability.borrow_mut() = Some("DIRTY".into());
+        f.git
+            .ancestors
+            .borrow_mut()
+            .push(("refs/remotes/origin/main".into(), "spira/sp-a".into()));
+        *f.lib.rebase.borrow_mut() = Some(Rebase {
+            ok: true,
+            ..Rebase::default()
+        });
+        *f.lc.row_tip.borrow_mut() = Some("t0".into());
+        assert_eq!(f.run("spira/sp-a", "sp-a", "t1"), 5);
+        assert_eq!(*f.lc.moved.borrow(), ["sp-a t1"]);
+        *f.lc.row_tip.borrow_mut() = Some("t1".into());
+        assert_eq!(f.run("spira/sp-a", "sp-a", "t1"), 5);
+        assert_eq!(f.lc.moved.borrow().len(), 1, "a row that holds it stays");
     }
 }

@@ -26,6 +26,11 @@ pub fn look(
     rt: &dyn ContainerRuntime,
     harness: &Path,
 ) -> Outcome {
+    // `<branch>@<commit>` names the commit itself, so a landed tip is captured with its branch gone.
+    let (branch, at) = match branch.split_once('@') {
+        Some((branch, at)) => (branch, at),
+        None => (branch, branch),
+    };
     let Some(bead) = branch.strip_prefix(BRANCH_PREFIX).filter(|b| !b.is_empty()) else {
         return done(
             REFUSED,
@@ -34,12 +39,12 @@ pub fn look(
     };
     let Some(tip) = shots::git(
         repo,
-        &["rev-parse", "--verify", &format!("{branch}^{{commit}}")],
+        &["rev-parse", "--verify", &format!("{at}^{{commit}}")],
     )
     .map(|t| t.trim().to_string()) else {
         return done(
             CANNOT_TELL,
-            format!("steward look: cannot read the tip of {branch}"),
+            format!("steward look: cannot read the tip of {at}"),
         );
     };
     let Some(brief_text) = shots::git(repo, &["show", &format!("{tip}:{BRIEF_PATH}")]) else {

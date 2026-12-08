@@ -278,13 +278,15 @@ fn land(p: &Pass, w: &Walk, br: &str, id: &str, mut tip: String, express: bool) 
             Ok(passed) => passed == Passed::Fits,
             Err(why) => {
                 p.out.log(&format!("CHECK6 {why}"));
+                crate::steward::follow(p.lc, id, &tip, &|m| p.out.log(m));
                 return;
             }
         };
         let pre = p.git.tree_head(&w.land);
         if let Err(files) = p
             .git
-            .tree_merge(&w.land, &subject, br, &p.s.git_name, &p.s.git_email)
+            // The sha admitted above, never the name: a branch that moved since is unread.
+            .tree_merge(&w.land, &subject, &tip, &p.s.git_name, &p.s.git_email)
         {
             outcome = Landed::Conflict(files);
             break;

@@ -9,6 +9,8 @@ use sha2::{Digest, Sha256};
 use crate::{draft_key, DraftMark};
 
 pub const RUNE: &str = "steward";
+/// The task that files the pass on a submitted tip.
+pub const DISPATCHER: &str = "steward-change";
 const FITS_HEADING: &str = "## Fits with";
 /// The request-metadata key naming the pass dispatched for it ([`Called`]).
 pub const PASS_KEY: &str = "steward_pass";
@@ -190,6 +192,26 @@ pub fn admit(
             "the steward returned \"{title}\" to Skuld; file the redraft; {exit}"
         )),
     }
+}
+
+/// The arguments of the `work - file` that files a pass, its body on stdin.
+pub fn filing(title: &str, repo: &str, priority: u8) -> Vec<String> {
+    let priority = priority.to_string();
+    [
+        title,
+        "--for",
+        RUNE,
+        "--repo",
+        repo,
+        "--priority",
+        &priority,
+        "--body-file",
+        "-",
+        "--actor",
+        DISPATCHER,
+    ]
+    .map(String::from)
+    .to_vec()
 }
 
 /// `<checkout>`'s brief at `land_ref`, `None` when that tree holds none.

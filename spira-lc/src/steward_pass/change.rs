@@ -70,7 +70,8 @@ pub(super) fn show(
             .collect::<Vec<_>>()
             .join(" ");
         out.push_str(&format!(
-            "\n# A screen changed\n\nCapture it beside its siblings, in one call, before the verdict:\n\n    steward look {repo} spira/{item} {names}\n"
+            "\n# A screen changed\n\nCapture it beside its siblings, in one call, before the verdict:\n\n    steward look {repo} spira/{item}@{tip} {names}\n",
+            tip = change.tip
         ));
     }
     Ok(out)
@@ -86,7 +87,10 @@ pub(super) fn unjudged(
         return Ok(vec![]);
     }
     // A tip the item has moved off is nobody's to judge.
-    if world.standing(item).is_ok_and(|s| s.tip != change.tip) {
+    if world
+        .standing(item)
+        .is_ok_and(|s| s.awaits && s.tip != change.tip)
+    {
         return Ok(vec![]);
     }
     let row = cannot(&format!("reading {item}"), world.row(item))?;

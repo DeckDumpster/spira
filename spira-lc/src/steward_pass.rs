@@ -146,12 +146,36 @@ fn pass_of(bound: &str, world: &dyn World) -> Result<Pass, (i32, String)> {
     })
 }
 
+/// The tip a pass on an item reads. A pass filed with an express item names none, and takes the
+/// one its landing recorded as skipped.
+fn change_of(
+    pass: &Pass,
+    world: &dyn World,
+) -> Result<Option<(String, steward::Change)>, (i32, String)> {
+    let Target::Item(item) = &pass.target else {
+        return Ok(None);
+    };
+    if let Some(change) = &pass.change {
+        return Ok(Some((item.clone(), change.clone())));
+    }
+    let facts = cannot(&format!("reading {item}'s facts"), world.facts(item))?;
+    Ok(
+        spira_config::change_pass::skipped(&facts).map(|(tip, base)| {
+            let change = steward::Change {
+                tip: tip.to_string(),
+                base: base.to_string(),
+            };
+            (item.clone(), change)
+        }),
+    )
+}
+
 /// A pass ends only once every draft it was called for has a verdict.
 pub fn unjudged(bound: &str, world: &dyn World) -> Option<(i32, String)> {
     let found = (|| {
         let pass = pass_of(bound, world)?;
-        if let (Target::Item(id), Some(change)) = (&pass.target, &pass.change) {
-            return change::unjudged(id, change, world);
+        if let Some((id, change)) = change_of(&pass, world)? {
+            return change::unjudged(&id, &change, world);
         }
         Ok::<_, (i32, String)>(match &pass.target {
             Target::Request(id) => {
@@ -197,8 +221,8 @@ fn as_filed(id: &str, row: &Row, world: &dyn World) -> Result<(String, String), 
 /// request's notes hold.
 pub fn show(bound: &str, world: &dyn World) -> Result<String, (i32, String)> {
     let pass = pass_of(bound, world)?;
-    if let (Target::Item(id), Some(change)) = (&pass.target, &pass.change) {
-        return change::show(id, &pass.repo, change, world);
+    if let Some((id, change)) = change_of(&pass, world)? {
+        return change::show(&id, &pass.repo, &change, world);
     }
     let (Target::Request(id) | Target::Item(id)) = &pass.target;
     let row = cannot(&format!("reading {id}"), world.row(id))?;
@@ -305,8 +329,8 @@ pub fn verdict(
     }
     let (title, said) = parse(args, stdin)?;
     let pass = pass_of(bound, world)?;
-    if let (Target::Item(item), Some(change)) = (&pass.target, &pass.change) {
-        return change::verdict(item, &pass, change, &title, said, world);
+    if let Some((item, change)) = change_of(&pass, world)? {
+        return change::verdict(&item, &pass, &change, &title, said, world);
     }
     let (Target::Request(target) | Target::Item(target)) = &pass.target;
     let row = cannot(&format!("reading {target}"), world.row(target))?;
@@ -1052,7 +1076,7 @@ mod tests {
             "spira/sp-x",
             "draw_cards_by_hand",
             "use the helper",
-            "steward look deck spira/sp-x Cards Decks",
+            "steward look deck spira/sp-x@t1 Cards Decks",
         ] {
             assert!(shown.contains(part), "{part}: {shown}");
         }
@@ -1126,5 +1150,33 @@ mod tests {
             .unwrap_err()
             .1
             .contains("already has a verdict"));
+    }
+
+    #[test_id(tga29oj)]
+    #[test]
+    fn the_pass_filed_with_an_express_item_reads_the_tip_that_landed() {
+        let mut w = submitted(&["lib/draw.rs"]);
+        w.standing = Some(Standing {
+            tip: "t0".into(),
+            awaits: false,
+        });
+        let filed = Pass {
+            target: Target::Item("sp-x".into()),
+            repo: "deck".into(),
+            ready: 40,
+            change: None,
+        };
+        w.rows.insert("sp-pass".into(), row("p", &filed.body(), ""));
+        w.facts
+            .push(("steward-skipped".into(), "t1 b0 express".into()));
+        let shown = say(&mut w, "sp-pass", &["show"], None).unwrap();
+        assert!(shown.contains("draw_cards_by_hand"), "{shown}");
+        assert!(unjudged("sp-pass", &w).is_some());
+        say(&mut w, "sp-pass", &["Draw", "fits"], None).unwrap();
+        assert_eq!(
+            spira_config::change_pass::verdict_at(&w.facts, "t1"),
+            Some("fits")
+        );
+        assert_eq!(unjudged("sp-pass", &w), None);
     }
 }

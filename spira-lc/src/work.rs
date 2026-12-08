@@ -3407,6 +3407,7 @@ pub const ALLOW: &[(&str, &[&str])] = &[
             "warden",
             "reconciler",
             "strand",
+            ::bead::steward::DISPATCHER,
         ],
     ),
     // Tools.
@@ -8280,6 +8281,30 @@ mod tests {
             )
             .unwrap(),
             vec![tool("mender", &["outcome", "s", "return", "--checks", "x"])]
+        );
+    }
+
+    #[test_id(twctfjr)]
+    #[test]
+    fn the_stewards_dispatcher_may_file_its_pass() {
+        let sent = ::bead::steward::filing("Steward pass: sp-x t1", "deck", 1);
+        assert_eq!(gate("file", &sent), Ok(()));
+        let mut with_body = sent.clone();
+        let actor = with_body.split_off(with_body.len() - 2);
+        with_body.extend(["--stdin".into(), "Item: sp-x".into()]);
+        with_body.extend(actor);
+        let steps = plan("sp", "file", "-", &split_reserved(&with_body)).unwrap();
+        let Step::Tool { program, args, .. } = &steps[0] else {
+            panic!("{steps:?}")
+        };
+        assert_eq!(*program, "bead.sh");
+        assert!(
+            args.windows(2).any(|w| w == ["--for", "steward"]),
+            "{args:?}"
+        );
+        assert!(
+            args.windows(2).any(|w| w == ["--priority", "1"]),
+            "{args:?}"
         );
     }
 

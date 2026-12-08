@@ -10,6 +10,8 @@ pub const FITS: &str = "fits";
 pub const RETURN: &str = "return";
 /// The file `steward look` leaves beside a capture: one captured screen name to a line.
 pub const LOOK_FILE: &str = "look";
+/// The `steward-pass` cause of a pass filed with an express item, before it has a tip.
+pub const FILED_WITH_ITEM: &str = "express";
 
 /// One fact of an item, as `(kind, cause)`, oldest first.
 pub type Facts = Vec<(String, String)>;
@@ -123,6 +125,14 @@ pub fn captured(run: &Path, item: &str, tip: &str) -> Vec<String> {
         .lines()
         .map(str::to_string)
         .collect()
+}
+
+/// The newest landing that skipped the pass: its tip, and the commit its diff is taken from.
+pub fn skipped(facts: &Facts) -> Option<(&str, &str)> {
+    facts.iter().rev().find_map(|(kind, cause)| {
+        let mut words = cause.split_whitespace();
+        (kind == fact_kind::STEWARD_SKIPPED.as_str()).then(|| words.next().zip(words.next()))?
+    })
 }
 
 /// `spira-lc fact list`'s answer as [`Facts`].

@@ -45,7 +45,6 @@ fn answer(store: &Mutex<Store>, argv: &[String]) -> Option<String> {
             serde_json::json!([{ "title": "Draw", "priority": 1, "labels": ["repo:deck"] }])
                 .to_string()
         }
-        ["content", "update", ..] => String::new(),
         ["fact", "list", ..] => serde_json::to_string(
             &s.facts
                 .iter()
@@ -209,4 +208,21 @@ fn an_express_item_gets_its_pass_only_after_it_has_landed() {
         "{:?}",
         s.facts
     );
+}
+
+#[test_id(t7innna)]
+#[test]
+fn an_express_item_whose_pass_was_filed_with_it_gets_no_second_one() {
+    let mut w = world("web/cards.rs");
+    {
+        let mut s = w.store.lock().unwrap();
+        let skipped = format!("{} {} express", s.tip, w.base);
+        s.facts.push(("steward-pass".into(), "express".into()));
+        s.facts.push(("steward-skipped".into(), skipped));
+        s.state = "LANDED".into();
+    }
+    w.boot();
+    w.rig.advance(CADENCE_MS * 3).unwrap();
+    w.rig.advance(CADENCE_MS * 3).unwrap();
+    assert!(w.filed().is_empty(), "{:?}", w.filed());
 }

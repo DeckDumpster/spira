@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use bead::steward::{Change, Pass, Target, RUNE};
+use bead::steward::{Change, Pass, Target};
 use runtime::event::*;
 use runtime::rows::Part;
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,7 @@ use super::{answers_observe, carried};
 use crate::watch_topics::{self, Standing, Watched};
 use crate::world::EVENT_SEQ_SPAN;
 
-pub const NAME: &str = "steward-change";
+pub const NAME: &str = bead::steward::DISPATCHER;
 pub const STREAM: &str = "watch.steward-change";
 pub const TICK: EventKindTag = "steward-change.tick";
 pub const STATE: EventKindTag = "steward-change.state";
@@ -267,15 +267,14 @@ impl Looking<'_> {
         else {
             return Ok(());
         };
-        let skipped = change_pass::at(&facts, STEWARD_SKIPPED, tip);
-        let base = skipped
-            .and_then(|s| s.split_whitespace().next())
-            .unwrap_or_default()
-            .to_string();
+        let skipped = change_pass::skipped(&facts).filter(|(skipped, _)| *skipped == tip);
+        let filed_with_item = facts
+            .iter()
+            .any(|(k, cause)| k == STEWARD_PASS.as_str() && cause == change_pass::FILED_WITH_ITEM);
         let mut item = self.item(id, tip, &facts, self.content(id)?);
-        item.base = base;
+        item.base = skipped.map_or_else(String::new, |(_, base)| base.to_string());
         item.landed = true;
-        item.read_after = skipped.is_some();
+        item.read_after = skipped.is_some() && !filed_with_item;
         snap.items.push(item);
         Ok(())
     }
@@ -346,26 +345,9 @@ fn dispatch(item: &Item, at: &Looking) -> Result<(), String> {
     .body();
     let short: String = item.tip.chars().take(10).collect();
     let title = format!("Steward pass: {} {short}", item.id);
-    let filed = at
-        .lc
-        .call_stdin(
-            &[
-                "work",
-                "-",
-                "file",
-                &title,
-                "--for",
-                RUNE,
-                "--repo",
-                &item.repo,
-                "--body-file",
-                "-",
-                "--actor",
-                NAME,
-            ],
-            &body,
-        )
-        .map_err(|e| e.to_string())?;
+    let mut argv = ["work", "-", "file"].map(String::from).to_vec();
+    argv.extend(bead::steward::filing(&title, &item.repo, item.priority));
+    let filed = at.lc.call_stdin(&argv, &body).map_err(|e| e.to_string())?;
     if filed.code != 0 {
         return Err(format!("work file {title:?}: {}", filed.why()));
     }
@@ -381,18 +363,7 @@ fn dispatch(item: &Item, at: &Looking) -> Result<(), String> {
         &item.id,
         STEWARD_PASS.as_str(),
         &format!("{} {pass} {ready} {}", item.tip, item.base),
-    )?;
-    // The pass reads at its item's priority, so an express item's is not queued behind the lane.
-    at.lc
-        .answer(&[
-            "content",
-            "update",
-            pass,
-            "--priority",
-            &item.priority.to_string(),
-        ])
-        .map_err(|e| format!("{pass} was filed at the default priority: {e}"))?;
-    Ok(())
+    )
 }
 
 fn fact(at: &Looking, id: &str, kind: &str, cause: &str) -> Result<(), String> {

@@ -730,7 +730,20 @@ fn file_express_pass(home: &str, item: &str, repo: &str) {
             Some(repo),
             None,
         ) {
-            0 => Ok(()),
+            0 => lc()?
+                .answer(&[
+                    "fact",
+                    "add",
+                    item,
+                    "--kind",
+                    spira_config::fact_kind::STEWARD_PASS.as_str(),
+                    "--actor",
+                    "bead",
+                    "--cause",
+                    spira_config::change_pass::FILED_WITH_ITEM,
+                ])
+                .map(|_| ())
+                .map_err(|e| format!("it is filed, but {item} was not marked, so a second one follows its landing: {e}")),
             rc => Err(format!("the filing exited {rc}")),
         }
     })();

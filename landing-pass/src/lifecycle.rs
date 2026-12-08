@@ -35,6 +35,8 @@ pub trait Lc {
     fn rejudge_red(&self, id: &str, tip: &str, red: &Red) -> Result<String, String>;
     /// `spira-lc resubmit-submitted <id> <tip>`: make a SUBMITTED row hold the branch tip the gate judged.
     fn resubmit_submitted(&self, id: &str, tip: &str) -> Result<String, String>;
+    /// `spira-lc resubmit <id> <tip>`: move a CERTIFIED row to a new tip, voiding its certification.
+    fn resubmit(&self, id: &str, tip: &str) -> Result<String, String>;
     /// `spira-lc unhold <id> <kind> landing-pass`: lift one hold.
     fn unhold(&self, id: &str, kind: &str) -> Result<String, String>;
     /// `spira-lc list --state SUBMITTED,CERTIFIED`: each waiting row's `(repo, id, tip)`, every repo's in one read; a row with no tip is omitted. The pass's only `list`: its answer is also the proof the store is reachable.
@@ -199,6 +201,19 @@ impl Lc for RealLc {
         if rc != 0 {
             return Err(format!(
                 "spira-lc unhold exited {rc}: {out} {}",
+                se.lines().next().unwrap_or("")
+            ));
+        }
+        Ok(out)
+    }
+
+    fn resubmit(&self, id: &str, tip: &str) -> Result<String, String> {
+        let c = client(self.client.as_ref(), self.bin.as_deref())?;
+        let (rc, so, se) = run(&c, &["resubmit", id, tip, "landing-pass"]);
+        let out = so.trim().to_string();
+        if rc != 0 {
+            return Err(format!(
+                "spira-lc resubmit exited {rc}: {out} {}",
                 se.lines().next().unwrap_or("")
             ));
         }

@@ -63,3 +63,17 @@ pub fn admit(git: &dyn Git, lc: &dyn Lc, ask: &Ask, log: &dyn Fn(&str)) -> Resul
     }
     passed
 }
+
+/// A pass reads the row's tip, so a held tip the row does not hold is moved onto it.
+pub fn follow(lc: &dyn Lc, id: &str, tip: &str, log: &dyn Fn(&str)) {
+    let moved = lc.waiting().and_then(|rows| {
+        if rows.iter().any(|w| w.id == id && w.tip != tip) {
+            lc.resubmit_submitted(id, tip)
+                .or_else(|_| lc.resubmit(id, tip))?;
+        }
+        Ok(())
+    });
+    if let Err(e) = moved {
+        log(&format!("{id}: its row was not moved to {tip}, so no pass reads it: {e}"));
+    }
+}
