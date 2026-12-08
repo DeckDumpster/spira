@@ -201,7 +201,7 @@ fn an_item_branch_behind_the_landing_ref_takes_the_ruling_and_discard_puts_it_ba
 #[test_id(txsyuk9)]
 #[test]
 fn rule_without_an_item_prints_the_usage_line_and_exits_2() {
-    let out = Command::new(env!("CARGO_BIN_EXE_steward"))
+    let out = Command::new(testkit::bin_exe("steward"))
         .env_clear()
         .args(["rule", "demo", "--ask", "sp-ask1", "--brief-file", "b.md"])
         .output()
