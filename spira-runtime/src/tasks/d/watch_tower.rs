@@ -99,7 +99,7 @@ use spira_config::process::{cfg, cfg_parse};
 use spira_pub::persona::{self, Pass};
 
 use super::pattern;
-use crate::watchers::carried;
+use crate::watchers::{answered_effect, carried};
 
 pub const NAME: &str = "watch.tower";
 pub const STREAM: &str = "watch.tower";
@@ -689,12 +689,24 @@ const ROW_PARTS: &[runtime::rows::Part] = &[
 
 impl Handler for WatchTower {
     fn interests(&self) -> &[EventKindTag] {
-        &[TICK, EFFECT_SUCCEEDED]
+        &[TICK, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
         if ev.stream.0 != STREAM {
             return vec![];
+        }
+        if [EFFECT_FAILED, EFFECT_TIMED_OUT].contains(&ev.kind.tag.as_str()) {
+            // A nominal line is said once, so one that was not taken is forgotten and said again.
+            if answered_effect(view, ev).as_deref() != Some(PROMPT) {
+                return vec![];
+            }
+            let carry = carried::<Carry>(view, &ev.stream, STATE);
+            let unsaid = Carry {
+                prompt: None,
+                ..carry.clone()
+            };
+            return pattern::commands(STATE, &carry, &unsaid, vec![]);
         }
         if ev.kind.tag == TICK {
             let samples = carried::<Carry>(view, &ev.stream, STATE).cpu_throttle;
@@ -957,5 +969,38 @@ mod tests {
             ["user.slice"],
             "a pass writes no file"
         );
+    }
+
+    #[test_id(tsy1nlf)]
+    #[test]
+    fn a_nominal_sweep_the_broker_did_not_take_is_said_again_by_the_next_pass() {
+        let config = Config {
+            start_timeout_s: 360,
+            probe_timeout_s: 30,
+            db: "db".into(),
+            home_repo: "spira".into(),
+            ask_label: "op-ask".into(),
+            snap_stale_s: 300,
+            noverdict_max: 3,
+            queue_throttle_override: String::new(),
+        };
+        let world = serde_json::to_string(&nominal_with(0)).unwrap();
+        let said = std::sync::atomic::AtomicUsize::new(0);
+        let mut rig = runtime::taskrig::TaskRig::new(1, WatchTower::new(config).registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(world.clone()))
+            .double(PROMPT, move |_| {
+                match said.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                    0 => Err("the broker is unreachable".into()),
+                    _ => Ok(String::new()),
+                }
+            });
+        let (_, stream, kind) = WatchTower::boot();
+        rig.tick(stream, kind).unwrap();
+        for _ in 0..3 {
+            rig.advance(CADENCE_MS).unwrap();
+        }
+        let asked = rig.requested().iter().filter(|q| q.name == PROMPT).count();
+        assert_eq!(asked, 2, "said again once, then left alone once taken");
     }
 }

@@ -7,7 +7,7 @@ use runtime::taskrig::TaskRig;
 use runtime::units::UNIT_START;
 use runtime::{TopicChanged, TOPIC_STREAM};
 use spira_runtime::settings::fixture;
-use spira_runtime::tasks::f::{persona_ops, trigger_groom};
+use spira_runtime::tasks::f::{persona_ops, trigger_groom, trigger_mimir};
 use spira_runtime::tasks::{self, Task};
 
 const NOW: i64 = 1_800_000_000;
@@ -83,6 +83,47 @@ fn trigger_groom_decides_its_next_pass_from_the_delivered_finished_pass() {
         .map(|q| q.key.as_str())
         .collect();
     assert_eq!(keys, [trigger_groom::filing_key(ended)]);
+}
+
+#[test_id(tvsx9nx)]
+#[test]
+fn trigger_mimir_keeps_the_delivered_finished_pass_across_later_looks_and_a_filing() {
+    let s = fixture();
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let seen = heard.clone();
+    let task = trigger_mimir::TriggerMimir::from_settings(&s).unwrap();
+    let reg = spira_runtime::waking(row(trigger_mimir::NAME), &s, task.registration());
+    let mut rig = TaskRig::new(1, reg)
+        .unwrap()
+        .with_sweep()
+        .double(trigger_mimir::OBSERVE, move |input| {
+            let lastpass = input_of(input)["lastpass"].as_i64().unwrap_or(0);
+            seen.lock().unwrap().push(lastpass);
+            let snap = trigger_mimir::Snapshot {
+                halted: false,
+                open_triggers: Ok(0),
+                lane_admitted: true,
+                now: NOW,
+                lastpass,
+                watermark: 0,
+                landings_since_watermark: 0,
+                invalid_closed_raw: String::new(),
+            };
+            Ok(serde_json::to_string(&snap).unwrap())
+        })
+        .double(trigger_mimir::FILE, |_| Ok(String::new()));
+    // Long enough ago that the time rule files.
+    let ended = 1_000;
+    says(
+        &mut rig,
+        spira_pub::persona::MIMIR_TOPIC,
+        serde_json::json!({"state": "finished", "at": ended, "session": "brokkr"}),
+    );
+    let (_, stream, kind) = trigger_mimir::TriggerMimir::boot();
+    rig.tick(stream, kind.clone()).unwrap();
+    assert_eq!(asked(&rig, trigger_mimir::FILE).len(), 1);
+    rig.tick(stream, kind).unwrap();
+    assert_eq!(*heard.lock().unwrap(), [ended, ended]);
 }
 
 fn ops_rig(heads: Arc<Mutex<Vec<String>>>) -> TaskRig {
