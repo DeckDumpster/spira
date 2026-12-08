@@ -1250,7 +1250,7 @@ mod tests {
             lcrow("A", BeadState::Certified, &[], 0),
         ]
         .into();
-        let cap = stack_cap(&pil, "incident", "walker", "draft", 4);
+        let cap = stack_cap(&pil, "incident", "walker", "draft", "steward", 4);
         assert_eq!(cap, 0);
         assert_eq!(
             stack_cap(&pil, "incident", "pilgrimage", "draft", "steward", 4),
@@ -1258,7 +1258,7 @@ mod tests {
             "only the configured label never stacks"
         );
         assert_eq!(
-            stack_cap(&pil, "incident", "", "", 4),
+            stack_cap(&pil, "incident", "", "", "", 4),
             4,
             "an unset label matches nothing"
         );

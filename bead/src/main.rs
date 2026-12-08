@@ -620,7 +620,7 @@ fn has_brief(repo: &str) -> Result<bool, String> {
 /// Refuses (exit 2) a filing made by a steward session, whatever it would file: the guard reads
 /// the caller's persona, as the czar fence does.
 fn steward_fence() -> Result<(), i32> {
-    if env::var("SPIRA_RUNE").as_deref() != Ok(bead::steward::RUNE) {
+    if !bead::guard::is_steward(&|k| env::var(k).ok()) {
         return Ok(());
     }
     spira_otel::metrics::process::count("spira_steward_filing_refusals", 1, &[]);

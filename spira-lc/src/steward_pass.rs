@@ -371,12 +371,13 @@ impl Sources for Tree {
     }
 
     fn path_exists(&self, path: &str) -> bool {
-        spira_config::bounded::bounded("git")
-            .arg("-C")
-            .arg(&self.root)
-            .args(["cat-file", "-e", &format!("{}:{path}", self.land_ref)])
-            .output()
-            .is_ok_and(|o| o.status.success())
+        crate::proc::bounded("git").is_ok_and(|mut git| {
+            git.arg("-C")
+                .arg(&self.root)
+                .args(["cat-file", "-e", &format!("{}:{path}", self.land_ref)])
+                .output()
+                .is_ok_and(|o| o.status.success())
+        })
     }
 
     fn mechanisms(&self) -> Result<Vec<String>, String> {

@@ -219,7 +219,7 @@ pub fn brief_in(checkout: &Path, land_ref: &str) -> Result<Option<String>, Strin
     if listed.stdout.is_empty() {
         return Ok(None);
     }
-    let shown = git(&["show", &format!("{land_ref}:{}", spira_config::BRIEF_PATH)])?;
+    let shown = git(&["show", &format!("{land_ref}:{}", spira_config::BRIEF_PATH)])?; // BDQ_READ_CONSIDERED="git show of the brief, no bead store"
     if !shown.status.success() {
         return Err(format!(
             "cannot read the brief at {land_ref}: {}",
