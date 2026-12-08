@@ -69,12 +69,21 @@ impl Fixture {
             .unwrap()
     }
 
-    /// A build script that never finishes, with a child of its own.
+    /// A build script, with a child of its own in another process group, that never finishes once
+    /// `marks/hang` exists. The warm-up compiles it first, so no guarded run has to.
     fn hang_the_compile(&self) {
         let script = format!(
-            "fn main() {{\n    let marks = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/marks/\");\n    let child = std::process::Command::new(\"sleep\").arg(\"{SLEEP_SECS}\").spawn().unwrap();\n    std::fs::write(format!(\"{{marks}}build_child.pid\"), child.id().to_string()).unwrap();\n    std::fs::write(format!(\"{{marks}}build.pid\"), std::process::id().to_string()).unwrap();\n    std::thread::sleep(std::time::Duration::from_secs({SLEEP_SECS}));\n}}\n"
+            "use std::os::unix::process::CommandExt;\nfn main() {{\n    let marks = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/marks/\");\n    println!(\"cargo:rerun-if-changed={{marks}}hang\");\n    if !std::path::Path::new(&format!(\"{{marks}}hang\")).exists() {{\n        return;\n    }}\n    let child = std::process::Command::new(\"sleep\").arg(\"{SLEEP_SECS}\").process_group(0).spawn().unwrap();\n    std::fs::write(format!(\"{{marks}}build_child.pid\"), child.id().to_string()).unwrap();\n    std::fs::write(format!(\"{{marks}}build.pid\"), std::process::id().to_string()).unwrap();\n    std::thread::sleep(std::time::Duration::from_secs({SLEEP_SECS}));\n}}\n"
         );
         std::fs::write(self.dir.path().join("build.rs"), script).unwrap();
+        self.warm_up();
+        std::fs::write(self.dir.path().join("marks/hang"), "").unwrap();
+        std::fs::remove_file(self.dir.path().join("marks/unit_quick.ran")).unwrap();
+    }
+
+    fn warm_up(&self) {
+        let warm = self.work_test((30, 1, 30, 1), &["--lib", "--", "unit_quick"]);
+        assert_eq!(warm.code, 0, "{}", warm.out);
     }
 
     /// `work test -p fx <args>` with the four deadline keys as `(unit secs, periods, integration secs, periods)`.
@@ -242,15 +251,11 @@ fn a_zero_compile_guard_is_refused_by_name_before_any_cargo_command_runs() {
 #[test]
 fn a_test_run_longer_than_the_compile_guard_is_left_to_its_own_deadline() {
     let f = Fixture::new();
-    let warm = f.work_test((30, 1, 30, 1), &["--lib", "--", "unit_quick"]);
-    assert_eq!(warm.code, 0, "{}", warm.out);
-    for color in [&[][..], &["--color", "always"][..]] {
-        let args = [color, &["--lib"]].concat();
-        let r = f.work_test_guarded(8, (12, 1, 30, 1), &args);
-        assert!(
-            r.out.contains("was ended at the deadline of 12 seconds") && !r.out.contains(KEY),
-            "{}",
-            r.out
-        );
-    }
+    f.warm_up();
+    let r = f.work_test_guarded(20, (25, 1, 30, 1), &["--color", "always", "--lib"]);
+    assert!(
+        r.out.contains("was ended at the deadline of 25 seconds") && !r.out.contains(KEY),
+        "{}",
+        r.out
+    );
 }

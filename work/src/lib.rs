@@ -745,7 +745,7 @@ fn positive_key(
         .ok_or_else(|| format!("{k} = {v:?} must be a positive number — refusing to {without}"))
 }
 
-pub const COMPILE_HANG_KEY: &str = "SPIRA_TESTENV_BUILD_HANG_SECS";
+pub use spira_config::unit_tier::COMPILE_HANG_KEY;
 
 /// The hang guard on each compile step; a missing, unparsable or zero value is refused by name.
 pub fn compile_hang_guard(

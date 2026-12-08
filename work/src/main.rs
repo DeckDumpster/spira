@@ -758,10 +758,11 @@ fn test(args: &[String]) -> i32 {
         let began = std::time::Instant::now();
         let (send, lines) = std::sync::mpsc::channel();
         if let Some(err) = child.stderr.take() {
+            // Lossy: a reader that stopped at a non-UTF-8 line would leave the compile unguarded.
             std::thread::spawn(move || {
-                std::io::BufRead::lines(std::io::BufReader::new(err))
+                std::io::BufRead::split(std::io::BufReader::new(err), b'\n')
                     .map_while(Result::ok)
-                    .try_for_each(|line| send.send(line))
+                    .try_for_each(|line| send.send(String::from_utf8_lossy(&line).into_owned()))
             });
         } else {
             drop(send);
