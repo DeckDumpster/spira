@@ -9325,6 +9325,13 @@ fn a_round_only_step_does_not_excuse_a_host_runnable_check_that_is_red() {
         &["spira-lint".to_string(), "unit-tests".to_string()],
     )
     .unwrap();
+    spira_config::proof::record_failing_tests(
+        &proof_run(&t),
+        "sp-a",
+        "unit-tests",
+        &[TEST_A.to_string()],
+    )
+    .unwrap();
     t.scripts.suite_red.borrow_mut().push("unit-tests".into());
     let tip_arg = format!("--tip={T_FIX}");
     let args = [
@@ -9396,6 +9403,13 @@ fn a_bead_ejected_on_unit_tests_resubmits_after_a_green_runner_run_and_not_after
     let t = rework_world(&["manual"]);
     spira_config::proof::record_failing(&proof_run(&t), "sp-a", &["unit-tests".to_string()])
         .unwrap();
+    spira_config::proof::record_failing_tests(
+        &proof_run(&t),
+        "sp-a",
+        "unit-tests",
+        &[TEST_A.to_string()],
+    )
+    .unwrap();
     let tip_arg = format!("--tip={T_FIX}");
     let args = [
         "resubmit",
@@ -13473,7 +13487,7 @@ fn resubmit_runs_only_the_still_active_tests_when_some_named_tests_are_disabled(
 #[test_id(tn6femf)]
 #[test]
 fn resubmit_reports_testenvs_over_cap_cause_with_the_verdict() {
-    let t = unit_red_world(&[], "");
+    let t = unit_red_world(&[TEST_A], "");
     t.scripts.suite_out.borrow_mut().insert(
         "unit-tests".into(),
         (2, "over-cap: unit-tests was still running at the 600s cap (x)\nVERDICT FAULT rc=2 ran=0 reason=over-cap".into()),
@@ -13488,25 +13502,27 @@ fn resubmit_reports_testenvs_over_cap_cause_with_the_verdict() {
     );
 }
 
-#[test_id(tzcufm5)]
+#[test_id(thxafqb)]
 #[test]
-fn resubmit_runs_the_whole_check_when_the_eject_recorded_no_test_ids() {
+fn resubmit_leaves_unit_tests_to_the_round_when_the_eject_named_no_failing_test() {
     let t = unit_red_world(&[], "");
+    t.scripts.suite_red.borrow_mut().push("unit-tests".into());
     assert_eq!(resubmit_unit_red(&t), 0, "{}", t.err());
-    let runs: Vec<String> = t
-        .scripts
-        .calls
-        .borrow()
-        .iter()
-        .filter(|c| c.starts_with("suite_run"))
-        .cloned()
-        .collect();
-    assert_eq!(runs.len(), 1, "{runs:?}");
     assert!(
-        runs[0].starts_with(&format!(
-            "suite_run unit-tests {T_FIX} spira first=true deny="
+        t.out().contains(&format!(
+            "queue resubmit: unit-tests passes only in the round that carries {T_FIX}"
         )),
-        "{runs:?}"
+        "{}",
+        t.out()
+    );
+    assert!(
+        !t.scripts
+            .calls
+            .borrow()
+            .iter()
+            .any(|c| c.starts_with("suite_run")),
+        "{:?}",
+        t.scripts.calls.borrow()
     );
 }
 
@@ -13522,11 +13538,11 @@ fn deny_path_of(t: &T) -> String {
     runs[0].split(" deny=").nth(1).unwrap().to_string()
 }
 
-#[test_id(tux2f78)]
+#[test_id(t9xqp2v)]
 #[test]
-fn resubmit_hands_a_whole_run_the_deny_rows_when_the_eject_recorded_no_test_ids() {
+fn resubmit_hands_a_named_run_the_deny_rows() {
     let row = "disabled\ttest:t0other\tsp-quvpmf\t9999999999\n";
-    let t = unit_red_world(&[], row);
+    let t = unit_red_world(&[TEST_A], row);
     assert_eq!(resubmit_unit_red(&t), 0, "{}", t.err());
     let text = fs::read_to_string(deny_path_of(&t)).unwrap();
     assert!(text.contains(row), "{text}");
@@ -13535,7 +13551,7 @@ fn resubmit_hands_a_whole_run_the_deny_rows_when_the_eject_recorded_no_test_ids(
 #[test_id(t8anhrt)]
 #[test]
 fn resubmit_refuses_and_runs_nothing_when_the_deny_list_cannot_be_read() {
-    let t = unit_red_world(&[], "");
+    let t = unit_red_world(&[TEST_A], "");
     *t.scripts.deny_list.borrow_mut() = Some(Err("registry busy".into()));
     assert_eq!(resubmit_unit_red(&t), 1);
     assert!(
@@ -13555,7 +13571,7 @@ fn resubmit_refuses_and_runs_nothing_when_the_deny_list_cannot_be_read() {
 #[test_id(ttl5v0c)]
 #[test]
 fn resubmit_keeps_a_red_runs_whole_output_and_names_its_failing_tests() {
-    let t = unit_red_world(&[], "");
+    let t = unit_red_world(&[TEST_A], "");
     let text = "noise\nunit-tests: 1 failing test(s):\n  a::t\nVERDICT RED ran=1 red=1 first=unit-tests.sh: exit 101";
     t.scripts
         .suite_out
