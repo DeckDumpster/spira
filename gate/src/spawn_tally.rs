@@ -17,7 +17,7 @@ const ROOT: &str = "spira-runtime";
 const CONF_DIR: &str = "gate/spawn-tally";
 /// Its own build directory under the caller's: sharing one, this run and an all-lints clippy
 /// rewrite each other's units, each having the other's `CLIPPY_ARGS`.
-const TARGET: &str = "spawn-tally";
+pub(crate) const TARGET: &str = "spawn-tally";
 const LINT: &str = "clippy::disallowed_methods";
 const EXITS: &str = "a program started here is not counted — start it with .counted() (ports::Counted), ports::SysProc or spira_config::bounded, or mark a deliberate exception #[allow(clippy::disallowed_methods)] with its reason";
 

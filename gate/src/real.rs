@@ -431,20 +431,26 @@ impl Real {
             // release drop every unit of its crate that this gate did not rebuild.
             let (_, newer) = crate::warm::normalize(tree, &b.tip)?;
             self.clean_leased(&mut lease, tree, b)?;
-            let (link, debug) = (tree.join("target").join("debug"), lease.dir().join("debug"));
-            fs::create_dir_all(&debug).map_err(|e| format!("{}: {e}", debug.display()))?;
-            crate::warm::purge_foreign_tree_units(&debug, tree);
-            let own = fs::read_link(&link).ok();
-            let next = tree.join("target").join(".debug.builder");
-            let _ = fs::remove_file(&next);
-            std::os::unix::fs::symlink(&debug, &next)
-                .map_err(|e| format!("cannot link {}: {e}", next.display()))?;
-            fs::rename(&next, &link).map_err(|e| {
+            for name in ["debug", crate::spawn_tally::TARGET] {
+                let (link, dir) = (tree.join("target").join(name), lease.dir().join(name));
+                fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                let units = match name {
+                    "debug" => dir.clone(),
+                    _ => dir.join("debug"),
+                };
+                crate::warm::purge_foreign_tree_units(&units, tree);
+                let own = fs::read_link(&link).ok();
+                let next = tree.join("target").join(format!(".{name}.builder"));
                 let _ = fs::remove_file(&next);
-                format!("cannot link {}: {e}", link.display())
-            })?;
-            if let Some(own) = own {
-                let _ = fs::remove_dir_all(own);
+                std::os::unix::fs::symlink(&dir, &next)
+                    .map_err(|e| format!("cannot link {}: {e}", next.display()))?;
+                fs::rename(&next, &link).map_err(|e| {
+                    let _ = fs::remove_file(&next);
+                    format!("cannot link {}: {e}", link.display())
+                })?;
+                if let Some(own) = own {
+                    let _ = fs::remove_dir_all(own);
+                }
             }
             Ok(newer)
         })();
@@ -2090,6 +2096,11 @@ mod tests {
             p.slot.join("debug")
         );
         assert!(!p.own.exists(), "the gate's own directory is dropped");
+        assert_eq!(
+            std::fs::read_link(p.tree.join("target/spawn-tally")).unwrap(),
+            p.slot.join("spawn-tally"),
+            "the builder's own spawn-tally build is the gate's"
+        );
         assert!(!lockable(&p), "the lease is held for the gate");
         std::fs::write(p.slot.join("debug/built"), "x").unwrap();
         p.real.release_target(&p.tree, false, true, 1 << 10, "r");
@@ -2792,6 +2803,13 @@ mod tests {
             .unwrap();
         fs::create_dir_all(a.join("target/debug/deps")).unwrap();
         fs::write(a.join("target/debug/deps/libx.rlib"), "x").unwrap();
+        let checked = "target/spawn-tally/debug/deps/liby.rmeta";
+        fs::create_dir_all(a.join(checked).parent().unwrap()).unwrap();
+        fs::write(a.join(checked), "y").unwrap();
+        // What the selective clean leaves: the record the nested units are judged by.
+        let beside = fs::read_link(a.join("target/debug")).unwrap();
+        let record = beside.parent().unwrap().join(crate::warm::RECORD[0]);
+        fs::write(record, "").unwrap();
         r.release_target(&a, false, true, 1 << 20, "r");
         let other = r
             .target_on_tmpfs(
@@ -2821,6 +2839,10 @@ mod tests {
             out.build_dir
         );
         assert!(b.join("target/debug/deps/libx.rlib").is_file());
+        assert!(
+            b.join(checked).is_file(),
+            "the spawn-tally build is handed on with it"
+        );
     }
 
     #[test_id(toit7cm)]

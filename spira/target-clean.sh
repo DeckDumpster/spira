@@ -278,6 +278,15 @@ clean_all() {
   rm_error="$(rm -f "$BUILT" 2>&1)" || fail workspace-clean "$rm_error"
   cargo_clean whole-workspace "$cause" "$(json_list "$@")" '[]' --workspace ||
     { record_gone clean-failed; fail workspace-clean "$clean_error"; }
+  # cargo clean reaches this target's profiles, not a build directory nested in it.
+  local m name u
+  for m in "${members[@]}"; do
+    name="$(package_name "$m")"
+    [ -n "$name" ] || continue
+    while IFS= read -r u; do
+      [ -z "$u" ] || remove_unit "$u" || { record_gone clean-failed; fail workspace-clean "$remove_error"; }
+    done < <(units_of "$name")
+  done
   # An unhashable tree writes no record to drop the reason, and this clean did not fail.
   [ -n "$manifest" ] || [ -z "$had" ] || rm -f "$GONE"
 }

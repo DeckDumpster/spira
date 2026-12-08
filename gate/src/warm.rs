@@ -18,6 +18,8 @@ pub const KEEP: usize = 2;
 const BUILT_FROM: &str = "built-from";
 const BUILT_AT: &str = "built-at";
 const BUILD_DIR: &str = "debug";
+/// Handed on beside `debug`: the selective clean's record judges its units too.
+const NESTED: &str = crate::spawn_tally::TARGET;
 /// What the selective clean keeps beside `debug` to say what the units there were built from.
 pub(crate) const RECORD: [&str; 2] = [
     spira_config::build_dir::BUILT_RECORD,
@@ -180,7 +182,7 @@ pub fn donate(root: &Path, repo: &str, dest: &Path, commit: &str, tree: &Path) -
             return false;
         }
         if let Some(beside) = dest.parent() {
-            for f in RECORD {
+            for f in RECORD.into_iter().chain([NESTED]) {
                 let _ = fs::rename(beside.join(f), entry.join(f));
             }
         }
@@ -209,13 +211,14 @@ pub fn donate_copy(
     if fresh || commit.is_empty() || !debug.join("deps").is_dir() {
         return None;
     }
-    if !room(crate::target::size_of(&debug)) {
+    if !room(crate::target::size_of(&debug) + crate::target::size_of(&folder.join(NESTED))) {
         return Some("gate: no room to copy the builder's directory into the warm pool".into());
     }
     let copied = publish(root, repo, &commit, tree, |entry| {
         copy_tree(&debug, &entry.join(BUILD_DIR))
             && RECORD
                 .iter()
+                .chain([&NESTED])
                 .all(|f| !folder.join(f).exists() || copy_tree(&folder.join(f), &entry.join(f)))
     });
     Some(if copied {
@@ -367,6 +370,11 @@ pub fn adopt(
                 for f in RECORD {
                     let _ = fs::remove_file(beside.join(f));
                     let _ = fs::rename(claimed.join(f), beside.join(f));
+                }
+                // With no record nothing would judge the nested units, so they stay behind.
+                if beside.join(RECORD[0]).is_file() {
+                    let _ = fs::remove_dir(beside.join(NESTED));
+                    let _ = fs::rename(claimed.join(NESTED), beside.join(NESTED));
                 }
             }
         }
@@ -669,12 +677,13 @@ pub fn warm_start(
         }
     };
     let aged = normalize(tree, &commit).and_then(|counts| {
+        let beside = dest.parent().ok_or("the build directory has no parent")?;
         let bound = if built_in == tree {
             0
         } else {
             purge_path_bound_units(dest, &built_in)
+                + purge_path_bound_units(&beside.join(NESTED).join(BUILD_DIR), &built_in)
         };
-        let beside = dest.parent().ok_or("the build directory has no parent")?;
         clean(beside)?;
         Ok((counts, bound))
     });
@@ -687,8 +696,11 @@ pub fn warm_start(
             if let Some(entry) = kept {
                 drop_entry(&entry);
             }
-            let _ = fs::remove_dir_all(dest);
-            let _ = fs::create_dir_all(dest);
+            let nested = dest.parent().map(|p| p.join(NESTED));
+            for d in std::iter::once(dest).chain(nested.as_deref()) {
+                let _ = fs::remove_dir_all(d);
+                let _ = fs::create_dir_all(d);
+            }
             Some((
                 Adopted::Discarded,
                 format!("gate: warm build directory from {commit} discarded, {COLD_OPEN}{e})"),
