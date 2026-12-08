@@ -15,7 +15,8 @@ backticked file path it names present in that tree. A failure exits 1 and prints
 | Known departures | names an item id, or reads `accepted, because ...` |
 
 `steward look <repo> <branch> <screen>...` captures the named screens of `spira/<id>`'s tip through
-`testenv shots`' capture path (its `[shots]` declaration, image and widths) into `<run>/shots/<id>/<tip>/`.
+`testenv shots`' capture path (its `[shots]` declaration, image and widths) into `<run>/shots/<id>/<tip>/`,
+with the screens captured listed in its `look` file.
 A screen is a Surfaces entry's label; the page captured is the entry's backticked URL path (a span starting
 with `/`). Exit 1: the product did not start or a capture is missing (its last output lines are printed and
 nothing is recorded); 2: could not tell; 3: refused (not an item branch, no brief, no `[shots]`, a screen the
@@ -43,6 +44,17 @@ When a Skuld request for a repository with a brief finishes with drafts, `work d
 metadata on the request and bound to the draft's text. `bead file --drafted-by` admits only a fits or
 fits-with; a return declines the draft and files a Skuld request to draft it again. An `--express` filing
 skips the pass and is read once it lands, the verdict going on the item.
+
+## The change pass
+
+A submitted tip whose diff touches a file the brief at that tip lists under Surfaces or Conventions lands,
+in every land mode, only on a fits at that tip (`spira_config::change_pass`; the queue and the landing pass
+both ask it). The runtime's `steward-change` task files the pass at submit, with the item's request, brief,
+diff and branch and no note of the builder's. `work verdict` records fits or return as a fact bound to the
+tip; a return sends the item to REWORK with the citation as a note; a change to a screen is refused without
+a recorded sibling capture. A tip with no verdict by `SPIRA_STEWARD_DEADLINE_SECS` is a retained condition
+on `watch/steward-change/<item>`. An express item, or a break-glass landing, is never held: its pass is
+filed once it has landed. Neither path rebases a selected tip while it still merges.
 
 ## machinery
 

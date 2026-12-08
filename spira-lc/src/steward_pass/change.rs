@@ -39,8 +39,8 @@ pub(super) fn show(
         }
         diff.truncate(end);
         diff.push_str(&format!(
-            "\n[cut here; read the rest with git diff {}..{}]\n",
-            change.base, change.tip
+            "\n[cut here; read the other changed files with git show {}:<path>]\n",
+            change.tip
         ));
     }
     let mut out = format!(
