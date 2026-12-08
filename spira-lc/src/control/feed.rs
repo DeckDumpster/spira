@@ -252,14 +252,18 @@ impl<B: Backend> Store<B> {
     }
 
     /// The revision read to (the head, or `through` when that is earlier), and the ids with an
-    /// applied bead event after `since` up to it.
-    pub fn event_seq(&self, since: u64, through: Option<u64>) -> Result<(u64, Vec<String>)> {
+    /// applied bead event and those with an applied ask event after `since` up to it.
+    pub fn event_seq(
+        &self,
+        since: u64,
+        through: Option<u64>,
+    ) -> Result<(u64, Vec<String>, Vec<String>)> {
         let head = self.contract().head()?;
         let upto = through.map_or(head, |t| t.min(head));
         let end = events_key(upto);
         let page_size =
             usize::try_from(upto.saturating_sub(since)).map_or(PAGE, |n| n.clamp(1, PAGE));
-        let mut keys = BTreeSet::new();
+        let (mut keys, mut asks) = (BTreeSet::new(), BTreeSet::new());
         let mut cursor = Some(Cursor {
             list_rev: head,
             prefix: 0,
@@ -273,18 +277,19 @@ impl<B: Backend> Store<B> {
                 Some(&c),
             )?;
             for events in page.items.iter().take_while(|e| e.key <= end) {
-                keys.extend(
-                    branch_audits(events)
-                        .into_iter()
-                        .filter(|a| a.applied && a.machine == "bead")
-                        .map(|a| a.lc_key),
-                );
+                for a in branch_audits(events).into_iter().filter(|a| a.applied) {
+                    match a.machine.as_str() {
+                        "bead" => keys.insert(a.lc_key),
+                        "ask" => asks.insert(a.lc_key),
+                        _ => false,
+                    };
+                }
             }
             cursor = page
                 .next
                 .filter(|_| page.items.last().is_none_or(|e| e.key < end));
         }
-        Ok((upto, keys.into_iter().collect()))
+        Ok((upto, keys.into_iter().collect(), asks.into_iter().collect()))
     }
 
     /// The contract's watch; `TooOld` is answered with the revision to resume from and no rows, for the watcher to reload by its own filtered read.

@@ -2844,6 +2844,108 @@ fn an_open_ask_is_withdrawn_on_the_next_incremental_pass_once_its_work_item_is_o
     }
 }
 
+#[test_id(t7ii06p)]
+#[test]
+fn an_ask_closed_since_the_seq_lists_its_decision_bead_without_reading_every_ask() {
+    let w = World::new();
+    for ask in ["sp-old", "sp-a"] {
+        w.file(ask, "decision", None, &["ask"]);
+        w.ok(&["create-ask", ask]);
+    }
+    let answer = |ask: &str| {
+        w.ok(&[
+            "close-ask",
+            ask,
+            "--exit",
+            "answered",
+            "--quote",
+            "ship it",
+            "--actor",
+            "operator",
+            "--channel",
+            "pane",
+        ])
+    };
+    answer("sp-old");
+    let since = head_seq(&w);
+    answer("sp-a");
+    w.argv.borrow_mut().clear();
+    let dry = pass(&w, &["--dry-run", "--since-seq", &since]);
+    assert_eq!(dry.code, APPLIED, "{dry:?}");
+    assert!(
+        dry.stdout
+            .lines()
+            .any(|l| l == "would close sp-a (ask ANSWERED)"),
+        "{}",
+        dry.stdout
+    );
+    assert!(
+        !dry.stdout.contains("sp-old"),
+        "an ask closed before the seq is not read: {}",
+        dry.stdout
+    );
+    assert!(
+        !w.argv
+            .borrow()
+            .iter()
+            .any(|a| a[0] == "list-asks" && a.contains(&"ALL".to_string())),
+        "{:?}",
+        w.argv.borrow()
+    );
+    let named = pass(&w, &["--dry-run", "--since-seq", &head_seq(&w), "sp-old"]);
+    assert!(
+        named.stdout.contains("would close sp-old (ask ANSWERED)"),
+        "a named closed ask is listed again: {}",
+        named.stdout
+    );
+}
+
+#[test_id(t496684)]
+#[test]
+fn an_ask_that_was_an_epics_last_open_child_closes_that_epic_and_the_epic_above_it() {
+    let w = World::new();
+    w.file("sp-outer", "epic", None, &[]);
+    w.file("sp-inner", "epic", Some("sp-outer"), &[]);
+    w.file("sp-a", "decision", Some("sp-inner"), &["ask"]);
+    w.ok(&["create-ask", "sp-a"]);
+    let since = head_seq(&w);
+    w.ok(&[
+        "close-ask",
+        "sp-a",
+        "--exit",
+        "answered",
+        "--quote",
+        "ship it",
+        "--actor",
+        "operator",
+        "--channel",
+        "pane",
+    ]);
+    let dry = pass(&w, &["--dry-run", "--since-seq", &since]);
+    for line in [
+        "would close sp-a (",
+        "would close sp-inner (epic-complete",
+        "would close sp-outer (epic-complete",
+    ] {
+        assert!(dry.stdout.contains(line), "{line}: {}", dry.stdout);
+    }
+    let retried = pass(&w, &["--dry-run", "--since-seq", &head_seq(&w), "sp-inner"]);
+    assert!(
+        retried
+            .stdout
+            .contains("would close sp-inner (epic-complete"),
+        "a named epic is listed again: {}",
+        retried.stdout
+    );
+    let alone = pass(&w, &["--apply", "sp-outer"]);
+    assert_eq!(alone.code, APPLIED, "{alone:?}");
+    assert_eq!(
+        *w.writes.borrow(),
+        ["close sp-outer"],
+        "one close by id writes that id alone, whatever order the closes run in"
+    );
+}
+
 #[test_id(tdzgi4u)]
 #[test]
 fn an_ask_over_a_done_or_unfinished_work_item_stays_open() {

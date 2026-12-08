@@ -341,21 +341,20 @@ fn reconcile_content_since_asks_the_store_from_the_cursor_and_reads_its_through_
     );
 }
 
-#[test_id(tm5t8t4)]
+#[test_id(tq684ew)]
 #[test]
-fn reconcile_content_full_reads_the_head_then_the_whole_dry_run() {
+fn reconcile_content_since_names_the_owed_beads_to_the_store_and_echoes_them() {
     let _env = testkit::env_read();
-    let (dir, path, sent) = serve(|argv| match argv[0].as_str() {
-        "reconcile-content" => Some(String::new()),
-        "event-seq" => Some(serde_json::json!({ "seq": 9, "keys": [] }).to_string()),
-        _ => None,
-    });
+    let (dir, path, sent) =
+        serve(|argv| (argv[0] == "reconcile-content").then(|| "through-seq: 52".to_string()));
     let lc = spira_store::lc_call::LcClient::socket(path);
-    let out = spira_runtime::tasks::b::reconcile_content::observe(&lc, dir.path(), "full").unwrap();
-    assert!(out.contains("\"through_seq\":9"), "{out}");
+    let out =
+        spira_runtime::tasks::b::reconcile_content::observe(&lc, dir.path(), "since:40 sp-a sp-b")
+            .unwrap();
+    assert!(out.contains("\"named\":[\"sp-a\",\"sp-b\"]"), "{out}");
     assert_eq!(
         *sent.lock().unwrap(),
-        ["event-seq --head", "reconcile-content --dry-run"]
+        ["reconcile-content --dry-run --since-seq 40 sp-a sp-b"]
     );
 }
 
