@@ -4470,12 +4470,17 @@ fn a_17_kb_draft_note_over_a_prior_draft_reads_back_byte_for_byte_and_files() {
 // tests start git to build it: the service must answer from the object files git wrote.
 fn git_in(dir: &Path, args: &[&str]) -> String {
     let git = tool("git").expect("git is on PATH or the harness tool path");
-    let out = Command::new(git)
+    let mut command = Command::new(git);
+    command
         .current_dir(dir)
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HOME", dir)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    if let Some(trace) = std::env::var_os("GIT_TRACE2_EVENT") {
+        command.env("GIT_TRACE2_EVENT", trace);
+    }
+    let out = command
         .args([
             "-c",
             "user.name=t",
@@ -4483,6 +4488,11 @@ fn git_in(dir: &Path, args: &[&str]) -> String {
             "user.email=t@example.invalid",
             "-c",
             "commit.gpgsign=false",
+            // A detached maintenance run would repack beside the fixture's own gc.
+            "-c",
+            "maintenance.auto=false",
+            "-c",
+            "gc.auto=0",
         ])
         .args(args)
         .output()
@@ -4520,6 +4530,50 @@ fn checkout_with_branches(dir: &Path, branches: &[(&str, &[&str])]) -> PathBuf {
     git_in(&root, &["checkout", "-q", "local/main"]);
     git_in(&root, &["gc", "-q"]);
     root
+}
+
+/// The commands a git trace says git started that are an automatic maintenance or gc run.
+fn automatic_maintenance(trace: &str) -> Vec<String> {
+    trace
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).expect("a trace2 event"))
+        .filter(|e| e["event"] == "child_start")
+        .filter_map(|e| {
+            let argv: Vec<&str> = e["argv"].as_array()?.iter().filter_map(|a| a.as_str()).collect();
+            let has = |word| argv.contains(&word);
+            (has("maintenance") && has("run") || has("gc") && has("--auto")).then(|| argv.join(" "))
+        })
+        .collect()
+}
+
+#[test_id(tepe2iy)]
+#[test]
+fn the_in_flight_fixture_repository_is_never_repacked_by_a_second_git_process() {
+    let dir = testkit::TempDir::new("fixture-trace");
+    let trace = dir.join("trace2.json");
+    let _env = testkit::env(&[("GIT_TRACE2_EVENT", Some(trace.to_str().unwrap()))]);
+    let root = checkout_with_branches(&dir, &[("spira/sp-a", &["a.rs", "big.txt"])]);
+    let fixture = std::fs::read_to_string(&trace).unwrap();
+    assert!(fixture.contains("child_start"), "git traced nothing: {fixture}");
+    assert_eq!(automatic_maintenance(&fixture), Vec::<String>::new());
+
+    // The matcher has to see a maintenance run for its silence above to mean anything.
+    git_in(
+        &root,
+        &[
+            "-c",
+            "maintenance.auto=true",
+            "-c",
+            "maintenance.autoDetach=false",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "planted",
+        ],
+    );
+    let planted = std::fs::read_to_string(&trace).unwrap();
+    assert!(!automatic_maintenance(&planted).is_empty(), "{planted}");
 }
 
 /// A served lc whose `spira` repository is `checkout` (or names none), with one WORKING item per branch label.
