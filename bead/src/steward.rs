@@ -194,10 +194,13 @@ pub fn admit(
     }
 }
 
-/// The arguments of the `work - file` that files a pass, its body on stdin.
+/// The store request that files a pass, its body on stdin.
 pub fn filing(title: &str, repo: &str, priority: u8) -> Vec<String> {
     let priority = priority.to_string();
     [
+        "work",
+        "-",
+        "file",
         title,
         "--for",
         RUNE,
