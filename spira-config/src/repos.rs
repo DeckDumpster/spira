@@ -551,7 +551,12 @@ impl Registry {
     /// every key already present untouched, so this never re-resolves work already done.
     /// ONE way to get a registry — nothing outside this module calls `new` in production.
     pub fn from_env(env: BTreeMap<String, String>, home: &Path) -> Registry {
-        let env = registry_env(env, home);
+        Registry::from_registry_env(registry_env(env, home), home)
+    }
+
+    /// The half of [`Registry::from_env`] that reads the files, over an `env` that
+    /// [`registry_env`] has already filled: for a holder that must name them before they are read.
+    pub fn from_registry_env(env: BTreeMap<String, String>, home: &Path) -> Registry {
         let map_text = env
             .get("SPIRA_REPO_MAP")
             .filter(|p| !p.is_empty())

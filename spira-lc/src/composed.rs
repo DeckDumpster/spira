@@ -9,7 +9,10 @@
 //! them like any verb it does not serve.
 
 use crate::callers::{self, Answer, Bd, Machine};
+use spira_config::repos::Registry;
 use state_store::phases::{self, Phase};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 /// The caller verbs proved from the caller's git checkout: never served.
 pub const CALLER_SIDE: &[&str] = &["deliver", "content-on-base"];
@@ -128,6 +131,69 @@ impl From<crate::content_sql::Failure> for ReadError {
     }
 }
 
+/// The repo registry a long-lived process holds: resolved again only when the config or the
+/// repo map it was built from has changed, so a request costs a `stat` of each.
+#[derive(Default)]
+pub struct HeldRegistry(std::sync::Mutex<Option<Held>>);
+
+struct Held {
+    files: Vec<(PathBuf, Option<FileStamp>)>,
+    registry: Registry,
+}
+
+/// Inode, length, mtime and ctime: a replaced, rewritten or re-permissioned file differs.
+type FileStamp = (u64, u64, i64, i64, i64, i64);
+
+fn stamped(path: PathBuf) -> (PathBuf, Option<FileStamp>) {
+    use std::os::unix::fs::MetadataExt;
+    let stamp = std::fs::metadata(&path).ok().map(|m| {
+        (
+            m.ino(),
+            m.len(),
+            m.mtime(),
+            m.mtime_nsec(),
+            m.ctime(),
+            m.ctime_nsec(),
+        )
+    });
+    (path, stamp)
+}
+
+impl HeldRegistry {
+    /// `resolve` is [`spira_config::repos::registry_env`]; a resolution that failed is not held.
+    pub fn get(
+        &self,
+        env: &BTreeMap<String, String>,
+        home: &Path,
+        resolve: impl FnOnce(BTreeMap<String, String>, &Path) -> BTreeMap<String, String>,
+    ) -> Registry {
+        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(held) = slot.as_ref() {
+            if held.files.iter().all(|f| stamped(f.0.clone()) == *f) {
+                return held.registry.clone();
+            }
+        }
+        // Each file is stamped before it is read, so a change made during the read is seen next time.
+        let spec = env.get(spira_config::process::TOML_ENV);
+        let mut files: Vec<_> = spec
+            .into_iter()
+            .flat_map(|s| s.split(':'))
+            .filter(|p| !p.is_empty())
+            .map(|p| stamped(p.into()))
+            .collect();
+        let resolved = resolve(env.clone(), home);
+        let set = |k: &str| resolved.get(k).filter(|v| !v.is_empty());
+        let ok = set("SPIRA_HOME_REPO").is_some();
+        files.extend(set("SPIRA_REPO_MAP").map(|p| stamped(p.into())));
+        let registry = Registry::from_registry_env(resolved, home);
+        *slot = ok.then(|| Held {
+            files,
+            registry: registry.clone(),
+        });
+        registry
+    }
+}
+
 /// The bead store, as this process's configuration declares it.
 pub struct LiveContent;
 
@@ -163,15 +229,19 @@ impl Content for LiveContent {
     fn ask_label(&self) -> Result<String, String> {
         spira_config::process::cfg("SPIRA_ASK_LABEL")
     }
-    /// This installation's map, resolved the way bdq resolves it for a bare process
-    /// (`Registry::from_env`), from this process's own environment and configuration.
     fn incident_label(&self) -> Result<String, String> {
         spira_config::process::cfg("SPIRA_INCIDENT_LABEL")
     }
-    fn registry(&self) -> spira_config::repos::Registry {
-        let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
-        let home = std::path::PathBuf::from(env.get("SPIRA_HOME").cloned().unwrap_or_default());
-        spira_config::repos::Registry::from_env(env, &home)
+    /// This installation's map, resolved the way bdq resolves it for a bare process, from this
+    /// process's own environment and configuration, and held.
+    fn registry(&self) -> Registry {
+        static HELD: std::sync::OnceLock<HeldRegistry> = std::sync::OnceLock::new();
+        let env: BTreeMap<String, String> = std::env::vars().collect();
+        HELD.get_or_init(Default::default).get(
+            &env,
+            &spira_config::process::spira_home(),
+            spira_config::repos::registry_env,
+        )
     }
     fn guard_step_deadline(&self) -> Option<std::time::Duration> {
         crate::serve::pinned_deadlines()
@@ -413,9 +483,12 @@ pub fn run(argv: &[String], p: Ports<'_>) -> Answer {
                 };
                 let answer = crate::content::guard(a, body, &guards, &mut timed);
                 match steps.tripped() {
-                    Some(name) => Err(Answer {
+                    Some((name, trip)) => Err(Answer {
                         code: callers::CANNOT_TELL,
-                        stderr: format!("spira-lc content: cannot tell: {name}\n"),
+                        stderr: format!(
+                            "spira-lc content: cannot tell: {name}: {trip} ({})\n",
+                            crate::serve::DEADLINE_KEY
+                        ),
                         ..Default::default()
                     }),
                     None => answer,
@@ -494,13 +567,41 @@ impl ports::Clock for MonotonicClock {
     }
 }
 
+/// The bound a guard step was cut by, with what was measured against it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Trip {
+    Overran { took_ms: u64, bound_ms: u64 },
+    BudgetSpent { spent_ms: u64, budget_ms: u64 },
+}
+
+impl std::fmt::Display for Trip {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Trip::Overran { took_ms, bound_ms } => {
+                write!(
+                    f,
+                    "the step took {took_ms} ms against its bound of {bound_ms} ms"
+                )
+            }
+            Trip::BudgetSpent {
+                spent_ms,
+                budget_ms,
+            } => write!(
+                f,
+                "the step did not start, {spent_ms} ms already spent against the request's guard \
+                 budget of {budget_ms} ms"
+            ),
+        }
+    }
+}
+
 /// Times each guard step against its own deadline. A step that overran is remembered by name, and
 /// every step after it is skipped, so the request answers "cannot tell: <step>" before its deadline.
 struct GuardSteps {
     limit: Option<std::time::Duration>,
     clock: std::sync::Arc<dyn ports::Clock>,
     began_ms: u64,
-    tripped: std::cell::Cell<Option<&'static str>>,
+    tripped: std::cell::Cell<Option<(&'static str, Trip)>>,
 }
 
 impl GuardSteps {
@@ -513,7 +614,7 @@ impl GuardSteps {
         }
     }
 
-    fn tripped(&self) -> Option<&'static str> {
+    fn tripped(&self) -> Option<(&'static str, Trip)> {
         self.tripped.get()
     }
 
@@ -521,20 +622,26 @@ impl GuardSteps {
         if self.tripped.get().is_some() {
             return skipped;
         }
+        let Some(limit) = self.limit else {
+            return f();
+        };
         let began = self.clock.now_ms();
-        if self.limit.is_some_and(|l| {
-            began.saturating_sub(self.began_ms)
-                > (l * (GUARD_STEPS_PER_REQUEST - 1)).as_millis() as u64
-        }) {
-            self.tripped.set(Some(name));
+        let spent_ms = began.saturating_sub(self.began_ms);
+        let budget_ms = (limit * (GUARD_STEPS_PER_REQUEST - 1)).as_millis() as u64;
+        if spent_ms > budget_ms {
+            let trip = Trip::BudgetSpent {
+                spent_ms,
+                budget_ms,
+            };
+            self.tripped.set(Some((name, trip)));
             return skipped;
         }
         let out = f();
-        if self
-            .limit
-            .is_some_and(|l| self.clock.now_ms().saturating_sub(began) > l.as_millis() as u64)
-        {
-            self.tripped.set(Some(name));
+        let took_ms = self.clock.now_ms().saturating_sub(began);
+        let bound_ms = limit.as_millis() as u64;
+        if took_ms > bound_ms {
+            let trip = Trip::Overran { took_ms, bound_ms };
+            self.tripped.set(Some((name, trip)));
         }
         out
     }
@@ -660,6 +767,58 @@ mod tests {
     }
 
     use super::*;
+
+    fn held_world(
+        tag: &str,
+    ) -> (
+        testkit::TempDir,
+        std::path::PathBuf,
+        BTreeMap<String, String>,
+    ) {
+        let dir = testkit::TempDir::new(tag);
+        let toml = spira_config::process::fixture_toml(
+            &dir,
+            &[("SPIRA_REPO_MAP", ""), ("SPIRA_HOME_REPO", "spira")],
+        );
+        let env = [("SPIRA_TOML".to_string(), toml.display().to_string())].into();
+        (dir, toml, env)
+    }
+
+    #[test_id(twt3d9b)]
+    #[test]
+    fn a_repo_table_added_to_the_config_is_in_the_next_held_registry() {
+        let (dir, toml, env) = held_world("lc-held-registry-toml");
+        let home = spira_config::process::fixture_home();
+        let held = HeldRegistry::default();
+        let names = || {
+            held.get(&env, &home, spira_config::repos::registry_env)
+                .names()
+        };
+        assert!(!names().contains(&"newer".to_string()));
+        let mut text = std::fs::read_to_string(&toml).unwrap();
+        text.push_str(&format!(
+            "\n[repo.newer]\npath = \"{}\"\nmode = \"push\"\n",
+            dir.join("newer").display()
+        ));
+        std::fs::write(&toml, text).unwrap();
+        assert!(names().contains(&"newer".to_string()), "{:?}", names());
+    }
+
+    #[test_id(twrsvbp)]
+    #[test]
+    fn a_registry_whose_config_did_not_resolve_is_not_held() {
+        let (_dir, _toml, env) = held_world("lc-held-registry-failed");
+        let home = spira_config::process::fixture_home();
+        let held = HeldRegistry::default();
+        let resolves = std::cell::Cell::new(0);
+        for _ in 0..2 {
+            held.get(&env, &home, |env, _| {
+                resolves.set(resolves.get() + 1);
+                env
+            });
+        }
+        assert_eq!(resolves.get(), 2);
+    }
 
     #[test_id(ty6cksb)]
     #[test]
@@ -788,6 +947,6 @@ mod tests {
             });
         }
         assert!(ran < 8, "steps kept starting past the guard's budget");
-        assert_eq!(steps.tripped(), Some("show"));
+        assert_eq!(steps.tripped().map(|(name, _)| name), Some("show"));
     }
 }
