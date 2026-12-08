@@ -10,7 +10,7 @@
 # all, so nothing on that path ever invoked cargo, and the queue had to bisect the batch to
 # find the offending branch.
 #
-# WHAT TRIGGERS A BUILD. Any changed path matching Cargo.toml, Cargo.lock, a crate's src/,
+# WHAT TRIGGERS A BUILD. Any changed path matching Cargo.toml, Cargo.lock, a crate's src/ or build.rs, .cargo/,
 # rust-toolchain(.toml), or the Makefile itself. Anything else — a script, a doc, a bead
 # label — is skipped, so a script-only branch pays nothing. The list comes from
 # SPIRA_GATE_FILES (gate.sh's pre-computed STATUS<tab>FILE or bare FILE list) or, failing
@@ -66,9 +66,9 @@ touches_build_surface() {
         [ -n "$line" ] || continue
         case "$line" in *"	"*) f="${line#*	}" ;; *) f="$line" ;; esac
         case "$f" in
-            Cargo.toml|Cargo.lock|Makefile|rust-toolchain|rust-toolchain.toml) return 0 ;;
+            Cargo.toml|Cargo.lock|Makefile|rust-toolchain|rust-toolchain.toml|.cargo/*) return 0 ;;
             */Cargo.toml|*/Cargo.lock|*/rust-toolchain|*/rust-toolchain.toml) return 0 ;;
-            */src/*) return 0 ;;
+            */src/*|*/build.rs) return 0 ;;
         esac
     done
     return 1
