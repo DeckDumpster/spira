@@ -16,6 +16,8 @@ const SET: &[(&str, &str)] = &[
     ("SPIRA_HEIMDALL_REFRESH", "3600"),
     ("SPIRA_HEIMDALL_PASS_STALE", "900"),
     ("SPIRA_HEIMDALL_COLD_STREAK", "8"),
+    ("SPIRA_HEIMDALL_RED_STREAK", "4"),
+    ("SPIRA_HEIMDALL_NOVERDICT_STREAK", "4"),
 ];
 const TICK: u64 = 120_000;
 const KEY: &str = "sentinel-stale";
@@ -242,6 +244,8 @@ const SENTINEL_SET: &[(&str, &str)] = &[
     ("SPIRA_HEIMDALL_REFRESH", "3600"),
     ("SPIRA_HEIMDALL_PASS_STALE", "900"),
     ("SPIRA_HEIMDALL_COLD_STREAK", "8"),
+    ("SPIRA_HEIMDALL_RED_STREAK", "4"),
+    ("SPIRA_HEIMDALL_NOVERDICT_STREAK", "4"),
     ("SPIRA_HEIMDALL_STILL_SECS", "300"),
 ];
 
@@ -329,6 +333,8 @@ const STILL_SET: &[(&str, &str)] = &[
     ("SPIRA_HEIMDALL_REFRESH", "3600"),
     ("SPIRA_HEIMDALL_PASS_STALE", "900"),
     ("SPIRA_HEIMDALL_COLD_STREAK", "8"),
+    ("SPIRA_HEIMDALL_RED_STREAK", "4"),
+    ("SPIRA_HEIMDALL_NOVERDICT_STREAK", "4"),
     ("SPIRA_HEIMDALL_STILL_SECS", "180"),
 ];
 const NOW_MS: u64 = 10_000_000_000;
@@ -1063,6 +1069,8 @@ const PASS_SET: &[(&str, &str)] = &[
     ("SPIRA_HEIMDALL_REFRESH", "3600"),
     ("SPIRA_HEIMDALL_PASS_STALE", "900"),
     ("SPIRA_HEIMDALL_COLD_STREAK", "8"),
+    ("SPIRA_HEIMDALL_RED_STREAK", "4"),
+    ("SPIRA_HEIMDALL_NOVERDICT_STREAK", "4"),
 ];
 
 #[derive(Clone, Debug, Default)]
@@ -1732,6 +1740,8 @@ fn an_alert_closed_by_hand_is_not_reopened_while_it_still_fires() {
         ("SPIRA_HEIMDALL_REFRESH", "60"),
         ("SPIRA_HEIMDALL_PASS_STALE", "900"),
         ("SPIRA_HEIMDALL_COLD_STREAK", "8"),
+        ("SPIRA_HEIMDALL_RED_STREAK", "4"),
+        ("SPIRA_HEIMDALL_NOVERDICT_STREAK", "4"),
         ("SPIRA_HEIMDALL_STILL_SECS", "300"),
     ];
     let both = |now: u64| Snapshot {

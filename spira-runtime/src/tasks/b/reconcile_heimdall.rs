@@ -404,8 +404,8 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
     );
     let th = heimdall::hosted::Thresholds {
         pass_stale: num(cfg, "SPIRA_HEIMDALL_PASS_STALE")?,
-        red_streak: optional(cfg, "SPIRA_HEIMDALL_RED_STREAK").unwrap_or(4),
-        noverdict_streak: optional(cfg, "SPIRA_HEIMDALL_NOVERDICT_STREAK").unwrap_or(4),
+        red_streak: count(cfg, "SPIRA_HEIMDALL_RED_STREAK")?,
+        noverdict_streak: count(cfg, "SPIRA_HEIMDALL_NOVERDICT_STREAK")?,
         cold_streak: count(cfg, "SPIRA_HEIMDALL_COLD_STREAK")?,
         still_secs: optional(cfg, "SPIRA_HEIMDALL_STILL_SECS").unwrap_or(i64::MAX),
     };
@@ -890,6 +890,8 @@ mod tests {
         ("SPIRA_HEIMDALL_PASS_STALE", "600"),
         ("SPIRA_HEIMDALL_STILL_SECS", "300"),
         ("SPIRA_HEIMDALL_COLD_STREAK", "8"),
+        ("SPIRA_HEIMDALL_RED_STREAK", "4"),
+        ("SPIRA_HEIMDALL_NOVERDICT_STREAK", "4"),
     ];
 
     fn cfg() -> Cfg {
@@ -906,23 +908,29 @@ mod tests {
         due_on(&cfg(), &Carry::default(), &Input::Observed(snap), now_ms)
     }
 
-    #[test_id(t2qnx61)]
+    #[test_id(theqftp)]
     #[test]
-    fn an_unset_or_unreadable_cold_streak_length_refuses_the_pass_naming_the_key() {
+    fn an_unset_or_unreadable_streak_length_refuses_the_pass_naming_the_key() {
         let seen = Input::Observed(snap(r#"{"db_reachable":true}"#));
-        let pass = |value: Option<&str>| {
-            let mut cfg = cfg();
-            match value {
-                Some(v) => cfg.insert("SPIRA_HEIMDALL_COLD_STREAK".into(), v.into()),
-                None => cfg.remove("SPIRA_HEIMDALL_COLD_STREAK"),
+        for key in [
+            "SPIRA_HEIMDALL_RED_STREAK",
+            "SPIRA_HEIMDALL_NOVERDICT_STREAK",
+            "SPIRA_HEIMDALL_COLD_STREAK",
+        ] {
+            let pass = |value: Option<&str>| {
+                let mut cfg = cfg();
+                match value {
+                    Some(v) => cfg.insert(key.into(), v.into()),
+                    None => cfg.remove(key),
+                };
+                decide(&cfg, &Carry::default(), &seen, 5_000).map(|_| ())
             };
-            decide(&cfg, &Carry::default(), &seen, 5_000).map(|_| ())
-        };
-        for bad in [None, Some(""), Some("eight"), Some("-1")] {
-            let err = pass(bad).unwrap_err();
-            assert!(err.contains("SPIRA_HEIMDALL_COLD_STREAK"), "{bad:?}: {err}");
+            for bad in [None, Some(""), Some("eight"), Some("-1")] {
+                let err = pass(bad).unwrap_err();
+                assert!(err.contains(key), "{key} {bad:?}: {err}");
+            }
+            assert_eq!(pass(Some("0")), Ok(()), "{key}");
         }
-        assert_eq!(pass(Some("0")), Ok(()));
     }
 
     #[test_id(tk33ux3)]
