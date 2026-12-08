@@ -1451,6 +1451,7 @@ mod tests {
                 &["spira/conf.d/SPIRA_TASK_MODES"],
                 Unit {
                     touched: vec![
+                        "dwarf".into(),
                         "gate".into(),
                         "landing-pass".into(),
                         "queue".into(),
@@ -1458,6 +1459,7 @@ mod tests {
                         "spira-config".into(),
                     ],
                     crates: vec![
+                        "dwarf".into(),
                         "gate".into(),
                         "landing-pass".into(),
                         "queue".into(),
@@ -1473,6 +1475,7 @@ mod tests {
                 &["spira/config-delta.d/sp-x.toml", "spira/config-delta.toml"],
                 Unit {
                     touched: vec![
+                        "dwarf".into(),
                         "gate".into(),
                         "landing-pass".into(),
                         "queue".into(),
@@ -1480,6 +1483,7 @@ mod tests {
                         "spira-config".into(),
                     ],
                     crates: vec![
+                        "dwarf".into(),
                         "gate".into(),
                         "landing-pass".into(),
                         "queue".into(),
@@ -1495,6 +1499,7 @@ mod tests {
                 &["spira/conf.d/X", "gate/src/x.rs"],
                 Unit {
                     touched: vec![
+                        "dwarf".into(),
                         "gate".into(),
                         "landing-pass".into(),
                         "queue".into(),
@@ -1502,6 +1507,7 @@ mod tests {
                         "spira-config".into(),
                     ],
                     crates: vec![
+                        "dwarf".into(),
                         "gate".into(),
                         "landing-pass".into(),
                         "queue".into(),
@@ -1526,11 +1532,6 @@ mod tests {
         for mode in [GateMode::Unit, GateMode::Fences] {
             assert_eq!(
                 crates(&unit(mode, &["spira/conf.d/X"])),
-                v(&["gate", "landing-pass", "queue", "release", "spira-config"]),
-                "{mode:?}"
-            );
-            assert_eq!(
-                crates(&unit(mode, &["spira/conf.d/X", "dwarf/src/x.rs"])),
                 v(&[
                     "dwarf",
                     "gate",
@@ -1541,10 +1542,30 @@ mod tests {
                 ]),
                 "{mode:?}"
             );
+            assert_eq!(
+                crates(&unit(mode, &["spira/conf.d/X", "cockpit/ops/src/x.rs"])),
+                v(&[
+                    "dwarf",
+                    "gate",
+                    "landing-pass",
+                    "ops",
+                    "queue",
+                    "release",
+                    "spira-config"
+                ]),
+                "{mode:?}"
+            );
         }
         assert_eq!(
             crates(&unit(GateMode::Unit, &["spira/conf.d/X", "queue/src/x.rs"])),
-            v(&["gate", "landing-pass", "queue", "release", "spira-config"])
+            v(&[
+                "dwarf",
+                "gate",
+                "landing-pass",
+                "queue",
+                "release",
+                "spira-config"
+            ])
         );
     }
 

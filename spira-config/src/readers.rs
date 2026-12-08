@@ -15,6 +15,8 @@ const READERS: &[(&str, &[&str])] = &[
 /// Crates whose tests read the tree's config registry or delta.
 pub const REGISTRY_READERS: &[&str] = &[
     "bead",
+    "cockpit-ops",
+    "dwarf",
     "gate",
     "install",
     "landing-pass",
@@ -73,6 +75,12 @@ const TEST_READERS: &[(&str, &[&str])] = &[
     ("spira-lc/beads-schema.sql", &["watchtower"]),
     ("spira-lc/src/work.rs", &["work"]),
     ("systemd/mosquitto.conf", &["testkit"]),
+    ("queue/src/cli.rs", &["statute-check"]),
+    ("spira-config/src/build_dir_main.rs", &["statute-check"]),
+    ("spira-config/src/main.rs", &["statute-check"]),
+    ("spira-lc/src/lib.rs", &["statute-check"]),
+    ("spira-world/src/slay.rs", &["statute-check"]),
+    ("spira/doors.toml", &["statute-check"]),
     ("testenv/tests/test_sandbox.rs", &["spira-lint"]),
     ("tsd-lifecycle-export/src/main.rs", &["spira-lc"]),
     ("unit-run/src/dbus.rs", &["runtime"]),

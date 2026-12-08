@@ -81,6 +81,9 @@ struct Scan<'a> {
     crate_dir: &'a str,
     file_dir: &'a str,
     fns: HashMap<String, String>,
+    /// Functions that join their argument to a door, by the door's path.
+    helpers: HashMap<String, String>,
+    consts: HashMap<String, String>,
     vars: HashMap<String, String>,
 }
 
@@ -138,7 +141,8 @@ impl Scan<'_> {
         if call || field_or_path {
             return None;
         }
-        self.vars.get(w).map(|b| (b.clone(), i + 1))
+        let bound = self.vars.get(w).or_else(|| self.consts.get(w));
+        bound.map(|b| (b.clone(), i + 1))
     }
 
     fn call_door(&self, name: &str) -> Option<String> {
@@ -190,7 +194,7 @@ impl Scan<'_> {
                 Some("parent") => path = resolve(&path, "..").unwrap_or_default(),
                 Some(
                     "unwrap" | "expect" | "unwrap_or_else" | "to_path_buf" | "to_owned" | "clone"
-                    | "into" | "as_path",
+                    | "into" | "as_path" | "canonicalize",
                 ) => {}
                 _ => return (path, i),
             }
@@ -214,26 +218,93 @@ impl Scan<'_> {
         Some(self.chain(base, next))
     }
 
-    /// `fn name(..) -> .. { <door chain> }` makes `name()` a door.
+    /// `fn name(..) -> .. { <door chain> }` makes `name()` a door; a function that joins its
+    /// own parameter to a door makes `name("…")` a read.
     fn collect_fns(&mut self) {
         for i in 0..self.toks.len() {
-            if self.word(i) != Some("fn") || !self.is(i + 2, b'(') || !self.is(i + 3, b')') {
+            if self.word(i) != Some("fn") || !self.is(i + 2, b'(') {
                 continue;
             }
             let Some(name) = self.word(i + 1).map(str::to_string) else {
                 continue;
             };
-            let Some(open) = (i + 4..self.toks.len().min(i + 24)).find(|&j| self.is(j, b'{'))
+            let after = self.closing(i + 2);
+            let Some(open) = (after..self.toks.len().min(after + 24)).find(|&j| self.is(j, b'{'))
             else {
                 continue;
             };
-            match self.value(open + 1) {
-                Some((path, next)) if self.is(next, b'}') => {
-                    self.fns.insert(name, path);
+            if after == i + 4 {
+                match self.value(open + 1) {
+                    Some((path, next)) if self.is(next, b'}') => {
+                        self.fns.insert(name, path);
+                    }
+                    _ => {}
+                }
+            } else if let Some(base) = self.joined_param(i + 3, after, open) {
+                self.helpers.insert(name, base);
+            }
+        }
+    }
+
+    /// The door the body at `open` joins one of the parameters in `from..to` to.
+    fn joined_param(&self, from: usize, to: usize, open: usize) -> Option<String> {
+        let params: Vec<&str> = (from..to)
+            .filter(|&j| self.is(j + 1, b':') && !self.is(j + 2, b':'))
+            .filter_map(|j| self.word(j))
+            .collect();
+        let body_end = (open..self.toks.len())
+            .find(|&j| self.word(j) == Some("fn"))
+            .unwrap_or(self.toks.len());
+        (open..body_end).find_map(|j| {
+            let (base, next) = self.door(j)?;
+            let (path, end) = self.chain(base, next);
+            let at = end + 3 + usize::from(self.is(end + 3, b'&'));
+            let joins = self.is(end, b'.') && self.word(end + 1) == Some("join");
+            let param = self.word(at).is_some_and(|w| params.contains(&w));
+            (joins && param).then_some(path)
+        })
+    }
+
+    /// `const NAME: T = <door chain>;` makes `NAME` a door throughout the file.
+    fn collect_consts(&mut self) {
+        for i in 0..self.toks.len() {
+            if !matches!(self.word(i), Some("const" | "static")) || !self.is(i + 2, b':') {
+                continue;
+            }
+            let Some(name) = self.word(i + 1).map(str::to_string) else {
+                continue;
+            };
+            let Some(eq) = (i + 3..self.toks.len().min(i + 16)).find(|&j| self.is(j, b'=')) else {
+                continue;
+            };
+            match self.value(eq + 1) {
+                Some((path, next)) if self.is(next, b';') => {
+                    self.consts.insert(name, path);
                 }
                 _ => {}
             }
         }
+    }
+
+    /// A path a call at `i` names by itself: a helper's argument, or a `../` literal handed to
+    /// the filesystem, which a test resolves from its crate's directory.
+    fn call_read(&self, i: usize) -> Option<String> {
+        let w = self.word(i)?;
+        if !self.is(i + 1, b'(') {
+            return None;
+        }
+        let arg = self.string(i + 2 + usize::from(self.is(i + 2, b'&')))?;
+        let qualified_by = |q: &str| i >= 3 && self.is(i - 1, b':') && self.word(i - 3) == Some(q);
+        let opens = matches!(w, "read_to_string" | "read_dir" | "read")
+            || (w == "open" && qualified_by("File"))
+            || (w == "new" && qualified_by("Path"))
+            || (w == "from" && qualified_by("PathBuf"));
+        if opens && arg.starts_with("../") {
+            return resolve(self.crate_dir, arg);
+        }
+        let method = i > 0 && (self.is(i - 1, b'.') || self.is(i - 1, b':'));
+        let base = self.helpers.get(w).filter(|_| !method)?;
+        resolve(base, arg)
     }
 
     /// `let name = <door chain>;` makes `name` a door; any other binding of it ends that.
@@ -261,6 +332,7 @@ impl Scan<'_> {
 
     /// Every `(line, path)` the file names through a door.
     fn run(&mut self) -> Vec<(usize, String)> {
+        self.collect_consts();
         self.collect_fns();
         let mut out = Vec::new();
         let mut i = 0;
@@ -277,6 +349,7 @@ impl Scan<'_> {
                 _ => {}
             }
             out.extend(self.registry_of(i).map(|p| (line, p)));
+            out.extend(self.call_read(i).map(|p| (line, p)));
             if let Some((base, next)) = self.door(i) {
                 let (path, end) = self.chain(base, next);
                 out.push((line, path));
@@ -298,23 +371,19 @@ pub(crate) fn reads(path: &str, crate_dir: &str, src: &[u8]) -> Vec<(usize, Stri
         crate_dir,
         file_dir,
         fns: HashMap::new(),
+        helpers: HashMap::new(),
+        consts: HashMap::new(),
         vars: HashMap::new(),
     }
     .run()
 }
 
-/// The map's two answers for a path, taken as a file and as a directory.
+/// The map's two answers for a path; a directory is asked with its trailing `/`.
 pub struct Map {
     /// Rows whose crates' dependents follow.
     pub expanding: fn(&str) -> Vec<&'static str>,
     /// Rows whose crates alone follow.
     pub alone: fn(&str) -> Vec<&'static str>,
-}
-
-fn both(f: fn(&str) -> Vec<&'static str>, path: &str) -> Vec<&'static str> {
-    let mut out = f(path);
-    out.extend(f(&format!("{path}/")));
-    out
 }
 
 struct Package {
@@ -399,8 +468,8 @@ impl Map {
         if owned_by == Some(dir) {
             return false;
         }
-        let expanding = both(self.expanding, path);
-        let alone = both(self.alone, path);
+        let expanding = (self.expanding)(path);
+        let alone = (self.alone)(path);
         if owned_by.is_none() && expanding.is_empty() && alone.is_empty() {
             return false;
         }
@@ -462,8 +531,13 @@ impl Rule for CrossCrateReads {
             };
             scanned += 1;
             let reader = crates[dir].name.as_str();
+            // A row without the `/` names one file, so it would not select for a file under it.
             let missed = reads(&e.path, dir, src)
                 .into_iter()
+                .map(|(line, path)| match tree.root.join(&path).is_dir() {
+                    true => (line, format!("{path}/")),
+                    false => (line, path),
+                })
                 .filter(|(_, path)| self.map.misses(path, dir, &crates));
             for (line, path) in missed {
                 if !seen.insert((reader.to_string(), path.clone())) {
@@ -608,11 +682,12 @@ mod tests {
                 &format!("[package]\nname = \"{name}\"\n"),
             );
         }
+        t.write("spira-runtime/tests/it/main.rs", "");
         let file = "testenv/tests/test_sandbox.rs";
         t.write(file, TESTENV_PINS);
         let tree = Tree::from_paths(t.path(), [ROOT, file], std::iter::empty::<&str>());
         let got: Vec<String> = found(&tree, none).into_iter().map(|f| f.message).collect();
-        for want in ["spira-runtime/Cargo.toml,", "spira-runtime/tests,"] {
+        for want in ["spira-runtime/Cargo.toml,", "spira-runtime/tests/,"] {
             assert!(got.iter().any(|m| m.contains(want)), "{want}: {got:?}");
         }
         let shipped = CrossCrateReads::default().check(&tree).unwrap();
@@ -630,6 +705,14 @@ mod tests {
             "fn f() { testkit::manifest_dir().parent().unwrap().join(\"b/x\"); }",
             "fn root() -> PathBuf { checkout_root_for_process().unwrap() }\n\
              fn f() { let ws = root(); ws.join(\"b/x\"); }",
+            "fn root() -> PathBuf { manifest_dir().join(\"..\").canonicalize().unwrap() }\n\
+             fn f() { root().join(\"b/x\"); }",
+            "fn f() { std::fs::read_to_string(\"../b/x\"); }",
+            "fn f() { File::open(Path::new(\"../b/x\")); }",
+            "const ROOT: &str = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/..\");\n\
+             fn f() { Path::new(ROOT).join(\"b/x\"); }",
+            "fn read(rel: &str) -> String { fs::read_to_string(manifest_dir().join(\"..\").join(rel)) }\n\
+             fn f() { read(\"b/x\"); }",
         ] {
             assert!(paths(src).contains(&"b/x".to_string()), "{src}");
         }
@@ -647,6 +730,33 @@ mod tests {
         ] {
             assert!(!paths(src).iter().any(|p| p == "b/x"), "{src}");
         }
+    }
+
+    #[test_id(tuk94un)]
+    #[test]
+    fn following_the_advice_for_a_directory_read_selects_for_a_file_under_it() {
+        fn advised(path: &str) -> Vec<&'static str> {
+            match path.starts_with("b/tests/") {
+                true => vec!["a"],
+                false => Vec::new(),
+            }
+        }
+        fn file_row(path: &str) -> Vec<&'static str> {
+            match path {
+                "b/tests" => vec!["a"],
+                _ => Vec::new(),
+            }
+        }
+        let src = "fn f() { std::fs::read_dir(manifest_dir().join(\"../b/tests\")); }\n";
+        let t = TempDir::new("ccr-dir");
+        t.write("b/tests/x.rs", "");
+        let got = found(&tree(&t, src, ""), file_row);
+        assert!(
+            got.len() == 1 && got[0].message.contains("(\"b/tests/\", &[\"a\"])"),
+            "{got:?}"
+        );
+        assert_eq!(found(&tree(&t, src, ""), advised), []);
+        assert_eq!(advised("b/tests/x.rs"), ["a"]);
     }
 
     #[test_id(tcv15kl)]
