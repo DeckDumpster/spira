@@ -68,7 +68,7 @@ pub struct Config {
     pub stream_every: Duration,
     /// `run --attr-spool`: how long the VM waits for the spool's `close` after the corpus.
     pub attr_linger: Duration,
-    /// SPIRA_ROUND_CERTIFY_WALL_SECS: the cap the live progress file measures the suites' clock against.
+    /// SPIRA_ROUND_CERTIFY_WALL_SECS: the cap the live progress measures the suites' clock against.
     pub cap_secs: u64,
     /// The operator's resolved testenv limits as `key = value` lines for the VM's `round-config.toml`.
     pub testenv_limits: String,

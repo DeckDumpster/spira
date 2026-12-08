@@ -4245,7 +4245,7 @@ fn place_on_host(
 }
 
 /// How often a wait repeats itself on stderr: the batcher's stall bound watches stderr, not the
-/// progress file, so this stays well under it.
+/// round's progress, so this stays well under it.
 const SLOT_SAY_EVERY: Duration = Duration::from_secs(30);
 
 /// The host slot, waited for within the run's wall, and how long the wait was if there was one.

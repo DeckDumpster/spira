@@ -508,30 +508,40 @@ pub fn verdict_for(rc: i32) -> &'static str {
     }
 }
 
-/// The body last said, so that a run cut by a signal can still end its round's progress.
-#[derive(Clone, Default)]
-pub struct LastSaid(Arc<Mutex<Option<Value>>>);
+/// A [`Say`] whose round can still be ended when a signal cuts the run.
+#[derive(Clone)]
+pub struct Killable {
+    say: Say,
+    last: Arc<Mutex<Option<Value>>>,
+}
 
-impl LastSaid {
-    /// `say`, remembering what it is handed.
-    pub fn hearing(&self, say: Say) -> Say {
-        let last = self.0.clone();
+impl Killable {
+    pub fn new(say: Say) -> Killable {
+        Killable {
+            say,
+            last: Arc::default(),
+        }
+    }
+
+    /// The say for the pass: what it is handed is remembered and said.
+    pub fn say(&self) -> Say {
+        let Killable { say, last } = self.clone();
         Arc::new(move |batch, body| {
             *last.lock().unwrap_or_else(|e| e.into_inner()) = Some(body.clone());
             say(batch, body)
         })
     }
 
-    /// The last body as `done` with verdict `killed`; none if nothing was said or it was done.
-    pub fn killed(&self) -> Option<Value> {
-        let mut v = self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
-        if v["phase"] == "done" {
-            return None;
-        }
+    /// Says the last body as `done` with verdict `killed`, unless nothing was said or it was done.
+    pub fn kill(&self, batch: &str) {
+        let last = self.last.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let Some(mut v) = last.filter(|v| v["phase"] != "done") else {
+            return;
+        };
         v["phase"] = json!("done");
         v["verdict"] = json!("killed");
         v["updated_at"] = json!(now_secs());
-        Some(v)
+        self.say()(batch, &v);
     }
 }
 
@@ -766,21 +776,30 @@ mod tests {
         fs::create_dir_all(&res).unwrap();
         let heard = Heard::default();
         let into = heard.0.clone();
-        let last = LastSaid::default();
-        assert_eq!(last.killed(), None, "nothing said, nothing to end");
-        let say = last.hearing(Arc::new(move |_, body| {
+        let killable = Killable::new(Arc::new(move |_, body| {
             into.lock().unwrap().push(body.clone())
         }));
-        let to = say.clone();
-        let _p = Progress::start(&res, "r", "p", 1, 9, BUDGETS).saying(move |body| to("b", body));
+        killable.kill("b");
+        assert!(
+            heard.0.lock().unwrap().is_empty(),
+            "nothing said, nothing to end"
+        );
+        let say = killable.say();
+        let _p = Progress::start(&res, "r", "p", 1, 9, BUDGETS).saying(move |body| say("b", body));
         assert_eq!(heard.last()["phase"], "vm", "seen not-done first");
-        say("b", &last.killed().expect("a running pass is ended"));
+        killable.kill("b");
         let v = heard.last();
         assert_eq!(
             (v["phase"].as_str(), v["verdict"].as_str()),
             (Some("done"), Some("killed"))
         );
-        assert_eq!(last.killed(), None);
+        let said = heard.0.lock().unwrap().len();
+        killable.kill("b");
+        assert_eq!(
+            heard.0.lock().unwrap().len(),
+            said,
+            "a done pass is not ended again"
+        );
     }
 
     #[test_id(tlu3r0u)]

@@ -2623,7 +2623,7 @@ mod tests {
 
     #[test_id(tj1zfiz)]
     #[test]
-    fn a_progress_file_owner_arms_the_stall_for_the_end_of_its_heartbeat_window() {
+    fn a_round_progress_owner_arms_the_stall_for_the_end_of_its_heartbeat_window() {
         let since = 100_000;
         let mut snap = readable(vec![bead("IN_DELIVERY", since - 5_000)]);
         snap.horizon = since - 5_000;

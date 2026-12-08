@@ -941,7 +941,7 @@ const PROGRESS_FRESH_SECS: u64 = 600;
 
 /// A publish PR's CI provisions VMs beside the round VM and starves a pass on the local
 /// hypervisor, so the cut waits. A pass counts as
-/// running when its progress file is in a live phase and fresh, or its batch is CI_RUNNING; an
+/// running when the newest retained round progress is in a live phase and fresh, or its batch is CI_RUNNING; an
 /// unreadable round record or batch state counts as running.
 fn round_pass_holds_hypervisor(w: &World, c: &Ctx) -> bool {
     if progress_live(w, w.clock.now()) {
