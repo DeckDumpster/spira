@@ -1140,7 +1140,9 @@ fn cmd_file(home: &str, args: &[String]) -> i32 {
             Err(rc) => return rc,
         };
         request_id = Some(id.clone());
-        github_ref = Some(request.external_ref).filter(|r| r.starts_with(GITHUB_REF_PREFIX));
+        let origin = bead::steward::redraft_of(&request.description).and_then(shown_row);
+        github_ref = Some(origin.map_or(request.external_ref, |o| o.external_ref))
+            .filter(|r| r.starts_with(GITHUB_REF_PREFIX));
         if let Some(why) = bead::depends_refusal(&body, &depends_on) {
             eprintln!("bead: refusing: {why}");
             return 2;
@@ -1865,13 +1867,14 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
                     .iter()
                     .find_map(|l| l.strip_prefix("repo:").map(str::to_string))
             });
+            // No express waiver: an amend files no pass to read the body once it lands.
             match skuld_gate(
                 "amend",
                 &title,
                 &body,
                 drafted_by.as_deref(),
                 repo.as_deref(),
-                express,
+                false,
             ) {
                 Ok(d) => {
                     drafted = Some((d.id, title));
@@ -4168,6 +4171,74 @@ mod tests {
     }
 
     const BRIEF: &str = "## Conventions\n- use the helper\n";
+
+    #[test_id(tnmphkh)]
+    #[test]
+    fn an_amend_from_an_unjudged_draft_is_refused_express_or_not() {
+        let dir = testkit::TempDir::new("bead-steward-amend");
+        let spira_home = testkit::manifest_dir()
+            .join("../spira")
+            .to_string_lossy()
+            .into_owned();
+        let toml = spira_config::process::fixture_toml(dir.path(), &[]);
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", Some(&toml.to_string_lossy())),
+            ("SPIRA_HOME", Some(&spira_home)),
+            ("SPIRA_CONCIERGE", Some("1")),
+            ("SPIRA_RUNES_DIR", Some(&format!("{spira_home}/runes"))),
+        ]);
+        let body = dir.path().join("body.md");
+        std::fs::write(&body, "## Build\nthe thing").unwrap();
+        let item = r#"[{"id":"sp-f","title":"T","issue_type":"task","description":"old","labels":["spira","plan","repo:r"]}]"#;
+        briefed();
+        for extra in [&[][..], &["--express"][..]] {
+            let d = install(vec![
+                ("content show sp-req", 0, request_with(None)),
+                ("content show sp-f", 0, item),
+            ]);
+            let body = body.to_string_lossy();
+            let mut args = argv(&[
+                "sp-f",
+                "--replace",
+                "--drafted-by",
+                "sp-req",
+                "--body-file",
+                &body,
+            ]);
+            args.extend(argv(extra));
+            let rc = spira_config::process::with_fresh(|| cmd_amend(&spira_home, &args))
+                .expect("the fixture resolves");
+            assert_eq!(rc, 2, "{extra:?}: {}", said());
+            assert!(writes(&d).is_empty(), "{extra:?}: {:?}", sent(&d));
+        }
+    }
+
+    #[test_id(tri6rqu)]
+    #[test]
+    fn a_redraft_of_a_github_request_files_with_the_origins_ref() {
+        let dir = testkit::TempDir::new("bead-steward-redraft-ref");
+        let redraft = r####"[{"id":"sp-req","labels":["spira","draft"],"description":"Redraft of: sp-orig\n","notes":"### Draft: T\n\n## Build\nthe thing"}]"####;
+        let origin =
+            r#"[{"id":"sp-orig","labels":["spira","draft"],"external_ref":"github:o/r#7"}]"#;
+        let d = install(vec![
+            ("content show sp-req", 0, redraft),
+            ("content show sp-orig", 0, origin),
+            ("content create", 0, "sp-new\n"),
+        ]);
+        assert_eq!(
+            file_as(dir.path(), Some("1"), &["--drafted-by", "sp-req"]),
+            0,
+            "{}",
+            said()
+        );
+        assert!(
+            sent(&d)
+                .iter()
+                .any(|a| a[1] == "create" && a.iter().any(|x| x == "github:o/r#7")),
+            "{:?}",
+            sent(&d)
+        );
+    }
 
     fn request_with(verdict: Option<(bead::steward::Call, &str, &str)>) -> &'static str {
         let mut metadata = serde_json::Map::new();

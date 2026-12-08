@@ -202,8 +202,17 @@ impl Handler for SkuldDrafts {
         let (next, effect) = decide(&carry, &snap, ev.at);
         ctx.event()
             .set("skuld_drafts.held", next.watch.held.len() as u64);
+        // A steward that never runs changes nothing in the store, so the deadline is its own wake.
+        let due = snap
+            .requests
+            .iter()
+            .filter_map(|r| r.steward.as_ref())
+            .map(|o| o.due_ms)
+            .filter(|at| *at > ev.at)
+            .min()
+            .map(|at| Command::Due { at });
         if next == carry {
-            return vec![];
+            return due.into_iter().collect();
         }
         let state = EventKind::new(STATE, &serde_json::to_string(&next).unwrap_or_default());
         // Only a pass that moved the conditions, or the baseline, is journaled: any other write here would move the head the next read sees, and never stop.
@@ -215,6 +224,7 @@ impl Handler for SkuldDrafts {
         std::iter::once(kept)
             .chain(effect.map(Command::Effect))
             .chain(Self::catch_up(&carry, &next, ev))
+            .chain(due)
             .collect()
     }
 }
@@ -286,6 +296,57 @@ mod tests {
             "{overdue}"
         );
         assert!(effect.is_some(), "the change is published");
+    }
+
+    #[test_id(ttuu74a)]
+    #[test]
+    fn a_look_that_finds_a_verdict_still_owed_arms_a_wake_at_the_deadline() {
+        let mut r = request(true, 1, 1);
+        r.steward = Some(Owed {
+            pass: "sp-pass".into(),
+            drafts: 1,
+            due_ms: 9_000,
+        });
+        let snap = Snapshot {
+            through: Some(5),
+            requests: vec![r],
+            unreadable: vec![],
+        };
+        let mut view = Projection::default();
+        let mut at = |id: &str, at: u64, kind: EventKind, cause: Option<&str>| {
+            let ev = Event {
+                id: EventId(id.into()),
+                stream: StreamKey(STREAM.into()),
+                kind,
+                at,
+                cause: cause.map(|c| EventId(c.into())),
+                correlation: CorrelationId(id.into()),
+            };
+            view.push(&ev);
+            (ev, view.clone())
+        };
+        let (tick, seen) = at("t", 1_000, EventKind::new(TICK, ""), None);
+        let ctx = Ctx::new(0, 0);
+        let [Command::Probe(observe), _] = &SkuldDrafts.handle(&ctx, &seen, &tick)[..] else {
+            panic!("one look and the next tick")
+        };
+        let body = serde_json::json!({ "spec": observe, "deadline_at": 2 }).to_string();
+        let (req, _) = at(
+            "r",
+            1_000,
+            EventKind::new(EFFECT_REQUESTED, &body),
+            Some("t"),
+        );
+        let (answer, seen) = at(
+            "o",
+            1_001,
+            EventKind::new(EFFECT_SUCCEEDED, &serde_json::to_string(&snap).unwrap()),
+            Some(&req.id.0),
+        );
+        let commands = SkuldDrafts.handle(&ctx, &seen, &answer);
+        assert!(commands
+            .iter()
+            .any(|c| matches!(c, Command::Due { at: 9_000 })));
     }
 
     #[test_id(tnlnw4r)]

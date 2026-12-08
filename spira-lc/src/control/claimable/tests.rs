@@ -135,6 +135,21 @@ fn a_pilgrimage_never_stacks_on_an_in_delivery_feature_but_claims_once_it_lands(
     assert_eq!((j.verdict, j.depth), (Verdict::Claimable, 0));
 }
 
+#[test_id(tekkd4q)]
+#[test]
+fn a_steward_pass_over_an_express_item_is_not_claimable_until_the_item_lands() {
+    let mut pass = blocked_on("B", BeadState::Ready, "A");
+    pass.claim.as_mut().unwrap().labels.push("steward".into());
+    for open in [BeadState::InDelivery, BeadState::Certified] {
+        assert_eq!(
+            seen(&verdict(&pass, &[&rec("A", open)], &ctx())),
+            blocked("A")
+        );
+    }
+    let j = verdict(&pass, &[&rec("A", BeadState::Landed)], &ctx());
+    assert_eq!((j.verdict, j.depth), (Verdict::Claimable, 0));
+}
+
 #[test_id(t8xdlai)]
 #[test]
 fn a_skuld_request_waits_for_its_blocker_to_land_and_never_stacks_on_it() {

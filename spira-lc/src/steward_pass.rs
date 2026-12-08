@@ -11,6 +11,7 @@ pub struct Row {
     pub title: String,
     pub description: String,
     pub notes: String,
+    pub priority: i64,
     pub labels: Vec<String>,
     pub metadata: serde_json::Map<String, serde_json::Value>,
 }
@@ -33,6 +34,7 @@ pub trait World {
         persona: &str,
         repo: &str,
         body: &str,
+        priority: i64,
     ) -> Result<String, String>;
     fn set_metadata(&mut self, id: &str, key: &str, value: &str) -> Result<(), String>;
     fn note(&mut self, id: &str, text: &str) -> Result<(), String>;
@@ -98,6 +100,7 @@ pub fn dispatch(request: &str, world: &mut dyn World) -> Result<Option<String>, 
             steward::RUNE,
             &repo,
             &pass.body(),
+            row.priority,
         )
         .map_err(left)?;
     world
@@ -157,6 +160,17 @@ pub fn unjudged(bound: &str, world: &dyn World) -> Option<(i32, String)> {
     }
 }
 
+/// The request as the operator filed it, and its id: a redraft's origin, else the row itself.
+fn as_filed(id: &str, row: &Row, world: &dyn World) -> Result<(String, String), (i32, String)> {
+    match steward::redraft_of(&row.description) {
+        Some(origin) => {
+            let first = cannot(&format!("reading {origin}"), world.row(origin))?;
+            Ok((origin.to_string(), first.description))
+        }
+        None => Ok((id.to_string(), row.description.clone())),
+    }
+}
+
 /// `work verdict show`: the request as filed, its drafts and the brief, and nothing else the
 /// request's notes hold.
 pub fn show(bound: &str, world: &dyn World) -> Result<String, (i32, String)> {
@@ -164,11 +178,14 @@ pub fn show(bound: &str, world: &dyn World) -> Result<String, (i32, String)> {
     let (Target::Request(id) | Target::Item(id)) = &pass.target;
     let row = cannot(&format!("reading {id}"), world.row(id))?;
     let mut out = match &pass.target {
-        Target::Request(id) => format!(
-            "# The request as filed ({id}): {}\n\n{}\n",
-            row.title,
-            row.description.trim()
-        ),
+        Target::Request(id) => {
+            let (origin, filed) = as_filed(id, &row, world)?;
+            format!(
+                "# The request as filed ({origin}): {}\n\n{}\n",
+                row.title,
+                filed.trim()
+            )
+        }
         Target::Item(id) => format!(
             "# An express item, read after it lands ({id}): {}\n\nVerdict title: {}\n\n{}\n",
             row.title,
@@ -231,7 +248,7 @@ fn redraft_body(
     title: &str,
     verdict: &Verdict,
     quote: &str,
-    row: &Row,
+    (origin, filed): (&str, &str),
     draft: &str,
 ) -> String {
     let quoted = |text: &str| {
@@ -242,9 +259,10 @@ fn redraft_body(
             .join("\n")
     };
     format!(
-        "The steward returned the draft \"{title}\" of {request}. Draft it again under that title, answering what it missed.\n\n## What the draft missed\n\n{}\n\nThe words it objects to: \"{quote}\"\n\n## The request as filed\n\n{}\n\n## The returned draft\n\n{}\n",
+        "{}\n\nThe steward returned the draft \"{title}\" of {request}. Draft it again under that title, answering what it missed.\n\n## What the draft missed\n\n{}\n\nThe words it objects to: \"{quote}\"\n\n## The request as filed\n\n{}\n\n## The returned draft\n\n{}\n",
+        steward::redraft_line(origin),
         verdict.text,
-        row.description.trim(),
+        filed.trim(),
         quoted(draft)
     )
 }
@@ -264,6 +282,7 @@ pub fn verdict(
     let pass = pass_of(bound, world)?;
     let (Target::Request(target) | Target::Item(target)) = &pass.target;
     let row = cannot(&format!("reading {target}"), world.row(target))?;
+    let (origin, filed) = as_filed(target, &row, world)?;
     let (draft, request_body) = match &pass.target {
         Target::Request(_) => {
             let draft = ::bead::draft_body(&row.notes, &title).ok_or_else(|| {
@@ -272,7 +291,7 @@ pub fn verdict(
                     ::bead::draft_titles_held(&row.notes)
                 ))
             })?;
-            (draft.body, row.description.clone())
+            (draft.body, filed.clone())
         }
         Target::Item(_) if title != row.title.trim() => {
             return Err(refused(format!(
@@ -315,12 +334,18 @@ pub fn verdict(
             &title,
             &verdict,
             said.quote.as_deref().unwrap_or_default(),
-            &row,
+            (&origin, &filed),
             &draft,
         );
         let redraft = cannot(
             "filing the redraft request; nothing was recorded",
-            world.file(&format!("Redraft: {title}"), "skuld", &pass.repo, &body),
+            world.file(
+                &format!("Redraft: {title}"),
+                "skuld",
+                &pass.repo,
+                &body,
+                row.priority,
+            ),
         )?;
         cannot(&format!("{redraft} was filed (do not return it again) but the draft was not declined on {request}"), world.set_metadata(request, &draft_key(DraftMark::Declined, &title), &format!("returned by the steward; redraft requested in {redraft}")))?;
         answer.push_str(&format!("; {redraft} asks Skuld to redraft it"));
@@ -420,6 +445,7 @@ impl World for Live {
             title: crate::bd::title(id)?.ok_or_else(|| format!("no such bead {id}"))?,
             description: crate::bd::description(id)?,
             notes: crate::bd::notes(id)?,
+            priority: crate::bd::priority(id)?,
             labels: crate::bd::labels(id)?,
             metadata: crate::bd::metadata(id)?,
         })
@@ -452,8 +478,18 @@ impl World for Live {
         persona: &str,
         repo: &str,
         body: &str,
+        priority: i64,
     ) -> Result<String, String> {
-        crate::bd::file_child(title, persona, repo, None, Some(body), None, None)
+        let priority = priority.to_string();
+        crate::bd::file_child(
+            title,
+            persona,
+            repo,
+            None,
+            Some(body),
+            None,
+            Some(&priority),
+        )
     }
 
     fn set_metadata(&mut self, id: &str, key: &str, value: &str) -> Result<(), String> {
@@ -525,6 +561,7 @@ mod tests {
         briefed: bool,
         filed: Vec<(String, String, String, String)>,
         counted: Vec<Counted>,
+        priorities: Vec<i64>,
     }
 
     impl World for Fake {
@@ -534,6 +571,7 @@ mod tests {
                 title: r.title.clone(),
                 description: r.description.clone(),
                 notes: r.notes.clone(),
+                priority: r.priority,
                 labels: r.labels.clone(),
                 metadata: r.metadata.clone(),
             })
@@ -553,8 +591,10 @@ mod tests {
             persona: &str,
             repo: &str,
             body: &str,
+            priority: i64,
         ) -> Result<String, String> {
             let id = format!("sp-new{}", self.filed.len());
+            self.priorities.push(priority);
             self.filed
                 .push((title.into(), persona.into(), repo.into(), body.into()));
             self.rows.insert(id.clone(), row(title, body, ""));
@@ -595,6 +635,7 @@ mod tests {
             title: title.into(),
             description: description.into(),
             notes: notes.into(),
+            priority: 1,
             labels: vec!["repo:deck".into()],
             metadata: Default::default(),
         }
@@ -770,6 +811,31 @@ mod tests {
             &w.rows["sp-req"].metadata
         )
         .is_err());
+    }
+
+    #[test_id(tqsqgmb)]
+    #[test]
+    fn a_redraft_keeps_the_priority_and_is_judged_against_the_request_as_first_filed() {
+        let (mut w, pass) = dispatched();
+        let ret = ["A", "return", "--quote", "the A thing", "-"];
+        let why = Some("brief: \"use the helper\"");
+        say(&mut w, &pass, &ret, why).unwrap();
+        assert_eq!(w.priorities, [1, 1]);
+        let redraft = w.rows.get_mut("sp-new1").unwrap();
+        redraft.notes = NOTES.into();
+        let second = dispatch("sp-new1", &mut w).unwrap().expect("a fresh pass");
+        let shown = say(&mut w, &second, &["show"], None).unwrap();
+        assert!(
+            shown.contains("# The request as filed (sp-req)")
+                && !shown.contains("What the draft missed"),
+            "{shown}"
+        );
+        say(&mut w, &second, &ret, why).expect("the objected words are not the request's own");
+        let again = &w.filed.last().unwrap().3;
+        assert!(
+            again.starts_with("Redraft of: sp-req\n") && again.contains("do both things"),
+            "{again}"
+        );
     }
 
     #[test_id(tu3gzdb)]

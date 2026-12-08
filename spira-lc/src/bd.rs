@@ -232,6 +232,11 @@ pub fn metadata(bead_id: &str) -> Result<serde_json::Map<String, serde_json::Val
         .unwrap_or_default())
 }
 
+pub fn priority(bead_id: &str) -> Result<i64, String> {
+    let found = bead(bead_id)?.ok_or_else(|| format!("{NO_SUCH} {bead_id:?}"))?;
+    Ok(found.priority)
+}
+
 pub fn description(bead_id: &str) -> Result<String, String> {
     text_of(bead_id, "description")
 }

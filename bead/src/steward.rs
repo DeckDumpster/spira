@@ -441,6 +441,21 @@ pub fn judge(said: &Said, judged: &Judged, from: &dyn Sources) -> Result<Verdict
     })
 }
 
+const REDRAFT_OF: &str = "Redraft of: ";
+
+pub fn redraft_line(origin: &str) -> String {
+    format!("{REDRAFT_OF}{origin}")
+}
+
+/// The request a redraft request descends from, as the operator filed it: its own body is the
+/// steward's return, so everything that means "the request" reads the origin.
+pub fn redraft_of(description: &str) -> Option<&str> {
+    description
+        .lines()
+        .find_map(|l| l.strip_prefix(REDRAFT_OF))
+        .map(str::trim)
+}
+
 /// What a steward pass reads: a Skuld request before its drafts are filed, or an express item
 /// after it landed.
 #[derive(Clone, Debug, PartialEq, Eq)]
