@@ -805,7 +805,10 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
     let mut moved = !out.is_empty();
     let silent: Vec<&str> = unjudged.iter().filter_map(|(row, _)| *row).collect();
     if !silent.is_empty() {
-        let carried = ops.carry_expired_mend(&silent, &rest)?;
+        let carried = ops.carry_expired_mend(&silent, &rest).unwrap_or_else(|e| {
+            println!("batcher: what the expired menders left cannot be told: {e}");
+            Carried::default()
+        });
         if take_tips(&mut rest, &carried.tips) {
             moved = true;
             unjudged.retain(|(row, _)| !row.is_some_and(|r| carried.reds.iter().any(|c| c == r)));
@@ -1342,6 +1345,7 @@ mod tests {
         /// The rows that expired, and the tips their members' branches have moved to.
         expired: Vec<&'static str>,
         moved_branches: BTreeMap<Id, String>,
+        refuse_carry: Option<String>,
     }
 
     impl Ops {
@@ -1459,6 +1463,9 @@ mod tests {
             reds: &[&str],
             _: &[Member],
         ) -> Result<Carried, String> {
+            if let Some(why) = &self.refuse_carry {
+                return Err(why.clone());
+            }
             Ok(Carried {
                 reds: reds
                     .iter()
@@ -1796,6 +1803,39 @@ mod tests {
         );
         assert_eq!(f.mains.len(), 1);
         nobody_leaves(&ops);
+    }
+
+    #[test_id(t4n4kz9)]
+    #[test]
+    fn a_carry_that_cannot_be_told_holds_the_round_as_an_unanswered_red_does() {
+        let mut f = Fake::of(vec![red(&["test-a.sh"])]);
+        let mut ops = Ops {
+            refuse_carry: Some("spira-lc is away".into()),
+            ..expired_row(&[])
+        };
+        let why = held_why(run(&mut f, &mut ops, three()));
+        assert!(why.contains("naming no member"), "{why}");
+        assert_eq!(ops.incidents[0].0, "unattributed");
+        nobody_leaves(&ops);
+    }
+
+    #[test_id(t69trgk)]
+    #[test]
+    fn an_on_time_mend_that_already_holds_the_expired_menders_commit_reruns_both_reds() {
+        let mut f = Fake::of(vec![red(&["test-a.sh", "test-b.sh"])]);
+        let mut ops = expired_row(&[("m2", "m2-both")]);
+        ops.says
+            .insert("test-b.sh", said(Outcome::Mended, &["m2"], "fixed"));
+        ops.tips = [("m2".to_string(), "m2-both".to_string())].into();
+        let end = run(&mut f, &mut ops, three());
+        assert_eq!(
+            f.mains[1],
+            (
+                MainKind::Verify,
+                vec!["test-a.sh".to_string(), "test-b.sh".to_string()]
+            )
+        );
+        assert_eq!(landed(&end), ["m1", "m2", "m3"]);
     }
 
     #[test_id(tpvdr00)]

@@ -5,12 +5,11 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use batcher::core::Member;
-use lifecycle::mending::{escalations, FileChange, MendFacts};
+use batcher::drive::Carried;
+use lifecycle::mending::{escalations, fence_list, numstat_changes, MendFacts, FENCE_LIST};
 
-use crate::endpass::Row;
+use crate::endpass::{self, Row};
 use crate::gitport;
-
-const FENCE_LIST: &str = "spira/mend-fences";
 
 /// One member branch to take, and the expired row it is taken for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,24 +45,39 @@ fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-fn changes(repo: &Path, from: &str, to: &str) -> Result<Vec<FileChange>, String> {
-    Ok(git(repo, &["diff", "--numstat", "--no-renames", from, to])?
-        .lines()
-        .filter_map(|l| {
-            let mut f = l.splitn(3, '\t');
-            let (added, deleted, path) = (f.next()?, f.next()?, f.next()?);
-            Some(FileChange {
-                path: path.to_string(),
-                added: added.parse().unwrap_or(0),
-                deleted: deleted.parse().unwrap_or(0),
-            })
-        })
-        .collect())
+/// Why `from..to` would have needed an ask from an on-time mender.
+fn needs_ask(
+    repo: &Path,
+    base: &str,
+    members: &[Member],
+    from: &str,
+    to: &str,
+) -> Result<Vec<String>, String> {
+    let mut member_files = Vec::new();
+    for m in members {
+        let range = format!("{base}...{}", m.tip);
+        let names = git(repo, &["diff", "--name-only", "--no-renames", &range])?;
+        member_files.extend(names.lines().map(String::from));
+    }
+    let fences = fence_list(&git(repo, &["show", &format!("{base}:{FENCE_LIST}")])?);
+    let facts = MendFacts {
+        changes: numstat_changes(&git(
+            repo,
+            &["diff", "--numstat", "--no-renames", from, to],
+        )?),
+        member_files,
+        required_checks: vec![],
+        checked: vec![],
+        ask: None,
+        hand: None,
+    };
+    Ok(escalations(&facts, &fences))
 }
 
-/// The members whose branch holds a commit made since one of the expired `rows` was picked up,
-/// built on the tip the round holds (`recorded`, else the member's own). A commit that would
-/// have needed an ask from an on-time mender is left: running out of time attaches none.
+/// The members whose branch has moved past their round tip by a commit made since one of the
+/// expired `rows` was picked up. A move already `recorded` was assessed when it was recorded.
+/// Any other must be built on the recorded tip and need no ask: running out of time attaches
+/// none.
 pub fn moved_branches(
     repo: &Path,
     base: &str,
@@ -71,28 +85,16 @@ pub fn moved_branches(
     members: &[Member],
     recorded: &BTreeMap<String, String>,
 ) -> Result<Found, String> {
-    let mut member_files = Vec::new();
-    for m in members {
-        let range = format!("{base}...{}", m.tip);
-        let names = git(repo, &["diff", "--name-only", "--no-renames", &range])?;
-        member_files.extend(names.lines().map(String::from));
-    }
-    let fences: Vec<String> = git(repo, &["show", &format!("{base}:{FENCE_LIST}")])?
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(String::from)
-        .collect();
     let mut found = Found::default();
     for m in members {
-        let from = recorded.get(&m.id).unwrap_or(&m.tip);
         let branch = format!("refs/heads/spira/{}^{{commit}}", m.id);
         let Ok(to) = git(repo, &["rev-parse", "--verify", &branch]) else {
             continue;
         };
-        if to == *from {
+        if to == m.tip {
             continue;
         }
+        let from = recorded.get(&m.id).unwrap_or(&m.tip);
         if git(repo, &["merge-base", "--is-ancestor", from, &to]).is_err() {
             found.left.push(format!(
                 "{} at {to} is not built on {from}, the tip the round holds",
@@ -113,22 +115,14 @@ pub fn moved_branches(
             ));
             continue;
         };
-        let facts = MendFacts {
-            changes: changes(repo, from, &to)?,
-            member_files: member_files.clone(),
-            required_checks: vec![],
-            checked: vec![],
-            ask: None,
-            hand: None,
-        };
-        let needs_ask = escalations(&facts, &fences);
-        if !needs_ask.is_empty() {
-            found.left.push(format!(
-                "{} at {to} needs an ask: {}",
-                m.id,
-                needs_ask.join("; ")
-            ));
-            continue;
+        if *from != to {
+            let why = needs_ask(repo, base, members, from, &to)?;
+            if !why.is_empty() {
+                found
+                    .left
+                    .push(format!("{} at {to} needs an ask: {}", m.id, why.join("; ")));
+                continue;
+            }
         }
         found.moves.push(Move {
             bead: m.id.clone(),
@@ -138,4 +132,82 @@ pub fn moved_branches(
         });
     }
     Ok(found)
+}
+
+/// The round whose expired rows are being read.
+pub struct Round<'a> {
+    pub name: &'a str,
+    pub repo: &'a Path,
+    pub base: &'a str,
+    pub batch: &'a str,
+    pub pass: u32,
+}
+
+/// Records each moved branch of `round`'s expired `reds` through `lc`, one `spira-lc` call per
+/// argv. A move the store refuses is not taken.
+pub fn carry(
+    lc: &mut dyn FnMut(&[&str]) -> Result<String, String>,
+    round: &Round,
+    reds: &[&str],
+    members: &[Member],
+) -> Result<Carried, String> {
+    let Round {
+        name, batch, pass, ..
+    } = *round;
+    let rows: Vec<Row> = endpass::parse_rows(&lc(&["mending", "list", "--batch", batch])?)?
+        .into_iter()
+        .filter(|r| r.pass == pass && r.expired && reds.contains(&r.suite.as_str()))
+        .collect();
+    if rows.is_empty() {
+        return Ok(Carried::default());
+    }
+    let ids: Vec<String> = members.iter().map(|m| m.id.clone()).collect();
+    let tips = lc(&[
+        "mending",
+        "tips",
+        "--batch",
+        batch,
+        "--beads",
+        &ids.join(","),
+    ])?;
+    let recorded = endpass::mended_tips(&tips, &ids, members)?;
+    let found = moved_branches(round.repo, round.base, &rows, members, &recorded)?;
+    for why in &found.left {
+        println!("batcher {name}: expired mend not taken: {why}");
+    }
+    let pass = pass.to_string();
+    let mut taken = BTreeMap::new();
+    for m in found.moves {
+        let moved = format!("{}:{}:{}", m.bead, m.from, m.to);
+        let carried = lc(&[
+            "mending",
+            "carry",
+            batch,
+            "--pass",
+            &pass,
+            "--suite",
+            &m.suite,
+            "--members",
+            &moved,
+            "--actor",
+            "batcher",
+        ]);
+        match carried {
+            Ok(_) => {
+                println!(
+                    "batcher {name}: {} is taken at {} from an expired mend of {batch} pass {pass} {}",
+                    m.bead, m.to, m.suite
+                );
+                taken.insert(m.bead, m.to);
+            }
+            Err(why) => println!(
+                "batcher {name}: expired mend not taken: {} at {}: {why}",
+                m.bead, m.to
+            ),
+        }
+    }
+    Ok(Carried {
+        reds: rows.into_iter().map(|r| r.suite).collect(),
+        tips: taken,
+    })
 }

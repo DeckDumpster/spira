@@ -239,10 +239,11 @@ impl<B: Backend> Store<B> {
         }
     }
 
-    /// A mend refused before its machine saw it, audited on the row's log; the row stays.
+    /// A mend or carry refused before its machine saw it, audited on the row's log; the row stays.
     pub fn refuse_mend(
         &self,
         row: &MendingRow,
+        event: &str,
         refusal: Refusal,
         actor: &str,
         at: i64,
@@ -250,7 +251,7 @@ impl<B: Backend> Store<B> {
     ) -> Result<()> {
         let from = row.state.as_str();
         let audit = Audit {
-            event: "Mended".into(),
+            event: event.into(),
             ..machine_audit(
                 "mending",
                 &row.key(),

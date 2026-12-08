@@ -590,6 +590,17 @@ fn only_a_row_that_expired_can_carry_a_branch_move() {
     r.pickup("test-a.sh", "600");
     let members = format!("sp-a:{T1}:{T2}");
     let live = r.carry("test-a.sh", &members);
+    let e = r
+        .s
+        .contract()
+        .get(&state_store::events_key(r.s.contract().head().unwrap()))
+        .unwrap()
+        .expect("the refusal's txn");
+    let audited = e.value.data["evidence"].to_string();
+    assert!(
+        audited.contains("Carried") && !audited.contains("Mended"),
+        "{audited}"
+    );
     r.ok(&[
         "mending",
         "event",

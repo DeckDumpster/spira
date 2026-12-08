@@ -328,9 +328,19 @@ impl<B: Backend> Mender<'_, B> {
     }
 
     fn refuse_logged(&self, row: &MendingRow, refusal: Refusal, actor: &str) -> (i32, String) {
-        let refused = self
-            .store
-            .refuse_mend(row, refusal.clone(), actor, self.now, &self.req);
+        self.refuse_as("Mended", row, refusal, actor)
+    }
+
+    fn refuse_as(
+        &self,
+        event: &str,
+        row: &MendingRow,
+        refusal: Refusal,
+        actor: &str,
+    ) -> (i32, String) {
+        let refused =
+            self.store
+                .refuse_mend(row, event, refusal.clone(), actor, self.now, &self.req);
         match refused {
             Ok(()) => (REFUSED, format!("refused: {refusal:?}")),
             Err(e) => cannot(e),
@@ -483,7 +493,7 @@ impl<B: Backend> Mender<'_, B> {
                 state: row.state.as_str().into(),
                 event: "Carried".into(),
             };
-            return Err(self.refuse_logged(&row, illegal, &actor));
+            return Err(self.refuse_as("Carried", &row, illegal, &actor));
         }
         let mut new = Vec::new();
         for (bead, from, to) in members {
@@ -498,12 +508,12 @@ impl<B: Backend> Mender<'_, B> {
                     current: current.tip.clone(),
                     given: from,
                 };
-                return Err(self.refuse_logged(&row, stale, &actor));
+                return Err(self.refuse_as("Carried", &row, stale, &actor));
             }
             let mends = all.iter().filter(|m| m.pass > 0).count();
             if mends >= MEND_CAP_PER_BEAD {
                 let cap = Refusal::MendCap { bead, mends };
-                return Err(self.refuse_logged(&row, cap, &actor));
+                return Err(self.refuse_as("Carried", &row, cap, &actor));
             }
             new.push((bead, from, to));
         }

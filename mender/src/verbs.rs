@@ -525,8 +525,9 @@ pub fn finish(
     }
 }
 
-const FENCE_LIST: &str = "spira/mend-fences";
 const SUITE_GLOB: &str = "**/test-*.sh";
+
+use lifecycle::mending::FENCE_LIST;
 
 fn numstat(
     w: &dyn World,
@@ -535,17 +536,9 @@ fn numstat(
     to: &str,
 ) -> Result<Vec<(String, u32, u32)>, String> {
     let out = w.git(repo, &["diff", "--numstat", "--no-renames", from, to])?;
-    Ok(out
-        .lines()
-        .filter_map(|l| {
-            let mut f = l.splitn(3, '\t');
-            let (add, del, path) = (f.next()?, f.next()?, f.next()?);
-            Some((
-                path.to_string(),
-                add.parse().unwrap_or(0),
-                del.parse().unwrap_or(0),
-            ))
-        })
+    Ok(lifecycle::mending::numstat_changes(&out)
+        .into_iter()
+        .map(|c| (c.path, c.added, c.deleted))
         .collect())
 }
 
@@ -693,19 +686,15 @@ fn mend(w: &dyn World, spec: &Spec, checks: &str, ask: Option<&str>) -> Reply {
                 .map(|(p, _, _)| p),
         );
     }
-    let fences: Vec<String> = w
+    let fences = w
         .git(
             &spec.repo,
             &["show", &format!("{}:{FENCE_LIST}", spec.base)],
         )
         .map_err(|e| {
             format!("{FENCE_LIST} is not at the round's base, so a mend cannot be assessed: {e}")
-        })?
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(String::from)
-        .collect();
+        })?;
+    let fences = lifecycle::mending::fence_list(&fences);
     let facts = lifecycle::mending::MendFacts {
         changes: changes
             .into_iter()

@@ -583,6 +583,32 @@ pub struct HandFix {
     pub evidence_tip: String,
 }
 
+/// The list of paths a mend may touch only with an ask, as read at the round's base.
+pub const FENCE_LIST: &str = "spira/mend-fences";
+
+pub fn fence_list(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(String::from)
+        .collect()
+}
+
+/// `git diff --numstat --no-renames` output; a binary file counts no lines.
+pub fn numstat_changes(text: &str) -> Vec<FileChange> {
+    text.lines()
+        .filter_map(|l| {
+            let mut f = l.splitn(3, '\t');
+            let (added, deleted, path) = (f.next()?, f.next()?, f.next()?);
+            Some(FileChange {
+                path: path.to_string(),
+                added: added.parse().unwrap_or(0),
+                deleted: deleted.parse().unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
 /// What a `mended` claims and the git facts around it, assembled by the caller from the
 /// members' branches; `assess` is the only judge of them.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
