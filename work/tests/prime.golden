@@ -455,6 +455,12 @@ Use when: Operations persona only.
 Checks:
   - the broker's allow row for your persona names this verb
 
+### work pass-done
+Says this session's pass finished, retained on `persona/<rune>/pass` with the time and the session.
+Use when: A groomer, Mimir or Ops pass is over, whatever its outcome.
+Checks:
+  - the broker's allow row for your persona names this verb
+
 ### work queue
 Runs queue steps.
 Use when: Queue persona only.
