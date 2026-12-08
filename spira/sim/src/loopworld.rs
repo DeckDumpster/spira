@@ -1290,7 +1290,7 @@ fn batcher_abandon(w: &World) -> Result<String, String> {
 }
 
 /// `round withdraw` (`lc_withdraw`): a CERTIFIED member that kept conflicting is delivered and
-/// returned (`batch-ejected`) to REWORK; a member in any other state is left alone.
+/// returned (`batch-conflict`) to REWORK; a member in any other state is left alone.
 fn batcher_withdraw(w: &World, input: &str) -> Result<String, String> {
     let leg: bl::Leg = parse_json(bl::WITHDRAW, input)?;
     let now = w.now();
@@ -1306,7 +1306,7 @@ fn batcher_withdraw(w: &World, input: &str) -> Result<String, String> {
             &leg.bead,
             bl::NAME,
             BeadEventKind::Returned {
-                reason: lifecycle::reason::ReturnedReason::BatchEjected,
+                reason: lifecycle::reason::ReturnedReason::BatchConflict,
             },
         )?;
     }

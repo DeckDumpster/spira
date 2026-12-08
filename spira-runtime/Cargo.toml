@@ -234,6 +234,11 @@ path = "tests/sweep_reclaim_runners.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "batcher_conflict"
+path = "tests/batcher_conflict.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "batcher_cut_blockers"
 path = "tests/batcher_cut_blockers.rs"
 required-features = ["integration"]

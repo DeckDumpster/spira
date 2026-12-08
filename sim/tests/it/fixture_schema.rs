@@ -107,6 +107,7 @@ enum BeadCode {
     NoProgressBackoff,
     OperatorQuestion,
     SupersedeRequest,
+    BatchConflict,
     BatchEjected,
     BatchEjectedRed,
     PushRejected,

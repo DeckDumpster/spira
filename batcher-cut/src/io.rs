@@ -7,6 +7,7 @@
 //! reopen, the priority sort), this seam shells out to lib.sh rather than re-deriving the
 //! same bd/event-log side effects a second time in Rust.
 
+use lifecycle::reason::{GateRedReason, ReturnedReason};
 use spira_config::change_pass;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -2303,6 +2304,71 @@ pub fn lc_land_on_base(env: &Env, repo: &Repo, id: &str, tip: &str, base_sha: &s
     }
 }
 
+/// What a cut saw of a member that did not merge, as git answered it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MergeConflict {
+    pub tip: String,
+    pub base: String,
+    pub landing_ref: String,
+    pub round: String,
+    /// The paths that conflict with `base` alone.
+    pub base_files: Vec<String>,
+    /// The paths that conflict with the round tree as it stood when this member was merged.
+    pub round_files: Vec<String>,
+    /// The members in that tree that touched those paths.
+    pub ahead: Vec<String>,
+}
+
+impl MergeConflict {
+    /// The send-back text; `why` says how long the member has conflicted.
+    pub fn reason(&self, why: &str) -> String {
+        let list =
+            |files: &[&String]| -> String { files.iter().map(|f| format!("- {f}\n")).collect() };
+        let mut out = format!(
+            "Merge conflict: the branch {why}, and was returned from the round being cut, {}.\nTip: {}\nBase: {} ({})\n",
+            self.round, self.tip, self.base, self.landing_ref
+        );
+        let with_base: Vec<&String> = self.base_files.iter().collect();
+        if !with_base.is_empty() {
+            out.push_str(&format!(
+                "\nIt conflicts with the base itself, in:\n{}",
+                list(&with_base)
+            ));
+        }
+        let with_round: Vec<&String> = self
+            .round_files
+            .iter()
+            .filter(|f| !self.base_files.contains(f))
+            .collect();
+        if !with_round.is_empty() {
+            out.push_str(&format!(
+                "\nIt conflicts with members merged ahead of it in the round ({}), in:\n{}",
+                self.ahead.join(", "),
+                list(&with_round)
+            ));
+        }
+        let unlisted = with_base.is_empty() && with_round.is_empty();
+        if unlisted {
+            out.push_str(
+                "\n`git merge` failed, and `git merge-tree` gave no list of conflicting files.\n",
+            );
+        }
+        out.push_str(&format!(
+            "\nRebase onto {}, resolve {}, run `work checks`, then `work submit`.",
+            self.landing_ref,
+            if unlisted {
+                "whatever git reports there"
+            } else {
+                "the files named above"
+            }
+        ));
+        if with_base.is_empty() && !with_round.is_empty() {
+            out.push_str(" If the rebase is clean, the members named above have not landed yet: submit anyway, and a later round merges it again.");
+        }
+        out
+    }
+}
+
 /// Takes a member the batcher withdraws out of the pool on the lifecycle machine (sp-mve9i).
 /// The pool is the machine's CERTIFIED rows alone — bd's reopen no longer keeps a withdrawn
 /// member out of the next round — so the withdrawal is the machine's too, by queue eject's
@@ -2310,6 +2376,36 @@ pub fn lc_land_on_base(env: &Env, repo: &Repo, id: &str, tip: &str, base_sha: &s
 /// submit starts a fresh trial. A member not CERTIFIED there (resubmitted since, already
 /// returned) is left alone; a refusal is said on stderr and never blocks the round.
 pub fn lc_withdraw(env: &Env, id: &str) {
+    withdraw_row(
+        env,
+        id,
+        ReturnedReason::BatchEjected,
+        GateRedReason::SuitesFailed,
+        None,
+    )
+}
+
+/// [`lc_withdraw`] of a member that does not merge: the reason is recorded at the conflicting tip
+/// before the row moves, so no claim can find it returned and unexplained. A row now at another
+/// tip is left alone, and one whose reason cannot be recorded stays in the pool.
+pub fn lc_withdraw_conflict(env: &Env, id: &str, conflict: &MergeConflict, why: &str) {
+    let text = conflict.reason(why);
+    withdraw_row(
+        env,
+        id,
+        ReturnedReason::BatchConflict,
+        GateRedReason::NoRebase,
+        Some((&conflict.tip, &text)),
+    )
+}
+
+fn withdraw_row(
+    env: &Env,
+    id: &str,
+    returned: ReturnedReason,
+    gate_red: GateRedReason,
+    record: Option<(&str, &str)>,
+) {
     let fail = |why: String| {
         eprintln!("batcher: LIFECYCLE: {id} not returned to REWORK on spira-lc: {why}")
     };
@@ -2330,10 +2426,23 @@ pub fn lc_withdraw(env: &Env, id: &str) {
     }) else {
         return fail("show: no version".into());
     };
+    let tip = bead.get("tip").and_then(|t| t.as_str()).unwrap_or("");
+    if let Some((conflicted, text)) = record {
+        if tip != conflicted {
+            return;
+        }
+        if matches!(state.as_str(), "SUBMITTED" | "CERTIFIED") {
+            if let Err(e) = lc_send_back(env, id, tip, text, "batcher") {
+                return fail(format!("send-back: {e}"));
+            }
+            if let Err(e) = bead_note(env, id, text) {
+                eprintln!("batcher: {id} not noted: {e}");
+            }
+        }
+    }
     if state == "SUBMITTED" {
-        let tip = bead.get("tip").and_then(|t| t.as_str()).unwrap_or("");
         let kind =
-            serde_json::json!({"GateRed": {"tip": tip, "reason": "suites-failed"}}).to_string();
+            serde_json::json!({"GateRed": {"tip": tip, "reason": gate_red.as_str()}}).to_string();
         if let Err(e) = lcq(
             env,
             &[
@@ -2394,7 +2503,7 @@ pub fn lc_withdraw(env: &Env, id: &str) {
             "--actor",
             "batcher",
             "--kind",
-            "{\"Returned\":{\"reason\":\"batch-ejected\"}}",
+            &serde_json::json!({"Returned": {"reason": returned.as_str()}}).to_string(),
         ],
     ) {
         fail(format!("Returned: {e}"));
@@ -7889,6 +7998,27 @@ pub fn lifecycle_tests_env(dir: &Path) -> Env {
         },
         commit: Err("no release".into()),
         repo: Err("no release".into()),
+    }
+}
+
+#[cfg(test)]
+mod merge_conflict_tests {
+    use super::MergeConflict;
+
+    #[test_id(t78duab)]
+    #[test]
+    fn a_conflict_git_listed_no_file_for_says_so_and_names_no_files_to_resolve() {
+        let text = MergeConflict {
+            landing_ref: "main".into(),
+            ..Default::default()
+        }
+        .reason("conflicted");
+        assert!(text.contains("gave no list of conflicting files"), "{text}");
+        assert!(!text.contains("files named above"), "{text}");
+        assert!(
+            text.contains("Rebase onto main") && text.contains("`work submit`"),
+            "{text}"
+        );
     }
 }
 

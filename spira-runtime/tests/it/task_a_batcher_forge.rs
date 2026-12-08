@@ -1174,3 +1174,49 @@ fn a_forge_row_stored_mid_corpus_loads_as_idle() {
         );
     }
 }
+
+#[test_id(t7ez7s7)]
+#[test]
+fn a_member_conflicting_two_cuts_running_is_withdrawn_with_what_the_cut_saw_of_it() {
+    use spira_runtime::tasks::a::batcher_local::{Assembled, Leg};
+    let detail = batcher_cut::io::MergeConflict {
+        tip: "t1".into(),
+        base: "b1".into(),
+        base_files: vec!["shared.md".into()],
+        ..Default::default()
+    };
+    let body = serde_json::to_string(&Assembled {
+        conflicts: vec![("dd-a".into(), "t1".into())],
+        details: [("dd-a".to_string(), detail.clone())].into(),
+        ..Assembled::default()
+    })
+    .unwrap();
+    let (mut carry, mut withdrawn) = (Carry::default(), Vec::new());
+    for pool in [
+        vec![certified("dd-a", "t1")],
+        vec![certified("dd-a", "t1"), certified("dd-b", "t2")],
+    ] {
+        let snap = Snapshot {
+            repos: [("deckdumpster".to_string(), repo(pool))].into(),
+            ..idle()
+        };
+        let (cutting, acts) = decide(&carry, &snap);
+        let leg: Leg = acts
+            .iter()
+            .find(|a| a.effect == ASSEMBLE)
+            .map(|a| serde_json::from_str(&a.input).unwrap())
+            .expect("a cut");
+        let (next, acts) = on_outcome(&cutting, ASSEMBLE, true, &body, &leg, NOW);
+        withdrawn.extend(
+            acts.iter()
+                .filter(|a| a.effect == WITHDRAW)
+                .map(|a| serde_json::from_str::<Leg>(&a.input).unwrap()),
+        );
+        carry = next;
+    }
+    assert_eq!(withdrawn.len(), 1, "{withdrawn:?}");
+    assert_eq!(
+        (withdrawn[0].bead.as_str(), &withdrawn[0].conflict),
+        ("dd-a", &detail)
+    );
+}

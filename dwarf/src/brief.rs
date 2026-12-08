@@ -1529,6 +1529,29 @@ mod tests {
         );
     }
 
+    #[test_id(tbnw078)]
+    #[test]
+    fn a_conflict_at_the_claimed_tip_leads_and_an_older_tips_red_is_only_listed() {
+        let sends = [
+            send("gate", 100, "A", "workspace-build exit 4\nold detail"),
+            send(
+                "batcher",
+                200,
+                "B",
+                "Merge conflict: the branch conflicted\n- docs/shared.md",
+            ),
+        ];
+        let b = send_back_brief(&sends, &[], &["B"]);
+        let (lead, earlier) = b.split_once("### Earlier send-backs").expect("both are told");
+        assert!(
+            lead.starts_with("## Sent back — the reason, verbatim")
+                && lead.contains("Merge conflict: the branch conflicted\n- docs/shared.md"),
+            "{b}"
+        );
+        assert!(!lead.contains("workspace-build"), "{b}");
+        assert!(earlier.contains("workspace-build exit 4"), "{b}");
+    }
+
     #[test_id(tdjf7m5)]
     #[test]
     fn a_rework_after_an_accepted_amendment_leads_with_its_reason_and_demotes_the_amendment() {
