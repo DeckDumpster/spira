@@ -7,10 +7,7 @@
 //! (the repository) with the tree it sat in (the gate's worktree), and they never matched.
 
 use crate::SyncCell as Cell;
-use spira_config::bounded::Counted as _;
 use std::collections::BTreeMap;
-use std::io::Write;
-use std::process::Stdio;
 
 use test_plan::{
     build_matrix, coverage_gaps, load_catalogues, orphan_violations, render_markdown,
@@ -105,32 +102,10 @@ fn suites_at(tree: &Tree, rev: &str) -> Result<Vec<SuiteCoverage>, String> {
     if paths.is_empty() {
         return Ok(Vec::new());
     }
-    // batch-job: reads every suite blob in one process; stalls for tens of seconds on a loaded host; hang guard only
-    let mut child = std::process::Command::new("timeout")
-        .arg(crate::GIT_HANG_GUARD_SECS)
-        .arg("git")
-        .arg("-C")
-        .arg(&tree.root)
-        .args(["cat-file", "--batch"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .counted()
-        .spawn()
-        .map_err(|e| format!("git cat-file: {e}"))?;
     let req = paths
         .iter()
         .fold(String::new(), |acc, p| acc + rev + ":" + p + "\n");
-    let mut stdin = child.stdin.take().ok_or("git cat-file: no stdin")?;
-    let writer = std::thread::spawn(move || stdin.write_all(req.as_bytes()));
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("git cat-file: {e}"))?;
-    let _ = writer.join();
-    if !out.status.success() {
-        return Err("git cat-file --batch failed".into());
-    }
-    let buf = out.stdout;
+    let buf = tree.git_fed(&["cat-file", "--batch"], Some(req))?;
     let mut at = 0;
     let mut suites = Vec::new();
     for p in &paths {
@@ -269,6 +244,28 @@ pub fn rules() -> Vec<Box<dyn crate::Rule>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(t4fa867)]
+    #[test]
+    fn a_batch_read_of_the_suites_that_git_cannot_answer_is_kept_as_a_fault() {
+        use std::os::unix::process::ExitStatusExt;
+        let tree = Tree::from_paths(std::path::Path::new("tree"), ["a"], [""; 0]).with_git_run(
+            Box::new(|args| {
+                let listing = args[0] == "ls-tree";
+                Ok(std::process::Output {
+                    status: std::process::ExitStatus::from_raw(if listing { 0 } else { 128 << 8 }),
+                    stdout: b"spira/test-a.sh\n".to_vec(),
+                    stderr: b"fatal: unable to read pack\n".to_vec(),
+                })
+            }),
+        );
+        assert!(suites_at(&tree, "r").is_err());
+        let fault = tree.git_fault().expect("the batch read's failure is kept");
+        assert!(
+            fault.contains("git cat-file --batch") && fault.contains("unable to read pack"),
+            "{fault}"
+        );
+    }
 
     #[test_id(tupmkrs)]
     #[test]

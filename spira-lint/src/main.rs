@@ -1,8 +1,9 @@
 //! spira-lint [--root <dir>] [--only <rule>] [--base <rev>] [--findings <file>] [--deny-list <file>] [--gate-bead <id>]
 //! spira-lint --only inventory --scan <file>
 //!
-//! Exit: 0 clean, 1 any finding, 2 usage, 3 a rule refused to report clean,
-//! 4 the tree could not be walked (git failed) — the tool failed, nothing was linted.
+//! Exit: 0 clean, 1 any finding, 2 usage, 3 a rule refused to report clean, or git says the
+//! current directory is in no work tree, 4 git says the root is not a repository, 75 git could
+//! not answer (not started, killed at a deadline, any other failure) — nothing was judged.
 //!
 //! `--diff <rev>` is `--base <rev>` plus a filter: a finding is reported only when it is on a
 //! line the working tree adds or changes relative to `git merge-base <rev> HEAD`, and a
@@ -37,16 +38,20 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use spira_lint::args::{parse_args, Args, Parsed, USAGE};
-use spira_lint::{all_rules, run, Tree};
+use spira_lint::{all_rules, judge, LintError, Tree};
 
-fn default_root() -> Option<PathBuf> {
-    let out = spira_config::bounded::bounded("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()))
+fn default_root() -> Result<PathBuf, LintError> {
+    spira_lint::git::work_tree_root(|args| {
+        spira_config::bounded::bounded("git")
+            .args(args)
+            .env("LC_ALL", "C")
+            .output()
+    })
+}
+
+fn refuse(e: &LintError, answered: u8) -> ExitCode {
+    eprintln!("spira-lint: {e}");
+    ExitCode::from(e.exit_code(answered))
 }
 
 fn main() -> ExitCode {
@@ -101,9 +106,11 @@ fn real_main() -> ExitCode {
                 return ExitCode::from(2);
             }
         };
-        let root = root
-            .or_else(default_root)
-            .unwrap_or_else(|| PathBuf::from("."));
+        let root = match root.map_or_else(default_root, Ok) {
+            Ok(r) => r,
+            Err(LintError::NotARepo(_)) => PathBuf::from("."),
+            Err(e) => return refuse(&e, 3),
+        };
         let deny_text =
             std::fs::read_to_string(root.join("spira/inventory-deny")).unwrap_or_default();
         let deny = spira_lint::rules::inventory::deny_fragments(&deny_text);
@@ -132,9 +139,9 @@ fn real_main() -> ExitCode {
             return ExitCode::from(2);
         }
     }
-    let Some(root) = root.or_else(default_root) else {
-        eprintln!("spira-lint: not inside a git work tree and no --root given");
-        return ExitCode::from(3);
+    let root = match root.map_or_else(default_root, Ok) {
+        Ok(r) => r,
+        Err(e) => return refuse(&e, 3),
     };
     let tree = match Tree::from_git(&root) {
         Ok(t) => t
@@ -142,16 +149,11 @@ fn real_main() -> ExitCode {
             .with_deny_list(deny_list)
             .with_registry_waived(registry_waived)
             .with_gate_bead(gate_bead),
-        Err(e) => {
-            eprintln!("spira-lint: {e}");
-            return ExitCode::from(4);
-        }
+        Err(e) => return refuse(&e, 4),
     };
     if emit_allow {
         #[allow(clippy::type_complexity)]
-        let (name, render): (&str, fn(&Tree) -> Result<String, spira_lint::LintError>) = match only
-            .as_deref()
-        {
+        let (name, render): (&str, fn(&Tree) -> Result<String, LintError>) = match only.as_deref() {
             Some("call-deadline") => (
                 "call-deadline",
                 spira_lint::rules::call_deadline::render_allow,
@@ -171,18 +173,25 @@ fn real_main() -> ExitCode {
                 spira_lint::rules::state_from_text::render_allow,
             ),
             Some("loop-blocking") => {
-                print!(
-                    "{}",
-                    spira_lint::rules::loop_blocking::render_allow(&tree, "sp-<bead>")
-                );
-                return ExitCode::SUCCESS;
+                let text = spira_lint::rules::loop_blocking::render_allow(&tree, "sp-<bead>");
+                return match tree.answered(text) {
+                    Ok(text) => {
+                        print!("{text}");
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => refuse(&e, 3),
+                };
             }
             _ => {
                 eprintln!("spira-lint: --emit-allow is only supported with --only call-deadline, hash-iter-output, config-key-registered, state-from-text, bdq-read, store-door or loop-blocking\n{USAGE}");
                 return ExitCode::from(2);
             }
         };
-        return match render(&tree) {
+        let rendered = match tree.answered(render(&tree)) {
+            Ok(r) => r,
+            Err(e) => return refuse(&e, 3),
+        };
+        return match rendered {
             Ok(text) => {
                 print!("{text}");
                 ExitCode::SUCCESS
@@ -196,10 +205,7 @@ fn real_main() -> ExitCode {
     let scope = if diff {
         match spira_lint::DiffScope::from_tree(&tree) {
             Ok(s) => Some(s),
-            Err(e) => {
-                eprintln!("spira-lint: {e}");
-                return ExitCode::from(3);
-            }
+            Err(e) => return refuse(&e, 3),
         }
     } else {
         None
@@ -207,7 +213,10 @@ fn real_main() -> ExitCode {
     let (mut findings, mut refused) = (0usize, false);
     let mut controls = Vec::new();
     let mut records = String::new();
-    let results = run(&tree, &rules);
+    let results = match judge(&tree, &rules) {
+        Ok(r) => r,
+        Err(e) => return refuse(&e, 3),
+    };
     for r in &results {
         if let Some((n, unit)) = &r.checked {
             controls.push(format!("fence: {} checked {n} {unit}", r.rule));

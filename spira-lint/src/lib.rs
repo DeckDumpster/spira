@@ -21,6 +21,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub mod args;
+pub mod git;
 pub mod lex;
 pub mod record;
 pub mod rules;
@@ -59,55 +60,58 @@ pub struct Tree {
     registry_waived: bool,
     gate_bead: Vec<String>,
     reader: Option<GitReader>,
+    run: Option<GitRun>,
+    fault: std::sync::Mutex<Option<String>>,
 }
 
 /// A stand-in for spawning git, for unit tests.
 pub type GitReader = Box<dyn Fn(&[&str]) -> Result<Vec<u8>, String> + Send + Sync>;
+
+/// The git process itself, replaced: the seam for the ways it can fail.
+pub type GitRun = Box<dyn Fn(&[&str]) -> std::io::Result<std::process::Output> + Send + Sync>;
 
 impl Tree {
     /// Walk `root` with git: `ls-files` (tracked) and `ls-files --others --exclude-standard`
     /// (untracked, not ignored). Fails when `root` is not a git work tree — a bad root is
     /// indistinguishable from a clean tree, so it is never read as one.
     pub fn from_git(root: &Path) -> Result<Tree, LintError> {
-        let ok = spira_config::bounded::bounded("git")
-            .arg("-C")
-            .arg(root)
-            .args(["rev-parse", "--git-dir"])
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-        if !ok {
-            return Err(LintError::NotARepo(format!(
-                "{} is not a git repository — nothing to scan",
-                root.display()
-            )));
-        }
-        let list = |extra: &[&str]| -> Result<Vec<String>, LintError> {
+        Tree::walk(root, |args| {
             // batch-job: lists the whole tree, which outlasts a 5s call deadline on a loaded box
-            let out = std::process::Command::new("git")
+            std::process::Command::new("git")
                 .arg("-C")
                 .arg(root)
-                .args(["ls-files", "-z"])
-                .args(extra)
+                .args(args)
+                .env("LC_ALL", "C")
                 .counted()
                 .output()
-                .map_err(|e| LintError::NotARepo(format!("git ls-files: {e}")))?;
-            if !out.status.success() {
-                return Err(LintError::NotARepo(format!(
-                    "git ls-files failed ({}): {}",
-                    out.status,
-                    String::from_utf8_lossy(&out.stderr).trim()
-                )));
-            }
+        })
+    }
+
+    /// [`Tree::from_git`], with `run` as git in `root`.
+    pub fn walk(
+        root: &Path,
+        run: impl Fn(&[&str]) -> std::io::Result<std::process::Output>,
+    ) -> Result<Tree, LintError> {
+        let list = |args: &[&str]| -> Result<Vec<String>, LintError> {
+            let out = git::Failed::check(args, None, run(args)).map_err(|f| {
+                if f.says_no_work_tree() {
+                    LintError::NotARepo(format!(
+                        "{} is not a git repository — nothing to scan\n{}",
+                        root.display(),
+                        f.report()
+                    ))
+                } else {
+                    LintError::GitSilent(f.report())
+                }
+            })?;
             Ok(out
-                .stdout
                 .split(|b| *b == 0)
                 .filter(|s| !s.is_empty())
                 .map(|s| String::from_utf8_lossy(s).into_owned())
                 .collect())
         };
-        let tracked = list(&[])?;
-        let others = list(&["--others", "--exclude-standard"])?;
+        let tracked = list(&["ls-files", "-z"])?;
+        let others = list(&["ls-files", "-z", "--others", "--exclude-standard"])?;
         Ok(Tree::from_paths(root, tracked, others))
     }
 
@@ -132,6 +136,8 @@ impl Tree {
             registry_waived: false,
             gate_bead: Vec::new(),
             reader: None,
+            run: None,
+            fault: Default::default(),
         }
     }
 
@@ -177,36 +183,83 @@ impl Tree {
         self
     }
 
-    /// `git -C <root> <args>`'s stdout, or its error.
+    /// The same tree, whose git process is `run`.
+    pub fn with_git_run(mut self, run: GitRun) -> Tree {
+        self.run = Some(run);
+        self
+    }
+
+    /// `concluded`, unless a git read of this tree got no answer: then nothing concluded from it
+    /// stands.
+    pub fn answered<T>(&self, concluded: T) -> Result<T, LintError> {
+        match self.git_fault() {
+            Some(why) => Err(LintError::GitSilent(why)),
+            None => Ok(concluded),
+        }
+    }
+
+    /// `git -C <root> <args>`'s stdout, or its error. A git that could not answer is also kept
+    /// in [`Tree::git_fault`], because a rule may read any error as "no such thing".
     pub fn git(&self, args: &[&str]) -> Result<Vec<u8>, String> {
+        self.git_fed(args, None)
+    }
+
+    /// [`Tree::git`], with `input` on git's stdin.
+    pub fn git_fed(&self, args: &[&str], input: Option<String>) -> Result<Vec<u8>, String> {
         if let Some(r) = &self.reader {
             return r(args);
         }
+        let ran = match &self.run {
+            Some(run) => run(args),
+            None => self.spawn_git(args, input),
+        };
+        git::Failed::check(args, Some(GIT_HANG_GUARD_SECS), ran).map_err(|f| {
+            if !f.says_no() {
+                self.keep_git_fault(&f);
+            }
+            f.brief()
+        })
+    }
+
+    fn spawn_git(
+        &self,
+        args: &[&str],
+        input: Option<String>,
+    ) -> std::io::Result<std::process::Output> {
+        use std::io::Write as _;
+        use std::process::Stdio;
         // batch-job: a local repo read that stalls for tens of seconds on a loaded host; 120 s hang guard
-        let out = std::process::Command::new("timeout")
+        let mut child = std::process::Command::new("timeout")
             .arg(GIT_HANG_GUARD_SECS)
             .arg("git")
             .arg("-C")
             .arg(&self.root)
             .args(args)
+            .env("LC_ALL", "C")
+            .stdin(input.as_ref().map_or_else(Stdio::null, |_| Stdio::piped()))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .counted()
-            .output()
-            .map_err(|e| format!("git {}: {e}", args.join(" ")))?;
-        if out.status.success() {
-            Ok(out.stdout)
-        } else if out.status.code() == Some(124) {
-            Err(format!(
-                "git {}: timed out after {}s",
-                args.join(" "),
-                GIT_HANG_GUARD_SECS
-            ))
-        } else {
-            Err(format!(
-                "git {}: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&out.stderr).trim()
-            ))
+            .spawn()?;
+        // A writer of its own: git fills its stdout before it has read all of its stdin.
+        let writer = child.stdin.take().zip(input).map(|(mut stdin, input)| {
+            std::thread::spawn(move || stdin.write_all(input.as_bytes()))
+        });
+        let out = child.wait_with_output();
+        if let Some(w) = writer {
+            let _ = w.join();
         }
+        out
+    }
+
+    fn keep_git_fault(&self, f: &git::Failed) {
+        let mut kept = self.fault.lock().unwrap_or_else(|e| e.into_inner());
+        kept.get_or_insert_with(|| f.report());
+    }
+
+    /// The first git read of this tree that got no answer. Any verdict reached with one is void.
+    pub fn git_fault(&self) -> Option<String> {
+        self.fault.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// The commit the branch forked from [`Tree::base`]: `git merge-base <base> HEAD`, not the
@@ -328,6 +381,12 @@ pub struct DiffScope {
 
 impl DiffScope {
     pub fn from_tree(tree: &Tree) -> Result<DiffScope, LintError> {
+        let read = DiffScope::read(tree);
+        tree.answered(())?;
+        read
+    }
+
+    fn read(tree: &Tree) -> Result<DiffScope, LintError> {
         let base = tree.base_commit()?;
         let out = tree
             .git(&[
@@ -444,12 +503,13 @@ pub fn render_finding(
     }
 }
 
-/// Why a rule could not produce a verdict. Every variant is a refusal (exit 3), never a
-/// pass.
+/// Why there is no verdict. Every variant is a refusal, never a pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LintError {
     /// The walk could not run.
     NotARepo(String),
+    /// git could not answer, so nothing is known about the tree.
+    GitSilent(String),
     /// Nothing in scope: indistinguishable from a matcher that never fires.
     EmptyScope,
     /// An allow-file line that cannot mean anything.
@@ -462,10 +522,20 @@ pub enum LintError {
     Refused(String),
 }
 
+impl LintError {
+    /// The exit for this refusal where an answered one exits `answered`.
+    pub fn exit_code(&self, answered: u8) -> u8 {
+        match self {
+            LintError::GitSilent(_) => git::COULD_NOT_ANSWER,
+            _ => answered,
+        }
+    }
+}
+
 impl fmt::Display for LintError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            LintError::NotARepo(m) => write!(f, "{m}"),
+            LintError::NotARepo(m) | LintError::GitSilent(m) => write!(f, "{m}"),
             LintError::EmptyScope => write!(f, "no files in scope — refusing to report clean"),
             LintError::BadAllow { file, line, reason } => write!(f, "{file}:{line}: {reason}"),
             LintError::Refused(m) => write!(f, "{m}"),
@@ -1062,6 +1132,12 @@ pub struct RuleResult {
     pub checked: Option<(usize, String)>,
     /// [`Rule::report`], read after the check.
     pub report: Option<String>,
+}
+
+/// [`run`], refused when any of those results was read from a git that did not answer.
+pub fn judge(tree: &Tree, rules: &[Box<dyn Rule>]) -> Result<Vec<RuleResult>, LintError> {
+    let results = run(tree, rules);
+    tree.answered(results)
 }
 
 /// Run `rules` over `tree`, results in `rules`' order. The rules are independent reads of

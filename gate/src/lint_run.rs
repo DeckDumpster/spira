@@ -10,13 +10,14 @@
 //! item is the gate's own variable, which `work checks` sets on every row.
 //!
 //! Exit: the step's own (0 when every finding is inherited), 1 also when it passed with a fence silent, 2 usage, [`NOT_LINTED`]
-//! when an input could not be had, 75 when the tree's spira-lint did not build.
+//! when an input could not be had, 75 when the tree's spira-lint did not build or the step could
+//! not judge the tree.
 
 use spira_config::bounded::Counted as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// spira-lint's own "the tool failed, nothing was linted".
+/// "An input could not be had, nothing was linted."
 pub const NOT_LINTED: i32 = 4;
 const USAGE: &str =
     "usage: gate lint-run --tree <dir> --base <ref> [--bead <id>] [--lint <program>]";
