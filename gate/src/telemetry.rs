@@ -118,6 +118,8 @@ pub struct GateRun {
     pub slowest_step: String,
     /// `<test>:<red|timeout>/<green|red|timeout|unrun>,…` of each test the gate ran once more; empty when none.
     pub reruns: String,
+    /// The gate.log `rebuilt_<phase>=` tokens, space separated; empty, and left out of the row, when none.
+    pub rebuilt: String,
     /// Empty when the trial ran no compile; `read` when every compile reading was taken, else `unreadable`.
     pub compile_meter: String,
     /// Bytes each compile phase wrote to disk, and how much the build directory grew over it; `None`
@@ -173,7 +175,7 @@ pub fn render(ts: &str, host: &str, r: &GateRun) -> Result<String, String> {
     } else {
         &r.branch_type
     };
-    let fields: Vec<(String, Value)> = vec![
+    let mut fields: Vec<(String, Value)> = vec![
         ("repo".into(), s(&r.repo)),
         ("branch".into(), s(&r.branch)),
         ("bead".into(), s(&r.bead)),
@@ -225,6 +227,9 @@ pub fn render(ts: &str, host: &str, r: &GateRun) -> Result<String, String> {
             Value::from(r.test_binaries_linked),
         ),
     ];
+    if !r.rebuilt.is_empty() {
+        fields.push(("rebuilt".into(), s(&r.rebuilt)));
+    }
     tsd::build_row(ts, host, FAMILY, &fields)
 }
 

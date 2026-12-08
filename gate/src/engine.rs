@@ -165,6 +165,8 @@ struct State {
     tools_from: String,
     build_dir: String,
     cold_reason: String,
+    /// What a unit gate's kept build directory compiled anyway, and cargo's reasons.
+    rebuilt: crate::rebuilt::Rebuilt,
     /// The tree certificate (cert.rs) a PASS writes: the merged tree judged, the revision
     /// that carries it, where verdicts live, the harness hash and the suites covered.
     merged_tree: String,
@@ -1537,6 +1539,17 @@ impl<'w, W: World> Trial<'w, W> {
                 Err(e) => return e,
             }
         }
+        if matches!(comp, Composition::Unit { .. })
+            && matches!(
+                crate::telemetry::build_dir_kind(&self.s.build_dir),
+                "warm" | "builder"
+            )
+        {
+            self.s.rebuilt.over = key::digits(ctx.var("SPIRA_GATE_REBUILD_EXPLAIN_SECS"));
+            if !self.s.rebuilt.on() {
+                w.eprint("gate: SPIRA_GATE_REBUILD_EXPLAIN_SECS is not a number of seconds — this gate will not say what it rebuilt");
+            }
+        }
         // THE TOOLS ARE THE TREE'S, PROVABLY (sp-g9f3t): keyed by the tree id the gate tree
         // holds, which must be the merge's.
         let want_tree = w
@@ -1657,6 +1670,7 @@ impl<'w, W: World> Trial<'w, W> {
                     &mut self.s.target_vanished,
                     build_phase,
                     &mut tested,
+                    &mut self.s.rebuilt,
                 )
             };
             let first_env = env(&label, ctx.var("SPIRA_VERDICT_REPEAT_CONSIDERED"));
@@ -2031,6 +2045,7 @@ impl<'w, W: World> Trial<'w, W> {
                         &mut Vec::new(),
                         Some(false),
                         &mut |_| {},
+                        &mut self.s.rebuilt,
                     );
                     base_tiers = take_tiers(w, tiers_file.as_deref());
                     self.s.phases.extend(ph);
@@ -2102,6 +2117,7 @@ impl<'w, W: World> Trial<'w, W> {
                 &mut Vec::new(),
                 None,
                 &mut |_| {},
+                &mut self.s.rebuilt,
             );
             base_tiers = take_tiers(w, tiers_file.as_deref());
             let before_tests = r != 0
@@ -3316,7 +3332,7 @@ impl<'w, W: World> Trial<'w, W> {
             w.append(
                 &self.s.gate_log,
                 &format!(
-                    "{} {} {} waited={}s ran={}s rc={} {}{}{}{}{}{}{}{}{}{}{} test_clock={}s{}{}\n",
+                    "{} {} {} waited={}s ran={}s rc={} {}{}{}{}{}{}{}{}{}{}{} test_clock={}s{}{}{}\n",
                     w.utc(),
                     self.s.repo_name,
                     self.a.branch,
@@ -3359,6 +3375,7 @@ impl<'w, W: World> Trial<'w, W> {
                     } else {
                         format!(" reruns={}", self.s.reruns.join(","))
                     },
+                    self.s.rebuilt.suffix(),
                 ),
             );
             let (red_unit, red_line) = if outcome(vd.status) == "FAIL" && vd.reason == "branch-red"
@@ -3404,6 +3421,7 @@ impl<'w, W: World> Trial<'w, W> {
                 deny_list: self.s.deny_label.clone(),
                 slowest_step,
                 reruns: self.s.reruns.join(","),
+                rebuilt: self.s.rebuilt.suffix().trim_start().to_string(),
                 ..Default::default()
             }
             .with_compile(&self.s.compile);
@@ -3953,6 +3971,7 @@ pub fn run_composed<W: World>(
     vanished: &mut Vec<String>,
     build_phase: Option<bool>,
     tested: &mut dyn FnMut(&str),
+    rebuilt: &mut crate::rebuilt::Rebuilt,
 ) -> (i32, String, Vec<(String, u64)>) {
     vanished.clear();
     let first_state = if comp.suites_off() {
@@ -3985,6 +4004,12 @@ pub fn run_composed<W: World>(
         }
         (rc, out, wall)
     };
+    let verbose = |env: &[(String, String)]| {
+        let mut e = env.to_vec();
+        let (k, v) = crate::rebuilt::VERBOSE;
+        e.push((k.to_string(), v.to_string()));
+        e
+    };
     let mut phases = Vec::new();
     let metered_unit = prefix.is_empty() && matches!(comp, Composition::Unit { .. });
     let report = tree.join(crate::buildtiming::REPORT);
@@ -4003,10 +4028,14 @@ pub fn run_composed<W: World>(
             if timed {
                 w.remove(&report);
             }
-            let ((rc, out, wall), read) =
+            let asked = rebuilt.on().then(|| verbose(env));
+            let ((rc, mut out, wall), read) =
                 crate::compile_meter::metered(w, metered_unit, tree, || {
-                    go("tools", env, t, test_secs)
+                    go("tools", asked.as_deref().unwrap_or(env), t, test_secs)
                 });
+            if asked.is_some() {
+                out = rebuilt.phase(format!("{prefix}tools"), wall, &out);
+            }
             phases.push((format!("{prefix}tools"), wall));
             if metered_unit {
                 compile.add_tools(read);
@@ -4124,6 +4153,7 @@ pub fn run_composed<W: World>(
         None => {
             let (rc, out, wall) = go(first, env, cmd, test_secs);
             phases.push((format!("{prefix}{first}"), wall));
+            rebuilt.fences(prefix, &out);
             if w.signalled()
                 || rc == 124
                 || rc == NOVERDICT
@@ -4231,17 +4261,21 @@ pub fn run_composed<W: World>(
         } else {
             env
         };
+        let asked = (name == "build" && rebuilt.on()).then(|| verbose(step_env));
         let timed = name == "build" && prefix.is_empty();
         if timed {
             w.remove(&report);
         }
         let (ran, read) = crate::compile_meter::metered(w, timed && metered_unit, tree, || {
-            go(name, step_env, &c, test_secs)
+            go(name, asked.as_deref().unwrap_or(step_env), &c, test_secs)
         });
         if timed && metered_unit {
             compile.add_build(read, if c.contains("--no-run") { &ran.1 } else { "" });
         }
-        let (r, o, wall) = ran;
+        let (r, mut o, wall) = ran;
+        if asked.is_some() {
+            o = rebuilt.phase(format!("{prefix}{name}"), wall, &o);
+        }
         let split =
             if name == "test" && prefix.is_empty() && matches!(comp, Composition::Unit { .. }) {
                 parse::test_split(&o, wall)

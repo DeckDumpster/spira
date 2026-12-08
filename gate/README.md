@@ -55,7 +55,7 @@ Config keys it reads include `SPIRA_REPO_MAP`, `SPIRA_GATE_BUDGET`, `SPIRA_GATE_
 `SPIRA_GATE_TIMEOUT`, `SPIRA_GATE_LOCK_WAIT`, `SPIRA_GATE_BUILD_STALL`, `SPIRA_GATE_UNIT_MAX_CRATES`,
 `SPIRA_GATE_TARGET_CAP_MIB`, `SPIRA_GATE_TARGET_ROOT`, `SPIRA_GATE_CPU_QUOTA`, `SPIRA_GATE_LOG`,
 `SPIRA_CERTIFY_PAR`, `SPIRA_VERDICTS`, `SPIRA_VERDICT_TTL`, `SPIRA_TMPFS_SHED_FREE_MIB`,
-`SPIRA_GATE_BUILDER_DIR_WAIT_SECS`, `SPIRA_PATH`, `SPIRA_BUILD_CACHE`, and the unit and
+`SPIRA_GATE_BUILDER_DIR_WAIT_SECS`, `SPIRA_GATE_REBUILD_EXPLAIN_SECS`, `SPIRA_PATH`, `SPIRA_BUILD_CACHE`, and the unit and
 integration test deadlines (`SPIRA_UNIT_TEST_DEADLINE_SECS`, `SPIRA_INTEGRATION_TEST_DEADLINE_SECS` and
 their `_PERIODS` companions). `SPIRA_GATE_BUDGET`, `SPIRA_GATE_DEADLINE`, `SPIRA_GATE_BUILD_STALL`, the cap on
 selected crates and the per-test deadlines have no built-in fallback: a value that is not a number is a
@@ -109,7 +109,7 @@ section), `unitrecord`, `testevents` and `real` (used by [`gate-diag`](../gate-d
 | `<gate worktree>/target/tree-tools/<tree id>/` | The `bin` programs built from one tree, with a `TREE` file holding that tree id. |
 | `<target root>/<gate worktree name>/` | The worktree's build directories (`debug`, `release`, `tree-tools`), which `target/` links to. `<target root>` is `SPIRA_GATE_TARGET_ROOT`, a RAM-backed filesystem. |
 | `<target root>/warm-debug/<repo>/` | Up to two `debug` build directories handed on by finished gates, each with the commit it was built from. |
-| `<run>/gate.log` (or `SPIRA_GATE_LOG`) | One line per gate: time, repo, branch, `waited=`, `ran=`, `rc=`, reason, `compose=`, `phases=<phase>:<secs>,…` (`judge` is each gate judge session's wall, `judge-rerun` the wall of its reruns within it), `tools=`, `test_clock=`, and when they apply `slowest_step=`, `reruns=`, `out=`. |
+| `<run>/gate.log` (or `SPIRA_GATE_LOG`) | One line per gate: time, repo, branch, `waited=`, `ran=`, `rc=`, reason, `compose=`, `phases=<phase>:<secs>,…` (`judge` is each gate judge session's wall, `judge-rerun` the wall of its reruns within it), `tools=`, `test_clock=`, and when they apply `slowest_step=`, `reruns=`, `out=`, and `rebuilt_<phase>=` ([Why a kept directory compiled](#why-a-kept-directory-compiled)). |
 | `<run>/tsd/gate-out-<time>.log` | The whole output of a gate that did not pass, cut to its last mebibyte; the newest 50 are kept. The `out=` field of the log line names it. |
 
 ## How it works
@@ -278,6 +278,21 @@ directory: a cold build is slow, a wrongly warm one is a wrong verdict. A unit g
 `SPIRA_GATE_BUILDER_DIR_WAIT_SECS` for that bead's own session to release its build directory and then builds
 in it; a submitted session's directory is kept from other sessions for its gate. When the directory cannot be
 used the gate says why and builds as it would without one.
+
+#### Why a kept directory compiled
+
+A unit gate whose directory is `warm` or `builder` adds to its `gate.log` line one token for each compile
+longer than `SPIRA_GATE_REBUILD_EXPLAIN_SECS`: each `tools` and `build` phase (the base trial's with their
+`base-` prefix), and the compile inside a fence step that prints a `gate-compile` line (`spawn-tally`).
+
+    rebuilt_<phase>=<secs>s;<reason>=<package>,<package>;<reason>=<package>
+
+A phase that ran more than once is numbered (`rebuilt_build_2=`). `<reason>` is cargo's own, from the `Dirty`
+line of a verbose build with spaces written as `_`: a changed file, a rebuilt dependency, a changed
+environment variable, flags or feature list. `cargo_named_no_reason` lists packages cargo compiled without
+giving one, which it does for a unit it has no earlier build of in that directory, as when two builds ask for
+different features or flags. `cargo_named_no_unit` is a long compile that rebuilt nothing cargo named. The
+gate-run row carries the same tokens, space separated, as `rebuilt`. A `cold` gate's line has none.
 
 With `--release-bins`, a PASS is followed by a release build of the whole workspace in the worktree, and the
 gate prints the `queue land-local … --worktree` command that ships it. The worktree holds the judged tree, so

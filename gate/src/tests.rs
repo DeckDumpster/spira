@@ -273,6 +273,7 @@ fn ctx() -> Ctx {
         ("SPIRA_GATE_JUDGE_DEADLINE_SECS", "45"),
         ("SPIRA_GATE_UNIT_MAX_CRATES", "7"),
         ("SPIRA_GATE_BUILDER_DIR_WAIT_SECS", "120"),
+        ("SPIRA_GATE_REBUILD_EXPLAIN_SECS", "60"),
         ("SPIRA_GATE_TARGET_CAP_MIB", "12288"),
         ("SPIRA_UNIT_TEST_DEADLINE_SECS", "60"),
         ("SPIRA_UNIT_TEST_DEADLINE_PERIODS", "2"),
@@ -552,6 +553,17 @@ impl Fake {
                 o = o
                     .lines()
                     .filter(|l| !integration(l))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+            }
+            // cargo says why it rebuilds only when asked to be verbose
+            if !env
+                .iter()
+                .any(|(k, v)| k == "CARGO_TERM_VERBOSE" && v == "true")
+            {
+                o = o
+                    .lines()
+                    .filter(|l| !l.trim_start().starts_with("Dirty "))
                     .collect::<Vec<_>>()
                     .join("\n");
             }
@@ -10628,4 +10640,121 @@ fn a_trial_with_no_compile_phase_carries_no_byte_fields() {
         meter(&f)
     );
     assert_eq!(f.writes.borrow().len(), 4, "nothing was read");
+}
+
+// ---------------------------------------------------------------- why a kept directory compiled
+
+const DIRTY_BUILD: &str = "       Dirty spira-config v0.1.0 (/t/spira-config): the file `spira-config/src/lib.rs` has changed (1.5s, 1s after last build at 0.5s)
+   Compiling spira-config v0.1.0 (/t/spira-config)
+     Running `rustc --crate-name spira_config`
+       Dirty queue v0.1.0 (/t/queue): the dependency `spira_config` was rebuilt
+   Compiling queue v0.1.0 (/t/queue)
+   Compiling runtime v0.1.0 (/t/runtime)";
+
+const DIRTY_REASONS: &str = "cargo_named_no_reason=runtime;the_dependency_`spira_config`_was_rebuilt=queue;the_file_`spira-config/src/lib.rs`_has_changed=spira-config";
+
+fn dirty_builds(f: &Fake, secs: u64) {
+    f.phase_secs.set(secs);
+    f.unit_runs
+        .borrow_mut()
+        .insert((MERGE_SHA.into(), "build"), (0, DIRTY_BUILD.into()));
+}
+
+fn warm(f: &Fake) {
+    *f.warm_line.borrow_mut() = Some("c0ffee (3 unchanged files aged)".into());
+}
+
+fn token(f: &Fake, key: &str) -> Option<String> {
+    meter(f)
+        .split_whitespace()
+        .find_map(|t| t.strip_prefix(&format!("{key}=")).map(String::from))
+}
+
+#[test_id(tlpp18h)]
+#[test]
+fn a_warm_units_long_build_names_each_rebuilt_package_with_cargos_reason() {
+    let f = unit_fake(&["spira-config/src/lib.rs"]);
+    warm(&f);
+    dirty_builds(&f, 75);
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    let want = format!("75s;{DIRTY_REASONS}");
+    assert_eq!(
+        token(&f, "rebuilt_build"),
+        Some(want.clone()),
+        "{}",
+        meter(&f)
+    );
+    assert_eq!(
+        tsd_row(&f)["rebuilt"],
+        format!("rebuilt_build={want}"),
+        "{}",
+        meter(&f)
+    );
+}
+
+#[test_id(t2j7pg2)]
+#[test]
+fn a_warm_units_long_tools_build_is_explained_under_the_tools_phase() {
+    let f = tree_tools_unit_fake();
+    warm(&f);
+    dirty_builds(&f, 75);
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert_eq!(
+        token(&f, "rebuilt_tools"),
+        Some(format!("75s;{DIRTY_REASONS}")),
+        "{}",
+        gate_log(&f)
+    );
+}
+
+#[test_id(tjq4omp)]
+#[test]
+fn a_unit_in_its_builders_directory_explains_its_long_build() {
+    let f = builder_fake();
+    dirty_builds(&f, 75);
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert!(meter(&f).contains(" build_dir=builder "), "{}", meter(&f));
+    assert_eq!(
+        token(&f, "rebuilt_build"),
+        Some(format!("75s;{DIRTY_REASONS}")),
+        "{}",
+        meter(&f)
+    );
+}
+
+#[test_id(tndc1ax)]
+#[test]
+fn a_long_compile_inside_a_fence_step_is_explained_under_the_steps_name() {
+    let f = unit_fake(&["spira-config/src/lib.rs"]);
+    warm(&f);
+    f.runs.borrow_mut().insert(
+        MERGE_SHA.into(),
+        (0, "gate-compile spawn-tally secs=75 units=why=gate".into()),
+    );
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert_eq!(
+        token(&f, "rebuilt_spawn-tally"),
+        Some("75s;why=gate".into()),
+        "{}",
+        meter(&f)
+    );
+}
+
+#[test_id(tr22nrr)]
+#[test]
+fn a_cold_unit_and_a_warm_one_within_the_threshold_write_no_explanation() {
+    let cold = unit_fake(&["spira-config/src/lib.rs"]);
+    dirty_builds(&cold, 75);
+    let quick = unit_fake(&["spira-config/src/lib.rs"]);
+    warm(&quick);
+    dirty_builds(&quick, 60);
+    let raised = unit_fake(&["spira-config/src/lib.rs"]);
+    raised.put_var("SPIRA_GATE_REBUILD_EXPLAIN_SECS", "100");
+    warm(&raised);
+    dirty_builds(&raised, 75);
+    for f in [&cold, &quick, &raised] {
+        assert_eq!(f.run(), PASS, "{}", f.stderr());
+        assert!(!meter(f).contains("rebuilt_"), "{}", meter(f));
+        assert!(tsd_row(f).get("rebuilt").is_none());
+    }
 }
