@@ -8,7 +8,8 @@
 //! open at the cut, when one was. A cut while waiting for the store's writer goes on with
 //! `held_by=`, the job holding it (`-` for none), and a hold of the writer past the threshold is
 //! its own line, shape `WRITER-HOLD`, naming the holder. The caller is the peer's `/proc/<pid>/comm`, never its cmdline.
-//! A line for work begun while the service was starting or draining ends `restart=1`, which raises no alarm.
+//! A line for work begun while the service was starting or draining ends `restart=1`, and one for work
+//! run while the content store could not be reached carries `content_store_unreachable=1`; neither raises an alarm.
 //! `stats_json` is the per-verb and per-caller counter of what this process has served.
 
 use std::cell::RefCell;
@@ -17,6 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use spira_store::lc_call::{CONTENT_UNREACHABLE_MARK, RESTART_MARK};
 use state_store::phases::{Phase, WriterHold};
 
 thread_local! {
@@ -319,9 +321,7 @@ pub fn restarting_at(at: Instant) -> bool {
 
 /// [`restarting_at`] the start of something that took `took` and has just ended.
 fn began_restarting(took: Duration) -> bool {
-    Instant::now()
-        .checked_sub(took)
-        .is_some_and(restarting_at)
+    Instant::now().checked_sub(took).is_some_and(restarting_at)
 }
 
 /// The verb a request's line carries.
@@ -348,6 +348,8 @@ pub struct Ending<'a> {
     pub waited: Option<Duration>,
     /// The service was starting or draining when the request was made.
     pub restart: bool,
+    /// The request's content work ran while the content store could not be reached.
+    pub content_unreachable: bool,
 }
 
 pub fn request_done(
@@ -383,6 +385,7 @@ pub fn request_done(
         .waited
         .map(|w| format!("\twaited_ms={}", w.as_millis()))
         .unwrap_or_default();
+    let waited = format!("{waited}{}", unreachable_field(ending.content_unreachable));
     if ending.cut {
         let logged = match ending.open {
             Some(open) => format!("{logged}@{open}"),
@@ -1014,7 +1017,22 @@ pub fn line(epoch: i64, verb: &str, caller: &str, took: Duration, sql: &str) -> 
     )
 }
 
+fn unreachable_field(unreachable: bool) -> String {
+    if unreachable {
+        format!("\t{CONTENT_UNREACHABLE_MARK}")
+    } else {
+        String::new()
+    }
+}
+
 pub fn record(took: Duration, sql: &str) {
+    record_statement(took, sql, false);
+}
+
+/// A statement's line; `lost` when its connection was lost under it.
+pub fn record_statement(took: Duration, sql: &str, lost: bool) {
+    let unreachable =
+        lost || state_store::phases::current().is_some_and(|r| r.content_unreachable());
     let verb = VERB.with(|v| v.borrow().clone());
     if limits().is_some_and(|l| l.waits(&verb)) {
         return;
@@ -1030,21 +1048,17 @@ pub fn record(took: Duration, sql: &str) {
     } else {
         caller
     };
-    append(took, &verb, &caller, sql);
+    append_with(
+        took,
+        &verb,
+        &caller,
+        sql,
+        &unreachable_field(unreachable),
+        began_restarting(took),
+    );
 }
 
-fn append(took: Duration, verb: &str, caller: &str, sql: &str) {
-    append_with(took, verb, caller, sql, "", began_restarting(took));
-}
-
-fn append_with(
-    took: Duration,
-    verb: &str,
-    caller: &str,
-    sql: &str,
-    fields: &str,
-    restart: bool,
-) {
+fn append_with(took: Duration, verb: &str, caller: &str, sql: &str, fields: &str, restart: bool) {
     let limit = match threshold() {
         Ok(t) => t,
         Err(e) => {
@@ -1062,9 +1076,9 @@ fn append_with(
 fn write_stamped(l: &str, restart: bool) {
     let Some(path) = log_path() else { return };
     let mark = if restart {
-        "\trestart=1"
+        format!("\t{RESTART_MARK}")
     } else {
-        ""
+        String::new()
     };
     crate::disk::log_line(&path, format!("{}{mark}\n", l.trim_end_matches('\n')));
 }
@@ -1405,6 +1419,25 @@ mod tests {
             "ops-view",
             "an unknown argument is no new label"
         );
+    }
+
+    #[test_id(tuv9a62)]
+    #[test]
+    fn a_slow_statement_of_a_request_marked_unreachable_carries_the_mark() {
+        let dir = testkit::TempDir::new("slow-marked-statement");
+        let log = dir.join("slow.log");
+        let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
+        let rec = std::sync::Arc::new(state_store::phases::Recorder::default());
+        let _tracking = state_store::phases::track_scoped(rec.clone());
+        record(Duration::from_millis(3000), "SELECT 1");
+        rec.note_content_unreachable();
+        record(Duration::from_millis(3000), "SELECT 2");
+        let text = std::fs::read_to_string(&log).unwrap();
+        let marked: Vec<bool> = text
+            .lines()
+            .map(|l| l.ends_with("\tcontent_store_unreachable=1"))
+            .collect();
+        assert_eq!(marked, [false, true], "{text}");
     }
 
     #[test_id(tg0jzvd)]
@@ -2163,6 +2196,7 @@ mod tests {
             holder,
             waited: None,
             restart: false,
+            content_unreachable: false,
         };
         request_done(
             "journal",

@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value};
 
 use crate::db::ScriptFailure;
+use crate::reach::Reach;
 
 const IO_TIMEOUT: Duration = Duration::from_secs(12); // batch-job: spira-lc requests queue behind a loaded Dolt in the round VM
 const IDLE_PING_AFTER: Duration = Duration::from_secs(30);
@@ -39,6 +40,7 @@ pub struct Wire {
     /// When the next answer is given up, however much of it has arrived.
     until: Option<Instant>,
     last_used: Instant,
+    lost: bool,
 }
 
 fn cannot(msg: impl std::fmt::Display) -> ScriptFailure {
@@ -64,14 +66,20 @@ impl Wire {
         password: &str,
         database: Option<&str>,
         io: Duration,
+        reach: &Reach,
     ) -> Result<Self, ScriptFailure> {
+        // No socket is the store unreachable; a greeting this client cannot read is not.
+        let gone = |e: ScriptFailure| {
+            reach.lost();
+            e
+        };
         let addr = (host, port)
             .to_socket_addrs()
-            .map_err(|e| cannot(format!("resolving {host}:{port}: {e}")))?
+            .map_err(|e| gone(cannot(format!("resolving {host}:{port}: {e}"))))?
             .next()
-            .ok_or_else(|| cannot(format!("{host}:{port} resolves to nothing")))?;
+            .ok_or_else(|| gone(cannot(format!("{host}:{port} resolves to nothing"))))?;
         let stream = TcpStream::connect_timeout(&addr, IO_TIMEOUT)
-            .map_err(|e| cannot(format!("connecting to {host}:{port}: {e}")))?;
+            .map_err(|e| gone(cannot(format!("connecting to {host}:{port}: {e}"))))?;
         stream.set_read_timeout(Some(io)).map_err(cannot)?;
         stream.set_write_timeout(Some(io)).map_err(cannot)?;
         let _ = stream.set_nodelay(true);
@@ -80,8 +88,14 @@ impl Wire {
             io,
             until: None,
             last_used: Instant::now(),
+            lost: false,
         };
-        wire.handshake(user, password, database)?;
+        wire.handshake(user, password, database).inspect_err(|e| {
+            let silent = matches!(e, ScriptFailure::CannotTell(m) if m == crate::db::DEADLINE_MESSAGE);
+            if wire.lost || silent {
+                reach.lost();
+            }
+        })?;
         Ok(wire)
     }
 
@@ -111,6 +125,11 @@ impl Wire {
             }
         }
         Ok(())
+    }
+
+    /// Reading or writing the socket failed for something other than its time limit.
+    pub fn lost(&self) -> bool {
+        self.lost
     }
 
     pub fn idle_too_long(&self) -> bool {
@@ -274,6 +293,12 @@ impl Wire {
         }
     }
 
+    fn io_failed(&mut self, what: &str, e: std::io::Error) -> ScriptFailure {
+        use std::io::ErrorKind::{TimedOut, WouldBlock};
+        self.lost |= !matches!(e.kind(), WouldBlock | TimedOut);
+        io_failure(what, e)
+    }
+
     fn write_packet(&mut self, mut seq: u8, payload: &[u8]) -> Result<(), ScriptFailure> {
         const MAX: usize = 0xff_ffff;
         let mut buf = Vec::with_capacity(payload.len() + 8);
@@ -292,7 +317,7 @@ impl Wire {
         self.stream
             .write_all(&buf)
             .and_then(|_| self.stream.flush())
-            .map_err(|e| cannot(format!("writing to server: {e}")))
+            .map_err(|e| self.io_failed("writing to server", e))
     }
 
     fn read_packet(&mut self) -> Result<(u8, Vec<u8>), ScriptFailure> {
@@ -300,12 +325,12 @@ impl Wire {
         loop {
             let mut head = [0u8; 4];
             self.fill(&mut head)
-                .map_err(|e| io_failure("reading from server", e))?;
+                .map_err(|e| self.io_failed("reading from server", e))?;
             let len = head[0] as usize | (head[1] as usize) << 8 | (head[2] as usize) << 16;
             let start = out.len();
             out.resize(start + len, 0);
             self.fill(&mut out[start..])
-                .map_err(|e| io_failure("reading from server", e))?;
+                .map_err(|e| self.io_failed("reading from server", e))?;
             if len < 0xff_ffff {
                 return Ok((head[3], out));
             }
@@ -564,6 +589,7 @@ mod tests {
                 io: Duration::from_secs(10),
                 until: None,
                 last_used: Instant::now(),
+                lost: false,
             };
             assert!(wire.limit(Some(Instant::now() + Duration::from_millis(20)))); // clock-safe: the limit under test is a monotonic instant
             let _ = done_tx.send(wire.exec("SELECT c").is_err());

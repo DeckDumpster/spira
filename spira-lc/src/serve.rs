@@ -145,7 +145,8 @@ pub(crate) fn pinned_deadlines() -> Result<Deadlines, String> {
 }
 
 enum Entry {
-    InFlight,
+    /// Holds the working send's recorder, whose observations a re-send waiting on it shares.
+    InFlight(Option<Arc<state_store::phases::Recorder>>),
     Done(Answer, Instant),
 }
 
@@ -398,9 +399,14 @@ impl Ledger {
                     }
                     return Ok(Some(ans));
                 }
-                Some(Entry::InFlight) => {
+                Some(Entry::InFlight(first)) => {
                     let left = end.saturating_duration_since(Instant::now());
                     if left.is_zero() {
+                        if first.as_ref().is_some_and(|r| r.content_unreachable()) {
+                            if let Some(this) = phases::current() {
+                                this.note_content_unreachable();
+                            }
+                        }
                         return Err(NoAnswer::Timeout);
                     }
                     #[cfg(test)]
@@ -413,7 +419,7 @@ impl Ledger {
                         .0;
                 }
                 None => {
-                    slots.insert(id.to_string(), Entry::InFlight);
+                    slots.insert(id.to_string(), Entry::InFlight(phases::current()));
                     return Ok(None);
                 }
             }
@@ -1765,7 +1771,9 @@ pub(crate) fn call_request(
         Some(id) => {
             let _tracking = state_store::phases::track_scoped(Arc::clone(&recorder));
             let mut handed_out = false;
-            let answer = door.ledger.answer_in_time(&id, wait, &mut handed_out, run);
+            let answer = door
+                .ledger
+                .answer_in_time(&id, wait, &mut handed_out, run);
             resent = !handed_out;
             answer
         }
@@ -1947,6 +1955,7 @@ pub(crate) fn count_answer(called: &Called, answered: Duration) {
         holder: called.cut_holder.clone(),
         waited,
         restart: crate::slow::restarting_at(called.read_at),
+        content_unreachable: called.recorder.content_unreachable(),
     };
     crate::slow::request_done(
         measured,

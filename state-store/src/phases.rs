@@ -136,6 +136,7 @@ struct Inner {
     content_max: Duration,
     content_max_shape: String,
     read_prefixes: std::collections::BTreeSet<String>,
+    content_unreachable: bool,
 }
 
 /// What a request recorded; shared between the worker thread and the one that answers.
@@ -193,6 +194,15 @@ impl Recorder {
     /// The prefix of each key the request read, by [`key_prefix`], each once.
     pub fn read_prefixes(&self) -> Vec<String> {
         self.inner().read_prefixes.iter().cloned().collect()
+    }
+
+    /// The request's content work ran while the content store could not be reached.
+    pub fn note_content_unreachable(&self) {
+        self.inner().content_unreachable = true;
+    }
+
+    pub fn content_unreachable(&self) -> bool {
+        self.inner().content_unreachable
     }
 
     pub fn snapshot(&self) -> Snapshot {

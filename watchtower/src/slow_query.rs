@@ -4,12 +4,12 @@
 //! `REQUEST-CUT` like that stays a cut and is named a stall. Only lines past the saved
 //! offset are read, so new slow lines are reported on the pass that sees them; the incident
 //! reference is fixed, so one slow store is one incident however many statements it slows.
-//! A `restart=1` line is a restart's accepted downtime and is not read. A caller whose retry budget
+//! A line carrying one of [`UNALARMED_MARKS`] is not read. A caller whose retry budget
 //! ran out says so over OTLP ([`BUDGET_SPENT_SERIES`]), and is part of the same incident.
 
 use crate::incident::{self, Finding};
 use crate::log::log;
-use spira_store::lc_call::BUDGET_SPENT_SERIES;
+use spira_store::lc_call::{BUDGET_SPENT_SERIES, UNALARMED_MARKS};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -42,7 +42,7 @@ pub fn group(text: &str) -> Vec<Shape> {
     let mut by: BTreeMap<String, Shape> = BTreeMap::new();
     for l in text.lines() {
         let f: Vec<&str> = l.split('\t').collect();
-        if f.contains(&"restart=1") {
+        if f.iter().any(|x| UNALARMED_MARKS.contains(x)) {
             continue;
         }
         let (verb, caller, ms, shape) = match f[..] {
@@ -815,6 +815,15 @@ mod tests {
     #[test]
     fn a_window_of_only_restart_lines_raises_and_files_nothing() {
         let got = filed_for("1\tlist-duties\tspira-runtime\t1000\tREQUEST-CUT\twaited_ms=1000\trestart=1\n2\tlist-duties\tspira-runtime\t1391\tREQUEST\twaited_ms=1390\trestart=1\n");
+        assert_eq!(got, "");
+    }
+
+    #[test_id(tf9hhrz)]
+    #[test]
+    fn a_line_cut_while_the_content_store_was_unreachable_raises_nothing() {
+        let got = filed_for(
+            "1\tcontent:list@content_wait\tspira-runtime\t1000\tREQUEST-CUT\twaited_ms=0\tcontent_store_unreachable=1\n2\tshow\td\t1100\tSELECT a\tcontent_store_unreachable=1\n",
+        );
         assert_eq!(got, "");
     }
 
