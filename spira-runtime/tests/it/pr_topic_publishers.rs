@@ -190,11 +190,13 @@ fn a_batch_prs_deliveries_publish_opened_red_green_and_merged_once_each_by_queue
 }
 
 fn options(socket: &std::path::Path) -> Options {
-    Options::new(
+    let mut options = Options::new(
         socket,
         Arc::new(VirtualClock::new(0)),
         Box::new(SeededRng::new(1)),
-    )
+    );
+    options.connect_deadline = std::time::Duration::from_secs(30);
+    options
 }
 
 /// The service's effects with the pr/# publisher on `broker`.

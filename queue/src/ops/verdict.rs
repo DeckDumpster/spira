@@ -530,10 +530,13 @@ fn settle_locked(w: &World, c: &Ctx, path: &Path) -> (i32, String) {
     }
     let rc = match normalize_status(first_line(&out)) {
         "green" => {
-            if !w
-                .lib
-                .push(path, &remote, &format!("{head}:refs/heads/{forge_branch}"))
-            {
+            if !super::push(
+                w,
+                name,
+                path,
+                &remote,
+                &format!("{head}:refs/heads/{forge_branch}"),
+            ) {
                 w.err(format!(
                     "verdict {name}: publish PR {pr} green but {remote}/{forge_branch} would not fast-forward — something moved it; leaving the record for a hand look"
                 ));
@@ -2731,10 +2734,17 @@ fn judged(w: &World, c: &Ctx, b: &Batch, judgement: &str, out: &str, bo: &str) -
                 failed = true;
                 continue;
             }
-            if let Err(e) = w
-                .git
-                .move_branch(b.path, &c.s.run, &m.id, &head, &head, &status)
-            {
+            let moved = super::saying(
+                w,
+                name,
+                b.path,
+                &format!("refs/heads/spira/{}", m.id),
+                || {
+                    w.git
+                        .move_branch(b.path, &c.s.run, &m.id, &head, &head, &status)
+                },
+            );
+            if let Err(e) = moved {
                 w.err(format!(
                     "verdict {name}: {}'s worktree is not at {head}: {e}",
                     m.id

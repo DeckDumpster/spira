@@ -260,6 +260,7 @@ fn a_quiet_tick_of_each_task_that_read_the_store_every_tick_never_reaches_its_so
         wiki: "",
         identity_projects: "",
         work: dir.path().join("sift"),
+        refs: &spira_pub::refs::RefBus::off(),
     };
 
     let map = dir.path().join("repos");

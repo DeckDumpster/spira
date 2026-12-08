@@ -301,7 +301,9 @@ pub fn stage(
     let head = w.git.rev_parse(&wt, "HEAD").unwrap_or_default();
 
     let branch = branch_of(&batch);
-    if !w.git.branch_set(&path, &branch, &head, true) {
+    if !super::saying(w, &c.r.name, &path, &format!("refs/heads/{branch}"), || {
+        w.git.branch_set(&path, &branch, &head, true)
+    }) {
         w.err(format!(
             "queue {label}: cannot name the staged head {head} as {branch} for the fences"
         ));

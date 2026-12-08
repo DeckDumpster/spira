@@ -3,7 +3,8 @@
 
 use std::collections::VecDeque;
 use std::io::ErrorKind;
-use std::os::unix::net::UnixDatagram;
+use std::net::Shutdown;
+use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -312,6 +313,33 @@ pub fn retained(socket: &Path, filter: &str) -> Vec<(String, String)> {
         ));
         deadline = std::time::Instant::now() + FAILSAFE;
     }
+}
+
+/// A path at `socket` to `broker` on which each connection is carried only after `delay`.
+pub fn slow_path(broker: &Path, socket: &Path, delay: Duration) {
+    let listener = UnixListener::bind(socket).expect("bind the slow path");
+    let broker = broker.to_path_buf();
+    std::thread::spawn(move || {
+        for client in listener.incoming().map_while(Result::ok) {
+            let broker = broker.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(delay); // clock-safe: the lateness under test, set against a real socket deadline; each outcome is then waited on by signal
+                let server = UnixStream::connect(&broker).expect("reach the broker");
+                let (mut up_from, mut up_to) = (
+                    client.try_clone().expect("clone the client"),
+                    server.try_clone().expect("clone the server"),
+                );
+                // A client that gave up while the connection waited ends either copy with an error.
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut up_from, &mut up_to);
+                    let _ = up_to.shutdown(Shutdown::Write);
+                });
+                let (mut down_from, mut down_to) = (server, client);
+                let _ = std::io::copy(&mut down_from, &mut down_to);
+                let _ = down_to.shutdown(Shutdown::Write);
+            });
+        }
+    });
 }
 
 pub struct Broker {

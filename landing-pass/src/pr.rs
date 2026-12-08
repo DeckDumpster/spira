@@ -39,6 +39,7 @@ pub struct PrPass<'a> {
     pub tools: &'a dyn PrTools,
     pub files: &'a Files,
     pub out: &'a Reporter,
+    pub refs: &'a spira_pub::refs::RefBus,
     /// The LIFECYCLE: lines this pass printed on stderr (kept for tests).
     pub loud: std::cell::RefCell<Vec<String>>,
 }
@@ -105,7 +106,7 @@ impl<'a> PrPass<'a> {
         };
         if let Some(rem) = &r.base_remote {
             if fetched.insert(r.path.clone()) {
-                self.git.fetch(&r.path, rem);
+                crate::ref_moves::fetching(self.git, self.refs, name, &r.path, rem, &r.base_branch);
             }
         }
         let refs = self.git.spira_refs(&r.path);
@@ -224,6 +225,7 @@ impl<'a> PrPass<'a> {
                 beads: self.beads,
                 tools: self.land_tools,
                 files: self.files,
+                refs: self.refs,
                 pr_refresh_max: self.s.pr_refresh_max,
                 log: &|m: &str| self.log(&format!("landing-pass {name}: {m}")),
             };

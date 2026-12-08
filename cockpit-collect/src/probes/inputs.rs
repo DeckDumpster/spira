@@ -58,7 +58,7 @@ pub fn units_settling(now: i64) -> bool {
 pub struct Inputs(DefaultHasher, Option<Vec<PathBuf>>);
 
 impl Inputs {
-    /// Inputs that keep the path of each file, directory and ref they are given, for what wakes a reader.
+    /// Inputs that keep the path of each file and directory they are given, for what wakes a reader.
     pub fn recording() -> Inputs {
         Inputs(DefaultHasher::new(), Some(vec![]))
     }
@@ -167,8 +167,8 @@ impl Inputs {
         }
     }
 
+    /// A key only: a reader is woken by the `ref/` topics, so a recording keeps no ref path.
     pub fn refs(&mut self, repo: &Path) {
-        self.note(spira_config::git_refs::all_ref_watch_paths(repo));
         self.derived(|| spira_config::git_refs::refs_digest(repo));
     }
 
@@ -232,7 +232,7 @@ pub fn key_of(name: &str, live_hold: i64) -> Option<Key> {
     Some(i.key(max_age(name)))
 }
 
-/// Every file, directory and ref directory the library probes `names` key on: what changes
+/// Every file and directory the library probes `names` key on: what changes
 /// them is what can change an answer. A probe that is never held names none.
 pub fn watched_paths(names: &[&str]) -> Vec<PathBuf> {
     let mut all: Vec<PathBuf> = names

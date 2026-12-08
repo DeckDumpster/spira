@@ -248,7 +248,7 @@ pub fn to_forge(w: &World, repo: Option<&str>) -> i32 {
         }
     }
 
-    if let Err(why) = w.git.fetch(&path, &remote, &fbranch) {
+    if let Err(why) = super::fetch(w, &c.r.name, &path, &remote, &fbranch) {
         w.err(format!(
             "queue to-forge: could not fetch {remote}/{fbranch} to verify: {why}"
         ));
@@ -284,7 +284,7 @@ pub fn to_forge(w: &World, repo: Option<&str>) -> i32 {
         return FAIL;
     }
     let archive = format!("refs/archive/{base}");
-    let _ = w.git.update_ref(&path, &archive, &ls_, None);
+    let _ = super::move_ref(w, &name, &path, &archive, &ls_, None);
     let _ = w.git.branch_delete(&path, &base);
     w.lib.notify(
         &c.s.mailbox,
@@ -357,7 +357,7 @@ pub fn to_local(w: &World, repo: Option<&str>) -> i32 {
     if refuse_in_delivery(w, "to-local", &c, &path).is_err() {
         return FAIL;
     }
-    if let Err(why) = w.git.fetch(&path, &remote, &fbranch) {
+    if let Err(why) = super::fetch(w, &c.r.name, &path, &remote, &fbranch) {
         w.err(format!(
             "queue to-local: could not fetch {remote}/{fbranch}: {why}"
         ));
@@ -379,7 +379,14 @@ pub fn to_local(w: &World, repo: Option<&str>) -> i32 {
             return FAIL;
         }
     }
-    if !w.git.branch_set(&path, &new_base, &forge_sha, false) {
+    let created = super::saying(
+        w,
+        &c.r.name,
+        &path,
+        &format!("refs/heads/{new_base}"),
+        || w.git.branch_set(&path, &new_base, &forge_sha, false),
+    );
+    if !created {
         w.err(format!(
             "queue to-local: could not create {new_base} at {forge_sha}"
         ));

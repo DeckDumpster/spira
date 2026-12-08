@@ -1156,6 +1156,7 @@ const RUNTIME_STANDALONE_TESTS: &[&str] = &[
     "persona_ops_brief",
     "publish_observe_open_prs",
     "queue_step_observe_carry",
+    "ref_wakes",
     "sentinel_call_own_account",
     "sentinel_call_quiet_observe",
     "sentinel_pass_quiet_observe",

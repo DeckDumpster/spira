@@ -41,11 +41,12 @@ fn service(dir: &Path, broker: &Broker) -> Arc<Effects> {
         world,
         ..Default::default()
     };
-    let options = Options::new(
+    let mut options = Options::new(
         broker.socket(),
         Arc::new(VirtualClock::new(0)),
         Box::new(SeededRng::new(1)),
     );
+    options.connect_deadline = FAILSAFE;
     assert!(fx
         .watch_topics
         .set(Some(WatchTopics::new(

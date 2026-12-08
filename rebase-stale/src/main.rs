@@ -19,7 +19,8 @@ use std::time::Duration;
 use rebase_stale::branch::{self, BranchConfig};
 use rebase_stale::engine::{self, Config};
 use rebase_stale::resolve::Rules;
-use rebase_stale::seam::LibSeam;
+use rebase_stale::said::said;
+use rebase_stale::seam::{LibSeam, Seam};
 use spira_config::process::cfg;
 
 fn die2(msg: &str) -> ExitCode {
@@ -76,6 +77,16 @@ fn cmd_rebase_branch(args: Vec<String>) -> ExitCode {
     println!("{}", r.conflicts);
     println!("{}", r.refused_reason);
     ExitCode::from(1)
+}
+
+/// The repository a detached run's bead is in, by name and checkout.
+fn bead_repo(repo_arg: Option<&str>, seam: &LibSeam) -> Option<(String, PathBuf)> {
+    let name = repo_arg
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+        .or_else(|| seam.home_repo().ok())?;
+    let path = seam.repo(&name).ok()?.path;
+    Some((name, path))
 }
 
 /// `recut-onto <branch> <onto> <repo> <name>` — lib.sh `recut_onto`'s shim target. Always
@@ -162,7 +173,14 @@ fn dispatch() -> ExitCode {
     };
     let seam = LibSeam::new(home, lc, PathBuf::from(queue), run.clone());
     let rules = Rules::standard(Some(run.join("rebase-stale.target")));
-    let r = engine::run(&id, repo_arg.as_deref(), &config, &seam, &rules);
+    let run_engine = || engine::run(&id, repo_arg.as_deref(), &config, &seam, &rules);
+    let r = match bead_repo(repo_arg.as_deref(), &seam) {
+        Some((name, path)) => {
+            let refs = spira_pub::refs::RefBus::configured("rebase-stale");
+            said(&refs, &name, &path, &id, run_engine)
+        }
+        None => run_engine(),
+    };
     if let Some(s) = r.stdout {
         println!("{s}");
     }

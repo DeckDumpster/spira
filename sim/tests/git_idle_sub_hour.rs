@@ -42,12 +42,18 @@ fn the_sub_hour_observes_run_no_git_over_an_idle_hour_and_a_moved_ref_wakes_only
     let extra = spira_config::release_env::child_path_env_for_process().unwrap();
     Command::new("bash").args(["-c", "true"]).envs(extra).output().unwrap();
     assert_eq!(started(&f, "bash"), 1, "a bash started the way a probe starts one is counted");
-    let (warm, idle) = (START + HOUR, START + 2 * HOUR);
+    let warm = START + 5 * MINUTE;
+    let idle = warm + HOUR;
+    // The shortest gaps, in turn, after which each move has been read.
+    let landed = idle + 11 * MINUTE;
+    let forged = landed + 2 * MINUTE;
+    let noted = forged + 2 * MINUTE;
+    let end = noted + 8 * MINUTE;
     let unsent_passes = |f: &Fixture| f.seen.lock().unwrap().iter().filter(|(n, _)| n == "cockpit-tier-600s.observe").count();
     let (mut passes_at_warm, mut passes_at_idle) = (0, 0);
     let (mut shells_at_warm, mut shells_at_idle) = (0, 0);
     let mut at_new_ref = 0;
-    let marks = [warm, idle, idle + 16 * MINUTE, idle + 32 * MINUTE, idle + 43 * MINUTE, idle + 54 * MINUTE];
+    let marks = [warm, idle, landed, forged, noted, end];
     let (mut at_warm, mut at_idle) = (0, 0);
     let ensures = |f: &Fixture| f.units.calls().iter().filter(|c| *c == &format!("start {ENSURE_UNIT}")).count();
     let (mut ensures_at_warm, mut ensures_at_idle, mut ensures_after_touch) = (0, 0, 0);
@@ -68,8 +74,9 @@ fn the_sub_hour_observes_run_no_git_over_an_idle_hour_and_a_moved_ref_wakes_only
             shells_at_idle = started(&f, "bash");
             commit(&f.local, "sp-cccccc landed", LANDED_S + 10);
             git(&f.local, &["branch", "-f", "local/main"], 1);
+            f.say_moved("spira", &f.local, "refs/heads/local/main");
         }
-        t if t == idle + 16 * MINUTE => {
+        t if t == landed => {
             touch(&f.release.join("bin/lc-view"), 1_000_000_005);
             let backlog = last_output(&f, "publish-backlog.observe");
             assert!(backlog.contains("\"count\":1"), "a landing commit is one unpublished: {backlog}");
@@ -78,18 +85,20 @@ fn the_sub_hour_observes_run_no_git_over_an_idle_hour_and_a_moved_ref_wakes_only
             git(&second, &["push", "-q", "origin", "HEAD:main"], 1);
             commit(&f.local, "sp-dddddd landed", LANDED_S + 30);
             git(&f.local, &["branch", "-f", "local/main"], 1);
+            f.say_moved("spira", &f.local, "refs/heads/local/main");
         }
-        t if t == idle + 32 * MINUTE => {
+        t if t == forged => {
             ensures_after_touch = ensures(&f);
             let publish = last_output(&f, "publish.observe");
             assert!(publish.contains("\"diverged\":true"), "a forge moved by someone else is diverged once the landing ref moves: {publish}");
             std::fs::write(f.wiki.join("new.md"), "new").unwrap();
         }
-        t if t == idle + 43 * MINUTE => {
+        t if t == noted => {
             assert!(last_output(&f, "brain-dirty.observe").contains("new.md"), "{}", last_output(&f, "brain-dirty.observe"));
             unsent_before = probe_kv(&f, "cockpit.unsent");
             at_new_ref = logged(&f).len();
             git(&f.local, &["branch", "spira/sp-x"], 1);
+            f.say_moved("spira", &f.local, "refs/heads/spira/sp-x");
             let client = f.proc_root.join("201");
             std::fs::create_dir_all(&client).unwrap();
             std::fs::write(client.join("stat"), format!("201 (tmux: client) S 50 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 {} 2010 0\n", ["0"; 2].join(" "))).unwrap();
@@ -112,7 +121,8 @@ fn the_sub_hour_observes_run_no_git_over_an_idle_hour_and_a_moved_ref_wakes_only
     assert_eq!(started(&f, "tmux"), 0, "the cockpit task read /proc and started no tmux");
     assert!(pool_at_warm >= 1, "the warm-up never published VmPool/pool, so the idle hour proves nothing about it");
     let idle_publishes = vm_pool_publishes(&f) - pool_at_idle;
-    assert!((1..=11).contains(&idle_publishes), "an idle pool is published at most once a 5-minute tick, which the store hears and does not commit: got {idle_publishes} in 54 minutes");
+    let after_idle = (end - idle) / MINUTE;
+    assert!((1..=after_idle as usize / 5 + 1).contains(&idle_publishes), "an idle pool is published at most once a 5-minute tick, which the store hears and does not commit: got {idle_publishes} in {after_idle} minutes");
     assert_eq!(started(&f, "round-vm"), 0, "the VmPool section is published in process, not by starting round-vm");
     assert_ne!(probe_kv(&f, "cockpit.unsent"), unsent_before, "a new spira/* branch changes the unsent section");
     assert!(!unsent_before.is_empty());

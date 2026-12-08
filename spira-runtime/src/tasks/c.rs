@@ -43,7 +43,7 @@ pub static TASKS: &[Task] = &[
         files: hel_sweep::files,
         units: |_| vec![],
         forge: &[runtime::ForgeKind::PullRequest],
-        topics: &[],
+        topics: &[super::LAND_REF_TOPICS, super::SPIRA_BRANCH_TOPICS],
         period: None,
         effects: hel_sweep::EFFECTS,
         runners: &[
@@ -51,6 +51,7 @@ pub static TASKS: &[Task] = &[
                 hel_sweep::observe(
                     &sweep_world(e)?,
                     &crate::tasks::b::lc(e),
+                    &e.refs,
                     &hel_sweep::Pinned::read(&pinned)?,
                     &s.input,
                     store_view::shared().and_then(|v| v.claim_rev()),
@@ -137,7 +138,7 @@ pub static TASKS: &[Task] = &[
         files: hel_reap_stale::files,
         units: |_| vec![],
         forge: &[],
-        topics: &[],
+        topics: &[super::LAND_REF_TOPICS],
         period: None,
         effects: hel_reap_stale::EFFECTS,
         runners: &[

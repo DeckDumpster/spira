@@ -61,7 +61,7 @@ path = "tests/git_idle.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["lifecycle/integration", "reconciler/integration", "reconciler-engine/integration", "runtime/integration", "spira-config/integration", "spira-desired-state/integration", "spira-lc/integration", "spira-otel/integration", "spira-runtime/integration", "spira-store/integration", "state-store/integration", "store-view/integration", "testkit/integration", "spira-test-id/integration"]
+integration = ["lifecycle/integration", "reconciler/integration", "reconciler-engine/integration", "runtime/integration", "spira-config/integration", "spira-desired-state/integration", "spira-lc/integration", "spira-otel/integration", "spira-pub/integration", "spira-runtime/integration", "spira-store/integration", "state-store/integration", "store-view/integration", "testkit/integration", "spira-test-id/integration"]
 [dependencies]
 spira-otel = { path = "../spira-otel" }
 serde = { version = "1", features = ["derive"] }
@@ -77,6 +77,7 @@ reconciler-engine = { path = "../reconciler-engine" }
 toml = "0.8"
 spira-test-id = { path = "../spira-test-id" }
 spira-runtime = { path = "../spira-runtime" }
+spira-pub = { path = "../spira-pub" }
 lifecycle = { path = "../lifecycle" }
 spira-store = { path = "../spira-store" }
 testkit = { path = "../testkit" }

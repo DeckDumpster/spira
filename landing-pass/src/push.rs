@@ -4,13 +4,16 @@
 
 use crate::model::{BeadRow, GateOutcome, LandMode};
 use crate::pass::{first_nonempty, head1, or, Flow, Pass, Walk};
+use crate::ref_moves::rewriting;
 use crate::util::tail_lines;
 
 pub(crate) fn push_or_hold(p: &Pass, w: &Walk, br: &str, id: &str, bead: &BeadRow) -> Flow {
     let repo = w.repo;
     let name = &repo.name;
     let path = &repo.path;
-    let rb = p.lib.rebase(br, &w.base_fq, path, name);
+    let rb = rewriting(p.git, p.refs, name, path, br, || {
+        p.lib.rebase(br, &w.base_fq, path, name)
+    });
     if !rb.ok {
         // ONLY A CONFLICT MAY REOPEN: the other failures are the pass failing to ask.
         if rb.failure != "conflict" {
@@ -43,7 +46,9 @@ pub(crate) fn push_or_hold(p: &Pass, w: &Walk, br: &str, id: &str, bead: &BeadRo
             &n_s,
         ]);
         let others = p.lib.other_beads(path, br, &w.base_fq, &rb.conflicts);
-        let rc = p.lib.recut(br, &w.base_fq, path, name);
+        let rc = rewriting(p.git, p.refs, name, path, br, || {
+            p.lib.recut(br, &w.base_fq, path, name)
+        });
         if !rc.ok {
             if rc.applied > 0 {
                 let conflicts = first_nonempty(&[&rc.conflicts, &rb.conflicts, "unknown"]);
@@ -256,11 +261,16 @@ fn land(p: &Pass, w: &Walk, br: &str, id: &str, mut tip: String) {
             outcome = Landed::Nothing;
             break;
         }
+        let published = format!("refs/remotes/{remote}/{}", repo.base_branch);
+        let stood = p.git.rev_parse(path, &published);
         match p
             .lib
             .push(&w.land, &remote, &format!("landing:{}", repo.base_branch))
         {
             Ok(()) => {
+                if let Some(head) = p.git.tree_head(&w.land) {
+                    p.refs.moved(name, &published, stood.as_deref(), &head);
+                }
                 outcome = Landed::Pushed;
                 break;
             }
@@ -278,7 +288,14 @@ fn land(p: &Pass, w: &Walk, br: &str, id: &str, mut tip: String) {
                 // A keyword is not proof of a lost race: did the base actually move?
                 let rref = format!("refs/remotes/{remote}/{}", repo.base_branch);
                 let before = p.git.rev_parse(path, &rref);
-                p.git.fetch(path, &remote);
+                crate::ref_moves::fetching(
+                    p.git,
+                    p.refs,
+                    &repo.name,
+                    path,
+                    &remote,
+                    &repo.base_branch,
+                );
                 let after = p.git.rev_parse(path, &rref);
                 if before == after {
                     p.out.log(&format!(
@@ -293,7 +310,9 @@ fn land(p: &Pass, w: &Walk, br: &str, id: &str, mut tip: String) {
                     w.base
                 ));
                 p.clock.sleep(attempt);
-                let rb = p.lib.rebase(br, &w.base_fq, path, name);
+                let rb = rewriting(p.git, p.refs, name, path, br, || {
+                    p.lib.rebase(br, &w.base_fq, path, name)
+                });
                 if !rb.ok {
                     outcome = if rb.failure == "conflict" {
                         Landed::Conflict(rb.conflicts.clone())
@@ -349,7 +368,7 @@ fn land(p: &Pass, w: &Walk, br: &str, id: &str, mut tip: String) {
             // FETCH BEFORE ASSERTING A NEGATIVE; then ask the commit graph whether this is
             // already landed before reopening.
             if !remote.is_empty() {
-                p.git.fetch(path, &remote);
+                crate::ref_moves::fetching(p.git, p.refs, &repo.name, path, &remote, &repo.base_branch);
             }
             let ahead = p.count_or_q(path, &format!("{}..{br}", w.base_fq));
             let anc = if p.git.is_ancestor(path, br, &w.base_fq) { "yes" } else { "no" };

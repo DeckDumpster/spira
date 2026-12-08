@@ -167,10 +167,12 @@ async fn an_input_too_big_to_commit_is_refused_and_the_other_task_keeps_ticking(
     tx.send(Submit::new("b1", "b", EventKind::new("arm", "")))
         .await
         .unwrap();
-    until("b arm", || {
-        !mem.commits().is_empty() || !sink.records().is_empty()
-    })
-    .await;
+    let armed = || {
+        sink.records().iter().any(|r| {
+            r.get("unit") == Some(&"dispatch".into()) && r.get("event.kind") == Some(&"arm".into())
+        })
+    };
+    until("b arm", armed).await;
     tx.send(Submit::new("a1", "a", EventKind::new("go", "")))
         .await
         .unwrap();

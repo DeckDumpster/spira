@@ -1388,7 +1388,9 @@ pub mod edge {
     use std::collections::BTreeMap;
     use std::time::Duration;
 
-    use super::super::queue_step::edge::{forge, forge_call, git, queue_kv, registry, root};
+    use super::super::queue_step::edge::{
+        forge, forge_call, git, moving, queue_kv, registry, root,
+    };
     use super::{Created, Pr, Probe, Pub, PublishRec, Repo, Snapshot};
     use crate::{EffectSpec, Effects};
 
@@ -1464,6 +1466,7 @@ pub mod edge {
 
     /// The remote half of the probe: the fetch of the forge branch and the forge's PRs.
     fn read(
+        (refs, name): (&spira_pub::refs::RefBus, &str),
         dir: &std::path::Path,
         target: Option<&(String, String)>,
         head_sha: &str,
@@ -1475,10 +1478,19 @@ pub mod edge {
             if at_forge {
                 return Ok(head_sha.to_string());
             }
-            git(
+            let run = || {
+                git(
+                    dir,
+                    &["fetch", "--quiet", remote, branch],
+                    Duration::from_secs(30),
+                )
+            };
+            crate::tasks::a::queue_step::edge::fetching(
+                refs,
+                name,
                 dir,
-                &["fetch", "--quiet", remote, branch],
-                Duration::from_secs(30),
+                &format!("{remote}/{branch}"),
+                run,
             )?;
             git(
                 dir,
@@ -1638,7 +1650,8 @@ pub mod edge {
                 Some(s) => s,
                 None => {
                     let s = read(
-                        &dir,
+                        (&e.refs, &name),
+                        std::path::Path::new(&dir),
                         target.as_ref(),
                         &head_sha,
                         at_forge,
@@ -1702,28 +1715,48 @@ pub mod edge {
     }
 
     /// The head pushed to a fresh `spira/publish/<stamp>` branch; answers the branch.
-    pub fn push_branch(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn push_branch(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let p = input(spec)?;
         let reg = registry()?;
         let (remote, _) = target(&reg, &p.repo)?;
         let branch = format!("spira/publish/{}", spira_config::vtime::now_epoch());
-        git(
-            &root(&reg, &p.repo)?,
-            &["push", &remote, &format!("{}:refs/heads/{branch}", p.head)],
-            Duration::from_secs(55),
+        let dir = root(&reg, &p.repo)?;
+        moving(
+            e,
+            &p.repo,
+            &dir,
+            &format!("refs/remotes/{remote}/{branch}"),
+            &p.head,
+            || {
+                git(
+                    &dir,
+                    &["push", &remote, &format!("{}:refs/heads/{branch}", p.head)],
+                    Duration::from_secs(55),
+                )
+            },
         )?;
         json(&Pub { branch, ..p })
     }
 
     /// `publish_mode = push`: the forge branch fast-forwarded to the head (`:224-245`).
-    pub fn push_forge(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn push_forge(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let p = input(spec)?;
         let reg = registry()?;
         let (remote, branch) = target(&reg, &p.repo)?;
-        git(
-            &root(&reg, &p.repo)?,
-            &["push", &remote, &format!("{}:refs/heads/{branch}", p.head)],
-            Duration::from_secs(55),
+        let dir = root(&reg, &p.repo)?;
+        moving(
+            e,
+            &p.repo,
+            &dir,
+            &format!("refs/remotes/{remote}/{branch}"),
+            &p.head,
+            || {
+                git(
+                    &dir,
+                    &["push", &remote, &format!("{}:refs/heads/{branch}", p.head)],
+                    Duration::from_secs(55),
+                )
+            },
         )?;
         Ok("{}".into())
     }
@@ -1933,7 +1966,7 @@ pub mod edge {
             let dir = root(&reg, &p.repo)?;
             let (remote, forge_branch) = target(&reg, &p.repo)?;
             if p.record.contains_key("adopt") {
-                adopted(&dir, &remote, &forge_branch, &mut p)?;
+                adopted(&e.refs, &dir, &remote, &forge_branch, &mut p)?;
             }
             let members = range_members(e, &dir, &p.base, &p.head)?;
             Some(Fresh {
@@ -1956,6 +1989,7 @@ pub mod edge {
     /// The adopted PR's branch from the forge's open list, and its head and base as the remote
     /// holds them (`adopt_forge_publish`).
     fn adopted(
+        refs: &spira_pub::refs::RefBus,
         dir: &std::path::Path,
         remote: &str,
         forge_branch: &str,
@@ -1971,10 +2005,19 @@ pub mod edge {
             .map(|(_, b)| b.trim().to_string())
             .ok_or_else(|| format!("{}: PR {} is not among the forge's open PRs", p.repo, p.pr))?;
         for b in [p.branch.as_str(), forge_branch] {
-            git(
+            let run = || {
+                git(
+                    dir,
+                    &["fetch", "--quiet", remote, b],
+                    Duration::from_secs(30),
+                )
+            };
+            crate::tasks::a::queue_step::edge::fetching(
+                refs,
+                &p.repo,
                 dir,
-                &["fetch", "--quiet", remote, b],
-                Duration::from_secs(30),
+                &format!("{remote}/{b}"),
+                run,
             )?;
         }
         p.head = git(
@@ -2202,7 +2245,7 @@ pub mod edge {
         if ci != "green" {
             return waits(format!("PR {pr} CI is {ci}"));
         }
-        git(&dir, &["push", &remote, &format!("{head}:refs/heads/{forge_branch}")], Duration::from_secs(55)).map_err(|why| format!("publish PR {pr} green but {remote}/{forge_branch} would not fast-forward to {head}: {why}"))?;
+        moving(e, &p.repo, &dir, &format!("refs/remotes/{remote}/{forge_branch}"), &head, || git(&dir, &["push", &remote, &format!("{head}:refs/heads/{forge_branch}")], Duration::from_secs(55))).map_err(|why| format!("publish PR {pr} green but {remote}/{forge_branch} would not fast-forward to {head}: {why}"))?;
         let closed = forge_call(&dir, "pr-close", &[&pr], None)?;
         for f in ["publish", "publish-red-streak", "publish-fault-retries"] {
             let _ = std::fs::remove_file(qdir.join(f));

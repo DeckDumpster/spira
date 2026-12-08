@@ -253,3 +253,8 @@ required-features = ["integration"]
 name = "queue_step_observe_carry"
 path = "tests/queue_step_observe_carry.rs"
 required-features = ["integration"]
+
+[[test]]
+name = "ref_wakes"
+path = "tests/ref_wakes.rs"
+required-features = ["integration"]

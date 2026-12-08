@@ -44,9 +44,8 @@ fn an_idle_hour_after_warm_up_logs_zero_git_and_a_moved_ref_wakes_only_its_own_r
     let (before_hour, after) = (START + 59 * MINUTE, warm + HOUR);
     let m = |n: u64| after + n * MINUTE;
     let (quiet_a, quiet_b) = (after - 7 * MINUTE, after - 4 * MINUTE);
-    let mut marks: Vec<u64> = (0..=60).map(|k| warm + k * MINUTE).chain([before_hour, quiet_a, quiet_b, m(3), m(6), m(8), m(9), m(10), m(12), m(15), m(16), m(18), m(21)]).collect();
-    marks.sort();
-    marks.dedup();
+    // One mark per instant the closure reads or writes: the log is cumulative, so a start between two marks still counts.
+    let marks = [warm, before_hour, quiet_a, quiet_b, after, m(3), m(6), m(8), m(9), m(10), m(12), m(15), m(16), m(18), m(21)];
     run_hours_waking(&f, &names, (&sentinel, warm + HOUR - 10 * MINUTE), &marks, true, &mut |t, _| {
         let _ = reconciler::observe_untagged_images(&reconciled);
         for days_after in [0, 1] {
@@ -113,6 +112,7 @@ fn an_idle_hour_after_warm_up_logs_zero_git_and_a_moved_ref_wakes_only_its_own_r
             make_ready(&f, "sp-zzzzzz");
             commit(&f.local, "sp-cccccc landed", LANDED_S + 10);
             git(&f.local, &["branch", "-f", "local/main"], 1);
+            f.say_moved("spira", &f.local, "refs/heads/local/main");
             rewrite(&f.registry, "rows 22");
         }
         t if t == m(3) => {
@@ -126,6 +126,7 @@ fn an_idle_hour_after_warm_up_logs_zero_git_and_a_moved_ref_wakes_only_its_own_r
             stale_target(&f, "sp-aaaaaa");
             reads_at_registry = counts(&f);
             git(&f.pr, &["branch", "spira/sp-x"], 1);
+            f.say_moved("prrepo", &f.pr, "refs/heads/spira/sp-x");
         }
         _ => {}
         }
@@ -360,6 +361,7 @@ fn an_idle_hour_of_the_cockpit_unsent_probe_starts_no_bash_and_reads_a_moved_ref
                         (reads(&f), started(&f, "bash"), fragment(&f));
                     commit(&f.local, "sp-landed landed", LANDED_S + 10);
                     git(&f.local, &["branch", "-f", "local/main"], 1);
+                    f.say_moved("spira", &f.local, "refs/heads/local/main");
                 }
             },
         );

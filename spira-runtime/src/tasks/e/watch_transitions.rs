@@ -1100,7 +1100,7 @@ pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
     ];
     out.extend(repos);
     out.extend(Config::pinned().map(|c| c.releases));
-    out.extend(crate::tasks::land_ref_files(s));
+    out.extend(crate::tasks::repo_map_files(s));
     out.sort();
     out.dedup();
     out

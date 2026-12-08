@@ -93,7 +93,7 @@ pub fn wake(t: &tasks::Task, s: &Settings) -> runtime::Wake {
         ignored,
         units: (t.units)(s),
         forge: t.forge.to_vec(),
-        topics: t.topics.iter().map(|f| f.to_string()).collect(),
+        topics: tasks::topic_filters(t),
         min_gap_ms: (t.cadence_ms)(s),
         period_ms: t
             .period
@@ -389,6 +389,8 @@ pub struct Effects {
     /// The VM pool the cockpit document's VM rows are read from; none reads as an error row.
     pub vm_pool: Option<Arc<round_vm::pool::Pool>>,
     pub overrides_held: wiki_git::Held,
+    /// The publisher of `ref/<repo>/<refname>` for the refs this process moves.
+    pub refs: spira_pub::refs::RefBus,
     /// The publishers of `pr/<repo>/<n>`, one per task that reads a pull request.
     pub pr_topics: pr_topics::PrPublishers,
     /// What publish last read from each repo's forge.

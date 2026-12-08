@@ -145,6 +145,7 @@ fn observe_repo_reads_stacks_from_the_pool_rows_and_prerequisites_in_one_list_id
         wiki: "",
         identity_projects: "",
         work: dir.path().join("sift"),
+        refs: &spira_pub::refs::RefBus::off(),
     };
 
     let f = spira_runtime::tasks::a::sift::observe_repo(&reads, "alpha", true)

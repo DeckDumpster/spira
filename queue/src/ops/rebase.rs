@@ -195,12 +195,12 @@ fn restack(
         .map_err(|files| format!("conflict files={}", files.join(",")))?;
     let (state, version) = w.lc.bead_state(id).ok_or("no lifecycle row")?;
     let reference = branch_ref(id);
-    if !w.git.update_ref(path, &reference, &new, Some(tip)) {
+    if !super::move_ref(w, &c.r.name, path, &reference, &new, Some(tip)) {
         return Err("branch moved underneath".into());
     }
     let kind = serde_json::json!({"Restack": {"tip": new, "stack": {base.0: base.1}, "stack_depth": depth}});
     if let Err(e) = event(w, id, &state, &version, kind) {
-        w.git.update_ref(path, &reference, tip, Some(&new));
+        super::move_ref(w, &c.r.name, path, &reference, tip, Some(&new));
         return Err(e);
     }
     Ok(new)
