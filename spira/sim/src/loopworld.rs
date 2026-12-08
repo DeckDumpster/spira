@@ -1634,7 +1634,7 @@ pub fn run_with(
     let mut engine = Engine::open(journal.clone(), c.clone(), registrations(&settings), seed)
         .map_err(|e| format!("the service's registrations: {e:?}"))?
         .with_sweep(MIN, Arc::new(StoreRev(world.clone())));
-    for (_, stream, kind) in tasks::boots() {
+    for (_, stream, kind) in tasks::all().map(|t| (t.boot)()) {
         engine.start(stream, kind);
     }
     let mut sources = Sources::default();

@@ -159,10 +159,10 @@ fn booted(rows: &'static [Task], s: &spira_runtime::Settings) -> (Engine, Virtua
         .unwrap()
         .with_sweep(3_600_000, changes);
     for t in rows {
-        engine.start_at(
+        engine.declare(
+            t.name,
             &format!("task.{}", t.name),
             EventKind::new(t.name, ""),
-            BOOT_AT_MS,
         );
     }
     clock.advance(BOOT_AT_MS);

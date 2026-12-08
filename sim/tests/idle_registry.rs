@@ -80,7 +80,7 @@ fn two_idle_hours_of_every_task_commit_no_turn() {
         7,
     )
     .expect("the service's registrations open");
-    for (_, stream, kind) in tasks::boots() {
+    for (_, stream, kind) in tasks::all().map(|t| (t.boot)()) {
         engine.start(stream, kind);
     }
     let mut driver = VirtualDriver::new(engine, clock, Arc::new(doubles));

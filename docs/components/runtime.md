@@ -40,7 +40,7 @@ Three properties follow, and the rest of the group relies on them.
 
 **Starting.** The unit manager starts `spira-runtime serve` after the lifecycle store. The service resolves
 and pins every setting, opens the engine from the journal, starts halted if `<run>/world.halted` exists,
-submits each task's first tick, starts its sources, binds the control socket, and reports ready.
+declares each task without running it, starts its sources, binds the control socket, and reports ready.
 
 **Running.** An event arrives from a timer, a source or a finished effect.
 

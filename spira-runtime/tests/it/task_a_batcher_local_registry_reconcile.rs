@@ -6,9 +6,9 @@ use std::sync::{Arc, Mutex};
 use runtime::host::{EffectRunner, VirtualDriver};
 use runtime::ports::VirtualClock;
 use runtime::{EffectSpec, MemJournal, NullMarker, NullSink};
+use spira_runtime::open_engine;
 use spira_runtime::settings::fixture;
 use spira_runtime::tasks::a::batcher_local::*;
-use spira_runtime::{open_engine, start_tasks};
 
 const NOW: u64 = 1_794_349_965_000;
 
@@ -40,7 +40,7 @@ fn idle_tick(registry_landed: serde_json::Value) -> Vec<(String, String)> {
         registry_landed,
         ran: Mutex::new(vec![]),
     });
-    let mut engine = open_engine(
+    let engine = open_engine(
         &fixture(),
         MemJournal::new(),
         Arc::new(clock.clone()),
@@ -50,7 +50,8 @@ fn idle_tick(registry_landed: serde_json::Value) -> Vec<(String, String)> {
         std::time::Duration::from_secs(10),
     )
     .unwrap();
-    start_tasks(&mut engine);
+    let mut engine = under_a_sweep(engine);
+    spira_runtime::fixture::start_causes(&mut engine, &fixture(), 1);
     let mut d = VirtualDriver::new(engine, clock, runner.clone());
     d.run_until(NOW + 10_000).unwrap();
     let ran = runner
@@ -86,4 +87,10 @@ fn an_idle_tick_with_no_landed_registry_row_runs_no_clear_landed() {
         ran.iter().all(|(n, _)| n != "batcher.local.clear_landed"),
         "{ran:?}"
     );
+}
+
+fn under_a_sweep(engine: runtime::Engine) -> runtime::Engine {
+    let changes = std::sync::Arc::new(runtime::changes::ScriptedChanges::default());
+    changes.set(1);
+    engine.with_sweep(3_600_000, changes)
 }

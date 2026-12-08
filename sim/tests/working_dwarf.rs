@@ -160,10 +160,11 @@ struct World {
 impl World {
     fn engine(&self, journal: Arc<dyn Journal>) -> Engine {
         let clock: Arc<dyn Clock> = Arc::new(self.clock.clone());
-        let mut engine = Engine::open(journal, clock, registrations(&self.settings), 7)
+        let engine = Engine::open(journal, clock, registrations(&self.settings), 7)
             .expect("the service's registrations open");
-        spira_runtime::start_tasks(&mut engine);
-        engine.with_sweep(self.settings.sweep_secs * 1000, self.changes.clone())
+        let mut engine = engine.with_sweep(self.settings.sweep_secs * 1000, self.changes.clone());
+        spira_runtime::fixture::start_causes(&mut engine, &self.settings, 1);
+        engine
     }
 }
 

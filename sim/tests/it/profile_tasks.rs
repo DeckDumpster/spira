@@ -64,7 +64,7 @@ fn profile() {
         });
     }
     sim.set_effects(Arc::new(sim::doubles::service()));
-    for (_, stream, kind) in tasks::boots() {
+    for (_, stream, kind) in tasks::all().map(|t| (t.boot)()) {
         sim.boot_workflow(0, stream, &kind.tag, &kind.body);
     }
     let t = std::time::Instant::now();

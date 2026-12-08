@@ -994,7 +994,7 @@ impl Rig {
         let mut engine = Engine::open(over, self.c.clone(), registrations(&settings), self.seed)
             .expect("the service's registrations open")
             .with_sweep(MIN, Arc::new(StoreRev(self.world.clone())));
-        for (_, stream, kind) in tasks::boots() {
+        for (_, stream, kind) in tasks::all().map(|t| (t.boot)()) {
             engine.start(stream, kind);
         }
         let mut sources = Sources::default();

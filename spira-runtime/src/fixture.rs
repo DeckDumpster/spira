@@ -2,6 +2,26 @@
 
 use crate::settings::Settings;
 
+/// What a start gives an engine under its sweep: every row's tick, each declared file once, and
+/// the store views' first load at `rev`.
+pub fn start_causes(engine: &mut runtime::Engine, s: &Settings, rev: u64) {
+    use runtime::Executor;
+    crate::declare_tasks(engine);
+    let files = crate::sources::files::at_start(&crate::tasks::watched_files(s));
+    let store = runtime::StoreChanged {
+        rev,
+        keys: vec![],
+        reload: true,
+        after: None,
+        unmoved: vec![],
+    };
+    for sub in [files.submit(), store.submit()] {
+        engine
+            .submit(&sub.id, &sub.stream, sub.kind)
+            .expect("a start's causes are accepted");
+    }
+}
+
 /// A complete `Settings` from test values, none of them a shipped default.
 pub fn fixture() -> Settings {
     Settings::from_lookup(&lookup("7")).expect("fixture settings")

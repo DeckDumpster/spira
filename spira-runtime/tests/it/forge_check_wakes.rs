@@ -7,20 +7,17 @@ use runtime::host::{EffectRunner, VirtualDriver};
 use runtime::ports::{Clock, VirtualClock};
 use runtime::sources::{ScriptedSource, Sources};
 use runtime::{EffectSpec, ForgeChanged, ForgeKind, MemJournal, MemSink, NullMarker};
+use spira_runtime::open_engine;
 use spira_runtime::settings::fixture;
 use spira_runtime::tasks::a::{batcher_forge, queue_step};
 use spira_runtime::tasks::e::watch_off_box::{Snapshot, OBSERVE as OFF_BOX_OBSERVE};
-use spira_runtime::{open_engine, start_tasks};
 
 const NOW: u64 = 1_794_294_300_000;
 const REPO: &str = "acme/widgets";
 const DAY_MS: u64 = 86_400_000;
-/// The end of the gap after queue.step's boot run, which the engine begins one boot stagger per earlier task in.
+/// The end of the gap after the run queue.step's declared files begin at start.
 fn first_run() -> u64 {
-    let at = spira_runtime::tasks::all()
-        .position(|t| t.name == queue_step::NAME)
-        .expect("queue.step is registered") as u64;
-    NOW + at * spira_runtime::BOOT_STAGGER_MS + queue_step::CADENCE_MS
+    NOW + queue_step::CADENCE_MS
 }
 const CONCLUDES_AT: u64 = NOW + 45_000;
 
@@ -162,7 +159,7 @@ fn drive_with_files(
     .with_sink(sink.clone())
     .with_sweep(3_600_000, changes)
     .with_forge_repos([REPO.to_string()].into());
-    start_tasks(&mut engine);
+    spira_runtime::fixture::start_causes(&mut engine, &fixture(), 1);
     let mut sources = Sources::default();
     sources
         .register(Box::new(ScriptedSource::new(

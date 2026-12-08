@@ -36,7 +36,6 @@ fn said(r: &runtime::taskrig::TaskRig) -> Vec<String> {
         .collect()
 }
 
-mod boot_stagger;
 mod check_config;
 mod composition;
 mod concierge_wake_one_try;
@@ -65,6 +64,7 @@ mod reconciler_rows;
 mod repin;
 mod restart_wakes;
 mod serve_units;
+mod start_causes;
 mod state_rows;
 mod status;
 mod stranded_deadline;

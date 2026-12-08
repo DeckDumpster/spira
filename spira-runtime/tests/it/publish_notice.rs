@@ -9,8 +9,8 @@ use runtime::ports::{Clock, VirtualClock};
 use runtime::sources::{ScriptedSource, Sources};
 use runtime::{EffectSpec, ForgeChanged, ForgeKind, MemJournal, NullMarker, NullSink};
 use serde_json::{json, Value};
+use spira_runtime::open_engine;
 use spira_runtime::tasks::a::{publish, queue_step};
-use spira_runtime::{open_engine, start_tasks};
 
 const NOW: u64 = 1_794_294_300_000;
 const TWO_MIN: u64 = 120_000;
@@ -124,7 +124,7 @@ fn run_with(script: Script, deliveries: Vec<(u64, Submit)>, until: u64) -> Vec<A
     )
     .unwrap()
     .with_sweep(3_600_000, changes);
-    start_tasks(&mut engine);
+    spira_runtime::fixture::start_causes(&mut engine, &settings, 1);
     let mut sources = Sources::default();
     sources
         .register(Box::new(ScriptedSource::new(

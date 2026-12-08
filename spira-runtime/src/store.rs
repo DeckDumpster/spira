@@ -57,7 +57,12 @@ fn install(views: Projection) -> Result<(Arc<Projection>, Arc<ChangeTable>), Str
     if let Err(e) = views.load() {
         eprintln!("spira-runtime: store views not loaded at boot: {e}");
     }
-    Ok((views, Arc::new(ChangeTable::default())))
+    // The engine restores a row's armed deadline only against a revision it can read.
+    let table = ChangeTable::default();
+    if let Some(rev) = views.loaded_rev() {
+        table.set(rev);
+    }
+    Ok((views, Arc::new(table)))
 }
 
 /// The watch thread of [`run`]; dropping it asks the thread to stop.
@@ -141,5 +146,33 @@ mod tests {
             ["events/"],
             "the check must see a watch of events/"
         );
+    }
+
+    #[test_id(tfcddbn)]
+    #[test]
+    fn the_table_holds_the_revision_the_views_loaded_at_before_any_watch_answers() {
+        struct Loaded;
+        impl spira_store::lc_call::Transport for Loaded {
+            fn exchange(
+                &self,
+                argv: &[String],
+                _: Option<&str>,
+                _: std::time::Duration,
+            ) -> Result<spira_store::lc_call::Reply, String> {
+                let out = match argv[0].as_str() {
+                    "rc" => r#"{"ok":{"items":[],"list_rev":7}}"#,
+                    _ => "[]",
+                };
+                Ok(spira_store::lc_call::Reply {
+                    code: 0,
+                    out: out.into(),
+                    err: String::new(),
+                    read_ended: false,
+                })
+            }
+        }
+        let views = scheduler_projection(LcClient::over(Arc::new(Loaded), true)).unwrap();
+        let (_, table) = install(views).unwrap();
+        assert_eq!(table.rev(), Some(7));
     }
 }

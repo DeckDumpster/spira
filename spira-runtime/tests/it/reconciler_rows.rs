@@ -20,7 +20,7 @@ use spira_lc::door::MemoryDoor;
 use spira_runtime::row_host::{RowHost, RowSource};
 use spira_runtime::settings::{fixture, Settings};
 use spira_runtime::watchers::reconciler_rows::PASS;
-use spira_runtime::{open_engine, start_tasks, Effects};
+use spira_runtime::{open_engine, Effects};
 use spira_store::lc_call::LcClient;
 use state_store_sqlite::SqliteBackend;
 
@@ -179,7 +179,7 @@ impl Rig {
         )
         .unwrap()
         .with_sweep(3_600_000, changes);
-        start_tasks(&mut engine);
+        spira_runtime::declare_tasks(&mut engine);
         let mut sources = Sources::default();
         sources
             .register(Box::new(ScriptedSource::new(

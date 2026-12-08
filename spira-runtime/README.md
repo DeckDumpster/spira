@@ -152,8 +152,10 @@ so it can publish it again.
 6. The engine is opened on a worker thread under a deadline: twice the longest sleep, or 20 seconds with no
    watchdog. The journal is asked for at most half of it, retrying from 250 ms up to 1 s apart.
 7. If `<run>/world.halted` exists, the engine is halted before its first effect.
-8. Each task's first event, its boot tick, is submitted 250 ms after the previous one.
-9. The store views are installed and loaded, and the sweep is armed.
+8. The store views are installed and loaded, and the sweep is armed.
+9. Each task is declared to the engine, which runs none of them. A task runs when a cause of its own delivers:
+   a retained topic, its files (delivered once at start), the store views loaded at start, a unit's end, its
+   period falling due, or a deadline the journal restored.
 10. The unit backend is built once and shared by the unit effects and the `unit.ran` source.
 11. Sources start, the control socket is bound, `READY=1` is sent, and the host loop runs.
 
@@ -166,7 +168,7 @@ so it can publish it again.
 | `name` | the task's name; its stream is derived from it |
 | `reads` | the store key prefixes it decides from |
 | `plane`, `signal` | its plane, and the effects it may run through a halt |
-| `boot`, `cadence_ms` | its first event and its timer interval |
+| `boot`, `cadence_ms` | the tick a cause wakes it with, and the least time between two |
 | `effects`, `runners` | the effects it may request, and the function that performs each |
 | `keys` | the config keys it pins |
 | `build` | makes its `Registration` from the settings |
@@ -203,7 +205,7 @@ All are refused under virtual time, where scripted sources stand in.
 | `unit.ran` | the unit backend's completions, drained every 500 ms | `unit.ran` on the stream of the task whose name the unit carries, else on `units`; rows that declare a unit hear `unit/<name>/ran` instead |
 | `submission` | an implicit-TLS SMTP listener | `submission.accepted` after delivering the message, `submission.refused` for each refusal |
 | `store.changed` | the store's `watch` request, held open on the store socket | memory-only `store.changed` with the revision and the keys that changed, or a reload flag |
-| `file.changed` | inotify on every file and directory a row declares | `sources/files.rs` |
+| `file.changed` | inotify on every file and directory a row declares | `file.changed` with the paths that changed; every declared path once at start |
 | `topic.changed` | the broker, subscribed to every filter a row declares; dormant while none does | memory-only `topic.changed` per message, what is retained again at each subscribe; `topic.feed` when the subscription is made or lost |
 | `margin.changed` | a 30 second long-poll of the reader's change feed | memory-only `margin.changed` per answer with changes; `margin.unreachable` once when it starts failing |
 
@@ -349,10 +351,10 @@ An effect whose input is over 1 MiB is refused, not held.
 |---|---|---|
 | A key unresolved or empty where required, a container cap over its ceiling, or a task missing from `SPIRA_TASK_MODES` | exit 1 at start naming the key or task | setting the key |
 | `XDG_RUNTIME_DIR` unset | exit 1: the marker cannot be opened | a user session |
-| The store does not answer at boot | a stamped line naming the step (`journal boot`, `start_tasks`, `store::start`); exit 1; the unit restarts | the store service running |
+| The store does not answer at boot | a stamped line naming the step (`journal boot`, `store::start`, `declare_tasks`); exit 1; the unit restarts | the store service running |
 | The store answers "cannot tell" on a commit | the turn is retried 50 to 500 ms apart with a `journal.retry` record | the store answering |
 | The store refuses a commit | the stream is quarantined under the handler name `scheduler` | fixing the refused row |
-| Store views cannot be installed | `no store views, tasks read the store per tick`; no sweep, no `store.changed` | restart |
+| Store views cannot be installed | `no store views, no store change wakes a task`; no `store.changed`; other causes still run their rows | restart |
 | No broker configured | `nothing will be published` once per publisher; effects still succeed | configuring a broker |
 | A mailbox directory cannot be watched | one line on stderr; that mailbox is left out | restart with the directory present |
 | The SMTP listener cannot bind | said once; the source stays dormant | restart |
@@ -369,7 +371,7 @@ every effect has a runner and a class, every signal effect is on the reviewed li
 
 The integration binary `tests/it/main.rs`, behind the `integration` feature, holds one module per task and
 watcher, driven through `runtime::taskrig::TaskRig` with a memory journal and a virtual clock, plus modules
-for boot stagger, restart, status, re-pin, state rows and `check-config`. Tests that need their own process
+for start causes, restart, status, re-pin, state rows and `check-config`. Tests that need their own process
 settings or a real loop are separate targets, among them `sources_on_the_loop.rs`, `store_quiet_tick.rs`
 and the `world_*.rs` snapshot tests.
 

@@ -9,12 +9,12 @@ use runtime::host::{EffectRunner, Submit, VirtualDriver};
 use runtime::ports::{Clock, VirtualClock};
 use runtime::sources::{ScriptedSource, Sources};
 use runtime::{EffectSpec, MemJournal, NullMarker, NullSink};
+use spira_runtime::open_engine;
 use spira_runtime::settings::fixture;
 use spira_runtime::tasks::a::sentinel_call;
 use spira_runtime::watchers::reconciler_flow::{
     self as flow, FlowSnapshot, RepoVelocity, Slots, Stage,
 };
-use spira_runtime::{open_engine, start_tasks};
 
 const NOW: u64 = 1_794_294_300_000;
 const DAY_MS: u64 = 86_400_000;
@@ -147,7 +147,7 @@ fn drive_world(world: World, writes: Vec<(u64, Submit)>, until: u64) -> Arc<Worl
     )
     .unwrap()
     .with_sweep(3_600_000, changes);
-    start_tasks(&mut engine);
+    spira_runtime::fixture::start_causes(&mut engine, &fixture(), 1);
     let mut sources = Sources::default();
     sources
         .register(Box::new(ScriptedSource::new(

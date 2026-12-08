@@ -14,6 +14,7 @@ use runtime::{
     EffectSpec, Event, EventId, FileChanged, MemJournal, NullMarker, NullSink, StoreChanged,
     StreamKey, TopicChanged, TOPIC_STREAM,
 };
+use spira_runtime::open_engine;
 use spira_runtime::settings::fixture;
 use spira_runtime::tasks::{
     self,
@@ -22,13 +23,12 @@ use spira_runtime::tasks::{
     d::watch_tower::{self, Snapshot},
     e::watch_off_box,
 };
-use spira_runtime::{open_engine, start_tasks};
 
 const HOUR_MS: u64 = 3_600_000;
 const UNDECLARED_UNIT: &str = "undeclared-timer.service";
 const WATCHDOG_UNIT: &str = "spira-watchdog-prod.service";
 const MINUTE_MS: u64 = 60_000;
-/// Past the boot stagger of every task.
+/// Past the runs the start causes make and what they arm.
 const SETTLE_MS: u64 = 600_000;
 /// One poison read per five minutes.
 const POISON_READS_AN_HOUR: usize = 12;
@@ -299,7 +299,7 @@ impl World {
         }
         let clock = VirtualClock::new(1_000);
         let c: Arc<dyn Clock> = Arc::new(clock.clone());
-        let mut engine = open_engine(
+        let engine = open_engine(
             &s,
             journal.clone(),
             c,
@@ -309,13 +309,13 @@ impl World {
             std::time::Duration::from_secs(10),
         )
         .unwrap();
-        start_tasks(&mut engine);
         let changes = Arc::new(ScriptedChanges::default());
         changes.set(1);
         let board = Arc::new(StatusBoard::default());
-        let engine = engine
+        let mut engine = engine
             .with_sweep(s.sweep_secs * 1000, changes.clone())
             .with_status_board(board.clone());
+        spira_runtime::fixture::start_causes(&mut engine, &s, 1);
         let asked = Arc::new(Asked::default());
         let d = VirtualDriver::new(
             engine,

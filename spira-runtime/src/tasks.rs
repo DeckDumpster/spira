@@ -1,9 +1,8 @@
 //! The table of tasks the service hosts, split into one slice per family so each family's
 //! rows live in their own file under `tasks/`. `all()` walks every family in `FAMILIES` order;
-//! `registrations()` and the boot list in `main.rs` are both read from it, so a task registered
-//! is a task booted.
+//! `registrations()` and `declare_tasks()` are both read from it.
 //!
-//! Every family file holds one slice, `TASKS`: each row there is booted, read by
+//! Every family file holds one slice, `TASKS`: each row there is declared, read by
 //! `Settings::from_lookup` and named in `SPIRA_TASK_MODES`.
 //!
 //! A task's contract page under the brain's `wiki/projects/spira/designs/tasks/` is named by
@@ -141,7 +140,7 @@ pub struct Task {
     /// publish a signal, run through a halt; every other effect is held. No signal effect
     /// may write the lifecycle store, start a unit or touch git ([`signal_violations`]).
     pub signal: &'static [&'static str],
-    /// The first tick, handed to `Engine::start` each time the process starts: (id, stream, kind).
+    /// The tick a cause wakes it with, until the handler arms another body: (id, stream, kind). Starting the process runs none.
     pub boot: fn() -> (&'static str, &'static str, EventKind),
     /// The shortest time between two of its ticks, wake or not.
     pub cadence_ms: fn(&Settings) -> u64,
@@ -809,11 +808,6 @@ pub fn owners() -> std::collections::BTreeMap<&'static str, usize> {
     out
 }
 
-/// The boot ticks of every task, in `all()` order.
-pub fn boots() -> Vec<(&'static str, &'static str, EventKind)> {
-    all().map(|t| (t.boot)()).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1117,17 +1111,13 @@ mod tests {
 
     #[test_id(tgh8oe2)]
     #[test]
-    fn the_registrations_and_the_boot_list_are_the_table() {
+    fn the_registrations_are_the_table() {
         let s = crate::settings::fixture();
         let regs: Vec<String> = crate::registrations(&s)
             .into_iter()
             .map(|r| r.name)
             .collect();
         assert_eq!(regs, all().map(|t| t.name.to_string()).collect::<Vec<_>>());
-        assert_eq!(
-            boots().iter().map(|b| b.1).collect::<Vec<_>>(),
-            all().map(|t| t.stream()).collect::<Vec<_>>()
-        );
     }
 
     #[test_id(tx9i6kc)]

@@ -8,9 +8,9 @@ use runtime::journal::{Journal, StateRow, Turn};
 use runtime::ports::{Clock, VirtualClock};
 use runtime::units::{Exit, UnitHandle, UnitRan};
 use runtime::{EffectSpec, MemJournal, NullMarker, NullSink};
+use spira_runtime::open_engine;
 use spira_runtime::settings::fixture;
 use spira_runtime::tasks::a::batcher_local::*;
-use spira_runtime::{open_engine, start_tasks};
 
 const NOW: u64 = 1_794_349_965_000 + 700_000;
 const BATCH: &str = "spira-20261110T220627Z";
@@ -126,7 +126,7 @@ fn tick_on_row_landed(row: &str, settled: &str, landed: bool) -> (Vec<String>, V
     )
     .unwrap()
     .with_sweep(60_000, changes);
-    start_tasks(&mut engine);
+    spira_runtime::fixture::start_causes(&mut engine, &fixture(), 1);
     let mut d = VirtualDriver::new(engine, clock, runner.clone());
     for pass in 0..3u64 {
         d.run_until(NOW + 60_000 * (pass + 1)).unwrap();

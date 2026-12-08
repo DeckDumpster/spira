@@ -10,10 +10,10 @@ use runtime::ports::{Clock, SeededRng, VirtualClock};
 use runtime::sources::{ScriptedSource, Sources};
 use runtime::{EffectSpec, ForgeChanged, ForgeKind, MemJournal, NullMarker, NullSink};
 use spira_pub::{Options, Publisher};
+use spira_runtime::open_engine;
 use spira_runtime::pr_topics::{PrTopics, Told, FAIL_RED, GREEN, OPENED, SOURCE};
 use spira_runtime::settings::fixture;
 use spira_runtime::tasks::a::{publish, queue_step};
-use spira_runtime::{open_engine, start_tasks};
 use testkit::broker::{Broker, Subscriber};
 
 const NOW: u64 = 1_794_294_300_000;
@@ -121,7 +121,7 @@ fn drive() -> Vec<Ask> {
     )
     .unwrap()
     .with_sweep(3_600_000, changes);
-    start_tasks(&mut engine);
+    spira_runtime::fixture::start_causes(&mut engine, &fixture(), 1);
     let script = vec![
         (NOW + STEP, delivery("pr-opened", ForgeKind::PullRequest)),
         (NOW + 2 * STEP, delivery("check-red", ForgeKind::Check)),

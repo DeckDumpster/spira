@@ -255,6 +255,22 @@ async fn watch(
     let mut prev = Prev::First;
     let mut announced = None;
     let held = Held::default();
+    // Views loaded before this source ran are said once: what moved while stopped is in them.
+    if let Some(rev) = views.loaded_rev() {
+        let loaded = Polled::Reloaded { rev };
+        if !observe(
+            &loaded,
+            Judged::default(),
+            &held,
+            &table,
+            &tx,
+            &mut announced,
+        )
+        .await
+        {
+            return;
+        }
+    }
     loop {
         let Step {
             polled,
@@ -414,6 +430,12 @@ mod tests {
             .unwrap();
     }
 
+    /// Takes what a source over loaded views says first: those views, at the revision loaded.
+    async fn said_loaded(rx: &mut mpsc::Receiver<Submit>) {
+        let said = Body::parse(&rx.recv().await.unwrap().kind.body).unwrap();
+        assert_eq!((said.reload, said.rev, said.after), (true, 7, None));
+    }
+
     fn load_script(lists: &AtomicUsize, argv: &[String]) -> Option<Served> {
         match argv[0].as_str() {
             "rc" => Some(Served::Out(json!({ "ok": { "items": [], "list_rev": if lists.fetch_add(1, Ordering::SeqCst) == 0 { 7 } else { 12 } } }).to_string())),
@@ -451,6 +473,7 @@ mod tests {
             socket: server.path.clone(),
         });
         tokio::spawn(source.run(tx));
+        said_loaded(&mut rx).await;
         let first = rx.recv().await.unwrap();
         let second = rx.recv().await.unwrap();
         server.reached_hold.recv().await.unwrap();
@@ -464,7 +487,7 @@ mod tests {
                 rev: 9,
                 keys: vec!["lifecycle/sp-a".into(), "readiness/sp-a".into()],
                 reload: false,
-                after: None,
+                after: Some(7),
                 unmoved: vec![]
             })
         );
@@ -519,6 +542,7 @@ mod tests {
             })
             .run(tx),
         );
+        said_loaded(&mut rx).await;
         let mut unmoved = vec![];
         for _ in 0..3 {
             unmoved.push(
@@ -589,6 +613,7 @@ mod tests {
             socket: server.path.clone(),
         });
         let running = tokio::spawn(source.run(tx));
+        said_loaded(&mut rx).await;
         while server.watches.load(Ordering::SeqCst) <= 20 {
             tokio::task::yield_now().await;
         }
@@ -721,6 +746,7 @@ mod tests {
             socket: server.path.clone(),
         });
         tokio::spawn(source.run(tx));
+        said_loaded(&mut rx).await;
         let event = rx.recv().await.unwrap();
         assert_eq!(
             Body::parse(&event.kind.body),
@@ -728,7 +754,7 @@ mod tests {
                 rev: 9,
                 keys: vec!["lifecycle/sp-a".into()],
                 reload: false,
-                after: None,
+                after: Some(7),
                 unmoved: vec![]
             })
         );
@@ -800,6 +826,7 @@ mod tests {
             socket: server.path.clone(),
         });
         tokio::spawn(source.run(tx));
+        said_loaded(&mut rx).await;
         while table.rev() != Some(10) {
             tokio::task::yield_now().await;
         }
@@ -864,6 +891,7 @@ mod tests {
             socket: server._dir.path().join("absent.sock"),
         });
         let running = tokio::spawn(source.run(tx));
+        said_loaded(&mut rx).await;
         *now.lock().unwrap() += Duration::from_secs(120);
         while !matches!(views.ready_counts(), Err(LcError::NotRunning(m)) if m.contains("the watch is lost: store not running"))
         {

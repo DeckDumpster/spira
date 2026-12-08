@@ -160,16 +160,11 @@ pub fn spawn_control(
 /// 65,535-byte column, the rest left for an entry that grows once carried.
 pub const CARRY_BYTES: usize = 48 * 1024;
 
-/// The gap between one task's first tick and the next at boot, so the tasks do not all fire
-/// at the same instant and fill every class at once.
-pub const BOOT_STAGGER_MS: u64 = 250;
-
-/// Hands every task its first tick, in `tasks::all()` order, [`BOOT_STAGGER_MS`] apart: the
-/// first now, the last about `BOOT_STAGGER_MS` times the task count later.
-pub fn start_tasks(engine: &mut Engine) {
-    let now = engine.now_ms();
-    for (i, (_, stream, kind)) in tasks::boots().into_iter().enumerate() {
-        engine.start_at(stream, kind, now + i as u64 * BOOT_STAGGER_MS);
+/// Tells the engine every row's tick and runs none: a row runs when one of its causes delivers.
+pub fn declare_tasks(engine: &mut Engine) {
+    for t in tasks::all() {
+        let (_, stream, kind) = (t.boot)();
+        engine.declare(t.name, stream, kind);
     }
 }
 
@@ -337,9 +332,7 @@ pub fn start_engine(
         startup.deadline / 2,
     )
     .map_err(|e| stamped(&format!("spira-runtime: startup, journal boot: {e}")))?;
-    let mut engine = engine.with_status_board(board);
-    startup.enter("start_tasks");
-    start_tasks(&mut engine);
+    let engine = engine.with_status_board(board);
     startup.enter("store::start");
     let store = store::start(&s.lc_socket)
         .map(|(views, table)| (views, table, s.lc_socket.clone()))
@@ -347,15 +340,17 @@ pub fn start_engine(
             eprintln!(
                 "{}",
                 stamped(&format!(
-                    "spira-runtime: no store views, tasks read the store per tick: {e}"
+                    "spira-runtime: no store views, no store change wakes a task: {e}"
                 ))
             )
         })
         .ok(); // loop-safe: runs on the startup offload thread
-    let engine = match &store {
-        Some((_, table, _)) => engine.with_sweep(s.sweep_secs * 1000, table.clone()),
-        None => engine,
-    };
+    let changes = store
+        .as_ref()
+        .map_or_else(Default::default, |(_, table, _)| table.clone());
+    let mut engine = engine.with_sweep(s.sweep_secs * 1000, changes);
+    startup.enter("declare_tasks");
+    declare_tasks(&mut engine);
     Ok((engine, store))
 }
 

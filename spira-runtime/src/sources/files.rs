@@ -89,7 +89,9 @@ impl Source for FileChanges {
                 return;
             }
             match super::watch::platform() {
-                Ok(watch) => run_with(&self.declared, &self.content_only, watch, tx).await,
+                Ok(watch) => {
+                    run_on(&self.declared, &self.content_only, watch, tx, &Real, true).await
+                }
                 Err(e) => say(e).await,
             }
         })
@@ -217,17 +219,31 @@ pub async fn run_with(
     watch: Box<dyn Watch>,
     tx: mpsc::Sender<Submit>,
 ) {
-    run_on(declared, content_only, watch, tx, &Real).await
+    run_on(declared, content_only, watch, tx, &Real, false).await
+}
+
+/// The delivery a start makes: every declared file once, whether or not it changed.
+pub fn at_start(declared: &[PathBuf]) -> FileChanged {
+    let paths: BTreeSet<String> = declared
+        .iter()
+        .map(|d| d.to_string_lossy().into_owned())
+        .collect();
+    FileChanged {
+        paths: paths.into_iter().collect(),
+        ..FileChanged::default()
+    }
 }
 
 /// [`run`] on `disk`. Rebuilds the placement table for an overflow, a nameless event, or a
 /// directory entry created, deleted or renamed at a declared path or one of its ancestors.
+/// With `deliver_at_start`, every declared file is delivered once first.
 async fn run_on(
     declared: &[PathBuf],
     content_only: &[PathBuf],
     watch: Box<dyn Watch>,
     tx: mpsc::Sender<Submit>,
     disk: &dyn Disk,
+    deliver_at_start: bool,
 ) {
     let watch: Shared = Arc::new(tokio::sync::Mutex::new(watch));
     let mut placed = watching(declared, disk);
@@ -241,6 +257,13 @@ async fn run_on(
         ..Content::default()
     };
     let mut seq = 0;
+    // Said once the watches stand, so a write after the read this causes is still heard.
+    if deliver_at_start && !declared.is_empty() {
+        if tx.send(at_start(declared).submit()).await.is_err() {
+            return;
+        }
+        seq += 1;
+    }
     loop {
         let changed = {
             let mut guard = watch.lock().await;
@@ -605,6 +628,32 @@ mod tests {
         running.abort();
     }
 
+    #[test_id(ti9gfdt)]
+    #[tokio::test]
+    async fn the_source_delivers_each_declared_file_once_at_start_made_or_not() {
+        let dir = testkit::TempDir::new("files-source-start");
+        let (made, unmade) = (dir.path().join("made.json"), dir.path().join("unmade.json"));
+        std::fs::write(&made, "x").unwrap();
+        let (tx, mut rx) = mpsc::channel(8);
+        let source = Box::new(FileChanges {
+            declared: vec![unmade.clone(), made.clone(), made.clone()],
+            content_only: vec![],
+        });
+        let running = tokio::spawn(source.run(tx));
+        let start = next_paths(&mut rx, "the start").await;
+        assert_eq!(
+            start,
+            [&made, &unmade].map(|p| p.to_string_lossy().into_owned())
+        );
+        std::fs::write(&made, "y").unwrap();
+        assert_eq!(
+            next_paths(&mut rx, "the write").await,
+            [made.to_string_lossy().into_owned()],
+            "the start's delivery is not said again"
+        );
+        running.abort();
+    }
+
     struct Counting(std::sync::atomic::AtomicUsize);
 
     impl Counting {
@@ -636,7 +685,7 @@ mod tests {
             watch.add_all(d).unwrap();
         }
         let running =
-            tokio::spawn(async move { run_on(&declared, &[], watch, tx, &*counting).await });
+            tokio::spawn(async move { run_on(&declared, &[], watch, tx, &*counting, false).await });
         (rx, running)
     }
 

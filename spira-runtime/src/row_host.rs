@@ -174,11 +174,12 @@ pub struct PassOut {
 
 struct Running {
     engine: Engine,
-    /// When the backstop last ran, or the first tick found the engine; the period is counted from it.
-    anchor: Option<u64>,
+    /// When the backstop last ran, or the host was built; the period is counted from it.
+    anchor: u64,
 }
 
 pub struct RowHost {
+    built_at: u64,
     cfg: EngineConfig,
     source: RowSource,
     clock: Arc<dyn Clock>,
@@ -199,6 +200,7 @@ impl RowHost {
         incidents: Box<dyn Incidents>,
     ) -> RowHost {
         RowHost {
+            built_at: clock.now_ms(),
             cfg,
             source,
             clock,
@@ -251,12 +253,12 @@ impl RowHost {
         }
         Ok(Running {
             engine,
-            anchor: None,
+            anchor: self.built_at,
         })
     }
 
     /// Runs the wakes, then every row if a backstop period has passed since the last backstop, or
-    /// just the rows whose judgement or backoff is due. The first tick after a start only starts the period.
+    /// just the rows whose judgement or backoff is due.
     pub fn pass(&self, input: &PassIn) -> Result<PassOut, String> {
         if let Some(why) = self
             .refused
@@ -290,20 +292,15 @@ impl RowHost {
         for woken in &input.woken {
             merge(run.engine.wake(&woken.wake()));
         }
-        if input.tick && run.anchor.is_none() {
-            run.anchor = Some(input.at);
-        }
-        let period_passed = input.tick
-            && run
-                .anchor
-                .is_some_and(|anchor| input.at.saturating_sub(anchor) >= self.cfg.backstop_ms);
+        let period_passed =
+            input.tick && input.at.saturating_sub(run.anchor) >= self.cfg.backstop_ms;
         let judgement_due = run
             .engine
             .next_row_due_ms()
             .is_some_and(|due| self.clock.now_ms() >= due);
         if period_passed {
             merge(run.engine.wake(&Wake::Backstop));
-            run.anchor = Some(input.at);
+            run.anchor = input.at;
         } else if judgement_due {
             merge(run.engine.wake(&Wake::Due));
         }
