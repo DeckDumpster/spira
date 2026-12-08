@@ -18,7 +18,7 @@
 //! - **Round projection (S7b):** the open round id, members, head, worktree and phase, read in-process from the store's watched projection (`store_view`, `io::open_rounds`), no `queue round status` — and whether a `round certify` holds the round (`certify-<batch>.lock`, `io.rs:2316-2327`). The snapshot carries the "driven" bit from the projection.
 //! - **Config (S10), pinned:** the repo registry (`io.rs:135`; `spira_config::repos`), and the keys below.
 //! - Git is read at the edge (allowed child): branch tips `for-each-ref refs/heads/spira/*` (`io.rs:394-412`).
-//! - Raw files read today become **carried state**, not observe: `run/rounds-pace/<repo>/{state,pause,refusals}` (`pace.rs:166-194`, `:227`), `queue/<repo>/{base-moved,integration-hold,local-verdict}` (`io.rs:641`, `:1356-1373`, `:1434`, `:1815`), conflict streaks (`io.rs:793-817`). The scoped stop (`spira_config::scoped_stop::stop_for`, `main.rs:227`) is read through the world store verb (unverified that one exists).
+//! - Raw files read today become **carried state**, not observe: `run/rounds-pace/<repo>/{state,pause,refusals}` (`pace.rs:166-194`, `:227`), `queue/<repo>/{base-moved,local-verdict}` (`io.rs:641`, `:1356-1373`, `:1434`, `:1815`), conflict streaks (`io.rs:793-817`). The scoped stop (`spira_config::scoped_stop::stop_for`, `main.rs:227`) is read through the world store verb (unverified that one exists).
 //!
 //! ## Decide
 //!
@@ -7213,16 +7213,46 @@ pub mod edge {
             );
         }
 
-        /// The saved round is held: only the returns its menders made have left it.
+        /// The saved round ends unjudged: only the returns its menders made have left it, and the
+        /// leg's outcome abandons it uncharged.
         fn replay_held(id: &str) {
             let scratch = testkit::TempDir::new("saved-round");
             let fx = fixture(id, &scratch);
             let (_, line, edge) = attribute(&fx);
-            assert!(
-                matches!(Attribution::parse(&line), Some(Attribution::Faulted(_))),
-                "{line}"
-            );
+            let Some(Attribution::Faulted(why)) = Attribution::parse(&line) else {
+                panic!("not unjudged: {line}")
+            };
+            assert!(why.contains(batcher::drive::UNJUDGED_END), "{why}");
             assert_eq!(edge.done.borrow().ejected, fx.expect.ejected, "{line}");
+            let carry = Carry {
+                repos: [(
+                    "spira".to_string(),
+                    RepoCarry {
+                        state: State::Attributing,
+                        batch: Some(fx.round.batch.clone()),
+                        members: fx.members(),
+                        leg: Some(LEG.into()),
+                        ..RepoCarry::default()
+                    },
+                )]
+                .into(),
+            };
+            let ran = UnitRan {
+                handle: UnitHandle::of("batcher.local", LEG).unwrap(),
+                exit: Exit::Code(0),
+                duration_ms: 1,
+            };
+            let out = RanOutput::captured(format!("{line}\n").as_bytes(), b"");
+            let (_, acts) = on_ran_with(&carry, &ran, &out, NOW).unwrap();
+            let abandon = acts
+                .iter()
+                .find(|a| a.effect == ABANDON)
+                .unwrap_or_else(|| panic!("no abandon: {acts:?}"));
+            let asked: Leg = serde_json::from_str(&abandon.input).unwrap();
+            assert_eq!(
+                (asked.batch, asked.bead.as_str(), asked.why),
+                (fx.round.batch.clone(), super::super::ROUND_UNJUDGED, why)
+            );
         }
 
         #[test_id(teo297c)]
@@ -7242,7 +7272,7 @@ pub mod edge {
 
         #[test_id(tutwb5v)]
         #[test]
-        fn the_same_round_with_no_mending_rows_is_held_and_ejects_nobody() {
+        fn the_same_round_with_no_mending_rows_is_abandoned_uncharged_and_ejects_nobody() {
             replay_held("spira-20261124T101422Z-no-mending");
         }
 
@@ -7255,7 +7285,7 @@ pub mod edge {
 
         #[test_id(tniuvvg)]
         #[test]
-        fn a_saved_round_with_one_red_returned_and_one_unsure_ejects_the_return_and_is_held() {
+        fn a_saved_round_with_one_red_returned_and_one_unsure_ejects_the_return_and_is_abandoned() {
             replay_held("spira-20261122T024932Z");
         }
 

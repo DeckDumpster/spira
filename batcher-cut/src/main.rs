@@ -1524,17 +1524,6 @@ fn cut_new_round_inner(
         println!("{}", skipped_event("no members merged cleanly").text);
         return Ok(());
     }
-    let key = batcher::core::round_key(
-        &combined
-            .merged
-            .iter()
-            .map(|m| (m.id.clone(), m.tip.clone()))
-            .collect::<Vec<_>>(),
-    );
-    if let Some(bead) = io::hold_blocking(env_, &repo.name, &key) {
-        println!("batcher {}: round held — same members at the same tips as the integration red {bead} still open; not re-cut", repo.name);
-        return Ok(());
-    }
     let deny = resolve_deny(env_, round_start)?;
     println!("{}", cut_event(reason, &combined, joined).text);
 
@@ -3117,7 +3106,7 @@ mod tests {
     // covers: UC-landing-merge-queue-48
     #[test_id(tz1wkzf)]
     #[test]
-    fn an_unattributed_red_files_its_incident_and_holds_no_later_cut() {
+    fn an_unattributed_red_files_its_incident_and_writes_no_hold() {
         let conf_dir = testkit::TempDir::new("batcher-cut-unheld-conf");
         let conf = spira_config::process::fixture_toml(conf_dir.path(), &[]);
         let _conf = testkit::env(&[("SPIRA_TOML", conf.to_str())]);
@@ -3162,8 +3151,39 @@ mod tests {
             1,
             "the incident is filed"
         );
-        let key = batcher::core::round_key(&edge.given);
-        assert_eq!(io::hold_blocking(&env, "fx", &key), None);
+        assert!(!env.queue_dir.join("fx/integration-hold").exists());
+    }
+
+    #[test_id(t1jlj1p)]
+    #[test]
+    fn an_unjudged_cut_abandons_its_round_and_owes_a_recut_not_a_pause() {
+        let d = testkit::TempDir::new("batcher-cut-end-unjudged");
+        let port = Fake::install(|c| {
+            Some(Ok(if c.args[1] == "status" {
+                "round=none\n".into()
+            } else {
+                String::new()
+            }))
+        });
+        let env = io::lifecycle_tests_env(d.path());
+        let repo = Repo {
+            name: "fx".into(),
+            path: d.join("repo"),
+            base: "main".into(),
+            forge: PathBuf::new(),
+            land: Land::Local,
+        };
+        end_unjudged(&env, &repo, "b-1", "nobody judged it");
+        assert!(
+            port.calls()
+                .iter()
+                .any(|c| c.line().contains("abandon b-1 fx")
+                    && c.line().contains("--cause round-unjudged")),
+            "{:?}",
+            port.calls()
+        );
+        let verdict = std::fs::read_to_string(env.queue_dir.join("fx/local-verdict")).unwrap();
+        assert!(verdict.starts_with("verdict=recut\n"), "{verdict}");
     }
 
     #[test_id(tso04v3)]

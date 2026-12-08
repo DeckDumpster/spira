@@ -2147,6 +2147,16 @@ pub fn release_at_heads(
 /// Ends a round whose red nobody judged: abandoned uncharged, its members back in the queue at
 /// their branch heads. False when the queue refused the abandon.
 pub fn round_release_unjudged(env: &Env, repo: &Repo, batch: &str, why: &str) -> bool {
+    round_release_unjudged_over(env, repo, batch, why, &mut |args| lcq(env, args))
+}
+
+fn round_release_unjudged_over(
+    env: &Env,
+    repo: &Repo,
+    batch: &str,
+    why: &str,
+    lc: &mut dyn FnMut(&[&str]) -> Result<String, String>,
+) -> bool {
     let members: Vec<(String, String)> = match open_rounds(env, repo) {
         Ok(rounds) => rounds
             .into_iter()
@@ -2170,7 +2180,7 @@ pub fn round_release_unjudged(env: &Env, repo: &Repo, batch: &str, why: &str) ->
     }
     if !members.is_empty() {
         match repo_branch_tips(repo) {
-            Ok(heads) => release_at_heads(&mut |args| lcq(env, args), &members, &heads),
+            Ok(heads) => release_at_heads(lc, &members, &heads),
             Err(e) => eprintln!(
                 "batcher {}: the branch heads cannot be read, so no member of {batch} is resubmitted: {e}",
                 repo.name
@@ -3612,27 +3622,6 @@ fn filed_id(out: &str) -> Result<String, String> {
         Some(id) if !id.is_empty() => Ok(id.to_string()),
         _ => Err("incident.sh file: no id returned".to_string()),
     }
-}
-
-fn hold_file(env: &Env, repo: &str) -> PathBuf {
-    env.queue_dir.join(repo).join("integration-hold")
-}
-
-/// The bead holding this exact round (same members, same tips), while it is not closed — a
-/// hold bead, not a work bead, so its bd status is its only state (`nonwork::Kind::Hold`). A
-/// bead that cannot be read keeps the hold: a refusal that cannot check must refuse.
-pub fn hold_blocking(env: &Env, repo: &str, key: &str) -> Option<String> {
-    let kv = parse_kv(&fs::read_to_string(hold_file(env, repo)).ok()?);
-    if kv.get("key").map(String::as_str) != Some(key) {
-        return None;
-    }
-    let bead = kv.get("bead").filter(|b| !b.is_empty())?.clone();
-    let closed = bd_show(env, std::slice::from_ref(&bead))
-        .ok()
-        .and_then(|v| v.as_array().and_then(|a| a.first().cloned()))
-        .map(|b| spira_config::nonwork::row_closed(spira_config::nonwork::Kind::Hold, &b))
-        .unwrap_or(false);
-    (!closed).then_some(bead)
 }
 
 /// Folds the round tree's `config-delta.d` fragments into `config-delta.toml` as one commit,
@@ -8317,26 +8306,34 @@ mod abandon_hold_tests {
 
     #[test_id(tu3ls9t)]
     #[test]
-    fn an_unjudged_round_is_abandoned_under_the_uncharged_cause() {
+    fn an_unjudged_round_is_abandoned_uncharged_and_then_its_moved_member_resubmitted() {
         let d = testkit::TempDir::new("release-unjudged");
         let port = Fake::install(|c| {
-            (c.program == "queue")
-                .then(|| {
-                    Ok(if c.args[1] == "status" {
-                        "round=open\nbatch_id=r1\nmembers=sp-a:t1\nphase=attributing\n".into()
-                    } else {
-                        String::new()
-                    })
-                })
-                .or_else(|| (c.program == "git").then(|| Ok(String::new())))
+            Some(Ok(match (c.program.as_str(), c.args[0].as_str()) {
+                ("queue", _) if c.args[1] == "status" => {
+                    "round=open\nbatch_id=r1\nmembers=sp-a:t1\nphase=attributing\n".into()
+                }
+                ("git", "for-each-ref") => "spira/sp-a t2\n".into(),
+                _ => String::new(),
+            }))
         });
         let e = lifecycle_tests_env(d.path());
-        assert!(round_release_unjudged(
+        let mut seen = Vec::new();
+        let released = round_release_unjudged_over(
             &e,
             &repo("alpha"),
             "r1",
-            "nobody judged it"
-        ));
+            "nobody judged it",
+            &mut |args| {
+                let abandoned = port
+                    .calls()
+                    .iter()
+                    .any(|c| c.args.get(1).is_some_and(|a| a == "abandon"));
+                seen.push((abandoned, args.join(" ")));
+                Ok(r#"{"bead":{"state":"CERTIFIED","version":3,"tip":"t1"}}"#.into())
+            },
+        );
+        assert!(released);
         let abandon = port
             .calls()
             .into_iter()
@@ -8349,6 +8346,38 @@ mod abandon_hold_tests {
             abandon.line()
         );
         assert!(abandon.var("QUEUE_ABANDON_CONSIDERED").is_some());
+        assert!(
+            seen.iter()
+                .any(|(after, a)| *after && a.contains(r#"{"Submit":{"tip":"t2"}}"#)),
+            "{seen:?}"
+        );
+    }
+
+    #[test_id(tbowtg7)]
+    #[test]
+    fn a_refused_unjudged_abandon_is_retried_as_one() {
+        let d = testkit::TempDir::new("release-unjudged-refused");
+        let queue = fake_queue();
+        let e = lifecycle_tests_env(d.path());
+        let r = repo("alpha");
+        assert!(!round_release_unjudged(&e, &r, "r1", "nobody judged it"));
+        queue.refuse.set(false);
+        assert_eq!(abandon_hold(&e, &r), None);
+        let last = queue
+            ._port
+            .calls()
+            .into_iter()
+            .rfind(|c| c.args.get(1).is_some_and(|a| a == "abandon"))
+            .expect("retried");
+        assert!(
+            last.line().contains("--cause round-unjudged"),
+            "{}",
+            last.line()
+        );
+        assert_eq!(
+            last.var("QUEUE_ABANDON_CONSIDERED"),
+            Some("the red was not judged, so no member is implicated")
+        );
     }
 
     #[test_id(t6k1vr7)]
