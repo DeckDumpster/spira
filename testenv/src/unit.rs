@@ -25,6 +25,10 @@ pub const BUILD_REL: &str = "target/unit-tests.build";
 pub const FILTER_REL: &str = "target/unit-tests.filter";
 pub const SKIP_REL: &str = "target/unit-tests.skip";
 pub const DENY_REL: &str = "target/unit-tests.deny";
+/// The sandbox run's test step; when present the script `exec`s it in place of `cargo test`.
+pub const RUN_REL: &str = "target/unit-tests.run";
+/// The build of nextest's per-test wrapper, one word per line, run among the compile steps.
+pub const WRAPPER_REL: &str = "target/unit-tests.wrapper";
 const MAX_FAILING: usize = 5;
 const MAX_DETAIL: usize = 3;
 const MAX_LINE: usize = 160;
@@ -300,8 +304,33 @@ fn write_names(path: &Path, tree: &Path, names: &[String]) -> Result<(), String>
         .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
-/// Each failing test's name and the first lines of its `---- name stdout ----` block.
+fn clip(l: &str) -> String {
+    let l = l.trim();
+    if l.chars().count() > MAX_LINE {
+        format!("{}…", l.chars().take(MAX_LINE).collect::<String>())
+    } else {
+        l.to_string()
+    }
+}
+
+/// Each failing test's name and the first lines of what it said: a nextest red's from its panic,
+/// a libtest one's from its `---- name stdout ----` block.
 pub fn failing(output: &str) -> Vec<(String, Vec<String>)> {
+    let nextest = gate::parse::failed_nextest(output);
+    if !nextest.is_empty() {
+        let said = spira_config::ejection::failures(output);
+        return nextest
+            .into_iter()
+            .map(|n| {
+                let detail = said
+                    .iter()
+                    .find(|f| f.test == n)
+                    .map(|f| f.tail.iter().take(MAX_DETAIL).map(|l| clip(l)).collect())
+                    .unwrap_or_default();
+                (n, detail)
+            })
+            .collect();
+    }
     let lines: Vec<&str> = output.lines().collect();
     let mut names: Vec<String> = Vec::new();
     for n in lines
@@ -325,14 +354,7 @@ pub fn failing(output: &str) -> Vec<(String, Vec<String>)> {
                         .take_while(|l| !l.starts_with("---- ") && !l.starts_with("failures:"))
                         .filter(|l| !l.trim().is_empty())
                         .take(MAX_DETAIL)
-                        .map(|l| {
-                            let l = l.trim();
-                            if l.chars().count() > MAX_LINE {
-                                format!("{}…", l.chars().take(MAX_LINE).collect::<String>())
-                            } else {
-                                l.to_string()
-                            }
-                        })
+                        .map(|l| clip(l))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -358,9 +380,20 @@ pub fn failing_report(output: &str) -> Vec<String> {
     out
 }
 
-/// The tests libtest reports it ran, from its `test <name> ... ok|FAILED` lines; an ignored
-/// test did not run. A `failures:` section is a failed test's captured output, never a report.
+/// The tests the run reports it ran: nextest's status lines, tier by tier, else libtest's
+/// `test <name> ... ok|FAILED` lines; an ignored or skipped test did not run. A `failures:`
+/// section is a failed test's captured output, never a report.
 pub fn tests_ran(output: &str) -> Vec<String> {
+    let lines: Vec<&str> = output.lines().collect();
+    let nextest: Vec<String> = lines
+        .split(|l| l.starts_with(gate::compose::SUBSTEP_MARK))
+        .flat_map(|tier| spira_config::unit_tier::results(&tier.join("\n")))
+        .filter(|t| t.outcome != spira_otel::testresult::Outcome::Skipped)
+        .map(|t| t.name)
+        .collect();
+    if !nextest.is_empty() {
+        return nextest;
+    }
     let mut in_failures = false;
     output
         .lines()
@@ -472,7 +505,57 @@ pub fn write_crates(
     write_picked(tree, &meta, picked)
 }
 
-fn workspace_metadata(tree: &Path) -> Result<String, String> {
+/// Makes the script's test step the round's unit run ([`gate::compose::unit_test_phase`]): one
+/// process per test under nextest and its per-test deadlines. The script's filters and skips
+/// arrive as its arguments. It replaces the script's process, so no test has a script for an
+/// ancestor, and therefore stamps the target itself.
+pub fn write_sandbox_run(
+    tree: &Path,
+    metadata_json: &str,
+    unit_deadline: (u64, u64),
+    integration_deadline: (u64, u64),
+    threads: u64,
+) -> Result<(), String> {
+    let read = |rel: &str| {
+        std::fs::read_to_string(tree.join(rel)).map_err(|e| format!("cannot read {rel}: {e}"))
+    };
+    let crates: Vec<String> = read(CRATES_REL)?.lines().map(str::to_string).collect();
+    let members = gate::compose::parse_metadata(metadata_json)?;
+    let deny = spira_config::unit_tier::DenyList::default();
+    let phase = gate::compose::unit_test_phase(
+        &crates,
+        gate::compose::targets_of(&crates, &members),
+        &deny,
+        &format!(r#" --no-tests=pass --test-threads={threads} -- "$@""#),
+    );
+    let config = spira_config::unit_tier::nextest_config(
+        unit_deadline,
+        integration_deadline,
+        &deny,
+        "debug",
+    );
+    let wrapper: String = std::iter::once("cargo".to_string())
+        .chain(
+            spira_config::unit_tier::wrapper_build_words(None)
+                .split_whitespace()
+                .map(String::from),
+        )
+        .map(|w| format!("{w}\n"))
+        .collect();
+    let run = format!(
+        "({phase}); _rc=$?; bash spira/target-clean.sh --stamp \"$PWD\" || exit 2; exit $_rc\n"
+    );
+    for (rel, body) in [
+        (gate::compose::NEXTEST_CONFIG, config),
+        (WRAPPER_REL, wrapper),
+        (RUN_REL, run),
+    ] {
+        std::fs::write(tree.join(rel), body).map_err(|e| format!("cannot write {rel}: {e}"))?;
+    }
+    Ok(())
+}
+
+pub fn workspace_metadata(tree: &Path) -> Result<String, String> {
     let meta = output(Command::new("cargo").current_dir(tree).args([
         "metadata",
         "--format-version",
@@ -514,6 +597,9 @@ pub fn write_holding(tree: &Path, tests: &[String]) -> Result<Picked, String> {
 
 fn write_picked(tree: &Path, meta: &str, picked: Picked) -> Result<Picked, String> {
     let crates = &picked.crates;
+    for stale in [RUN_REL, WRAPPER_REL] {
+        write_names(&tree.join(stale), tree, &[])?;
+    }
     let path = crates_path(tree);
     let body: String = crates.iter().map(|c| format!("{c}\n")).collect();
     std::fs::create_dir_all(path.parent().unwrap_or(tree))
@@ -742,6 +828,28 @@ mod tests {
     use super::*;
 
     const RED: &str = "running 2 tests\ntest a::ok ... ok\ntest a::bad ... FAILED\n\nfailures:\n\n---- a::bad stdout ----\nthread 'a::bad' panicked at src/a.rs:9:5:\nassertion `left == right` failed\n  left: 1\n right: 2\n\nfailures:\n    a::bad\n\nVERDICT RED ran=1 red=unit-tests.sh\n";
+
+    const NEXTEST_RED: &str = "    Starting 2 tests across 1 binary\n        PASS [   0.010s] (1/2) a m::ok::taaaaaa\n        FAIL [   0.020s] (2/2) a m::bad::tbbbbbb\n  stdout ───\n    running 1 test\n    test m::bad::tbbbbbb ... FAILED\n  stderr ───\n    thread 'm::bad::tbbbbbb' panicked at src/a.rs:9:5:\n    no broker\n────────────\n     Summary [   0.030s] 2 tests run: 1 passed, 1 failed, 0 skipped\n        FAIL [   0.020s] (2/2) a m::bad::tbbbbbb\ngate-substep unit secs=1\n        SKIP [         ] (───) a::it s::left_out::tcccccc\n        PASS [   0.010s] (1/1) a::it s::fine::tdddddd\n     Summary [   0.010s] 1 test run: 1 passed, 1 skipped\ngate-substep integration secs=1\n";
+
+    #[test_id(t67ut3s)]
+    #[test]
+    fn a_nextest_runs_tests_are_read_from_both_tiers_and_its_red_is_named_with_its_panic() {
+        assert_eq!(
+            tests_ran(NEXTEST_RED),
+            ["m::ok::taaaaaa", "m::bad::tbbbbbb", "s::fine::tdddddd"]
+        );
+        let red = failing(NEXTEST_RED);
+        assert_eq!(red.len(), 1, "{red:?}");
+        assert_eq!(red[0].0, "m::bad::tbbbbbb");
+        assert!(red[0].1[1].contains("no broker"), "{red:?}");
+    }
+
+    #[test_id(t8ip3hx)]
+    #[test]
+    fn a_nextest_run_that_matched_no_test_ran_none() {
+        let none = "    Starting 0 tests across 1 binary\n     Summary [   0.000s] 0 tests run: 0 passed, 3 skipped\ngate-substep unit secs=0\n";
+        assert!(tests_ran(none).is_empty());
+    }
 
     #[test_id(t2zkf9t)]
     #[test]
