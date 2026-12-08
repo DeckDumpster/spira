@@ -26,7 +26,7 @@ use crate::template::Record;
 pub const ON_HOST: &str = "-";
 
 pub const RUN_USAGE: &str =
-    "round-vm run: usage: round-vm run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--base <ref>] [--round-batch <id> [--round-repo <repo>]] [--lint-batch <id>] [--on-red <command>] [--ci-entry <command> (--ci-image <image> [--ci-workdir <dir>] | --ci-on-host)] [--deny-list <file>] [--only <step>] [--place host]\n  --only <step>: set the VM up, then run that one step whole (a suite file, or `integration-tests`) under the deny list; no lint, fences or other tests\n  --place host: run on this host only, never on a VM; wait for the host slot within the run's wall, then refuse naming the slot holder";
+    "round-vm run: usage: round-vm run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--base <ref>] [--round-batch <id> [--round-repo <repo>]] [--progress-batch <id>] [--lint-batch <id>] [--on-red <command>] [--ci-entry <command> (--ci-image <image> [--ci-workdir <dir>] | --ci-on-host)] [--deny-list <file>] [--only <step>] [--place host]\n  --only <step>: set the VM up, then run that one step whole (a suite file, or `integration-tests`) under the deny list; no lint, fences or other tests\n  --place host: run on this host only, never on a VM; wait for the host slot within the run's wall, then refuse naming the slot holder";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RunArgs {
@@ -47,6 +47,9 @@ pub struct RunArgs {
     /// A batch whose members the lint is also told, and whose pass this run does not record: the
     /// caller's own batch, or the unlanded one a staged round's tree is stacked on.
     pub lint_batch: Option<String>,
+    /// The caller's own batch, whose `round/` topic a pass this run does not record says its
+    /// progress on.
+    pub progress_batch: Option<String>,
     pub round_repo: Option<String>,
     /// Words of a command run with each suite's name appended, the moment that suite goes red.
     pub on_red: Option<Vec<String>>,
@@ -105,6 +108,7 @@ pub fn parse_run_args(args: &[String]) -> Result<RunArgs, String> {
             "--base" => r.base = Some(val()?).filter(|v| !v.is_empty()),
             "--round-batch" => r.round_batch = Some(val()?).filter(|v| !v.is_empty()),
             "--lint-batch" => r.lint_batch = Some(val()?).filter(|v| !v.is_empty()),
+            "--progress-batch" => r.progress_batch = Some(val()?).filter(|v| !v.is_empty()),
             "--round-repo" => r.round_repo = Some(val()?).filter(|v| !v.is_empty()),
             "--on-red" => {
                 r.on_red = Some(val()?.split_whitespace().map(String::from).collect())
@@ -2750,8 +2754,18 @@ pub struct RunEnv<'a> {
     pub host: &'a dyn Host,
     pub remote: &'a dyn Remote,
     pub record: &'a dyn Recorder,
+    /// Where the pass's progress is published; none publishes nothing.
+    pub say: Option<&'a crate::progress::Say>,
     /// Set: a harness round is first offered to this host (`SPIRA_ROUND_VM_HOST`).
     pub host_plan: Option<&'a crate::host::HostPlan>,
+}
+
+/// The batch whose `round/` topic the pass's progress is said on: the one it records on, or the
+/// one its caller names.
+pub fn topic_batch(args: &RunArgs) -> Option<&str> {
+    args.round_batch
+        .as_deref()
+        .or(args.progress_batch.as_deref())
 }
 
 /// Writes a pass boundary onto the round's batch row.
@@ -3695,18 +3709,22 @@ fn run_pass(env: &RunEnv, args: &RunArgs, facts: &Mutex<Facts>) -> i32 {
         vm: cfg.vm_budget_secs,
         build: cfg.build_budget_secs,
     };
-    let progress = Mutex::new(
-        crate::progress::Progress::start(
-            &cfg.run_dir,
-            &results_dir,
-            &commit_sha,
-            &tree_sha,
-            total,
-            cfg.cap_secs,
-            budgets,
-        )
-        .on_red(args.on_red.clone().filter(|_| args.ci_entry.is_none())),
-    );
+    let started = crate::progress::Progress::start(
+        &results_dir,
+        &commit_sha,
+        &tree_sha,
+        total,
+        cfg.cap_secs,
+        budgets,
+    )
+    .on_red(args.on_red.clone().filter(|_| args.ci_entry.is_none()));
+    let progress = Mutex::new(match (env.say.cloned(), topic_batch(args)) {
+        (Some(say), Some(batch)) => {
+            let batch = batch.to_string();
+            started.saying(move |body| say(&batch, body))
+        }
+        _ => started,
+    });
     if let Some(batch) = args.round_batch.as_deref() {
         if let Err(e) = env.record.pass_started(batch, args.round_repo.as_deref()) {
             eprintln!("round-vm run: {e}; the pass is not run unrecorded");
@@ -4227,7 +4245,7 @@ fn place_on_host(
 }
 
 /// How often a wait repeats itself on stderr: the batcher's stall bound watches stderr, not the
-/// progress file, so this stays well under it.
+/// round's progress, so this stays well under it.
 const SLOT_SAY_EVERY: Duration = Duration::from_secs(30);
 
 /// The host slot, waited for within the run's wall, and how long the wait was if there was one.
@@ -9843,6 +9861,23 @@ mod tests {
         d: TempDir,
         fp: FakeProvider,
         cfg: Config,
+        said: Arc<Mutex<Vec<Value>>>,
+    }
+
+    impl Fixture {
+        fn say(&self) -> crate::progress::Say {
+            let into = self.said.clone();
+            Arc::new(move |_: &str, body: &Value| into.lock().unwrap().push(body.clone()))
+        }
+
+        fn last_said(&self) -> Value {
+            self.said
+                .lock()
+                .unwrap()
+                .last()
+                .expect("progress was said")
+                .clone()
+        }
     }
 
     fn fixture() -> Fixture {
@@ -9898,6 +9933,7 @@ mod tests {
             d,
             fp: FakeProvider::new(),
             cfg,
+            said: Default::default(),
         }
     }
 
@@ -9906,6 +9942,16 @@ mod tests {
     }
 
     fn go_recording(fx: &Fixture, remote: &FakeRemote, record: &FakeRecorder, a: &RunArgs) -> i32 {
+        go_saying(fx, remote, record, None, a)
+    }
+
+    fn go_saying(
+        fx: &Fixture,
+        remote: &FakeRemote,
+        record: &FakeRecorder,
+        say: Option<&crate::progress::Say>,
+        a: &RunArgs,
+    ) -> i32 {
         let pool = Pool {
             state_dir: fx.cfg.state_dir.clone(),
             retry_interval: Duration::ZERO,
@@ -9940,6 +9986,7 @@ mod tests {
                 host: &FakeHost,
                 remote,
                 record,
+                say,
                 host_plan: None,
             },
             a,
@@ -10127,6 +10174,7 @@ mod tests {
     fn a_stacked_rounds_lint_is_told_the_members_of_both_batches() {
         let stacked = |a| RunArgs {
             lint_batch: Some("r-parent".into()),
+            progress_batch: None,
             ..a
         };
         let (_home, argv, said) = lint_step(FakeRecorder::default(), stacked);
@@ -10142,6 +10190,7 @@ mod tests {
     fn a_stacked_rounds_lint_judges_no_partial_member_set() {
         let stacked = |a| RunArgs {
             lint_batch: Some("r-parent".into()),
+            progress_batch: None,
             ..a
         };
         for gone in ["r-parent", "r-1"] {
@@ -11290,6 +11339,55 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         }
     }
 
+    /// Each (batch, phase) a run of `a` said, with the same phase said once.
+    fn phases_said(a: impl FnOnce(&Fixture) -> RunArgs) -> Vec<(String, String)> {
+        let fx = fixture();
+        let said: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+        let into = said.clone();
+        let say: crate::progress::Say = Arc::new(move |batch: &str, body: &Value| {
+            let phase = body["phase"].as_str().unwrap_or_default().to_string();
+            into.lock().unwrap().push((batch.to_string(), phase));
+        });
+        let a = a(&fx);
+        go_saying(
+            &fx,
+            &FakeRemote::green(),
+            &FakeRecorder::default(),
+            Some(&say),
+            &a,
+        );
+        let mut said = said.lock().unwrap().clone();
+        said.dedup();
+        said
+    }
+
+    #[test_id(tq3rc6s)]
+    #[test]
+    fn a_pass_says_each_phase_for_its_round_from_the_first_to_done() {
+        let said = phases_said(round_args);
+        assert!(said.iter().all(|(b, _)| b == "r-1"), "{said:?}");
+        let ends = (said.first().cloned(), said.last().cloned());
+        let at = |p: &str| Some(("r-1".to_string(), p.to_string()));
+        assert_eq!(ends, (at("vm"), at("done")), "{said:?}");
+        assert!(said.contains(&("r-1".into(), "build".into())), "{said:?}");
+    }
+
+    #[test_id(tj8fkm8)]
+    #[test]
+    fn a_pass_it_does_not_record_says_its_progress_for_the_batch_its_caller_names() {
+        let said = phases_said(|fx| RunArgs {
+            round_batch: None,
+            round_repo: None,
+            lint_batch: Some("r-parent".into()),
+            progress_batch: Some("r-own".into()),
+            ..round_args(fx)
+        });
+        assert!(
+            !said.is_empty() && said.iter().all(|(b, _)| b == "r-own"),
+            "{said:?}"
+        );
+    }
+
     fn round_args(fx: &Fixture) -> RunArgs {
         RunArgs {
             round_batch: Some("r-1".into()),
@@ -11349,6 +11447,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
                 host: &FakeHost,
                 remote,
                 record: &FakeRecorder::default(),
+                say: Some(&fx.say()),
                 host_plan: Some(plan),
             },
             a,
@@ -11483,10 +11582,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         };
         assert_eq!(go_with_host(&fx, &FakeRemote::green(), &plan, &a), 2);
         assert_eq!(fx.fp.count("clone"), 0);
-        let v: Value = serde_json::from_str(
-            &fs::read_to_string(fx.cfg.run_dir.join(crate::progress::FILE)).unwrap(),
-        )
-        .unwrap();
+        let v = fx.last_said();
         assert!(
             v["placement"]["refusal"]
                 .as_str()
@@ -11521,16 +11617,18 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         let held = crate::host::HostSlot::try_take(&fx.cfg.state_dir)
             .unwrap()
             .expect("the slot was free");
-        let progress = fx.cfg.run_dir.join(crate::progress::FILE);
+        let heard = fx.said.clone();
         std::thread::scope(|sc| {
             let run = sc.spawn(|| go_with_host(fx, vm_remote, plan, a));
             let mut said = None;
             for _ in 0..2000 {
-                said = fs::read_to_string(&progress)
-                    .ok()
-                    .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-                    .and_then(|v| v["detail"].as_str().map(str::to_string))
-                    .filter(|d| d.contains("waiting for the host round slot"));
+                said = heard
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|v| v["detail"].as_str())
+                    .find(|d| d.contains("waiting for the host round slot"))
+                    .map(str::to_string);
                 if said.is_some() || run.is_finished() {
                     break;
                 }
@@ -11639,17 +11737,10 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             vm: 300,
             build: 600,
         };
-        let mut p = crate::progress::Progress::start_with_clock(
-            &fx.cfg.run_dir,
-            &results,
-            "c",
-            "t",
-            0,
-            900,
-            budgets,
-            clock,
-        );
-        let file = fx.cfg.run_dir.join(crate::progress::FILE);
+        let heard = fx.say();
+        let mut p =
+            crate::progress::Progress::start_with_clock(&results, "c", "t", 0, 900, budgets, clock)
+                .saying(move |body| heard("r-1", body));
         let (mut polls, mut beats, mut said) = (0u64, Vec::new(), Vec::new());
         let refused = await_slot::<()>(
             Duration::from_secs(900),
@@ -11663,8 +11754,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
                 },
                 beat: &mut |d| {
                     p.detail(&results, d.to_string());
-                    let v: Value =
-                        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+                    let v = fx.last_said();
                     beats.push((
                         v["updated_at"].as_u64().unwrap(),
                         v["detail"].as_str().unwrap().to_string(),
@@ -11678,7 +11768,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             && e.held_by.as_deref() == Some("pid 7")));
         assert_eq!(beats.len() as u64, polls, "each poll beats");
         for (at, (updated, detail)) in beats.iter().enumerate() {
-            assert_eq!(*updated, at as u64, "the file advances with the wait");
+            assert_eq!(*updated, at as u64, "the progress advances with the wait");
             assert!(
                 detail.starts_with("waiting for the host round slot held by pid 7"),
                 "{detail}"
@@ -11693,11 +11783,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
     }
 
     fn refusal(fx: &Fixture) -> String {
-        let v: Value = serde_json::from_str(
-            &fs::read_to_string(fx.cfg.run_dir.join(crate::progress::FILE)).unwrap(),
-        )
-        .unwrap();
-        v["placement"]["refusal"]
+        fx.last_said()["placement"]["refusal"]
             .as_str()
             .unwrap_or_default()
             .to_string()
@@ -11824,13 +11910,16 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         let ran = std::sync::Arc::new(FakeRemote::green());
         let mut plan = host_plan(FakeRemote::green(), CALM);
         plan.foreign_remote = Box::new(SharedRemote(ran.clone()));
-        let progress = fx.cfg.run_dir.join(crate::progress::FILE);
+        let heard = fx.said.clone();
         let gate = Mutex::new(Some(gate));
         let held_while_waiting = std::sync::Arc::new(Mutex::new(None));
         let (seen, ran_in_pause) = (held_while_waiting.clone(), ran.clone());
         plan.cache_pause = Box::new(move |_| {
-            let said = fs::read_to_string(&progress)
-                .is_ok_and(|t| t.contains("waiting for the warm cache"));
+            let said = heard
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|v| v.to_string().contains("waiting for the warm cache"));
             seen.lock()
                 .unwrap()
                 .get_or_insert(said && ran_in_pause.jobs.lock().unwrap().is_empty());
@@ -12235,10 +12324,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         );
         assert_eq!(fx.fp.count("clone"), 0, "a pinned round never leases a VM");
         assert!(vm_remote.jobs.lock().unwrap().is_empty());
-        let v: Value = serde_json::from_str(
-            &fs::read_to_string(fx.cfg.run_dir.join(crate::progress::FILE)).unwrap(),
-        )
-        .unwrap();
+        let v = fx.last_said();
         let why = v["placement"]["refusal"]
             .as_str()
             .unwrap_or_default()
@@ -12348,6 +12434,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
                     host: &FakeHost,
                     remote: &remote,
                     record: &rec,
+                    say: None,
                     host_plan: None,
                 },
                 &round_args(&fx),

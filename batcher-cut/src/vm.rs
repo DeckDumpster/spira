@@ -1300,12 +1300,11 @@ impl VmRunner<'_> {
         a.extend(["--attr-spool".into(), self.spool.clone().into()]);
         a.extend(["--base".into(), self.repo.base.clone().into()]);
         a.extend(self.deny_args());
-        // The lint's members only: this runner records the pass on the batch itself.
-        a.extend(
-            self.batch
-                .iter()
-                .flat_map(|b| ["--lint-batch".into(), b.into()]),
-        );
+        // The lint's members and the progress topic only: this runner records the pass on the
+        // batch itself.
+        a.extend(self.batch.iter().flat_map(|b| {
+            ["--lint-batch", b.as_str(), "--progress-batch", b.as_str()].map(Into::into)
+        }));
         a
     }
 
@@ -2205,6 +2204,12 @@ mod abandon_tests {
             "{words:?}"
         );
         assert!(!words.contains(&"--round-batch".to_string()), "{words:?}");
+        assert!(
+            words
+                .windows(2)
+                .any(|w| w[0] == "--progress-batch" && w[1] == "b-1"),
+            "{words:?}"
+        );
     }
 
     #[test_id(tprwbga)]

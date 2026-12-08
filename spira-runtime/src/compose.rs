@@ -314,6 +314,7 @@ pub fn components() -> Vec<Component> {
             "watch.transitions",
             crate::tasks::e::watch_transitions::declared(),
         ),
+        component("gate.worker", crate::tasks::a::gate_worker::declared()),
         component("sentinel.call", crate::tasks::a::sentinel_call::declared()),
         component("sentinel.pass", crate::tasks::a::sentinel_pass::declared()),
         component(

@@ -14,13 +14,13 @@
 //!
 //! `content.close.observe` is a Probe, asked in two phases. The tick asks with no input and
 //! reads only the halt stamp and the event head (`pass: Head`). `decide` then asks again, as a
-//! probe act, for `since:<carried seq>` when the head moved, or `full` when no seq is carried or
-//! the full pass is due. Its snapshot:
+//! probe act, for `since:<carried seq> [<id>…]` when the head moved. Its snapshot:
 //!
 //! ```text
 //! Snapshot { world_halted: bool,
-//!            pass: Pass,                               // Head | Since | Full
+//!            pass: Pass,                               // Head | Since
 //!            through_seq: Option<u64>,                 // from event-seq / the verb
+//!            named: Vec<String>,                       // the ids the scan named
 //!            work: Vec<Close>, asks: Result<Vec<Close>>, epics: Result<Vec<Close>> }
 //! Close { id, why, reason }
 //! ```
@@ -32,9 +32,9 @@
 //! | lifecycle records | `list`, `list --ids` | `reconcile_content.rs:52-77` |
 //! | scope since the carried seq | `event-seq --since N` | `reconcile_content.rs:131-138` |
 //! | open planning items | `plan items --ids … --open`, `plan items --type epic --open` | `reconcile_content.rs:26-49,170` |
-//! | closed asks (full pass) | `list-asks --state ALL` | `reconcile_content.rs:213-235` |
+//! | asks closed since the seq, or named | `show-ask` | `closed_asks` in `reconcile_content.rs` |
 //! | open asks (every pass) | `list-asks --state OPEN`; by id, `show-ask` | `moot_asks` in `reconcile_content.rs` |
-//! | epic children | `plan children` (`unverified` verb name) | `complete_epics` at `reconcile_content.rs:259` |
+//! | epic children | `plan children` (`unverified` verb name) | `moved_epics` in `reconcile_content.rs` |
 //!
 //! `world_halted` comes from the halt stamp (`spira_world::halt_stamp_in`). The halt stamp is
 //! a tick precondition: a halted world makes the tick a no-op, as the ExecStartPre does today.
@@ -49,14 +49,14 @@
 //! `reconcile_content` at its `apply` branch (`reconcile_content.rs:176`) gives the decide:
 //!
 //! ```text
-//! decide(carry: Carry { through_seq: Option<u64>, full_at: u64 }, snap /* pass: Head|Since|Full */)
+//! decide(carry: Carry { through_seq: Option<u64> }, snap /* pass: Head|Since */)
 //!     -> (Carry, Vec<Close>)
 //! ```
 //!
 //! - **Scope.** A tick whose event head equals the carried `through_seq` stops after the head
-//!   read. Otherwise it runs `--dry-run --since-seq <carried>`. A full pass runs when no seq is
-//!   carried and every `SPIRA_RUNTIME_CONTENT_CLOSE_FULL_SECS` (6 h), so the ask and epic
-//!   sweeps still happen; it sets `full_at`.
+//!   read. Otherwise it runs `--dry-run --since-seq <carried>`, naming every bead whose close
+//!   failed, was lost or was held by a red skew check. With no seq carried, the cursor starts at
+//!   the head; the whole sweep is the operator's `spira-lc reconcile-content --apply`.
 //! - **Fixtures.** The existing `callers/tests.rs:962,992,1032,1054` cases: an epic closes only
 //!   when every child is terminal; every terminal state closes; `--since-seq` reads only the
 //!   changed beads; a store that is down means no bd read and cannot tell.
@@ -65,7 +65,7 @@
 //!
 //! | Effect | Class | Deadline | Idempotency key | Refuses |
 //! |---|---|---|---|---|
-//! | `content.close.skew_check` → store `skew-check` | store | 5 s | none (read gate) | exit 3 when the planes disagree; the batch is dropped and the next tick retries (`reconcile_content.rs:176-180`, `skew.rs:95-101`) |
+//! | `content.close.skew_check` → store `skew-check` | store | 5 s | none (read gate) | exit 3 when the planes disagree; the batch is held and named by the scan of the next moved head (`reconcile_content.rs:176-180`, `skew.rs:95-101`) |
 //! | `content.close.close` → `bd close <id> --force --reason R` (`bd.rs:154-159`) | store (content) | 60 s, `WRITE_SECS` (`bd.rs:62`) | `content-close/<id>`. Idempotent: a failed close that `bd_facts::open_among` (`bd.rs:99-107`) shows already closed counts as success | an id the probe did not list; any close while the skew check is red |
 //!
 //! Notes on the act:
@@ -86,14 +86,13 @@
 //! | open, failed | close | close_requested |
 //! | close_requested | close:ok | closed |
 //! | close_requested | close:failed | failed |
-//! | close_requested | close:lost (a restart; the next pass is full) | open |
+//! | close_requested | close:lost (a restart; the next scan names it) | open |
 //!
 //! A `skew_check` lost at a restart is asked again, so the closes it holds are carried across.
 //!
 //! ## Silence
 //!
-//! A tick that finds the head unchanged emits nothing, and neither does a full pass that moves
-//! only `full_at`, which is memory-only. The carry moves when the cursor moves: one
+//! A tick that finds the head unchanged emits nothing. The carry moves when the cursor moves: one
 //! `content.close.state` Emit per changed tick, whether or not anything closes.
 //!
 //! ## Replaces
@@ -132,9 +131,7 @@ pub const CLOSE: &str = "content.close.close";
 pub const EFFECTS: &[&str] = &[OBSERVE, SKEW_CHECK, CLOSE];
 
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_CONTENT_CLOSE_SECS";
-/// The full pass that keeps the ask and epic sweeps (a new choice: 6 h).
-pub const FULL_PASS_KEY: &str = "SPIRA_RUNTIME_CONTENT_CLOSE_FULL_SECS";
-pub const KEYS: &[&str] = &[CADENCE_KEY, FULL_PASS_KEY, "SPIRA_DB", "SPIRA_RUN"];
+pub const KEYS: &[&str] = &[CADENCE_KEY, "SPIRA_DB", "SPIRA_RUN"];
 
 pub const SPEC: Spec = Spec {
     name: NAME,
@@ -159,14 +156,13 @@ pub struct Close {
     pub reason: String,
 }
 
-/// What a snapshot answers: the event head alone, an incremental scan, or a full one.
+/// What a snapshot answers: the event head alone, or a scan from a seq.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Pass {
     #[default]
     Head,
     Since,
-    Full,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,6 +171,7 @@ pub struct Snapshot {
     pub pass: Pass,
     pub world_halted: bool,
     pub through_seq: Option<u64>,
+    pub named: Vec<String>,
     pub work: Vec<Close>,
     pub asks: Vec<Close>,
     pub epics: Vec<Close>,
@@ -206,13 +203,10 @@ pub const TRANSITIONS: &[(Phase, &str, Phase)] = &[
 #[serde(default)]
 pub struct Carry {
     pub through_seq: Option<u64>,
-    pub full_at: u64,
+    /// An `Open` or `Failed` bead is owed a close: the next scan names it.
     pub beads: BTreeMap<String, Phase>,
     /// Closes held until the skew check answers.
     pub pending: Vec<Close>,
-    /// When the skew check last answered red: closes wait one full-pass interval after it, so
-    /// a store whose planes disagree is not asked again every tick.
-    pub skew_red_at: Option<u64>,
 }
 
 pub struct ReconcileContent {
@@ -235,55 +229,62 @@ fn phase_name(p: Phase) -> &'static str {
 
 /// The closes `reconcile_content` computes, split at its `apply` branch: the probe lists them
 /// (the store's dry run), the batch waits on the skew check, and each close is its own effect.
-pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Decision<Carry> {
+pub fn decide(_: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Decision<Carry> {
     match input {
         Input::Fire => Ok((carry.clone(), vec![])),
         Input::Observed(snap) => {
-            let full_ms = cfg
-                .get(FULL_PASS_KEY)
-                .and_then(|v| v.trim().parse::<u64>().ok())
-                .filter(|v| *v > 0)
-                .ok_or_else(|| format!("{FULL_PASS_KEY} must be a positive integer"))?
-                * 1000;
-            if snap.world_halted || carry.skew_red_at.is_some_and(|at| now_ms < at + full_ms) {
+            if snap.world_halted {
                 return Ok((carry.clone(), vec![]));
             }
             if snap.pass == Pass::Head {
-                if snap.through_seq.is_none() {
+                let Some(head) = snap.through_seq else {
+                    return Ok((carry.clone(), vec![]));
+                };
+                let Some(seq) = carry.through_seq else {
+                    return Ok((
+                        Carry {
+                            through_seq: Some(head),
+                            ..carry.clone()
+                        },
+                        vec![],
+                    ));
+                };
+                if head == seq {
                     return Ok((carry.clone(), vec![]));
                 }
-                let full_due = carry.through_seq.is_none() || now_ms >= carry.full_at + full_ms;
-                let input = match (full_due, carry.through_seq) {
-                    (false, Some(_)) if snap.through_seq == carry.through_seq => {
-                        return Ok((carry.clone(), vec![]))
-                    }
-                    (false, Some(seq)) => format!("since:{seq}"),
-                    _ => "full".to_string(),
-                };
+                let owed = carry
+                    .beads
+                    .iter()
+                    .filter(|(_, p)| matches!(p, Phase::Open | Phase::Failed))
+                    .map(|(id, _)| format!(" {id}"))
+                    .collect::<String>();
                 return Ok((
                     carry.clone(),
                     vec![Act {
                         name: OBSERVE.into(),
                         key: format!("{NAME}:scan"),
-                        input,
+                        input: format!("since:{seq}{owed}"),
                         deadline_ms: SPEC.probe_deadline_ms,
                         probe: true,
                     }],
                 ));
             }
             let mut next = carry.clone();
-            if snap.cannot_tell.is_none() {
-                next.through_seq = carry.through_seq.max(snap.through_seq);
-                if snap.pass == Pass::Full {
-                    next.full_at = now_ms;
-                }
-            }
             let listed: Vec<&Close> = snap
                 .work
                 .iter()
                 .chain(&snap.asks)
                 .chain(&snap.epics)
                 .collect();
+            if snap.cannot_tell.is_none() {
+                next.through_seq = carry.through_seq.max(snap.through_seq);
+                // A named bead the store no longer lists is owed nothing.
+                next.beads.retain(|id, p| {
+                    !matches!(p, Phase::Open | Phase::Failed)
+                        || !snap.named.contains(id)
+                        || listed.iter().any(|c| &c.id == id)
+                });
+            }
             let fresh: Vec<Close> = listed
                 .iter()
                 .filter(|c| {
@@ -301,7 +302,9 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
             if fresh.is_empty() {
                 return Ok((next, vec![]));
             }
-            next.pending = fresh;
+            // The cursor is past these, so a batch still waiting on its skew check is kept.
+            next.pending.retain(|c| !fresh.iter().any(|f| f.id == c.id));
+            next.pending.extend(fresh);
             Ok((
                 next,
                 vec![Act {
@@ -316,18 +319,13 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
         Input::Outcome { effect, ok, .. } if effect == SKEW_CHECK => {
             let mut next = Carry {
                 pending: vec![],
-                skew_red_at: None,
                 ..carry.clone()
             };
             if !ok {
-                return Ok((
-                    Carry {
-                        skew_red_at: Some(now_ms),
-                        full_at: 0,
-                        ..next
-                    },
-                    vec![],
-                ));
+                for c in &carry.pending {
+                    next.beads.entry(c.id.clone()).or_default();
+                }
+                return Ok((next, vec![]));
             }
             let mut acts = vec![];
             for c in &carry.pending {
@@ -361,9 +359,6 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
                         id.to_string(),
                         if *ok { Phase::Closed } else { Phase::Failed },
                     );
-                    if !*ok {
-                        next.full_at = 0;
-                    }
                     Ok((next, vec![]))
                 }
                 p => Err(format!(
@@ -380,7 +375,6 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
             let mut next = carry.clone();
             if next.beads.get(&c.id) == Some(&Phase::CloseRequested) {
                 next.beads.insert(c.id, Phase::Open);
-                next.full_at = 0;
             }
             Ok((next, vec![]))
         }
@@ -425,42 +419,40 @@ pub fn parse_dry_run(out: &str) -> Vec<Close> {
 }
 
 /// The runner of [`OBSERVE`], by `input`: `""` reads the halt stamp and the event head;
-/// `since:<N>` is the store's incremental dry run; `full` is its whole dry run. A cannot-tell
+/// `since:<N> [<id>…]` is the store's incremental dry run, with those ids named. A cannot-tell
 /// on the ask or epic half still lists the work closes, as the store's own pass does.
 pub fn observe(
     lc: &spira_store::lc_call::LcClient,
     run_dir: &std::path::Path,
     input: &str,
 ) -> Result<String, String> {
-    let (pass, since) = match input {
-        "" => {
-            if run_dir.join("world.halted").exists() {
-                return serde_json::to_string(&Snapshot {
-                    world_halted: true,
-                    ..Snapshot::default()
-                })
-                .map_err(|e| e.to_string());
+    if input.is_empty() {
+        let snap = if run_dir.join("world.halted").exists() {
+            Snapshot {
+                world_halted: true,
+                ..Snapshot::default()
             }
-            return serde_json::to_string(&Snapshot {
+        } else {
+            Snapshot {
                 through_seq: head(lc)?,
                 ..Snapshot::default()
-            })
-            .map_err(|e| e.to_string());
-        }
-        "full" => (Pass::Full, None),
-        other => match other
-            .strip_prefix("since:")
-            .and_then(|n| n.parse::<u64>().ok())
-        {
-            Some(n) => (Pass::Since, Some(n.to_string())),
-            None => return Err(format!("{OBSERVE}: unknown input {other:?}")),
-        },
-    };
-    let mut through_seq = if pass == Pass::Full { head(lc)? } else { None };
-    let mut argv = vec!["reconcile-content", "--dry-run"];
-    if let Some(n) = &since {
-        argv.extend(["--since-seq", n]);
+            }
+        };
+        return serde_json::to_string(&snap).map_err(|e| e.to_string());
     }
+    let mut words = input.split(' ');
+    let since = words
+        .next()
+        .and_then(|w| w.strip_prefix("since:"))
+        .and_then(|n| n.parse::<u64>().ok())
+        .ok_or_else(|| format!("{OBSERVE}: unknown input {input:?}"))?
+        .to_string();
+    let named: Vec<String> = words.map(String::from).collect();
+    if named.iter().any(|id| id.is_empty() || id.starts_with('-')) {
+        return Err(format!("{OBSERVE}: unknown input {input:?}"));
+    }
+    let mut argv = vec!["reconcile-content", "--dry-run", "--since-seq", &since];
+    argv.extend(named.iter().map(String::as_str));
     let r = lc
         .within(spira_store::lc_call::SWEEP_DEADLINE)
         .call(&argv)
@@ -480,16 +472,15 @@ pub fn observe(
             ))
         }
     };
-    if pass == Pass::Since {
-        through_seq = r
-            .out
-            .lines()
-            .find_map(|l| l.trim().strip_prefix("through-seq: "))
-            .and_then(|n| n.trim().parse().ok());
-    }
+    let through_seq = r
+        .out
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("through-seq: "))
+        .and_then(|n| n.trim().parse().ok());
     serde_json::to_string(&Snapshot {
-        pass,
+        pass: Pass::Since,
         through_seq,
+        named,
         work: parse_dry_run(&r.out),
         cannot_tell,
         ..Snapshot::default()
@@ -534,178 +525,6 @@ const ROW_PARTS: &[runtime::rows::Part] = &[
         drop: &[],
     },
     runtime::rows::Part::Field("pending"),
-    runtime::rows::Part::Field("skew_red_at"),
 ];
 
-/// `full_at` is when the last full pass ran, held in memory: a restart reads 0, so its first
-/// tick runs a full pass.
-fn persisted(carry: &Carry) -> Carry {
-    Carry {
-        full_at: 0,
-        ..carry.clone()
-    }
-}
-
-/// What the input showed that is owed at a time: the skew backoff's end, the full pass after an
-/// incremental one, and a failed or lost close at once.
-fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
-    let full_ms = cfg
-        .get(FULL_PASS_KEY)
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .filter(|v| *v > 0)?
-        * 1000;
-    match input {
-        Input::Observed(s) if s.pass == Pass::Since => Some(carry.full_at + full_ms),
-        Input::Outcome {
-            effect, ok: false, ..
-        } if effect == CLOSE => Some(now_ms),
-        Input::Outcome { effect, .. } if effect == SKEW_CHECK => {
-            carry.skew_red_at.map(|at| at + full_ms)
-        }
-        Input::Lost(a) if a.name == CLOSE => Some(now_ms),
-        _ => None,
-    }
-}
-
-super::hosted!(
-    ReconcileContent,
-    extra = {
-        fn persisted(carry: &Carry) -> Carry {
-            persisted(carry)
-        }
-        fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
-            due_on(cfg, carry, input, now_ms)
-        }
-    },
-    failure = super::kit::plain_failure
-);
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::tasks::b::kit::testing::{rig_by_wake, store_moved};
-    use crate::tasks::b::kit::Cfg;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    const SET: &[(&str, &str)] = &[(CADENCE_KEY, "60"), (FULL_PASS_KEY, "600")];
-
-    fn cfg() -> Cfg {
-        SET.iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
-    }
-
-    fn scan(pass: Pass) -> Input<Snapshot> {
-        Input::Observed(Snapshot {
-            pass,
-            through_seq: Some(9),
-            ..Snapshot::default()
-        })
-    }
-
-    fn answers() -> impl Fn(&str) -> Result<String, String> + Send + Sync + 'static {
-        let head = AtomicU64::new(5);
-        move |input| match input {
-            "" => Ok(format!(
-                r#"{{"pass":"head","through_seq":{}}}"#,
-                head.fetch_add(1, Ordering::SeqCst)
-            )),
-            i if i.starts_with("since:") => Ok(r#"{"pass":"since","through_seq":6}"#.into()),
-            _ => Ok(r#"{"pass":"full","through_seq":5}"#.into()),
-        }
-    }
-
-    fn heads(rig: &runtime::taskrig::TaskRig) -> Vec<u64> {
-        rig.requested()
-            .iter()
-            .filter(|q| q.name == OBSERVE && q.input.is_empty())
-            .map(|q| q.at)
-            .collect()
-    }
-
-    #[test_id(t9a4i43)]
-    #[test]
-    fn a_full_pass_is_armed_only_after_an_incremental_pass_since_the_last_full_one() {
-        let carry = Carry {
-            full_at: 1_000,
-            through_seq: Some(9),
-            ..Carry::default()
-        };
-        assert_eq!(
-            due_on(&cfg(), &carry, &scan(Pass::Since), 50_000),
-            Some(1_000 + 600_000)
-        );
-        assert_eq!(
-            due_on(&cfg(), &carry, &scan(Pass::Full), 50_000),
-            None,
-            "a full pass with no incremental pass since arms none"
-        );
-        assert_eq!(due_on(&cfg(), &carry, &scan(Pass::Head), 50_000), None);
-        let mut rig = rig_by_wake::<ReconcileContent>(SET, answers());
-        rig.advance(3_600_000).unwrap();
-        assert_eq!(heads(&rig), [0], "the boot's full pass armed no tick");
-    }
-
-    #[test_id(t4hbpsc)]
-    #[test]
-    fn the_full_pass_after_an_incremental_one_runs_at_the_full_interval_and_not_before() {
-        let mut rig = rig_by_wake::<ReconcileContent>(SET, answers());
-        rig.advance(100_000).unwrap();
-        store_moved(&mut rig, 5, "lifecycle/sp-x");
-        rig.advance(60_000).unwrap();
-        assert_eq!(
-            heads(&rig),
-            [0, 100_000],
-            "the store move ran one incremental pass"
-        );
-        rig.advance(439_999).unwrap();
-        assert_eq!(heads(&rig), [0, 100_000]);
-        rig.advance(1).unwrap();
-        assert_eq!(heads(&rig), [0, 100_000, 600_000]);
-    }
-
-    #[test_id(tqqqy5m)]
-    #[test]
-    fn a_failed_or_lost_close_and_a_red_skew_check_arm_their_own_times() {
-        let failed = Input::Outcome {
-            effect: CLOSE.into(),
-            ok: false,
-            body: "sp-a: x".into(),
-        };
-        assert_eq!(
-            due_on(&cfg(), &Carry::default(), &failed, 7_000),
-            Some(7_000)
-        );
-        let lost = Input::Lost(Act {
-            name: CLOSE.into(),
-            key: "k".into(),
-            input: String::new(),
-            deadline_ms: 1,
-            probe: false,
-        });
-        assert_eq!(due_on(&cfg(), &Carry::default(), &lost, 8_000), Some(8_000));
-        let red = Carry {
-            skew_red_at: Some(9_000),
-            ..Carry::default()
-        };
-        let skew = Input::Outcome {
-            effect: SKEW_CHECK.into(),
-            ok: false,
-            body: String::new(),
-        };
-        assert_eq!(due_on(&cfg(), &red, &skew, 9_000), Some(9_000 + 600_000));
-        assert_eq!(
-            due_on(
-                &cfg(),
-                &Carry::default(),
-                &Input::Outcome {
-                    effect: CLOSE.into(),
-                    ok: true,
-                    body: "sp-a".into()
-                },
-                1
-            ),
-            None
-        );
-    }
-}
+super::hosted!(ReconcileContent);

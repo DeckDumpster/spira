@@ -3,7 +3,7 @@
 //! and nothing here charges an attempt.
 
 use super::{blocks_gate, Flow, Pass, Walk};
-use crate::gateq::{GateQueue, Job as GateJob};
+use crate::gateq::Job as GateJob;
 use crate::lifecycle::Red;
 use crate::model::{BeadRow, GateOutcome, GateRun, JudgedRed};
 use crate::order::{basefail_fix_decision, is_base_fix};
@@ -40,7 +40,7 @@ impl Pass<'_> {
             ));
             return Flow::Next;
         }
-        let q = GateQueue::new(&self.s.run);
+        let q = self.gate_queue();
         if self.s.gate_worker {
             // A verdict under the red's own list is the red again, not a re-judge of it.
             if let Some(d) = q

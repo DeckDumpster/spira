@@ -228,7 +228,7 @@ pub static TASKS: &[Task] = &[
         files: tower_files,
         units: |_| vec![],
         forge: &[],
-        topics: &[super::ALL_REF_TOPICS],
+        topics: &[spira_pub::topics::GATE_JOBS, super::ALL_REF_TOPICS],
         period: None,
         effects: watch_tower::EFFECTS,
         runners: &[
@@ -271,7 +271,6 @@ fn tower_files(s: &Settings) -> Vec<PathBuf> {
         "cockpit.env",
         "gate.log",
         "gate-yield",
-        "gate-worker/inbox",
         "noverdict",
         "dwarf-ledger.log",
         "queue-throttled",

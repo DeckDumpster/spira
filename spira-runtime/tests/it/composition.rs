@@ -15,7 +15,7 @@ use spira_lc::door::MemoryDoor;
 use spira_otel::logs::LogSink;
 use spira_otel::metrics::fixture::Capture;
 use spira_pub::{Options, Publisher};
-use spira_runtime::compose::{components, compose, Delivery, Dial, Drive, Edges, Hosted};
+use spira_runtime::compose::{components, compose, run_with, Delivery, Dial, Drive, Edges, Hosted};
 use spira_runtime::settings::fixture;
 use spira_store::lc_call::LcClient;
 use state_store_sqlite::SqliteBackend;
@@ -330,4 +330,67 @@ fn a_topic_published_on_the_broker_arrives_through_the_sources_the_composition_b
         (heard.topic.as_str(), heard.payload.as_str()),
         ("probe/state", "stood")
     );
+}
+
+#[test_id(tpme6zo)]
+#[test]
+fn the_gate_workers_claim_and_settle_are_each_retained_on_the_jobs_gate_topic() {
+    use spira_runtime::tasks::a::gate_worker::{Filing, Job, SlotJob, CLAIM, COMPLETE};
+    let doubles = Doubles::start();
+    let settings = doubles.settings();
+    let hosted = compose(&settings, doubles.edges());
+    let queued = landing_pass::gateq::Job::new("spira", "spira/sp-a", "sp-a", "t1", false);
+    landing_pass::gateq::GateQueue::new(&settings.world.run_dir)
+        .enqueue(&queued)
+        .unwrap();
+    let job = Job {
+        repo: queued.repo.clone(),
+        branch: queued.branch.clone(),
+        tip: queued.tip.clone(),
+        bead: queued.bead.clone(),
+        fix: false,
+        express: false,
+        priority: 2,
+        enqueued_ms: 0,
+    };
+    let said = || -> Vec<(String, String)> {
+        doubles
+            .broker
+            .retained("gate/spira/sp-a")
+            .into_iter()
+            .map(|(topic, payload)| {
+                let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
+                (topic, v["phase"].as_str().unwrap_or_default().to_string())
+            })
+            .collect()
+    };
+    let at = |phase: &str| vec![("gate/spira/sp-a".to_string(), phase.to_string())];
+
+    run_with(
+        &hosted,
+        CLAIM,
+        &SlotJob {
+            slot: 0,
+            job: job.clone(),
+        },
+    )
+    .unwrap();
+    assert_eq!(said(), at("claimed"));
+
+    let out = doubles.dir.path().join("leg.out");
+    std::fs::write(&out, "gate: VERDICT=PASS branch=spira/sp-a repo=spira\n").unwrap();
+    run_with(
+        &hosted,
+        COMPLETE,
+        &Filing {
+            slot: 0,
+            job,
+            rc: Some(0),
+            out_path: out.display().to_string(),
+            started_ms: 1,
+            finished_ms: 2,
+        },
+    )
+    .unwrap();
+    assert_eq!(said(), at("verdict"));
 }

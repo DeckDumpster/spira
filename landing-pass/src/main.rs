@@ -292,6 +292,7 @@ fn land() -> i32 {
         lc: &lc,
         lc_state: std::cell::OnceCell::new(),
         out: &out,
+        gate_say: landing_pass::gateq::say_on(|| spira_pub::Publisher::new("landing-pass")),
         files: Files::new(&s.run),
         start,
         pid,

@@ -32,7 +32,7 @@
 //! (`Snapshot::owners`) is older than `SPIRA_TRANSITIONS_HEARTBEAT_BOUND`, was never seen, or
 //! carries a failed action. An owner beating with nothing failed is handling the expiry itself
 //! (the round driver abandoning a stalled pass, a requeue sweep), and the table line says so
-//! without waking anyone. IN_DELIVERY→LANDED has an owner heartbeat (round-progress, whose `stalled:` detail is `round-vm`'s own expiry report). ASK→ANSWERED, WORKING→SUBMITTED, SUBMITTED→IN_DELIVERY and LANDED→ACTIVATED are owned by a runtime task's pulse (`TASK_OWNERS`): quiet only when its earliest owed wake is overdue past `SPIRA_TRANSITIONS_TASK_BOUND`, a task owed none being idle; a standing `rounds-pace/<repo>/pause` is the cut's failed action; an edge bound is at most two hours and longer than that window (`bounds_fit_owners`).
+//! without waking anyone. IN_DELIVERY→LANDED has an owner heartbeat (the progress retained on `round/`, whose `stalled:` detail is `round-vm`'s own expiry report). ASK→ANSWERED, WORKING→SUBMITTED, SUBMITTED→IN_DELIVERY and LANDED→ACTIVATED are owned by a runtime task's pulse (`TASK_OWNERS`): quiet only when its earliest owed wake is overdue past `SPIRA_TRANSITIONS_TASK_BOUND`, a task owed none being idle; a standing `rounds-pace/<repo>/pause` is the cut's failed action; an edge bound is at most two hours and longer than that window (`bounds_fit_owners`).
 //!
 //! Each edge is judged per repo, and over all repos together (scope `*`) where no one repo is
 //! stalled on it. A store or release
@@ -418,10 +418,10 @@ pub struct Owner {
     pub failed: Option<String>,
 }
 
-/// The edge that the running round's progress file is the heartbeat of.
+/// The edge that the running round's progress is the heartbeat of.
 pub const DELIVERY_EDGE: &str = "IN_DELIVERY→LANDED";
 
-/// The owner a `round-progress.json` body makes: it beats at `updated_at`, and a detail that
+/// The owner a pass's progress body makes: it beats at `updated_at`, and a detail that
 /// reports the pass stalled is its action failing.
 pub fn round_owner(progress: &str) -> Option<Owner> {
     let v: serde_json::Value = serde_json::from_str(progress).ok()?;
@@ -434,6 +434,20 @@ pub fn round_owner(progress: &str) -> Option<Owner> {
         beat: Some(beat),
         failed,
     })
+}
+
+/// `owner` as the round topics among `delivered` leave it: the progress written last stands, past
+/// the end of its round, until a later one is heard.
+fn heard_round(owner: Option<Owner>, delivered: &[String]) -> Option<Owner> {
+    delivered
+        .iter()
+        .filter_map(|d| TopicChanged::from_delivery(d))
+        .filter_map(|c| spira_pub::round::pass_of(&c.topic, c.payload.as_bytes()))
+        .filter_map(|pass| round_owner(&pass.progress.to_string()))
+        .fold(owner, |held, new| match held {
+            Some(held) if held.beat > new.beat => Some(held),
+            _ => Some(new),
+        })
 }
 
 /// The longest an edge may wait before it pages: two hours.
@@ -541,6 +555,8 @@ pub struct Carry {
     pub logged: String,
     /// Per repo, the newest time seen of each last event.
     pub events: BTreeMap<String, BTreeMap<String, u64>>,
+    /// The running round as its owner, from the progress last heard on `round/`.
+    pub round: Option<Owner>,
 }
 
 /// One state's waiting work: count and ages, seconds.
@@ -1077,7 +1093,7 @@ pub fn stalls(snap: &Snapshot, now: u64, cfg: &Config) -> Vec<Stall> {
     out
 }
 
-/// What the observe reads besides the stores: the halt and maintenance markers, the release records and the releases directory, the round's progress and pace files, the gate's queue and backoffs, and the landing refs.
+/// What the observe reads besides the stores: the halt and maintenance markers, the release records and the releases directory, the round's pace files, the gate's backoffs and admission, and the landing refs.
 pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
     let run = &s.world.run_dir;
     let pace = run.join("rounds-pace");
@@ -1091,10 +1107,7 @@ pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
         run.join("world.halted"),
         run.join("release/machine"),
         spira_world::freeze::maintenance_path(run),
-        run.join("round-progress.json"),
         pace,
-        run.join("gate-worker"),
-        run.join("gate-worker/inbox"),
         run.join("gate-backoff"),
         spira_config::admission::Pool::Gate.dir(run),
     ];
@@ -1511,7 +1524,6 @@ fn oldest_unreleased(
 pub struct RunFacts {
     pub releases: Option<Result<Vec<release::machine::Release>, String>>,
     pub current: Option<String>,
-    pub progress: Option<String>,
     pub pace: Vec<(String, Option<String>)>,
     pub maintenance: Option<spira_world::freeze::Maintenance>,
     pub halt: Option<Halt>,
@@ -1524,7 +1536,6 @@ impl RunFacts {
                 release::machine::all(&run_dir.join("release")).map_err(|e| e.to_string()),
             ),
             current: in_effect_commit(releases_dir),
-            progress: std::fs::read_to_string(run_dir.join("round-progress.json")).ok(),
             pace: read_pace(run_dir),
             maintenance: spira_world::freeze::read_maintenance(run_dir),
             halt: crate::world::read_halt(run_dir),
@@ -1548,7 +1559,7 @@ impl RunFacts {
 }
 
 /// The snapshot of the lifecycle control store (`dwell` through `lc`), the release machine
-/// records and the running round's progress file as `facts` read them. Anything unreadable, or no
+/// records as `facts` read them. Anything unreadable, or no
 /// release ever recorded, is BLIND rather than an empty table.
 pub fn observe(
     facts: &RunFacts,
@@ -1612,9 +1623,6 @@ pub fn observe(
         .into_iter()
         .collect();
     let mut snap = snapshot_of(&dwell, recorded, landed_after).unwrap_or_else(|e| blind(&e));
-    let progress = facts.progress.as_deref().and_then(round_owner);
-    snap.owners
-        .extend(progress.map(|o| (DELIVERY_EDGE.to_string(), o)));
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -2197,6 +2205,7 @@ const ROW_PARTS: &[runtime::rows::Part] = &[
         name: "events",
         drop: &[],
     },
+    runtime::rows::Part::Field("round"),
 ];
 
 impl Handler for WatchTransitions {
@@ -2228,7 +2237,14 @@ impl Handler for WatchTransitions {
                 TAG,
                 &carried::<Carry>(view, &ev.stream, STATE).published,
             );
-            return pattern::tick(ev, OBSERVE, input, DEADLINE_MS, ev.at + cfg.period_ms());
+            let carry = carried::<Carry>(view, &ev.stream, STATE);
+            let next = Carry {
+                round: heard_round(carry.round.clone(), ctx.delivered()),
+                ..carry.clone()
+            };
+            let mut out = pattern::tick(ev, OBSERVE, input, DEADLINE_MS, ev.at + cfg.period_ms());
+            out.extend(pattern::commands(STATE, &carry, &next, vec![]));
+            return out;
         }
         if let Some(again) = watch_topics::again(
             view,
@@ -2297,6 +2313,9 @@ impl Handler for WatchTransitions {
         );
         fill_prs(&mut snap, &landing.prs, &landing.waits);
         let carry = carried::<Carry>(view, &ev.stream, STATE);
+        if let Some(owner) = &carry.round {
+            snap.owners.insert(DELIVERY_EDGE.into(), owner.clone());
+        }
         let (next, acts) = decide(&carry, &snap, ev.at, cfg);
         let mut out = pattern::commands(STATE, &carry, &next, acts);
         out.extend(due(&next, &snap, ev.at, cfg).map(|at| Command::Due { at }));
@@ -2604,7 +2623,7 @@ mod tests {
 
     #[test_id(tj1zfiz)]
     #[test]
-    fn a_progress_file_owner_arms_the_stall_for_the_end_of_its_heartbeat_window() {
+    fn a_round_progress_owner_arms_the_stall_for_the_end_of_its_heartbeat_window() {
         let since = 100_000;
         let mut snap = readable(vec![bead("IN_DELIVERY", since - 5_000)]);
         snap.horizon = since - 5_000;

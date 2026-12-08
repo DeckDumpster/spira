@@ -827,3 +827,86 @@ fn the_rounds_ending_is_what_makes_the_waiting_job_be_claimed_with_no_tick_betwe
         r.requested()
     );
 }
+
+#[test_id(tpdj9kt)]
+#[test]
+fn the_gate_worker_runs_on_a_delivered_queued_and_not_on_a_file_in_the_inbox() {
+    let s = spira_runtime::tasks::d::acceptance::pinned_settings(&[]).unwrap();
+    let row = spira_runtime::tasks::d::acceptance::row(NAME);
+    let woken = spira_runtime::waking(row, &s, GateWorker::new(2, BTreeMap::new()).registration());
+    let mut r = TaskRig::new(1, woken)
+        .unwrap()
+        .with_sweep()
+        .double(OBSERVE, kit::cycling(vec![idle()], 1));
+    r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+    r.advance(CADENCE_MS * 2).unwrap();
+    let observes = |r: &TaskRig| r.requested().iter().filter(|q| q.name == OBSERVE).count();
+    let before = observes(&r);
+
+    let filed = s
+        .world
+        .run_dir
+        .join("gate-worker/inbox/r.spira-sp-a.t1.json");
+    r.deliver_files(&[&filed.to_string_lossy()]).unwrap();
+    r.advance(CADENCE_MS * 2).unwrap();
+    assert_eq!(observes(&r), before, "a file with no publish woke it");
+
+    r.deliver(
+        runtime::TOPIC_STREAM,
+        runtime::TopicChanged {
+            topic: "gate/spira/sp-a".into(),
+            payload: r#"{"phase":"queued"}"#.into(),
+        }
+        .kind(),
+    )
+    .unwrap();
+    r.advance(CADENCE_MS * 2).unwrap();
+    assert_eq!(observes(&r), before + 1, "a delivered queued runs it");
+}
+
+#[test_id(ta8dm9k)]
+#[test]
+fn no_row_is_woken_by_a_file_moved_through_the_gate_queue() {
+    let s = spira_runtime::tasks::d::acceptance::pinned_settings(&[]).unwrap();
+    let run = &s.world.run_dir;
+    let declared = runtime::event::FileIndex::new(
+        spira_runtime::tasks::all().flat_map(|t| (t.files)(&s).into_iter().map(|f| (f, t.name))),
+    );
+    let woken = |path: std::path::PathBuf| -> Vec<&str> {
+        declared
+            .matches(&path.to_string_lossy())
+            .map(|(_, name)| *name)
+            .collect()
+    };
+    assert!(
+        !woken(run.join("gate-worker/legs/0")).is_empty(),
+        "the legs are still watched: the match proves itself"
+    );
+    for moved in [
+        "gate-worker/inbox/a.json",
+        "gate-worker/claimed/0",
+        "gate-worker/claimed/0/a.json",
+        "gate-worker/done/a.json",
+    ] {
+        assert_eq!(woken(run.join(moved)), Vec::<&str>::new(), "{moved}");
+    }
+    let woken_by = |topic: &str| -> Vec<&str> {
+        spira_runtime::tasks::all()
+            .filter(|t| {
+                t.topics
+                    .iter()
+                    .any(|f| spira_pub::topics::filter_selects(f, topic))
+            })
+            .map(|t| t.name)
+            .collect()
+    };
+    for row in [
+        "gate.worker",
+        "batcher.local",
+        "watch.tower",
+        "watch.transitions",
+    ] {
+        assert!(woken_by("gate/spira/sp-a").contains(&row), "{row}");
+    }
+    assert!(woken_by("round/spira/r-1").contains(&"watch.transitions"));
+}

@@ -177,7 +177,7 @@ rest are passing events. The main families:
 |---|---|---|
 | `bead/<id>/state`, `ask/<id>`, `incident/<ref>` | the store's bridge | lifecycle facts |
 | `session/<bead>/...` | `dwarf` | a session started, is ageing, ended |
-| `gate/<repo>/<bead>`, `round/<repo>/<batch>` | `gate`, `queue` | judgement in progress and its result |
+| `gate/<repo>/<bead>`, `round/<repo>/<batch>` | `gate`, `landing-pass`, `gate.worker`, `queue`, `round-vm` | judgement in progress and its result |
 | `pr/<repo>/<n>`, `issue/<repo>/<n>` | scheduler tasks | forge state |
 | `ref/<repo>/<refname>` | `queue`, the scheduler's queue step and publish, `landing-pass` | a git ref moved |
 | `unit/<name>/ran` | `unit-run` | how a user unit's last run ended |

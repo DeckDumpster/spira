@@ -141,9 +141,8 @@ struct Close {
 /// plane says is over and bd still holds open: a work bead whose record is terminal, a decision
 /// bead whose ask is closed, and an epic every one of whose children is terminal. Every pass also
 /// withdraws the open asks [`moot_asks`] finds and closes their decision beads. Dry run unless
-/// `--apply`. `--since-seq N` reads only the work beads with an event after N (plus any named)
-/// and the epics above them, and prints `through-seq: M`; closed asks are swept on a full pass or
-/// by id.
+/// `--apply`. `--since-seq N` reads only the work beads and asks with an event after N (plus any
+/// named) and the epics above them, and prints `through-seq: M`.
 ///
 /// Exit: 0 done (or listed) · 2 cannot tell · 3 a bd close failed.
 pub fn reconcile_content(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) -> Answer {
@@ -169,6 +168,7 @@ pub fn reconcile_content(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) 
     }
     let mut through = None;
     let mut scope: Option<BTreeSet<String>> = None;
+    let mut asked: BTreeSet<String> = only.iter().cloned().collect();
     if let Some(since) = &since {
         if since.parse::<u64>().is_err() {
             return usage(&format!("{USE} (--since-seq wants a number)"));
@@ -181,16 +181,19 @@ pub fn reconcile_content(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) 
             return cannot(format!("event-seq unreadable: {}", out.trim()));
         };
         through = tail["seq"].as_u64();
-        let mut keys: BTreeSet<String> = tail["keys"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|k| k.as_str().map(str::to_string))
-            .collect();
+        let ids = |field: &str| {
+            tail[field]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|k| k.as_str().map(str::to_string))
+                .collect::<Vec<_>>()
+        };
+        asked.extend(ids("asks"));
+        let mut keys: BTreeSet<String> = ids("keys").into_iter().collect();
         keys.extend(only.iter().cloned());
         scope = Some(keys);
     }
-    let scoped = since.is_some() || !only.is_empty();
     let full_pass = scope.is_none() && only.is_empty();
     let open_rows = if full_pass {
         match plan(m, &["items", "--open"]) {
@@ -261,27 +264,35 @@ pub fn reconcile_content(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) 
     // An unreadable ask or epic half is reported after the work beads' closes are written, so
     // it never holds them back.
     let mut unread = Vec::new();
-    // Every pass, scoped or not: waiting for the full pass would make its interval the latency.
     let withdrawals = moot_asks(m, if since.is_none() { &only } else { &[] }).unwrap_or_else(|e| {
         unread.push(e);
         Vec::new()
     });
-    if scope.is_none() {
-        match closed_asks(
-            m,
-            &only,
-            if full_pass {
-                Some(&open_rows)
-            } else {
-                named_open.as_deref().ok().filter(|_| by_id)
-            },
-        ) {
-            Ok(c) => closes.extend(c),
-            Err(e) => unread.push(e),
-        }
+    let asked: Vec<String> = asked.into_iter().collect();
+    let known_asks = if full_pass {
+        Some(open_rows.as_slice())
+    } else {
+        named_open.as_deref().ok().filter(|_| by_id)
+    };
+    match closed_asks(m, (!full_pass).then_some(asked.as_slice()), known_asks) {
+        Ok(c) => closes.extend(c),
+        Err(e) => unread.push(e),
     }
     let epics = match &scope {
-        Some(keys) => parents_of(m, &keys.iter().cloned().collect::<Vec<_>>()),
+        Some(keys) => parents_of(
+            m,
+            &keys
+                .iter()
+                .chain(&asked)
+                .cloned()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>(),
+        )
+        .map(|mut p| {
+            p.extend(only.iter().cloned());
+            p
+        }),
         None if !only.is_empty() => Ok(only.clone()),
         None => Ok(Vec::new()),
     };
@@ -295,8 +306,16 @@ pub fn reconcile_content(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) 
     } else {
         named_open.as_deref().ok().filter(|_| by_id)
     };
-    match epics.and_then(|e| complete_epics(m, &recs, scoped || full_pass, &e, known_open)) {
-        Ok(c) => closes.extend(c),
+    let found = epics.and_then(|e| {
+        if full_pass {
+            complete_epics(m, &recs, &e, known_open)
+        } else {
+            moved_epics(m, &recs, e, known_open, since.is_some())
+        }
+    });
+    match found {
+        // A close by id writes that id alone.
+        Ok(c) => closes.extend(c.into_iter().filter(|c| !by_id || only.contains(&c.id))),
         Err(e) => unread.push(e),
     }
     if apply {
@@ -486,23 +505,16 @@ fn withdraw(m: &mut dyn Machine, asks: &[Withdrawal]) -> Withdrawn {
     out
 }
 
-/// Every ask the control plane holds closed whose decision bead bd still holds open (among
-/// `only` when it names any).
+/// Every ask the control plane holds closed whose decision bead bd still holds open: among
+/// `among`, or of every ask there is when it is `None`.
 fn closed_asks(
     m: &mut dyn Machine,
-    only: &[String],
+    among: Option<&[String]>,
     open: Option<&[Value]>,
 ) -> Result<Vec<Close>, String> {
     let mut closed: BTreeMap<String, (String, String)> = BTreeMap::new();
-    if only.is_empty() {
-        let asks = asks_listed(m, "ALL")?;
-        closed.extend(
-            asks.iter()
-                .filter(|a| s(a, "state") != "OPEN")
-                .map(|a| (s(a, "ask_id"), (s(a, "state"), s(a, "quote")))),
-        );
-    } else {
-        for id in only {
+    if let Some(ids) = among {
+        for id in ids {
             let Some(ask) = shown_ask(m, id)? else {
                 continue;
             };
@@ -510,6 +522,13 @@ fn closed_asks(
                 closed.insert(id.clone(), (s(&ask, "state"), s(&ask, "quote")));
             }
         }
+    } else {
+        let asks = asks_listed(m, "ALL")?;
+        closed.extend(
+            asks.iter()
+                .filter(|a| s(a, "state") != "OPEN")
+                .map(|a| (s(a, "ask_id"), (s(a, "state"), s(a, "quote")))),
+        );
     }
     beads_of(m, closed, open)
 }
@@ -574,12 +593,52 @@ fn rowless_closed(row: &Value) -> bool {
     )
 }
 
-/// Each open epic among `ids` with at least one child and every child terminal: a child is
-/// terminal when its record is, or, with no record, when bd holds it closed.
+fn children_of(m: &mut dyn Machine, epics: &[String]) -> Result<Vec<Value>, String> {
+    let mut children = Vec::new();
+    for chunk in epics.chunks(CHUNK) {
+        children.extend(plan(m, &["children", "--ids", &chunk.join(",")])?);
+    }
+    Ok(children)
+}
+
+fn epic_close(id: String, counts: &BTreeMap<String, usize>) -> Close {
+    let summary = counts
+        .iter()
+        .map(|(k, n)| format!("{n} {k}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Close { reason: format!("OUTCOME: epic-complete: {summary}\nClosed by reconcile-content: every child is terminal.\n"), why: format!("epic-complete: {summary}"), id }
+}
+
+/// How many of `children` ended in each state, when there is at least one and all have ended: a
+/// child ends when its record is terminal or, with no record, when `closed` says so.
+fn ended(
+    children: &[&Value],
+    recs: &BTreeMap<String, (String, String)>,
+    closed: impl Fn(&Value) -> bool,
+) -> Option<BTreeMap<String, usize>> {
+    let mut counts = BTreeMap::new();
+    for child in children {
+        let state = match recs.get(&s(child, "id")) {
+            Some((st, _)) if terminal(st) => st.clone(),
+            None if closed(child) => "CLOSED".into(),
+            _ => return None,
+        };
+        *counts.entry(state).or_default() += 1;
+    }
+    (!counts.is_empty()).then_some(counts)
+}
+
+fn epics_in(rows: &[Value]) -> impl Iterator<Item = String> + '_ {
+    rows.iter()
+        .filter(|r| s(r, "issue_type") == "epic")
+        .map(|r| s(r, "id"))
+}
+
+/// Each open epic among `ids` whose every child is terminal, as bd holds the children now.
 fn complete_epics(
     m: &mut dyn Machine,
     recs: &BTreeMap<String, (String, String)>,
-    scoped: bool,
     ids: &[String],
     open: Option<&[Value]>,
 ) -> Result<Vec<Close>, String> {
@@ -587,56 +646,109 @@ fn complete_epics(
         Some(rows) => rows.to_vec(),
         None => items_of(m, ids, &["--open"])?,
     };
-    let epics: Vec<String> = rows
+    let epics: Vec<String> = epics_in(&rows).collect();
+    let children = children_of(m, &epics)?;
+    let mut recs = recs.clone();
+    let missing: Vec<String> = children
         .iter()
-        .filter(|r| s(r, "issue_type") == "epic")
-        .map(|r| s(r, "id"))
+        .map(|c| s(c, "id"))
+        .filter(|id| !recs.contains_key(id))
         .collect();
-    if epics.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut tally: BTreeMap<String, (BTreeMap<String, usize>, bool)> = epics
-        .iter()
-        .map(|e| (e.clone(), (BTreeMap::new(), false)))
-        .collect();
-    let mut children = Vec::new();
-    for chunk in epics.chunks(CHUNK) {
-        children.extend(plan(m, &["children", "--ids", &chunk.join(",")])?);
-    }
-    let mut fetched = BTreeMap::new();
-    if scoped {
-        let missing: Vec<String> = children
-            .iter()
-            .map(|c| s(c, "id"))
-            .filter(|id| !recs.contains_key(id))
-            .collect();
-        fetched = records_of(m, &missing)?;
-    }
-    for child in children {
-        let Some((counts, pending)) = tally.get_mut(&s(&child, "parent")) else {
-            continue;
-        };
-        let state = match recs
-            .get(&s(&child, "id"))
-            .or_else(|| fetched.get(&s(&child, "id")))
-        {
-            Some((st, _)) => st.clone(),
-            None if rowless_closed(&child) => "CLOSED".into(),
-            None => String::new(),
-        };
-        if state == "CLOSED" || terminal(&state) {
-            *counts.entry(state).or_default() += 1;
-        } else {
-            *pending = true;
-        }
-    }
-    Ok(tally
+    recs.extend(records_of(m, &missing)?);
+    Ok(epics
         .into_iter()
-        .filter(|(_, (counts, pending))| !counts.is_empty() && !pending)
-        .map(|(id, (counts, _))| {
-            let summary = counts.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", ");
-            Close { reason: format!("OUTCOME: epic-complete: {summary}\nClosed by reconcile-content: every child is terminal.\n"), why: format!("epic-complete: {summary}"), id }
+        .filter_map(|id| {
+            let own: Vec<&Value> = children.iter().filter(|c| s(c, "parent") == id).collect();
+            ended(&own, &recs, rowless_closed).map(|counts| epic_close(id, &counts))
         })
+        .collect())
+}
+
+/// [`complete_epics`] for a pass that reads only what moved. Nothing says a store close this pass
+/// lists has happened, and none of them is an event a later pass would see, so a child counts as
+/// closed once its ask is closed or it is itself a complete epic. `open` is the rows of `ids`
+/// already read; `upward` also judges the epics above each complete one.
+fn moved_epics(
+    m: &mut dyn Machine,
+    recs: &BTreeMap<String, (String, String)>,
+    ids: Vec<String>,
+    mut open: Option<&[Value]>,
+    upward: bool,
+) -> Result<Vec<Close>, String> {
+    let mut recs = recs.clone();
+    let mut kids: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let mut asks_closed: BTreeSet<String> = BTreeSet::new();
+    let mut complete: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
+    let mut next = ids;
+    while !next.is_empty() {
+        let rows = match open.take() {
+            Some(rows) => rows.to_vec(),
+            None => items_of(m, &next, &["--open"])?,
+        };
+        let mut frontier: Vec<String> = epics_in(&rows).collect();
+        while !frontier.is_empty() {
+            frontier.retain(|id| !kids.contains_key(id));
+            kids.extend(frontier.iter().map(|id| (id.clone(), Vec::new())));
+            let children = children_of(m, &frontier)?;
+            let missing: Vec<String> = children
+                .iter()
+                .map(|c| s(c, "id"))
+                .filter(|id| !recs.contains_key(id))
+                .collect();
+            recs.extend(records_of(m, &missing)?);
+            frontier = Vec::new();
+            for child in children {
+                let id = s(&child, "id");
+                if !recs.contains_key(&id) && !rowless_closed(&child) {
+                    match s(&child, "issue_type").as_str() {
+                        "epic" => frontier.push(id),
+                        "decision"
+                            if shown_ask(m, &id)?
+                                .is_some_and(|a| s(&a, "state") != AskState::Open.as_str()) =>
+                        {
+                            asks_closed.insert(id);
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(siblings) = kids.get_mut(&s(&child, "parent")) {
+                    siblings.push(child);
+                }
+            }
+        }
+        let mut newly = Vec::new();
+        loop {
+            let found: Vec<(String, BTreeMap<String, usize>)> = kids
+                .iter()
+                .filter(|(id, _)| !complete.contains_key(*id))
+                .filter_map(|(id, children)| {
+                    let closed = |c: &Value| {
+                        rowless_closed(c)
+                            || asks_closed.contains(&s(c, "id"))
+                            || complete.contains_key(&s(c, "id"))
+                    };
+                    ended(&children.iter().collect::<Vec<_>>(), &recs, closed)
+                        .map(|counts| (id.clone(), counts))
+                })
+                .collect();
+            if found.is_empty() {
+                break;
+            }
+            newly.extend(found.iter().map(|(id, _)| id.clone()));
+            complete.extend(found);
+        }
+        next = if upward {
+            parents_of(m, &newly)?
+                .into_iter()
+                .filter(|p| !kids.contains_key(p))
+                .collect()
+        } else {
+            Vec::new()
+        };
+    }
+    Ok(complete
+        .into_iter()
+        .map(|(id, counts)| epic_close(id, &counts))
         .collect())
 }
 
@@ -777,10 +889,11 @@ pub fn reconcile_asks(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) -> 
     // One unreadable half never holds back what the other found.
     let mut unread = Vec::new();
     let mut or_unread = |e: String| unread.push(e);
-    let mut closes = closed_asks(m, &only, None).unwrap_or_else(|e| {
-        or_unread(e);
-        Vec::new()
-    });
+    let mut closes = closed_asks(m, (!only.is_empty()).then_some(only.as_slice()), None)
+        .unwrap_or_else(|e| {
+            or_unread(e);
+            Vec::new()
+        });
     let withdrawals = moot_asks(m, &only).unwrap_or_else(|e| {
         or_unread(e);
         Vec::new()

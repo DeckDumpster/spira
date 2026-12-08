@@ -387,10 +387,10 @@ fn a_broker_that_never_acknowledges_the_subscription_is_said_unreachable() {
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     let mute = std::thread::spawn(move || {
         let (mut client, _) = listener.accept().unwrap();
+        // The deadline bounds the whole dial, so a loaded box may see the client hang up at any step.
+        // CONNACK, success, no properties; then nothing.
+        let _ = client.write_all(&[0x20, 0x03, 0x00, 0x00, 0x00]);
         let mut buf = [0u8; 1024];
-        assert!(client.read(&mut buf).unwrap() > 0, "the CONNECT");
-        // CONNACK, success, no properties; then nothing but the client hanging up.
-        client.write_all(&[0x20, 0x03, 0x00, 0x00, 0x00]).unwrap();
         while client.read(&mut buf).is_ok_and(|n| n > 0) {}
     });
     let mut broker = spira_runtime::sources::topic::Mqtt::new(&socket);

@@ -186,11 +186,20 @@ pub struct Loom {
     batches_cell: Mutex<std::collections::HashMap<String, (std::time::Instant, Value)>>,
     /// The built factory floor, held for `cfg.cache`; the lock is kept across the rebuild so concurrent viewers share one.
     factory_cell: Mutex<Option<(std::time::Instant, Value)>>,
+    /// The retained `round/` values: where a running pass's progress is read.
+    rounds: RoundValues,
 }
+
+type RoundValues = Box<dyn Fn() -> Result<spira_pub::Values, String> + Send + Sync>;
 
 impl Loom {
     pub fn new(cfg: Config) -> Loom {
-        Loom::with_limits(cfg, Arc::new(spira_config::process::fresh))
+        let rounds = spira_pub::round::mirror("loom", spira_config::process::cfg);
+        // Only a mirror's first read waits, so it is taken here and never by a request.
+        if let Err(e) = rounds() {
+            eprintln!("loom: no round progress yet: {e}");
+        }
+        Loom::with_limits(cfg, Arc::new(spira_config::process::fresh)).reading_rounds(rounds)
     }
 
     pub fn with_limits(cfg: Config, limits: Limits) -> Loom {
@@ -210,7 +219,16 @@ impl Loom {
             forge_ci: forge_rounds::Cache::default(),
             batches_cell: Mutex::new(Default::default()),
             factory_cell: Mutex::new(None),
+            rounds: Box::new(|| Ok(Default::default())),
         }
+    }
+
+    pub fn reading_rounds(
+        mut self,
+        rounds: impl Fn() -> Result<spira_pub::Values, String> + Send + Sync + 'static,
+    ) -> Loom {
+        self.rounds = Box::new(rounds);
+        self
     }
 
     pub fn config(&self) -> &Config {
@@ -1486,13 +1504,13 @@ async fn next_route(State(loom): State<Arc<Loom>>, uri: axum::http::Uri) -> Resp
         Err(e) => return unavailable("overview", &e),
     };
     let now = now_s();
-    // The pass file is read fresh, so the bar is live; the
+    // The retained values are read fresh, so the bar is live; the
     // overview draws it once, on the round it names.
+    let passes = (loom.rounds)()
+        .map(|values| spira_pub::round::passes(&values))
+        .unwrap_or_default();
     if let Some(p) =
-        std::fs::read(std::path::Path::new(&loom.config().run).join("round-progress.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            .and_then(|v| cockpit_ops::lcview::PassProgress::from_json(&v))
+        spira_pub::round::newest(&passes).and_then(cockpit_ops::lcview::PassProgress::from_json)
     {
         snap.progress = Some(p);
     }
@@ -2476,6 +2494,59 @@ pub(crate) mod in_process_tests {
             assert!(head.contains(want), "{want}: {head}");
         }
         assert!(!head.contains("concierge"), "{head}");
+    }
+
+    #[test_id(t72ais3)]
+    #[tokio::test]
+    async fn the_served_overview_draws_the_pass_from_the_rounds_retained_progress() {
+        let d = testkit::TempDir::new("loom-round-progress");
+        let now = now_s();
+        let sha = "a".repeat(40);
+        let value = json!({"kind": "open", "progress": {"round": sha, "phase": "suites",
+            "tests": {"done": 7, "total": 40, "red": []}, "suites_started": now - 60,
+            "cap": 900, "updated_at": now}})
+        .to_string();
+        let loom = Arc::new(
+            Loom::with_limits(
+                Config {
+                    run: d.path().to_str().unwrap().into(),
+                    runtime_dir: d.path().to_str().unwrap().into(),
+                    ..test_config()
+                },
+                Arc::new(|_| Ok(Default::default())),
+            )
+            .reading_rounds(move || {
+                Ok(
+                    [("round/spira/r-1".to_string(), value.clone().into_bytes())]
+                        .into_iter()
+                        .collect(),
+                )
+            }),
+        );
+        let doc = serde_json::to_string(&cockpit_ops::lcview::Snapshot {
+            now,
+            batches: vec![cockpit_ops::lcview::BatchRow {
+                id: "r-1".into(),
+                repo: "spira".into(),
+                state: "CI_RUNNING".into(),
+                opened_at: now - 300,
+                last_at: now - 5,
+                members: vec!["sp-a".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+        plant_document(d.path(), &doc, now);
+        let r = next_route(State(loom.clone()), "/".parse().unwrap()).await;
+        let page = String::from_utf8(
+            axum::body::to_bytes(r.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(page.contains("7/40 tests"), "{page}");
     }
 
     #[test_id(t3u7kbk)]

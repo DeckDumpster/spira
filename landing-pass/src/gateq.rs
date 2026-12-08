@@ -11,13 +11,49 @@
 //! `rename(2)` of the inbox file into the destination, and a rename only ever succeeds once
 //! for a given source path — a second worker's rename of the same already-moved path fails
 //! and that worker moves on to the next job.
+//!
+//! The files are the queue's durable record; each move of a job is also said, retained, on
+//! `gate/<repo>/<bead>` by whoever makes it ([`Say`]), which is what wakes its consumers.
 
 use crate::model::{GateRun, DIED_TWICE};
 use crate::util::{atomic_write, branch_key};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Says one move of a job: its topic and payload.
+pub type Say = Arc<dyn Fn(&str, &Value) + Send + Sync>;
+
+/// A [`Say`] on the broker `make` names, connected at its first use. A move the broker does not
+/// take is logged and changes nothing in the queue.
+pub fn say_on(
+    make: impl Fn() -> Result<spira_pub::Publisher, spira_pub::PubError> + Send + Sync + 'static,
+) -> Say {
+    let publisher: OnceLock<Option<spira_pub::Publisher>> = OnceLock::new();
+    Arc::new(move |topic, payload| {
+        let made = publisher.get_or_init(|| {
+            make()
+                .map_err(|e| eprintln!("gate queue: no move is published: {e}"))
+                .ok()
+        });
+        if let Some(p) = made {
+            // The publisher logs its own refusals; flushed, since the process may leave by `exit`.
+            if p.publish(spira_pub::Class::State, topic, payload).is_ok() {
+                let _ = p.flush(spira_pub::CONNECT_DEADLINE);
+            }
+        }
+    })
+}
+
+/// The phases a job's topic says.
+pub const QUEUED: &str = "queued";
+pub const CLAIMED: &str = "claimed";
+pub const VERDICT: &str = "verdict";
+/// The job left the queue without a verdict: withdrawn, or its branch moved.
+pub const DROPPED: &str = "dropped";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Job {
@@ -85,6 +121,7 @@ const RETAINED_OUTPUTS: usize = 300;
 pub struct GateQueue {
     root: PathBuf,
     gate: String,
+    say: Option<Say>,
 }
 
 /// The release this process runs, canonical; empty when none is named.
@@ -162,7 +199,22 @@ impl GateQueue {
         GateQueue {
             root: run.join("gate-worker"),
             gate: release_id(),
+            say: None,
         }
+    }
+    /// The queue as one that moves jobs, saying each move.
+    pub fn announcing(mut self, say: Say) -> GateQueue {
+        self.say = Some(say);
+        self
+    }
+    fn said(&self, job: &Job, phase: &str, mut payload: Value) {
+        let Some(say) = self.say.as_ref().filter(|_| !job.bead.is_empty()) else {
+            return;
+        };
+        payload["phase"] = json!(phase);
+        payload["branch"] = json!(job.branch);
+        payload["tip"] = json!(job.tip);
+        say(&format!("gate/{}/{}", job.repo, job.bead), &payload);
     }
     pub fn with_gate(mut self, gate: &str) -> GateQueue {
         self.gate = gate.to_string();
@@ -255,16 +307,23 @@ impl GateQueue {
         }
         let body = serde_json::to_string(job).map_err(std::io::Error::other)?;
         atomic_write(&self.dir(Where::Inbox).join(job.file()), &body)?;
+        self.said(job, QUEUED, json!({}));
         Ok(true)
     }
 
     /// Drop this tip's job from the inbox; a claimed job is the worker's, cancelled by `gate cancel`.
     pub fn withdraw(&self, repo: &str, branch: &str, tip: &str) -> bool {
-        fs::remove_file(
-            self.dir(Where::Inbox)
-                .join(Job::new(repo, branch, "", tip, false).file()),
-        )
-        .is_ok()
+        let p = self
+            .dir(Where::Inbox)
+            .join(Job::new(repo, branch, "", tip, false).file());
+        let job: Option<Job> = fs::read_to_string(&p)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok());
+        let gone = fs::remove_file(p).is_ok();
+        if let Some(job) = job.filter(|_| gone) {
+            self.said(&job, DROPPED, json!({}));
+        }
+        gone
     }
 
     /// The verdict for this branch at this tip, left in place for the pass that will judge it.
@@ -387,14 +446,14 @@ impl GateQueue {
     /// one slot mutually exclusive with whoever could have left it. Slots 1.. never touch
     /// a flat claim — only slot 0 may, so two slots can never race to recover the same one.
     pub fn recover(&self, slot: usize) {
-        for (p, j) in self.read_dir_jobs(&self.claimed_slot(slot)) {
-            let _ = fs::create_dir_all(self.dir(Where::Inbox));
-            let _ = fs::rename(&p, self.dir(Where::Inbox).join(j.file()));
-        }
+        let mut held = self.read_dir_jobs(&self.claimed_slot(slot));
         if slot == 0 {
-            for (p, j) in self.read_dir_jobs(&self.dir(Where::Claimed)) {
-                let _ = fs::create_dir_all(self.dir(Where::Inbox));
-                let _ = fs::rename(&p, self.dir(Where::Inbox).join(j.file()));
+            held.extend(self.read_dir_jobs(&self.dir(Where::Claimed)));
+        }
+        for (p, j) in held {
+            let _ = fs::create_dir_all(self.dir(Where::Inbox));
+            if fs::rename(&p, self.dir(Where::Inbox).join(j.file())).is_ok() {
+                self.said(&j, QUEUED, json!({}));
             }
         }
     }
@@ -413,6 +472,7 @@ impl GateQueue {
         v.sort_by_key(|(_, j)| pick_key(j, &running));
         for (p, j) in v {
             if fs::rename(&p, dest.join(j.file())).is_ok() {
+                self.said(&j, CLAIMED, json!({}));
                 return Some(j);
             }
         }
@@ -426,7 +486,9 @@ impl GateQueue {
         let dest = self.claimed_slot(slot);
         let _ = fs::create_dir_all(&dest);
         fs::rename(self.dir(Where::Inbox).join(&file), dest.join(&file)).ok()?;
-        serde_json::from_str(&fs::read_to_string(dest.join(&file)).ok()?).ok()
+        let job: Job = serde_json::from_str(&fs::read_to_string(dest.join(&file)).ok()?).ok()?;
+        self.said(&job, CLAIMED, json!({}));
+        Some(job)
     }
 
     /// The job this slot holds for this branch at this tip, if it holds it.
@@ -461,7 +523,9 @@ impl GateQueue {
 
     /// Drop a job this slot claimed that will not be gated.
     pub fn discard(&self, slot: usize, job: &Job) {
-        let _ = fs::remove_file(self.claimed_slot(slot).join(job.file()));
+        if fs::remove_file(self.claimed_slot(slot).join(job.file())).is_ok() {
+            self.said(job, DROPPED, json!({}));
+        }
     }
 
     /// Keeps the gate's whole output for a verdict that is not a pass, so a fault can be read
@@ -506,6 +570,7 @@ impl GateQueue {
             let body = serde_json::to_string(&job).map_err(std::io::Error::other)?;
             atomic_write(&self.dir(Where::Inbox).join(job.file()), &body)?;
             let _ = fs::remove_file(self.claimed_slot(slot).join(job.file()));
+            self.said(&job, QUEUED, json!({}));
             return Ok(Settled::Requeued);
         }
         let hold = Hold {
@@ -577,8 +642,23 @@ impl GateQueue {
         let body = serde_json::to_string(d).map_err(std::io::Error::other)?;
         atomic_write(&self.dir(Where::Done).join(d.job.file()), &body)?;
         let _ = fs::remove_file(self.claimed_slot(slot).join(d.job.file()));
+        self.said(&d.job, VERDICT, verdict_payload(d));
         Ok(())
     }
+}
+
+/// The fields the gate's own trial publishes on this topic, from the run being filed.
+fn verdict_payload(d: &Done) -> Value {
+    let run = gate::telemetry::GateRun {
+        status: d.run.outcome.word().to_string(),
+        rc: d.run.rc,
+        reason: d.run.reason.clone().unwrap_or_default(),
+        ..Default::default()
+    };
+    gate::publish::gate_payload(
+        &run,
+        gate::stopped::Stopped::in_verdict(&d.run.out).as_ref(),
+    )
 }
 
 #[cfg(test)]
@@ -596,6 +676,79 @@ mod tests {
             finished_ms: 2001,
             gate: String::new(),
         }
+    }
+
+    type Heard = std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>>;
+
+    fn heard(q: GateQueue) -> (GateQueue, Heard) {
+        let said = Heard::default();
+        let into = said.clone();
+        (
+            q.announcing(std::sync::Arc::new(move |t, p| {
+                into.lock().unwrap().push((t.to_string(), p.clone()))
+            })),
+            said,
+        )
+    }
+
+    #[test_id(tqzddao)]
+    #[test]
+    fn each_move_of_a_job_is_said_as_its_phase_and_a_verdict_keeps_the_trials_fields() {
+        let d = tmpdir("said");
+        let (q, said) = heard(GateQueue::new(&d).with_gate(""));
+        let job = Job::new("r", "spira/sp-a", "sp-a", "t1", false);
+        q.enqueue(&job).unwrap();
+        q.claim_job(0, "r", "spira/sp-a", "t1").unwrap();
+        q.recover(0);
+        q.claim(0).unwrap();
+        let red = "gate: VERDICT=FAIL reason=branch-red branch=spira/sp-a repo=r suite=-\n";
+        q.settle(
+            0,
+            &Done {
+                job: job.clone(),
+                run: GateRun::parse(1, red.into()),
+                started_ms: 1,
+                finished_ms: 2,
+                gate: String::new(),
+            },
+        )
+        .unwrap();
+        let moved = Job::new("r", "spira/sp-a", "sp-a", "t2", false);
+        q.enqueue(&moved).unwrap();
+        assert!(q.withdraw("r", "spira/sp-a", "t2"));
+        let said = said.lock().unwrap().clone();
+        assert!(said.iter().all(|(t, _)| t == "gate/r/sp-a"), "{said:?}");
+        let phases: Vec<&str> = said
+            .iter()
+            .map(|(_, p)| p["phase"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            phases,
+            ["queued", "claimed", "queued", "claimed", "verdict", "queued", "dropped"]
+        );
+        let verdict = &said[4].1;
+        assert_eq!(
+            *verdict,
+            json!({"status": "FAIL", "rc": 1, "reason": "branch-red", "over_cap": false, "killed_by": null, "phase": "verdict", "branch": "spira/sp-a", "tip": "t1"})
+        );
+    }
+
+    #[test_id(tatzn97)]
+    #[test]
+    fn a_run_that_died_alone_says_it_is_queued_again() {
+        let d = tmpdir("said-requeue");
+        let (q, said) = heard(GateQueue::new(&d));
+        let job = Job::new("r", "spira/sp-a", "sp-a", "t1", false);
+        q.enqueue(&job).unwrap();
+        let claimed = q.claim(0).unwrap();
+        assert_eq!(q.settle(0, &dead(&claimed)).unwrap(), Settled::Requeued);
+        let phases: Vec<Value> = said
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, p)| p["phase"].clone())
+            .collect();
+        assert_eq!(phases, [json!("queued"), json!("claimed"), json!("queued")]);
     }
 
     #[test_id(tdj6dxf)]

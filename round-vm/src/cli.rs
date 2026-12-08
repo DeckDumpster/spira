@@ -347,7 +347,15 @@ pub fn main_with(args: Vec<String>) -> i32 {
                 .as_ref()
                 .and_then(|a| a.results_dir.clone())
                 .unwrap_or_else(|| cfg.run_dir.join("batch-results"));
-            let sig_run_dir = cfg.run_dir.clone();
+            let killable = crate::progress::Killable::new(crate::progress::say_on(
+                cfg.run_dir.clone(),
+                || spira_pub::Publisher::new("round-vm"),
+            ));
+            let say = killable.say();
+            let sig_batch = run_args
+                .as_ref()
+                .and_then(|a| crate::run::topic_batch(a))
+                .map(str::to_string);
             let sig_scratch = cfg.state_dir.join(format!(".salvage.{}", me.pid));
             let sig_hosts = [
                 crate::host::round_home(&cfg.run_dir),
@@ -372,7 +380,9 @@ pub fn main_with(args: Vec<String>) -> i32 {
                         }
                     }
                 }
-                crate::progress::mark_killed(&sig_run_dir);
+                if let Some(batch) = &sig_batch {
+                    killable.kill(batch);
+                }
                 eprintln!("round-vm run: signal {sig}: releasing this run's VM");
                 sig_pool.release_owned_by(me, &real_attempt);
                 std::process::exit(128 + sig);
@@ -403,6 +413,7 @@ pub fn main_with(args: Vec<String>) -> i32 {
                 host: &host,
                 remote: &remote,
                 record: &crate::run::QueueRecorder,
+                say: Some(&say),
                 host_plan: host_plan.as_ref(),
             };
             let code = no_panic(|| run(&env, a));

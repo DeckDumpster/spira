@@ -6045,7 +6045,7 @@ pub mod edge {
             ])
             .chain(
                 (!batch.is_empty())
-                    .then(|| ["--lint-batch".to_string(), batch.to_string()])
+                    .then(|| ["--lint-batch", batch, "--progress-batch", batch].map(str::to_string))
                     .into_iter()
                     .flatten(),
             )
@@ -7001,6 +7001,11 @@ pub mod edge {
             assert!(
                 argv.windows(2)
                     .any(|w| w[0] == "--lint-batch" && w[1] == "r9"),
+                "{argv:?}"
+            );
+            assert!(
+                argv.windows(2)
+                    .any(|w| w[0] == "--progress-batch" && w[1] == "r9"),
                 "{argv:?}"
             );
         }
