@@ -52,6 +52,29 @@ fn fence_run(f: &Fixture, repo: &Path, tip: &str, base: &str) -> Command {
     c
 }
 
+/// A release whose test-registry denies no test.
+fn release_with_no_denials(f: &Fixture) -> PathBuf {
+    let release = f.dir.join("release");
+    std::fs::create_dir_all(release.join("bin")).unwrap();
+    let spira = testkit::manifest_dir().join("../spira");
+    std::os::unix::fs::symlink(spira, release.join("spira")).unwrap();
+    testkit::write_exe(release.join("bin/test-registry"), "#!/bin/sh\n");
+    release
+}
+
+/// `gate lint-run` of the fixture's repository against `main`, in `fence_run`'s environment.
+fn lint_run(f: &Fixture, release: &Path, build: &Path) -> Command {
+    let from = fence_run(f, &f.repo, "HEAD", "main");
+    let mut c = Command::new(testkit::bin_exe("gate"));
+    c.args(["lint-run", "--tree", ".", "--base", "main"])
+        .current_dir(&f.repo)
+        .env_clear()
+        .envs(from.get_envs().filter_map(|(k, v)| Some((k, v?))))
+        .env(spira_config::RELEASE_ENV, release)
+        .env("CARGO_TARGET_DIR", build);
+    c
+}
+
 fn registrations(repo: &Path) -> Vec<String> {
     git(repo, &["worktree", "prune"]);
     git(repo, &["worktree", "list", "--porcelain"])
@@ -197,4 +220,118 @@ fn a_run_leaves_the_tree_of_a_run_still_inside_its_fence() {
     let mut said = String::new();
     first.pipes().0.unwrap().read_to_string(&mut said).unwrap();
     assert_eq!(said, "intact\n");
+}
+
+#[test_id(ty63km5)]
+#[test]
+fn a_kept_tree_takes_the_new_tip_and_leaves_an_unchanged_files_time_alone() {
+    let f = fixture(
+        "fence-kept",
+        "step true && test ! -e left && echo > left && echo \"$(cat moved) $(stat -c %.9Y gate.steps)\"\n",
+    );
+    std::fs::write(f.repo.join("moved"), "one\n").unwrap();
+    git(&f.repo, &["add", "moved"]);
+    git(&f.repo, &["commit", "-q", "-m", "one"]);
+    let build = f.dir.join("build");
+    let trees = build.join("fence-tree");
+    let run = || {
+        let out = fence_run(&f, &f.repo, "HEAD", "main")
+            .env("CARGO_TARGET_DIR", &build)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let first = run();
+    std::fs::write(f.repo.join("moved"), "two\n").unwrap();
+    git(&f.repo, &["commit", "-q", "-am", "two"]);
+    let second = run();
+
+    let (was, time) = first.trim().split_once(' ').unwrap();
+    assert_eq!(was, "one");
+    assert_eq!(second.trim(), format!("two {time}"));
+    assert!(trees.join("true").is_dir() && entries(&f.tmp).is_empty());
+}
+
+#[test_id(tuvw4s6)]
+#[test]
+fn a_red_lint_run_judges_the_base_in_the_kept_checkout() {
+    let f = fixture(
+        "lint-base-kept",
+        "bin SPIRA_LINT_BIN spira-lint\nstep \"$SPIRA_LINT_BIN\"\n",
+    );
+    git(&f.repo, &["checkout", "-q", "-b", "topic"]);
+    git(&f.repo, &["commit", "-q", "--allow-empty", "-m", "topic"]);
+    let release = release_with_no_denials(&f);
+    // One finding wherever it runs, and the directory it ran in.
+    let lint = f.dir.join("lint.sh");
+    testkit::write_exe(
+        &lint,
+        &format!(
+            "#!/bin/sh\npwd >> '{}'\necho '{{\"rule\":\"r\",\"path\":\"p\",\"message\":\"m\"}}' > \"$2\"\nexit 1\n",
+            f.dir.join("ran-in").display()
+        ),
+    );
+    let build = f.dir.join("build");
+    let trees = build.join("fence-tree");
+    let out = lint_run(&f, &release, &build)
+        .arg("--lint")
+        .arg(&lint)
+        .output()
+        .unwrap();
+
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{said}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(said.contains("1 finding(s) are on the base too"), "{said}");
+    let ran_in = std::fs::read_to_string(f.dir.join("ran-in")).unwrap();
+    assert_eq!(
+        ran_in.lines().nth(1),
+        trees.join("lint-base").to_str(),
+        "{ran_in}"
+    );
+}
+
+#[test_id(tadw25k)]
+#[test]
+fn a_lint_run_records_what_building_the_trees_linter_compiled() {
+    let f = fixture(
+        "lint-ledger",
+        "bin SPIRA_LINT_BIN spira-lint\nstep \"$SPIRA_LINT_BIN\"\n",
+    );
+    std::fs::create_dir_all(f.repo.join("src")).unwrap();
+    std::fs::write(f.repo.join("src/main.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(
+        f.repo.join("Cargo.toml"),
+        "[package]\nname = \"spira-lint\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    let build = f.dir.join("build");
+    std::fs::create_dir_all(&build).unwrap();
+    std::fs::write(build.join(gate::units::LEDGER), "").unwrap();
+    let release = release_with_no_denials(&f);
+    let toolchain = Path::new(env!("CARGO")).parent().unwrap();
+    let out = lint_run(&f, &release, &build)
+        .env("CARGO_HOME", f.dir.join("cargo-home"))
+        .env("CARGO_NET_OFFLINE", "true")
+        .env(
+            "PATH",
+            format!("{}:{}", toolchain.display(), system_paths::SYSTEM_PATH_MIN),
+        )
+        .output()
+        .unwrap();
+
+    let ledger = std::fs::read_to_string(build.join(gate::units::LEDGER)).unwrap();
+    assert!(
+        gate::units::units(&ledger).compiled.contains("spira-lint"),
+        "{ledger}{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
 }

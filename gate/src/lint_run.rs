@@ -128,7 +128,7 @@ pub fn run(args: &[String], cwd: &Path, env: &Env) -> (i32, String) {
     let built = lint.is_none();
     let lint = match lint {
         Some(l) => l,
-        None => match build(&tree, env) {
+        None => match build(&tree, env, &target(&tree, env)) {
             Ok(l) => l,
             Err(e) => return (crate::engine::NOVERDICT, format!("gate lint-run: {e}\n")),
         },
@@ -327,9 +327,24 @@ fn on_base(
         }
     };
     let fork = git(&["merge-base", base, "HEAD"])?;
-    let dir = scratch.join("base");
+    // A kept checkout, so the base's linter is not rebuilt for the same sources at a new path.
+    let kept = crate::fences::kept_trees(var(step.env, "CARGO_TARGET_DIR"))
+        .map(|trees| {
+            crate::fences::Checkout::of(
+                &tree.display().to_string(),
+                &fork,
+                "lint-base",
+                Some(&trees),
+            )
+        })
+        .transpose()?;
+    let dir = kept
+        .as_ref()
+        .map_or_else(|| scratch.join("base"), |c| c.tree.clone());
     let at = dir.display().to_string();
-    git(&["worktree", "add", "-q", "--detach", &at, &fork])?;
+    if kept.is_none() {
+        git(&["worktree", "add", "-q", "--detach", &at, &fork])?;
+    }
     let ran = (|| {
         let lint = if built {
             // Its own directory: in the tip's, cargo would take the base's newer artefacts for the
@@ -342,7 +357,7 @@ fn on_base(
                     .display()
                     .to_string(),
             ));
-            build(&dir, &env)?
+            build(&dir, &env, &target(tree, step.env))?
         } else {
             lint.to_string()
         };
@@ -352,7 +367,9 @@ fn on_base(
             (code, text) => Err(format!("the lint of {fork} exited {code}: {text}")),
         }
     })();
-    let _ = git(&["worktree", "remove", "--force", &at]);
+    if kept.is_none() {
+        let _ = git(&["worktree", "remove", "--force", &at]);
+    }
     ran
 }
 
@@ -375,10 +392,10 @@ fn target(tree: &Path, env: &Env) -> PathBuf {
     var(env, "CARGO_TARGET_DIR").map_or_else(|| tree.join("target"), |t| tree.join(t))
 }
 
-fn build(tree: &Path, env: &Env) -> Result<String, String> {
+fn build(tree: &Path, env: &Env, ledger: &Path) -> Result<String, String> {
     // batch-job: a cargo build, bounded by the caller
     let status = std::process::Command::new("cargo")
-        .args(["build", "-q"])
+        .args(["build", "-q", "--message-format=json-render-diagnostics"])
         .args(spira_config::build::one_shot("dev"))
         .args([
             "-p",
@@ -393,6 +410,7 @@ fn build(tree: &Path, env: &Env) -> Result<String, String> {
         .counted()
         .output()
         .map_err(|e| format!("cannot run cargo: {e}"))?;
+    crate::units::record(ledger, &String::from_utf8_lossy(&status.stdout));
     if !status.status.success() {
         return Err(format!(
             "this tree's {} did not build: {}",

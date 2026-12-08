@@ -61,7 +61,10 @@ runs `work cite-check -` inside a dwarf session.
 |---|---|
 | `<gitdir>/spira-checks.pass` | A key (tip, base, and the checks file) recorded when `work checks` passes on a clean tree. |
 | `<gitdir>/spira-check-record.json` | The unit-test record of a check row, read back for red test names. |
-| `<run>/checks.log` | One line per check row run: what it cost and what it decided. |
+| `<run>/checks.log` | One line per check row run: what it cost, what it decided and what it compiled. |
+| `<CARGO_TARGET_DIR>/spira-linted-<row>` | The crates the last run of a `--fix` clippy row selected. |
+| `<CARGO_TARGET_DIR>/fence-tree/` | The kept fence checkouts. |
+| `<CARGO_TARGET_DIR>/spira-row-units` | The running row's cargo artifact lines. |
 
 Everything else it changes is changed by the broker on its behalf.
 
@@ -110,6 +113,16 @@ environment (`trusted.rs`). `{affected}` expands to `-p` words for the crates th
 dependents, or `--workspace` when a workspace-wide input changed; `{branch}` to the current branch. A row
 cut at its budget fails, unless it declares a later stage, in which case it is reported as deferred and no
 pass is recorded. Every row runs; the exit is non-zero if any failed.
+
+**Reuse.** A repeat run compiles only what changed, and what cargo holds of the rest is replayed, findings
+included. `cargo clippy --fix` rebuilds everything it is given, so a `--fix` clippy row runs as declared only
+the first time in a build directory. After that `reuse.rs` runs it without `--fix` for the verdict, reads the
+suggestions from a second, fully fresh run, applies the machine-applicable ones and judges again, undoing
+fixes that stop the tree compiling. A crate that run first saw selected is built again
+(`gate::units::forget_unlinted`): clippy lints nothing it built only as a dependency. Fence checkouts are kept
+under `CARGO_TARGET_DIR`. For each row `work` makes `spira-row-units` in the build directory, each compiling
+step appends cargo's artifact lines to it, and `checks.log` names the workspace crates from it as `compiled=`
+and `fresh=`.
 
 **Review.** `review.rs` reads the bead through `work show` and the diff from git, and launches the agent
 with the reviewer prompt compiled into the binary and the session persona's configured model. It parses the

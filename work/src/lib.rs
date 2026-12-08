@@ -11,6 +11,7 @@ pub mod brief;
 pub mod contract;
 pub mod help;
 pub mod reads;
+pub mod reuse;
 pub mod review;
 pub mod scratch;
 mod tip;
@@ -314,6 +315,8 @@ pub struct CheckLine<'a> {
     pub budget_s: u64,
     pub load1: Option<f64>,
     pub record: Option<&'a gate::unitrecord::UnitRecord>,
+    /// The workspace packages a compiling row recompiled and found fresh.
+    pub units: Option<&'a gate::units::Units>,
     pub deferred_to: Option<&'a str>,
 }
 
@@ -321,6 +324,12 @@ pub struct CheckLine<'a> {
 pub fn checks_log_line(l: &CheckLine) -> String {
     fn or_dash<T: std::fmt::Display>(v: Option<T>) -> String {
         v.map_or_else(|| "-".to_string(), |v| v.to_string())
+    }
+    fn names(set: &std::collections::BTreeSet<String>) -> String {
+        match set.is_empty() {
+            true => "none".into(),
+            false => set.iter().cloned().collect::<Vec<_>>().join(","),
+        }
     }
     let r = l.record;
     let phases = match r {
@@ -342,8 +351,8 @@ pub fn checks_log_line(l: &CheckLine) -> String {
         or_dash(r.map(|r| r.crates.len())),
         or_dash(r.and_then(|r| r.selection.as_deref())),
         or_dash(r.and_then(|r| r.target.as_deref())),
-        or_dash(r.and_then(|r| r.compiled)),
-        or_dash(r.and_then(|r| r.fresh)),
+        or_dash(r.and_then(|r| r.compiled).map(|n| n.to_string()).or_else(|| l.units.map(|u| names(&u.compiled)))),
+        or_dash(r.and_then(|r| r.fresh).map(|n| n.to_string()).or_else(|| l.units.map(|u| names(&u.fresh)))),
         or_dash(r.and_then(|r| r.load1_start).or(l.load1).map(|v| format!("{v:.2}"))),
         or_dash(r.and_then(|r| r.load_wait_s)),
         l.budget_s,
@@ -1062,6 +1071,7 @@ mod tests {
             budget_s: 180,
             load1: Some(31.5),
             record,
+            units: None,
             deferred_to: Some("gate"),
         }
     }

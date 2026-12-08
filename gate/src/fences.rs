@@ -150,15 +150,24 @@ pub fn main(args: &[String]) -> i32 {
     }
 }
 
+/// Where a caller with a build directory of its own keeps checkouts between runs: a compiling
+/// fence reuses its build only from the same path, with the unchanged files' times as they were.
+/// A relative directory is none, being read from inside the checkout.
+pub(crate) fn kept_trees(build_dir: Option<&str>) -> Option<PathBuf> {
+    let dir = Path::new(build_dir?);
+    dir.is_absolute().then(|| dir.join("fence-tree"))
+}
+
 /// `gate fence-run <name> --repo <root> --tip <sha> --base <ref>`: one fence of the tip's own
-/// `gate.steps`, run in a throwaway clone at the tip. A bin the fence reads is the installed
+/// `gate.steps`, run in a clone at the tip, thrown away unless `CARGO_TARGET_DIR` keeps it ([`kept_trees`]). A bin the fence reads is the installed
 /// one by bare name, except the gate itself; the round, which builds the tree's own, is what
 /// finally judges. Exit 0 the
 /// fence passed, 1 it failed, 2 it could not be run (unknown name, no checkout, or the fence
 /// itself refusing with 75).
 pub fn run_main(args: &[String]) -> i32 {
+    let trees = kept_trees(std::env::var("CARGO_TARGET_DIR").ok().as_deref());
     match spira_config::release_env::child_path_env_for_process() {
-        Ok(envs) => run_with(args, &envs),
+        Ok(envs) => run_with(args, &envs, trees.as_deref()),
         Err(e) => {
             eprintln!("gate fence-run: {e}");
             2
@@ -166,7 +175,7 @@ pub fn run_main(args: &[String]) -> i32 {
     }
 }
 
-fn run_with(args: &[String], envs: &[(String, String)]) -> i32 {
+fn run_with(args: &[String], envs: &[(String, String)], trees: Option<&Path>) -> i32 {
     const USAGE: &str = "usage: gate fence-run <name> --repo <root> --tip <sha> --base <ref>";
     let (mut name, mut repo, mut tip, mut base) = (None, None, None, None);
     let mut it = args.iter();
@@ -186,7 +195,7 @@ fn run_with(args: &[String], envs: &[(String, String)]) -> i32 {
         eprintln!("{USAGE}");
         return 2;
     };
-    let checkout = match Checkout::of(&repo, &tip, &name) {
+    let checkout = match Checkout::of(&repo, &tip, &name, trees) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("gate fence-run: cannot check out {tip} in {repo}: {e}");
@@ -198,21 +207,38 @@ fn run_with(args: &[String], envs: &[(String, String)]) -> i32 {
 
 const TREE_PREFIX: &str = "gate-fence-clone-";
 
-/// The tip checked out in a clone, removed on drop. Never a worktree: that registers itself in
-/// the repository, and a run killed mid-checkout leaves a locked registration nothing prunes.
-struct Checkout {
-    tree: PathBuf,
-    /// An `flock` on the tree for as long as this run lives, so no other run sweeps it.
+/// The tip checked out in a clone, removed on drop unless kept. Never a worktree: that registers
+/// itself in the repository, and a run killed mid-checkout leaves a locked registration nothing
+/// prunes.
+pub(crate) struct Checkout {
+    pub(crate) tree: PathBuf,
+    kept: bool,
+    /// An `flock` on the tree for as long as this run lives, so no other run takes or sweeps it.
     _held: File,
 }
 
 impl Checkout {
-    fn of(repo: &str, tip: &str, name: &str) -> Result<Checkout, String> {
-        let root = std::env::temp_dir();
-        sweep(&root);
-        let tree = root.join(format!("{TREE_PREFIX}{}-{name}", std::process::id()));
+    pub(crate) fn of(
+        repo: &str,
+        tip: &str,
+        name: &str,
+        trees: Option<&Path>,
+    ) -> Result<Checkout, String> {
+        let tree = match trees {
+            Some(dir) => dir.join(name),
+            None => {
+                let root = std::env::temp_dir();
+                sweep(&root);
+                root.join(format!("{TREE_PREFIX}{}-{name}", std::process::id()))
+            }
+        };
         let held = claim(&tree).map_err(|e| format!("{}: {e}", tree.display()))?;
-        let checkout = Checkout { tree, _held: held };
+        let kept = trees.is_some();
+        let checkout = Checkout {
+            tree,
+            kept,
+            _held: held,
+        };
         let tree = checkout.tree.display().to_string();
         let git_dir = format!("{tree}/.git");
         let git = |args: &[&str]| {
@@ -243,8 +269,22 @@ impl Checkout {
             "--verify",
             &format!("{tip}^{{commit}}"),
         ])?;
+        // The clone is always new, so its refs are the repository's. A kept tree's index alone
+        // survives, so checkout rewrites only what differs and the rest keeps its times.
+        let index = checkout.tree.join(".git/index");
+        let aside = checkout.tree.with_extension("index");
+        let _ = std::fs::rename(&index, &aside);
+        if kept {
+            match std::fs::remove_dir_all(&git_dir) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(format!("{git_dir}: {e}"))
+                }
+                _ => {}
+            }
+        }
         // A mirror, so a fence finds every ref under the name the repository gives it.
         git(&["clone", "-q", "--shared", "--mirror", repo, &git_dir])?;
+        let _ = std::fs::rename(&aside, &index);
         git(&["--git-dir", &git_dir, "config", "core.bare", "false"])?;
         git(&[
             "--git-dir",
@@ -257,12 +297,25 @@ impl Checkout {
             "--detach",
             &sha,
         ])?;
+        // What an earlier run left untracked is not part of this tip.
+        git(&[
+            "--git-dir",
+            &git_dir,
+            "--work-tree",
+            &tree,
+            "clean",
+            "-q",
+            "-ffdx",
+        ])?;
         Ok(checkout)
     }
 }
 
 impl Drop for Checkout {
     fn drop(&mut self) {
+        if self.kept {
+            return;
+        }
         if let Err(e) = std::fs::remove_dir_all(&self.tree) {
             eprintln!("gate fence-run: cannot remove {}: {e}", self.tree.display());
         }
@@ -503,6 +556,7 @@ mod tests {
                 "PATH".to_string(),
                 std::env::var("PATH").unwrap_or_default(),
             )],
+            None,
         )
     }
 
