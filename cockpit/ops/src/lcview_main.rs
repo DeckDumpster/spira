@@ -108,7 +108,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     fn removed_calls(src: &str) -> Vec<&'static str> {
-        let code = testkit::unwrapped_source(src.split("#[cfg(test)]").next().unwrap_or(""));
+        let code = testkit::unwrapped_source(src.split("#[cfg(test)]\nmod ").next().unwrap_or(""));
         let mut found = Vec::new();
         if code.contains("run(\"work\"") {
             found.push("work");
