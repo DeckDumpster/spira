@@ -978,3 +978,57 @@ fn a_content_read_a_client_does_not_call_a_read_runs_each_time_it_is_sent_under_
         "a read is never answered from the ledger"
     );
 }
+
+#[test_id(t62tm13)]
+#[test]
+fn a_read_that_gives_up_at_its_deadline_before_the_cut_is_answered_as_the_cut() {
+    let _env = testkit::env_read();
+    use std::time::{Duration, Instant};
+    let limit = Duration::from_millis(20);
+    let (finished, finished_rx) = std::sync::mpsc::channel();
+    let work: super::Work = Arc::new(move |_| {
+        while !state_store::phases::deadline_passed() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let _ = finished.send(());
+        crate::callers::Answer {
+            code: 2,
+            stderr: "spira-lc content: cannot tell: deadline\n".to_string(),
+            ..Default::default()
+        }
+    });
+    let door = super::Door {
+        ledger: super::Ledger::new(Duration::from_secs(60)),
+        work,
+        deadlines: super::Deadlines::of(limit),
+        task_reads: None,
+    };
+    super::DEADLINE_HOLD.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move || {
+            finished_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the read gives up at its deadline");
+            std::thread::sleep(Duration::from_millis(5));
+        }));
+    });
+    let now = Instant::now();
+    let called = super::call_request(
+        super::Request {
+            argv: ["content", "list", "--json"].map(String::from).to_vec(),
+            stdin: None,
+            caller: Default::default(),
+            task: None,
+            request_id: None,
+        },
+        super::Peer {
+            pid: None,
+            uid: None,
+        },
+        &door,
+        now,
+        now,
+    );
+    assert!(called.cut_at.is_some(), "the read is recorded as cut");
+    assert_eq!(called.ans.stdout, spira_store::lc_call::DEADLINE_ANSWER);
+    assert_eq!(called.ans.code, 2);
+}

@@ -1779,6 +1779,14 @@ pub(crate) fn call_request(
         }
         None => within(wait, run),
     };
+    let in_time = in_time.and_then(|ans| {
+        let gave_up = abandonable && ans.code == crate::CANNOT_TELL && received.elapsed() >= limit;
+        if gave_up {
+            Err(NoAnswer::Timeout)
+        } else {
+            Ok(ans)
+        }
+    });
     let worked = (handed, Instant::now());
     let ans = in_time.unwrap_or_else(|lost| {
         cut_at = (lost == NoAnswer::Timeout).then_some(limit);
