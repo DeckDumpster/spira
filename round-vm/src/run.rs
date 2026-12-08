@@ -3710,7 +3710,6 @@ fn run_pass(env: &RunEnv, args: &RunArgs, facts: &Mutex<Facts>) -> i32 {
         build: cfg.build_budget_secs,
     };
     let started = crate::progress::Progress::start(
-        &cfg.run_dir,
         &results_dir,
         &commit_sha,
         &tree_sha,
@@ -4246,7 +4245,7 @@ fn place_on_host(
 }
 
 /// How often a wait repeats itself on stderr: the batcher's stall bound watches stderr, not the
-/// progress file, so this stays well under it.
+/// round's progress, so this stays well under it.
 const SLOT_SAY_EVERY: Duration = Duration::from_secs(30);
 
 /// The host slot, waited for within the run's wall, and how long the wait was if there was one.
@@ -9862,6 +9861,23 @@ mod tests {
         d: TempDir,
         fp: FakeProvider,
         cfg: Config,
+        said: Arc<Mutex<Vec<Value>>>,
+    }
+
+    impl Fixture {
+        fn say(&self) -> crate::progress::Say {
+            let into = self.said.clone();
+            Arc::new(move |_: &str, body: &Value| into.lock().unwrap().push(body.clone()))
+        }
+
+        fn last_said(&self) -> Value {
+            self.said
+                .lock()
+                .unwrap()
+                .last()
+                .expect("progress was said")
+                .clone()
+        }
     }
 
     fn fixture() -> Fixture {
@@ -9917,6 +9933,7 @@ mod tests {
             d,
             fp: FakeProvider::new(),
             cfg,
+            said: Default::default(),
         }
     }
 
@@ -11430,7 +11447,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
                 host: &FakeHost,
                 remote,
                 record: &FakeRecorder::default(),
-                say: None,
+                say: Some(&fx.say()),
                 host_plan: Some(plan),
             },
             a,
@@ -11565,10 +11582,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         };
         assert_eq!(go_with_host(&fx, &FakeRemote::green(), &plan, &a), 2);
         assert_eq!(fx.fp.count("clone"), 0);
-        let v: Value = serde_json::from_str(
-            &fs::read_to_string(fx.cfg.run_dir.join(crate::progress::FILE)).unwrap(),
-        )
-        .unwrap();
+        let v = fx.last_said();
         assert!(
             v["placement"]["refusal"]
                 .as_str()
@@ -11603,16 +11617,18 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         let held = crate::host::HostSlot::try_take(&fx.cfg.state_dir)
             .unwrap()
             .expect("the slot was free");
-        let progress = fx.cfg.run_dir.join(crate::progress::FILE);
+        let heard = fx.said.clone();
         std::thread::scope(|sc| {
             let run = sc.spawn(|| go_with_host(fx, vm_remote, plan, a));
             let mut said = None;
             for _ in 0..2000 {
-                said = fs::read_to_string(&progress)
-                    .ok()
-                    .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-                    .and_then(|v| v["detail"].as_str().map(str::to_string))
-                    .filter(|d| d.contains("waiting for the host round slot"));
+                said = heard
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|v| v["detail"].as_str())
+                    .find(|d| d.contains("waiting for the host round slot"))
+                    .map(str::to_string);
                 if said.is_some() || run.is_finished() {
                     break;
                 }
@@ -11721,17 +11737,10 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             vm: 300,
             build: 600,
         };
-        let mut p = crate::progress::Progress::start_with_clock(
-            &fx.cfg.run_dir,
-            &results,
-            "c",
-            "t",
-            0,
-            900,
-            budgets,
-            clock,
-        );
-        let file = fx.cfg.run_dir.join(crate::progress::FILE);
+        let heard = fx.say();
+        let mut p =
+            crate::progress::Progress::start_with_clock(&results, "c", "t", 0, 900, budgets, clock)
+                .saying(move |body| heard("r-1", body));
         let (mut polls, mut beats, mut said) = (0u64, Vec::new(), Vec::new());
         let refused = await_slot::<()>(
             Duration::from_secs(900),
@@ -11745,8 +11754,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
                 },
                 beat: &mut |d| {
                     p.detail(&results, d.to_string());
-                    let v: Value =
-                        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+                    let v = fx.last_said();
                     beats.push((
                         v["updated_at"].as_u64().unwrap(),
                         v["detail"].as_str().unwrap().to_string(),
@@ -11760,7 +11768,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             && e.held_by.as_deref() == Some("pid 7")));
         assert_eq!(beats.len() as u64, polls, "each poll beats");
         for (at, (updated, detail)) in beats.iter().enumerate() {
-            assert_eq!(*updated, at as u64, "the file advances with the wait");
+            assert_eq!(*updated, at as u64, "the progress advances with the wait");
             assert!(
                 detail.starts_with("waiting for the host round slot held by pid 7"),
                 "{detail}"
@@ -11775,11 +11783,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
     }
 
     fn refusal(fx: &Fixture) -> String {
-        let v: Value = serde_json::from_str(
-            &fs::read_to_string(fx.cfg.run_dir.join(crate::progress::FILE)).unwrap(),
-        )
-        .unwrap();
-        v["placement"]["refusal"]
+        fx.last_said()["placement"]["refusal"]
             .as_str()
             .unwrap_or_default()
             .to_string()
@@ -11906,13 +11910,16 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         let ran = std::sync::Arc::new(FakeRemote::green());
         let mut plan = host_plan(FakeRemote::green(), CALM);
         plan.foreign_remote = Box::new(SharedRemote(ran.clone()));
-        let progress = fx.cfg.run_dir.join(crate::progress::FILE);
+        let heard = fx.said.clone();
         let gate = Mutex::new(Some(gate));
         let held_while_waiting = std::sync::Arc::new(Mutex::new(None));
         let (seen, ran_in_pause) = (held_while_waiting.clone(), ran.clone());
         plan.cache_pause = Box::new(move |_| {
-            let said = fs::read_to_string(&progress)
-                .is_ok_and(|t| t.contains("waiting for the warm cache"));
+            let said = heard
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|v| v.to_string().contains("waiting for the warm cache"));
             seen.lock()
                 .unwrap()
                 .get_or_insert(said && ran_in_pause.jobs.lock().unwrap().is_empty());
@@ -12317,10 +12324,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         );
         assert_eq!(fx.fp.count("clone"), 0, "a pinned round never leases a VM");
         assert!(vm_remote.jobs.lock().unwrap().is_empty());
-        let v: Value = serde_json::from_str(
-            &fs::read_to_string(fx.cfg.run_dir.join(crate::progress::FILE)).unwrap(),
-        )
-        .unwrap();
+        let v = fx.last_said();
         let why = v["placement"]["refusal"]
             .as_str()
             .unwrap_or_default()

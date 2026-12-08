@@ -6447,7 +6447,6 @@ fn settle_defers_the_cut_while_round_progress_is_live_and_fresh() {
         &mut t,
         serde_json::json!({"phase": "suites", "updated_at": 900}),
     );
-    assert!(!t.dir.join("run/round-progress.json").exists());
     assert_eq!(t.run(&["publish-settle"]), 0, "{}", t.err());
     assert!(
         t.out().contains("a round pass holds the hypervisor"),

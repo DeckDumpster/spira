@@ -512,7 +512,7 @@ pub static CORE: &[Task] = &[
         let asked: skuld_drafts::Asked = serde_json::from_str(&s.input).unwrap_or_default();
         e.watch_track(if asked.watch.is_empty() { &s.input } else { &asked.watch });
         e.world.skuld_drafts_snapshot(&s.input)
-    })], keys: &[&["SPIRA_SKULD_LABEL"]], build: |_| skuld_drafts::SkuldDrafts.registration() },
+    })], keys: &[&["SPIRA_SKULD_LABEL", "SPIRA_STEWARD_DEADLINE_SECS"]], build: |_| skuld_drafts::SkuldDrafts.registration() },
     Task { name: claim_count::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "readiness/"], looks: &["locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: claim_count::ClaimCount::boot, cadence_ms: |s| s.claim_count.interval_ms, files: |_| vec![], units: |_| vec![], forge: &[], topics: &[], period: None, effects: &[claim_count::OBSERVE, WATCH_PUBLISH], runners: &[(claim_count::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.claim_count_snapshot()

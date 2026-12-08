@@ -256,6 +256,19 @@ pub static ENTRIES: &[Entry] = &[
         checks: &["the citation rule is the one `work submit` and the gate apply"],
         refusals: &[],
     },
+    Entry {
+        verb: "verdict",
+        group: Group::Ask,
+        does: "The steward's: `show` prints the request as filed, its drafts and the product brief; otherwise records one verdict against a draft of the pass's request, or against its express item. A return files a redraft request for Skuld with the return as its input.",
+        when: "Steward persona only, once for each draft.",
+        args: &["show", "\"<draft title>\" fits|fits-with|return [-]   (fits-with and return read their text on stdin)", "[--quote \"<the draft's words objected to>\"]   (return)", "[--adds-mechanism yes|no] [--existing <name|nothing>] [--unused-because \"<why>\"]   (the home repository)"],
+        checks: &[
+            "each citation resolves: brief: \"<a whole line of the brief>\" (one to a line), path: `<path at the landing ref>`, mechanism: `<a name steward machinery prints>`",
+            "each `- ` item of a fits-with cites a brief line; a return cites at least one of the three and quotes the draft, never words that are the request's own",
+            "a draft's text takes one verdict",
+        ],
+        refusals: &[],
+    },
     lane("ask", "Posts a question to the operator's mailbox, or the Concierge's.", "A question outside your bead needs an answer; always give a default. One the Concierge can act on goes `--to concierge`; a class is for a decision that is the operator's.", &["--subject <q>", "--kind question", "--default <what you would do>", "[--to operator|concierge]   (default operator)", "--class <permissions|policy|destructive|design>   (operator only; refused with --to concierge)", "--body-file -"]),
     Entry {
         verb: "blocked",

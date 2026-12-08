@@ -1168,6 +1168,52 @@ mod tests {
         assert!(p.contains("run the crates' suites"), "{p}");
     }
 
+    #[test_id(taw9c0t)]
+    #[test]
+    fn the_steward_brief_names_the_verdict_verb_and_its_tools_neither_file_nor_edit() {
+        let t = Tokens {
+            single: vec![("REPO_NAME", "spira".into()), ("BEAD_ID", "sp-a".into())],
+            ..Default::default()
+        };
+        let p = render_prompt(include_str!("../../spira/runes/steward.md"), &t, None);
+        assert!(
+            p.contains("\n    work verdict show\n") && !p.contains("{{"),
+            "{p}"
+        );
+        let rune = include_str!("../../spira/runes/steward.rune");
+        let tools: Vec<&str> = rune
+            .lines()
+            .find_map(|l| l.strip_prefix("RUNE_TOOLS=\"")?.strip_suffix('"'))
+            .unwrap_or_default()
+            .split(',')
+            .collect();
+        for needed in [
+            "Bash(work verdict*)",
+            "Bash(work ask*)",
+            "Bash(steward machinery *)",
+            "Bash(steward look *)",
+        ] {
+            assert!(tools.contains(&needed), "{needed}: {tools:?}");
+        }
+        let barred = [
+            "Bash",
+            "Edit",
+            "Write",
+            "work file",
+            "work split",
+            "work read",
+            "bead",
+            "steward rule",
+        ];
+        for tool in &tools {
+            assert!(
+                !barred.iter().any(|b| tool == b
+                    || tool.strip_prefix("Bash(").is_some_and(|c| c.contains(b))),
+                "{tool}"
+            );
+        }
+    }
+
     #[test_id(t3ej6ya)]
     #[test]
     fn the_warden_brief_names_the_hold_verdict_verbs_and_its_allow_list_admits_them() {

@@ -390,6 +390,7 @@ runes = [
     "mender",
     "pilgrim",
     "skuld",
+    "steward",
 ]
 flow_baseline_hours = "24"
 flow_grace_secs = "1800"
@@ -547,6 +548,8 @@ overrides = "/fixture/userhome/.config/spira/overrides"
 path = "/fixture/userhome/.local/bin:/fixture/userhome/.cargo/bin"
 pilgrim_label = "pilgrimage"
 skuld_label = "draft"
+steward_label = "steward"
+steward_deadline_secs = 1800
 plan_label = "plan"
 preflight_wall_secs = "240"
 prod = "/fixture/userhome/spira/spira-releases/current/spira"
@@ -1015,6 +1018,22 @@ system_prompt = "replace"
 
 [persona.skuld.lease]
 minutes = 45
+heartbeat_seconds = 30
+
+[persona.steward]
+model = "claude-opus-5-5"
+tools = [
+    "Bash(work verdict*)",
+    "Bash(steward machinery *)",
+    "Read",
+    "Glob",
+    "Grep",
+]
+labels = ["steward"]
+system_prompt = "replace"
+
+[persona.steward.lease]
+minutes = 35
 heartbeat_seconds = 30
 
 [persona.spike]

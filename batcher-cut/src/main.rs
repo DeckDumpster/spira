@@ -1899,17 +1899,13 @@ fn paced_cut(env_: &Env, name: &str, one: &Opts) -> Result<(), pace::CutError> {
     let stalled =
         |id: &str| watchdog::stalled_in(&rounds, id, &head_of(id)?, now(), env_.round_slack);
     let abandon = |id: &str, why: &str| {
-        let gone = io::round_abandon(
+        io::round_abandon(
             env_,
             &repo,
             id,
             &format!("its pass stalled: {why}"),
             "stalled",
-        );
-        if gone {
-            watchdog::clear(&env_.run);
-        }
-        gone
+        )
     };
     let orphans = pace::Orphans {
         stalled: &stalled,

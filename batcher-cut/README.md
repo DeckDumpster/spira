@@ -228,9 +228,9 @@ until that stop is lifted.
 An open round at the start of a pass is never cut again. If a driver holds it, the pass leaves it alone.
 If none does for `SPIRA_BATCHER_ORPHAN_REDRIVE_SECS`, it is re-driven once through certify. A round that
 cannot be re-driven, or that is undriven again after its one re-drive, is filed as one incident per batch.
-Before that, the round watchdog reads `<run>/round-progress.json` for the open round (matched by head): a
+Before that, the round watchdog reads the progress retained on the open round's topic (matched by head): a
 phase older than its `cap` plus `SPIRA_BATCHER_ROUND_SLACK_SECS`, or a `pid` that no longer exists, is a
-stalled pass. The batcher abandons the round (cause `stalled`), deletes the file, and the next pass cuts.
+stalled pass. The batcher abandons the round (cause `stalled`), and the next pass cuts.
 A pause records who set it and why; `pause-lift` records who lifted it and how long it stood.
 
 ### Scheduler passes

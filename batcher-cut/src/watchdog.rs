@@ -5,8 +5,6 @@ use std::path::Path;
 
 use serde_json::Value;
 
-pub const PROGRESS_FILE: &str = "round-progress.json";
-
 /// Why the open round whose head is `head` is stalled, from the progress `body`; `None` when
 /// the progress is of another head, the pass is done, or it is still moving.
 pub fn stalled(
@@ -54,10 +52,6 @@ pub fn stalled_in(
     stalled(&pass.progress.to_string(), head, now, slack, pid_alive)
 }
 
-pub fn clear(run: &Path) {
-    let _ = std::fs::remove_file(run.join(PROGRESS_FILE));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,7 +92,7 @@ mod tests {
 
     #[test_id(ti8nvpl)]
     #[test]
-    fn a_rounds_retained_progress_is_judged_by_a_real_pid_with_no_progress_file() {
+    fn a_rounds_retained_progress_is_judged_by_a_real_pid() {
         let retained = |pid: u64| {
             let value = format!(
                 r#"{{"kind":"open","progress":{}}}"#,
@@ -128,14 +122,5 @@ mod tests {
             stalled_in(&|| Err("no broker".into()), "b1", "h1", 99999, 600),
             None
         );
-    }
-
-    #[test_id(thln8jm)]
-    #[test]
-    fn a_cleared_run_dir_holds_no_progress_file() {
-        let t = testkit::TempDir::new("watchdog-files");
-        std::fs::write(t.path().join(PROGRESS_FILE), "{}").unwrap();
-        clear(t.path());
-        assert!(!t.path().join(PROGRESS_FILE).exists());
     }
 }

@@ -38,7 +38,7 @@
 //! - `forge_sha`, `head_sha`: `git fetch` + `rev-parse` (`:97-115`); `divergence`: in-process
 //!   `helpers::check_divergence` (`:116`, `ops/helpers.rs:346`).
 //! - `fix_forward_live`: today the `Op::BeadLive` bash seam (`:155`, `real.rs:821`) → LcClient `show`.
-//! - `round_holds_hypervisor`: `run/round-progress.json` (`:732-744`) else the **round/batch projection
+//! - `round_holds_hypervisor`: the retained `round/` progress (`ops/publish.rs::progress_live`) else the **round/batch projection
 //!   (S7b)** — today `round::live_records` + `spira-lc show-batch` per batch (`:710-729`, `real.rs:1622`).
 //!
 //! ## Decide

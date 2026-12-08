@@ -41,18 +41,22 @@ and the proof, and you stop there.
 
    Overlap between items is found from their branches, by the system. You do not look for
    it beyond this list, and you write no dependency on another item.
-3. **Read what the system does today.** Read the repository's landing ref
+3. **Read the product brief.** When the repository's landing ref holds `.spira/product.md`
+   (`git -C <repo> show <ref>:.spira/product.md`), read it before you draft: the item follows its
+   conventions and builds on the shared code it names. A steward judges each draft against it
+   before it can be filed.
+4. **Read what the system does today.** Read the repository's landing ref
    (`git -C <repo> show <ref>:<path>`, `git -C <repo> grep <pattern> <ref>`) and the design
    the request cites, until you can state the present behaviour the item changes and the
    component it lives in. State what you find as behaviour: what the system does, not where
    in the code it does it.
-4. **Check the item against the law.** `rule.sh list` names the statutes; `rule.sh show <slug>`
+5. **Check the item against the law.** `rule.sh list` names the statutes; `rule.sh show <slug>`
    reads one. A statute that governs the work binds the builder: name it among the item's
    constraints.
-5. **Settle each claim the item rests on by reading its authoritative source.** Never settle
+6. **Settle each claim the item rests on by reading its authoritative source.** Never settle
    one by building or running anything. Per the operator: "drafting beads CANNOT start to
    consume significant clock time or system resources".
-6. **Write the item** and leave it as a note (below).
+7. **Write the item** and leave it as a note (below).
 
 ## The item
 

@@ -32,6 +32,7 @@ fn ctx() -> Ctx {
         incident_label: "incident".into(),
         pilgrim_label: "pilgrimage".into(),
         skuld_label: "draft".into(),
+        steward_label: "steward".into(),
         ..Ctx::default()
     }
 }
@@ -131,6 +132,21 @@ fn a_pilgrimage_never_stacks_on_an_in_delivery_feature_but_claims_once_it_lands(
         "an unlabelled bead still stacks"
     );
     let j = verdict(&pilgrim, &[&rec("A", BeadState::Landed)], &ctx());
+    assert_eq!((j.verdict, j.depth), (Verdict::Claimable, 0));
+}
+
+#[test_id(tekkd4q)]
+#[test]
+fn a_steward_pass_over_an_express_item_is_not_claimable_until_the_item_lands() {
+    let mut pass = blocked_on("B", BeadState::Ready, "A");
+    pass.claim.as_mut().unwrap().labels.push("steward".into());
+    for open in [BeadState::InDelivery, BeadState::Certified] {
+        assert_eq!(
+            seen(&verdict(&pass, &[&rec("A", open)], &ctx())),
+            blocked("A")
+        );
+    }
+    let j = verdict(&pass, &[&rec("A", BeadState::Landed)], &ctx());
     assert_eq!((j.verdict, j.depth), (Verdict::Claimable, 0));
 }
 

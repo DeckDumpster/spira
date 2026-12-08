@@ -107,13 +107,13 @@ mod tests {
         let t = TempDir::new("cnrf");
         t.write(
             "cockpit/ops/src/c.rs",
-            "let p = run.join(\"round-progress.json\");\n",
+            "let p = run.join(\"round-progress\");\n",
         );
         t.write(
             "cockpit-collect/src/b.rs",
             "let r = dir.join(\"rounds/b1.running\");\n",
         );
-        t.write("cockpit/x.sh", "cat \"$SPIRA_RUN/round-progress.json\"\n");
+        t.write("cockpit/x.sh", "cat \"$SPIRA_RUN/round_progress\"\n");
         let got = run(
             &t,
             &[
@@ -132,9 +132,9 @@ mod tests {
         let t = TempDir::new("cnrf-ok");
         t.write(
             "cockpit/a.rs",
-            "// round-progress.json is retired\nlet c = Command::new(\"spira-lc\");\n",
+            "// round-progress is retired\nlet c = Command::new(\"spira-lc\");\n",
         );
-        t.write("round-vm/y.rs", "let p = \"round-progress.json\";\n");
+        t.write("round-vm/y.rs", "let p = \"round-progress\";\n");
         assert_eq!(
             run(&t, &["cockpit/a.rs", "round-vm/y.rs"]).unwrap(),
             Vec::<String>::new()
