@@ -795,7 +795,7 @@ pub fn nextest_words(argv: &[String], config: &std::path::Path) -> Vec<String> {
 
 /// One line per test the nextest `log` shows ended at its deadline.
 pub fn ended_at_deadline(log: &str, deadlines: &TestDeadlines) -> Vec<String> {
-    spira_config::unit_tier::results(log)
+    spira_config::unit_tier::results(&forge::ports::strip_escapes(log))
         .into_iter()
         .filter(|t| t.outcome == spira_otel::testresult::Outcome::Timeout)
         .map(|t| {
@@ -2934,6 +2934,20 @@ mod row_dirs_tests {
                 "work test: fx t::unit_sleeper was ended at the deadline of 10 seconds",
                 "work test: fx::it it_sleeper was ended at the deadline of 180 seconds"
             ]
+        );
+    }
+
+    #[test_id(tsz55ir)]
+    #[test]
+    fn a_coloured_timeout_line_is_still_reported() {
+        let log = "     \u{1b}[31;1mTIMEOUT\u{1b}[0m [  10.005s] (1/1) \u{1b}[35;1mfx\u{1b}[0m t::unit_sleeper\n";
+        let d = TestDeadlines {
+            unit: (5, 2),
+            tests: (60, 3),
+        };
+        assert_eq!(
+            ended_at_deadline(log, &d),
+            ["work test: fx t::unit_sleeper was ended at the deadline of 10 seconds"]
         );
     }
 
