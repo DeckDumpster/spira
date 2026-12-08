@@ -1150,6 +1150,7 @@ const RUNTIME_STANDALONE_TESTS: &[&str] = &[
     "batcher_conflict",
     "batcher_cut_blockers",
     "batcher_image_build",
+    "batcher_recut_observe",
     "cadence_keys",
     "cockpit_tiers_idle",
     "fixture_door_after_early_reader",
