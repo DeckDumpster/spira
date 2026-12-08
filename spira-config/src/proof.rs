@@ -97,7 +97,7 @@ pub fn clear_failing(run: &Path, bead: &str) {
 }
 
 /// Keeps the registry ids of the tests `check` failed in the newest ejection (replacing any
-/// earlier record); no ids keeps nothing, so the check is judged whole.
+/// earlier record); no ids removes the record.
 pub fn record_failing_tests(run: &Path, bead: &str, check: &str, ids: &[String]) -> io::Result<()> {
     if !valid_check(check) || ids.iter().any(|i| i.is_empty() || i.contains('\n')) {
         return Err(io::Error::new(

@@ -367,7 +367,8 @@ pub fn lint_certified(w: &World, c: &Ctx, path: &std::path::Path, tip: &str) -> 
 
 /// The checks an ejection named must each pass at `tip` before the bead is resubmitted: the
 /// missing ones are run here, recorded with their summary line, and any still red or unrun
-/// refuses by name. A round-only check cannot be run on the host: it is noted, not refused.
+/// refuses by name. A round-only check is noted, not refused: a step no host runs, or
+/// `unit-tests` with no failing test named, which only the round's unit phase judges.
 fn checks_proven(
     w: &World,
     verb: &str,
@@ -382,7 +383,8 @@ fn checks_proven(
     let mut failed = Vec::new();
     let mut unverified = Vec::new();
     for check in proof::unproven(run, id, tip) {
-        if (spira_config::round_step::is_step(&check) && check != "unit-tests")
+        let ids = proof::failing_tests(run, id, &check);
+        if (spira_config::round_step::is_step(&check) && (check != "unit-tests" || ids.is_empty()))
             || check.starts_with("fence-")
         {
             notes.push(format!(
@@ -392,7 +394,6 @@ fn checks_proven(
         }
         let first_check = !proof::recorded(run, id, tip, &check);
         let mut names = Vec::new();
-        let ids = proof::failing_tests(run, id, &check);
         let deny = match w.scripts.deny_list(w.clock.now()) {
             Ok(d) => d,
             Err(e) => {
