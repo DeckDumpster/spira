@@ -105,6 +105,7 @@ value; such topics are cleared when the thing they describe ends. Every payload 
 | `unit/<name>/ran` | `unit-run` | yes, expiring after seven days: a one-off unit's name is never said again | `unit`, `result`, `exit_code`, `exit_status`, `ended_at`, `invocation_id` |
 | `gate/<repo>/<bead>` | `gate` (a trial's result), `landing-pass` and `gate.worker` (the job's moves) | yes | a move: `phase` (`queued`, `claimed`, `verdict`, `dropped`), `branch`, `tip`; a result, on its own or in a `verdict`: `status`, `rc`, `reason`, `over_cap`, `killed_by` |
 | `test/<id>/red` | `gate` | no | `tree`, `touches_crate`, `at` |
+| `review/<id>` | `cr`, `design-review`, the runtime's `margin-comments` | yes | `kind` (`opened`, `comment`, `published`, `approved`, `closed`), `surface` (`doc`, `margin`), `link`; `ask`; a comment's `id`, `author`, `anchor`, `comment`; a doc verdict's `read_through` |
 | `pr/<repo>/<n>` | runtime task that read the pull request: `queue.step` for `spira/queue/` batch pull requests, `publish` for `spira/publish/` ones | yes | `state`, `sha`, `at`, `fail` |
 | `issue/<repo>/<number>` | runtime task `intake.gh` | yes | `state`, `reason`, `commit`, `pr`, `at` |
 | `mail/<mailbox>/<id>` | runtime mail task | yes, cleared when read | `from`, `subject`, `kind`, `at` |

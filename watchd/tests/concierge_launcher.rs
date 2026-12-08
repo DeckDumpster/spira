@@ -551,6 +551,43 @@ fn the_session_start_hook_records_the_concierge_session_and_only_for_the_prod_ha
     );
 }
 
+// covers: UC-operator-channel-40
+#[test_id(tnd672w)]
+#[test]
+fn the_concierges_standing_subscriptions_include_every_review() {
+    let fx = Fx::new();
+    let d = fx.path();
+    std::fs::create_dir_all(d.join("hooks")).unwrap();
+    std::fs::copy(
+        repo().join("spira/hooks/session.sh"),
+        d.join("hooks/session.sh"),
+    )
+    .unwrap();
+    std::fs::write(d.join("conf.sh"), "").unwrap();
+    testkit::write_exe(
+        d.join("bin/watchd"),
+        "#!/bin/sh\necho 'manifest unreadable' >&2\nexit 1\n",
+    );
+    let o = Command::new("bash")
+        .arg(d.join("hooks/session.sh"))
+        .env_clear()
+        .stdin(Stdio::null())
+        .env("PATH", format!("{}:/usr/bin:/bin", d.join("bin").display()))
+        .env("SPIRA_HOME", d)
+        .env("SPIRA_RUN", d.join("run"))
+        .env("SPIRA_CONCIERGE", "1")
+        .output()
+        .unwrap();
+    let told = String::from_utf8_lossy(&o.stdout);
+    let standing = told
+        .split_once("for each of ")
+        .and_then(|(_, rest)| rest.split_once(" it does not show"))
+        .map(|(list, _)| list.split(", ").collect::<Vec<_>>())
+        .unwrap_or_else(|| panic!("no standing list in {told}"));
+    assert!(standing.contains(&"mail/concierge/#"), "{standing:?}");
+    assert!(standing.contains(&"review/#"), "{standing:?}");
+}
+
 struct Launched {
     text: String,
     argv: Vec<String>,

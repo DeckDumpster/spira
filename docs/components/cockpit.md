@@ -87,7 +87,8 @@ Signals reach the Concierge as broker topics, each published by the component th
 arrive in the session as channel events from the [`spira-sub`](../../spira-sub/README.md) plugin; no file
 or pane carries them. The session-start hook (`spira/hooks/session.sh`) tells a Concierge session which
 filters to hold: `watch/#`, `ask/#`, `mail/concierge/#`, `alarm/#`, `round/#`, `session/+/age/#`,
-`test/+/red` and `duty/concierge/#` delivered at once, and `pr/#` and `issue/#` in ten-minute batches.
+`test/+/red`, `duty/concierge/#` and `review/#` delivered at once, and `pr/#` and `issue/#` in ten-minute
+batches.
 
 ## What feeds the panes
 
@@ -131,10 +132,15 @@ The scheduler closes asks on its own in two cases, reusing the `resolve` library
 clearing condition has become true (`asks.moot`), and an ask carrying a verification command that now passes
 (`asks.verify`).
 
-## Reviews through the Margin reader
+## Reviews
 
-Two programs put text in front of the operator in the reader and track what comes back. Both go through
-`margin-client`, the only code that knows the reader's routes.
+Two programs put text in front of the operator and track what comes back, in the Margin reader or in a
+claude.ai doc. Both reach the reader through `margin-client`, the only code that knows its routes. Each
+review's life is said on the retained topic `review/<id>` (`<id>` is `cr`'s review number or
+`design-review`'s page key): opened, each comment, the end of the operator's pass, and the verdict. The
+Margin source publishes the operator's Margin comments. A doc's comments reach nothing on their own, so the
+Concierge reads them at the verdict, and `design-review verdict` refuses a doc review whose last comment read
+is not the one the store records.
 
 `cr` reviews standing code. It draws a unit (a module, a trait with its implementors, a boundary between
 crates, a script with its program, or a persona's hooks), weighted towards unreviewed, depended-on and
@@ -143,7 +149,7 @@ unit's files with that reading held back, the operator comments and publishes, a
 findings and a coverage ledger.
 
 `design-review` posts one wiki page as a document and posts each later revision as a new version of it, so
-comment threads survive edits.
+comment threads survive edits, or opens it for review in a claude.ai doc.
 
 ## Members
 

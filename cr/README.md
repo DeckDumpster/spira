@@ -26,6 +26,10 @@ One program. Arguments are named; a bare positional is refused.
 | `cr findings --review <NNN> [--post]` | Regenerate the review's page and the pattern catalogue, commit them, print the closeout comment |
 | `cr status [--json]` | Print open reviews, coverage at the landing ref, and each review's scores |
 
+`seal`, `unseal` and `close` say `opened` (surface `margin`, the collection's URL and the ask), `published`
+and `closed` on the retained topic `review/<NNN>`. A broker that does not take one is a warning on standard
+error; the verb still succeeds.
+
 `--aim` narrows the draw. It is resolved in order as a path, a workspace crate, a `struct`, `enum`, `trait`
 or `type` name, and finally as words that must all appear in a unit's paths or module documentation.
 

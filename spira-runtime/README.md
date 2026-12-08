@@ -94,6 +94,7 @@ Publishers are built at first use, one per client name. Conditions and states ar
 | `pr/<repo>/<n>` | `queue.step` (batch pull requests), `publish` (publish pull requests) | the state of a pull request, with failing checks in `fail` |
 | `issue/<repo>/<n>` | `intake.gh` | an issue seen by intake |
 | `alarm/<key>` | `heimdall` | an alarm |
+| `review/<id>` | `margin-comments` | a reader comment, or the end of a pass on a design page |
 
 ### Metrics
 
@@ -226,7 +227,7 @@ from the snapshot and its saved state and requests `watch.publish`.
 |---|---|---|---|
 | `deploy.verdict` | `forge.changed` push and check; the give-up time it armed | a deploy verdict per merge; a note to the operator on a failed deploy; the home repository's red daily acceptance run | `watch/deploy-verdict/<repo>` from a failed deploy or a red acceptance run until a later success |
 | `cr-cadence` | cadence | keeps one scheduled code review open; a review gone stale; opening the next failed | `watch/cr-cadence/cr-<n>`, `/all`, `/event` |
-| `margin-comments` | `margin.changed` | each reader comment becomes mail to the `concierge` mailbox; a publish unseals the review | `watch/margin-comments/all` while the feed is unreachable past 3 minutes; `/event` for an act dropped after 20 tries |
+| `margin-comments` | `margin.changed` | each reader comment is published on `review/<id>`; a publish unseals a code review, or is said on a design page's `review/<id>` | `watch/margin-comments/all` while the feed is unreachable past 3 minutes; `/event` for an act dropped after 20 tries |
 | `asks` | `planning/`, `lifecycle/`, cadence | an open question the store already settles | `watch/asks/<ask>-<hash>` |
 | `design-asks` | same | a design document in draft or review that no open question names | `watch/design-asks/all` |
 | `brain-dirty` | cadence | a wiki path uncommitted past `SPIRA_BRAIN_DIRTY_AGE` | `watch/brain-dirty/all` |
