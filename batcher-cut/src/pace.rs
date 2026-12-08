@@ -212,6 +212,19 @@ pub struct Orphans<'a> {
     pub abandon: &'a dyn Fn(&str, &str) -> bool,
 }
 
+const RECUT_FILE: &str = "recut-";
+
+/// One override of the refusal to cut an unjudged round again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Recut {
+    /// The latest round that ended unjudged on the identity.
+    pub batch: String,
+    pub by: String,
+    /// What changed since.
+    pub reason: String,
+    pub at: u64,
+}
+
 pub struct Files {
     bus: Bus,
     run: PathBuf,
@@ -265,7 +278,7 @@ impl Files {
                 .map(|d| d.as_secs())
         })
     }
-    fn record_pause_event(
+    fn record_event(
         &self,
         line: String,
         kind: &str,
@@ -303,7 +316,7 @@ impl Files {
             "red"
         };
         let reason = one_line(reason);
-        self.record_pause_event(
+        self.record_event(
             format!(
                 "QUEUE ROUND-PAUSE {now} repo={} by={by} kind={kind} reason={reason}",
                 self.repo
@@ -325,7 +338,7 @@ impl Files {
         fs::remove_file(&p).map_err(|e| format!("{}: {e}", p.display()))?;
         let held = now.saturating_sub(since);
         let reason = one_line(reason);
-        self.record_pause_event(
+        self.record_event(
             format!(
                 "QUEUE ROUND-PAUSE-LIFT {now} repo={} by={by} held_s={held} reason={reason}",
                 self.repo
@@ -340,6 +353,48 @@ impl Files {
             now,
         );
         Ok(Some(held))
+    }
+    /// A person's leave to cut once more the identity round `batch` ended unjudged on.
+    pub fn allow_recut(&self, batch: &str, by: &str, reason: &str, now: u64) -> Result<(), String> {
+        let plain = |c: char| c.is_ascii_alphanumeric() || "._-:".contains(c);
+        if batch.is_empty() || !batch.chars().all(plain) {
+            return Err(format!("{batch:?} is not a round id"));
+        }
+        let reason = one_line(reason);
+        let record = Recut {
+            batch: batch.to_string(),
+            by: by.to_string(),
+            reason: reason.clone(),
+            at: now,
+        };
+        let p = self.dir.join(format!("{RECUT_FILE}{batch}"));
+        let body = serde_json::to_string(&record).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&self.dir)
+            .and_then(|_| fs::write(&p, body))
+            .map_err(|e| format!("{}: {e}", p.display()))?;
+        self.record_event(
+            format!(
+                "QUEUE ROUND-RECUT {now} repo={} by={by} batch={batch} reason={reason}",
+                self.repo
+            ),
+            "recut",
+            by,
+            vec![("batch", batch.to_string()), ("reason", reason)],
+            now,
+        );
+        Ok(())
+    }
+    /// Every override given for the repo; one that does not parse allows nothing.
+    pub fn recuts(&self) -> Vec<Recut> {
+        let mut out: Vec<Recut> = fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(RECUT_FILE))
+            .filter_map(|e| serde_json::from_str(&fs::read_to_string(e.path()).ok()?).ok())
+            .collect();
+        out.sort_by(|a, b| (a.at, &a.batch).cmp(&(b.at, &b.batch)));
+        out
     }
     pub fn load(&self) -> State {
         let kv: BTreeMap<String, String> = fs::read_to_string(self.dir.join("state"))
