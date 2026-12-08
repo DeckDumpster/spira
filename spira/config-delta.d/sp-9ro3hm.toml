@@ -1,2 +1,0 @@
-removed = ["spira.runtime_pr_notify_secs"]
-removed_tasks = ["pr-notify"]

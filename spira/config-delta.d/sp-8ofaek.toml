@@ -1,2 +1,0 @@
-removed = ["spira.view", "spira.view_session", "spira.runtime_view_secs", "spira.cockpit_host"]
-removed_tasks = ["view"]

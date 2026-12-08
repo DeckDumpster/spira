@@ -1,2 +1,0 @@
-removed = ["spira.runtime_reconciler_secs", "spira.reconciler_effect_passes", "spira.reconciler_deadman_secs", "spira.reconciler_heartbeat_url", "spira.reconciler_pass_timeout_secs", "spira.runtime_reconcile_goodput_secs"]
-removed_tasks = ["reconcile.goodput", "reconcile.section", "reconcile.content", "reconcile.heimdall", "mail.reconcile", "reconciler-flow"]

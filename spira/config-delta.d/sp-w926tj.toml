@@ -1,5 +1,0 @@
-removed = ["spira.archivist_every", "spira.archivist_model", "spira.archivist_per_pass", "spira.archivist_timeout", "spira.archivist_timeout_retries", "spira.archivist_fail_retries", "spira.archivist_fail_backoff", "spira.archivist_idle", "spira.runtime_persona_archivist_secs", "persona.archivist"]
-removed_tasks = ["persona.archivist"]
-
-[renamed]
-"spira.archivist_idle" = "spira.ctx_idle"

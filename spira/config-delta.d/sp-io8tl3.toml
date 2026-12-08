@@ -1,9 +1,0 @@
-removed = ["spira.desired_dir"]
-
-[spira]
-cockpit_dashboards = "health"
-disk_paths = "/"
-flow_velocity_floor = ""
-flow_dwell_limit_secs = ""
-reconciler_cancel_wait_secs = 120
-reconciler_hold_sweep_secs = 600
