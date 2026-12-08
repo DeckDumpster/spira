@@ -7919,6 +7919,38 @@ fn resubmit_moves_the_local_branch_to_the_new_tip() {
     assert_eq!(t.git.get("refs/heads/spira/sp-a").as_deref(), Some(T_FIX));
 }
 
+#[cfg(feature = "integration")]
+#[test_id(tilrbfh)]
+#[test]
+fn a_resubmit_publishes_the_branch_it_moved() {
+    let broker = testkit::broker::Broker::up();
+    let mut t = rework_world(&["manual"]);
+    t.refs = refs_on(broker.socket());
+    let old = "9999999999999999999999999999999999999999";
+    t.git.set("refs/heads/spira/sp-a", old);
+    let tip_arg = format!("--tip={T_FIX}");
+    assert_eq!(
+        t.run(&[
+            "resubmit",
+            "sp-a",
+            &tip_arg,
+            "--by=concierge",
+            "--reason=hand-built fix",
+            "--evidence=npm test 1/0",
+            &ev_tip()
+        ]),
+        0,
+        "{}",
+        t.err()
+    );
+    assert_eq!(
+        retained_ref(&mut t, &broker, "refs/heads/spira/sp-a"),
+        [
+            serde_json::json!({"repo": "spira", "ref": "refs/heads/spira/sp-a", "old": old, "new": T_FIX})
+        ]
+    );
+}
+
 #[test_id(t94vxn5)]
 #[test]
 fn resubmit_leaves_a_branch_it_already_moved_alone_when_branch_f_would_refuse() {

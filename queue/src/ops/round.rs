@@ -1952,8 +1952,16 @@ pub(super) fn settle_resolution(
         Some((s, _)) => rebase_stale::seam::BeadStatus::Known(s),
         None => rebase_stale::seam::BeadStatus::Unreachable,
     };
-    w.git
-        .move_branch(path, &c.s.run, &r.id, &r.from, &r.tip, &status)?;
+    super::saying(
+        w,
+        &c.r.name,
+        path,
+        &format!("refs/heads/spira/{}", r.id),
+        || {
+            w.git
+                .move_branch(path, &c.s.run, &r.id, &r.from, &r.tip, &status)
+        },
+    )?;
     for f in &r.files {
         w.lib.comment(
             &r.id,

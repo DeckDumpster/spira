@@ -647,7 +647,7 @@ pub fn land_local_deferring(
 
     // A CAS, never a plain write.
     let base_ref = format!("refs/heads/{base}");
-    if !w.git.update_ref(&path, &base_ref, &head, Some(&base_sha)) {
+    if !super::move_ref(w, &name, &path, &base_ref, &head, Some(&base_sha)) {
         w.err(format!(
             "queue land-local: {base} moved concurrently — refused, nothing changed"
         ));
@@ -672,7 +672,7 @@ pub fn land_local_deferring(
     let seqfile = c.queue_file("round-seq");
     let n = records::read_seq(&seqfile) + 1;
     let archive = format!("refs/archive/rounds/{n}");
-    let _ = w.git.update_ref(&path, &archive, &head, None);
+    let _ = super::move_ref(w, &name, &path, &archive, &head, None);
     let _ = write_atomic(&seqfile, &format!("{n}\n"));
 
     for m in &ms {
@@ -1104,13 +1104,13 @@ pub fn rollback_local(w: &World, repo: Option<&str>) -> i32 {
     let base_ref = format!("refs/heads/{base}");
     match w.git.rev_parse(&path, &base) {
         Some(cur) => {
-            if !w.git.update_ref(&path, &base_ref, &prev, Some(&cur)) {
+            if !super::move_ref(w, &c.r.name, &path, &base_ref, &prev, Some(&cur)) {
                 w.err(format!("queue rollback-local: {base} moved concurrently — release rolled back but the ref did not"));
                 return FAIL;
             }
         }
         None => {
-            let _ = w.git.update_ref(&path, &base_ref, &prev, None);
+            let _ = super::move_ref(w, &c.r.name, &path, &base_ref, &prev, None);
         }
     }
     w.lib.notify(

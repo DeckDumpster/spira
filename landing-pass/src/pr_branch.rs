@@ -22,6 +22,7 @@ pub struct Ctx<'a> {
     pub beads: &'a dyn Beads,
     pub tools: &'a dyn Tools,
     pub files: &'a Files,
+    pub refs: &'a spira_pub::refs::RefBus,
     pub pr_refresh_max: u32,
     pub log: &'a dyn Fn(&str),
 }
@@ -106,7 +107,9 @@ pub fn run(
     }
 
     // ── rebase ──────────────────────────────────────────────────────────────────────────
-    let rb = c.lib.rebase(br, base_fq, repo, name);
+    let rb = crate::ref_moves::rewriting(c.git, c.refs, name, repo, br, || {
+        c.lib.rebase(br, base_fq, repo, name)
+    });
     if !rb.ok {
         if rb.failure != "conflict" {
             (c.log)(&format!(
@@ -205,7 +208,7 @@ pub fn run(
     }
 
     // ── open or refresh the pull request ───────────────────────────────────────────────
-    if land_pr(c, repo, br, id, &remote, &base_branch) {
+    if land_pr(c, repo, br, id, name, &remote, &base_branch) {
         if refresh > 0 {
             (c.log)(&format!(
                 "refreshed {br} onto {baseref} in {name} — rebased and force-pushed"
@@ -233,10 +236,24 @@ fn red_note(br: &str, red: &PrRed) -> String {
 
 /// `land_pr` (lib.sh 9254–9305): force-push-with-lease, open a PR if none exists (after a
 /// dedup scan against every other open PR), arm squash auto-merge.
-fn land_pr(c: &Ctx, repo: &Path, br: &str, id: &str, remote: &str, base_branch: &str) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn land_pr(
+    c: &Ctx,
+    repo: &Path,
+    br: &str,
+    id: &str,
+    name: &str,
+    remote: &str,
+    base_branch: &str,
+) -> bool {
+    let published = format!("refs/remotes/{remote}/{br}");
+    let stood = c.git.rev_parse(repo, &published);
     if c.lib.force_push(repo, remote, br).is_err() {
         (c.log)(&format!("{id}: could not push {br} to {remote}"));
         return false;
+    }
+    if let Some(head) = c.git.rev_parse(repo, br) {
+        c.refs.moved(name, &published, stood.as_deref(), &head);
     }
     // The PR may already exist (a prior pass opened it and this is a refresh); ask directly.
     let mut num = pr_number(c, repo, br);
@@ -322,6 +339,8 @@ fn duplicate_open_pr(c: &Ctx, repo: &Path, br: &str, remote: &str) -> Option<u64
 #[cfg(test)]
 mod tests {
     use super::*;
+    static OFF_REFS: std::sync::LazyLock<spira_pub::refs::RefBus> =
+        std::sync::LazyLock::new(spira_pub::refs::RefBus::off);
     use crate::model::{LandMode, Rebase};
     use crate::ports::Beads;
     use crate::records::Files;
@@ -674,6 +693,7 @@ mod tests {
         beads: FBeads,
         tools: FTools,
         files: Files,
+        refs: spira_pub::refs::RefBus,
         _dir: crate::testutil::TmpDir,
         logs: RefCell<Vec<String>>,
     }
@@ -686,6 +706,7 @@ mod tests {
                 beads: FBeads::default(),
                 tools: FTools::default(),
                 files: Files::new(&dir),
+                refs: spira_pub::refs::RefBus::off(),
                 _dir: dir,
                 logs: RefCell::new(Vec::new()),
             }
@@ -699,6 +720,7 @@ mod tests {
                 beads: &self.beads,
                 tools: &self.tools,
                 files: &self.files,
+                refs: &self.refs,
                 pr_refresh_max: 5,
                 log: &log,
             };
@@ -733,6 +755,33 @@ mod tests {
             .borrow()
             .iter()
             .any(|l| l.contains("opened a pull request")));
+    }
+
+    #[cfg(feature = "integration")]
+    #[test_id(t29u3i7)]
+    #[test]
+    fn a_pull_requests_force_push_publishes_the_branch_it_moved_retained() {
+        let broker = testkit::broker::Broker::up();
+        let mut f = Fixture::new();
+        f.refs = crate::tests::refs_on(broker.socket());
+        f.tools.pr_create_n.set(Some(9));
+        f.git
+            .tips
+            .borrow_mut()
+            .insert("spira/sp-a".into(), "t1".into());
+        assert_eq!(f.run("spira/sp-a", "sp-a", "t1"), 0);
+        f.refs = spira_pub::refs::RefBus::off();
+        let held: Vec<serde_json::Value> = broker
+            .retained("ref/spira/refs/remotes/origin/spira/sp-a")
+            .iter()
+            .map(|(_, p)| serde_json::from_str(p).unwrap())
+            .collect();
+        assert_eq!(
+            held,
+            [
+                serde_json::json!({"repo": "spira", "ref": "refs/remotes/origin/spira/sp-a", "old": "refs/remotes/origin/spira/sp-a-sha", "new": "t1"})
+            ]
+        );
     }
 
     #[test_id(t34q97f)]
@@ -830,6 +879,7 @@ mod tests {
             beads: &f.beads,
             tools: &f.tools,
             files: &f.files,
+            refs: &OFF_REFS,
             pr_refresh_max: 5,
             log: &log,
         };
@@ -1176,6 +1226,7 @@ mod tests {
             beads: &f.beads,
             tools: &f.tools,
             files: &f.files,
+            refs: &OFF_REFS,
             pr_refresh_max: 5,
             log: &log,
         };

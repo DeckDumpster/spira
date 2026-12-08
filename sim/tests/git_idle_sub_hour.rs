@@ -74,6 +74,7 @@ fn the_sub_hour_observes_run_no_git_over_an_idle_hour_and_a_moved_ref_wakes_only
             shells_at_idle = started(&f, "bash");
             commit(&f.local, "sp-cccccc landed", LANDED_S + 10);
             git(&f.local, &["branch", "-f", "local/main"], 1);
+            f.say_moved("spira", &f.local, "refs/heads/local/main");
         }
         t if t == landed => {
             touch(&f.release.join("bin/lc-view"), 1_000_000_005);
@@ -84,6 +85,7 @@ fn the_sub_hour_observes_run_no_git_over_an_idle_hour_and_a_moved_ref_wakes_only
             git(&second, &["push", "-q", "origin", "HEAD:main"], 1);
             commit(&f.local, "sp-dddddd landed", LANDED_S + 30);
             git(&f.local, &["branch", "-f", "local/main"], 1);
+            f.say_moved("spira", &f.local, "refs/heads/local/main");
         }
         t if t == forged => {
             ensures_after_touch = ensures(&f);
@@ -96,6 +98,7 @@ fn the_sub_hour_observes_run_no_git_over_an_idle_hour_and_a_moved_ref_wakes_only
             unsent_before = probe_kv(&f, "cockpit.unsent");
             at_new_ref = logged(&f).len();
             git(&f.local, &["branch", "spira/sp-x"], 1);
+            f.say_moved("spira", &f.local, "refs/heads/spira/sp-x");
             let client = f.proc_root.join("201");
             std::fs::create_dir_all(&client).unwrap();
             std::fs::write(client.join("stat"), format!("201 (tmux: client) S 50 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 {} 2010 0\n", ["0"; 2].join(" "))).unwrap();

@@ -1105,7 +1105,7 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
     }
 }
 
-/// What the observe reads off the disk: the halt stamp, the holder records, each repository's land refs and its worktree directory.
+/// What the observe reads off the disk: the halt stamp, the holder records, the repository map and each worktree directory.
 pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
     let mut files = vec![s.world.run_dir.join("world.halted")];
     files.extend(
@@ -1113,8 +1113,7 @@ pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
             .iter()
             .map(|p| s.world.run_dir.join(p)),
     );
-    files.extend(crate::tasks::land_ref_files(s));
-    files.extend(crate::tasks::spira_branch_files(s));
+    files.extend(crate::tasks::repo_map_files(s));
     files.extend(crate::tasks::worktree_dirs(s));
     files
 }
@@ -1231,6 +1230,7 @@ fn plans_nothing(label: &str, snap: &Snapshot) -> Result<bool, String> {
 pub fn observe(
     real: &hel::real::Real,
     lc: &spira_store::lc_call::LcClient,
+    refs: &spira_pub::refs::RefBus,
     p: &Pinned,
     repo: &str,
     store_rev: Option<u64>,
@@ -1269,7 +1269,7 @@ pub fn observe(
             });
         }
         real.forget();
-        if let Some(mut snap) = observe_repo(real, lc, p, r, store_rev)? {
+        if let Some(mut snap) = observe_repo(real, lc, refs, p, r, store_rev)? {
             snap.repos = after(i + 1);
             return json(&snap);
         }
@@ -1284,6 +1284,7 @@ pub fn observe(
 fn observe_repo(
     real: &hel::real::Real,
     lc: &spira_store::lc_call::LcClient,
+    refs: &spira_pub::refs::RefBus,
     p: &Pinned,
     r: &hel::ports::Repo,
     store_rev: Option<u64>,
@@ -1323,9 +1324,14 @@ fn observe_repo(
     }
     // Told from the ref files; where they cannot say, the scan lists and fetches itself.
     let tips = spira_config::git_refs::spira_tips(root);
-    if let Some(remote) = base.as_ref().and_then(|b| b.remote.as_deref()) {
+    if let Some((remote, landref)) = base
+        .as_ref()
+        .and_then(|b| Some((b.remote.as_deref()?, &b.landref)))
+    {
         if tips.as_ref().is_some_and(|t| !t.is_empty()) {
-            hel::git::Git(root).fetch(remote);
+            crate::tasks::a::queue_step::edge::fetching(refs, &r.name, root, landref, || {
+                hel::git::Git(root).fetch(remote)
+            });
             key = take();
             if let Some(held) = held_at(&key) {
                 return answer(held);

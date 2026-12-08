@@ -381,7 +381,7 @@ fn publish_reads_the_forge_only_on_a_forge_cause() {
     use runtime::sources::{ScriptedSource, Sources};
     use runtime::{
         EventKind, FileChanged, ForgeChanged, ForgeKind, MemJournal, NullMarker, NullSink,
-        StoreChanged,
+        StoreChanged, TopicChanged,
     };
     use spira_runtime::tasks::a::publish;
     use std::sync::Arc;
@@ -474,11 +474,6 @@ fn publish_reads_the_forge_only_on_a_forge_cause() {
     };
     let mut settings = spira_runtime::settings::fixture();
     settings.world = world.clone();
-    let refs =
-        spira_config::process::with_fresh(|| spira_runtime::tasks::land_ref_files(&settings))
-            .unwrap();
-    assert!(!refs.is_empty(), "no land ref file to move");
-
     let delivery = |kind: ForgeKind, id: &str| {
         Submit::new(
             &ForgeChanged::submit_id(id),
@@ -531,7 +526,19 @@ fn publish_reads_the_forge_only_on_a_forge_cause() {
                 EventKind::new(publish::PUBLISH_WANTED, "{}"),
             ),
         ),
-        ("a land-ref move", true, moved(2, refs)),
+        (
+            "a land-ref move",
+            true,
+            Submit::new(
+                "landed",
+                runtime::event::TOPIC_STREAM,
+                TopicChanged {
+                    topic: "ref/spira/refs/heads/local/main".into(),
+                    payload: "{}".into(),
+                }
+                .kind(),
+            ),
+        ),
     ];
     let script = causes
         .iter()

@@ -60,6 +60,7 @@ F and G).
 | Another task | `Command::EmitTo` puts an event on another task's stream. The routes are fixed in `tasks/a/kit.rs`: `call.wanted` goes to `sentinel-call`, `work.submitted` and `queue.step.cut_wanted` to both batchers, `queue.step.publish_wanted` to `publish`, `batch.settle_wanted` to `queue.step`. |
 | A unit ending | `unit.ran`, submitted by the units source, for a unit the task started. |
 | A topic | A message on a topic the row's `topics` select, and each retained value at every subscribe. A message that arrives while an effect of the task is in flight runs it once the effect ends. |
+| A ref move | `ref/<repo>/<refname>`, published by the component that moved the ref. No row watches a ref file, so a move nothing publishes runs nothing: a builder's own commits, a branch made or deleted outside the movers, and a fetch made by `dwarf`, `skew` or the `hel` command. The fetches, pushes and rebases of the queue, the runtime, `landing-pass` and `rebase-stale <bead>` publish what they move. A row names `LAND_REF_TOPICS` or `PUBLISH_REF_TOPICS`, spelled out per registered repository when it is built, or a static `ref/` filter. |
 | A source | `mail.arrived`, `margin.changed`, `wake.sweep_found` and the other source events. |
 
 No task is run on demand by name. The control socket can submit an event to a stream, which is how tests

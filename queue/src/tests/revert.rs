@@ -94,6 +94,22 @@ fn unchanged(t: &T) {
     assert!(!t.landing_log().contains("QUEUE REVERT"));
 }
 
+#[cfg(feature = "integration")]
+#[test_id(tbjqhsn)]
+#[test]
+fn a_revert_that_sends_the_item_back_publishes_its_branch() {
+    let broker = testkit::broker::Broker::up();
+    let mut t = world();
+    t.refs = refs_on(broker.socket());
+    assert_eq!(revert(&t, &["--round", "subvert"]), 0, "{}", t.err());
+    assert_eq!(
+        retained_ref(&mut t, &broker, "refs/heads/spira/sp-z"),
+        [
+            serde_json::json!({"repo": "spira", "ref": "refs/heads/spira/sp-z", "old": TIP, "new": REAPPLY})
+        ]
+    );
+}
+
 #[test_id(tkqiywn)]
 #[test]
 fn revert_lands_the_revert_and_sends_the_item_to_rework() {

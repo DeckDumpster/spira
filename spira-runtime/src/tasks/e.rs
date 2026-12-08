@@ -161,10 +161,10 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: watch_ci_spill::WatchCiSpill::boot,
         cadence_ms: |_| watch_ci_spill::CADENCE_MS,
-        files: super::land_ref_files,
+        files: super::repo_map_files,
         units: |_| vec![],
         forge: &[],
-        topics: &[],
+        topics: &[super::LAND_REF_TOPICS],
         period: None,
         effects: watch_ci_spill::EFFECTS,
         runners: &[(watch_ci_spill::OBSERVE, |e, _, s| {
@@ -258,7 +258,7 @@ pub static TASKS: &[Task] = &[
         files: watch_throughput::files,
         units: |_| vec![],
         forge: &[],
-        topics: &[],
+        topics: &[super::LAND_REF_TOPICS],
         period: None,
         effects: watch_throughput::EFFECTS,
         runners: &[
@@ -289,7 +289,7 @@ pub static TASKS: &[Task] = &[
         files: watch_transitions::files,
         units: |_| vec![],
         forge: &[],
-        topics: &[],
+        topics: &[super::LAND_REF_TOPICS],
         period: None,
         effects: watch_transitions::EFFECTS,
         runners: &[

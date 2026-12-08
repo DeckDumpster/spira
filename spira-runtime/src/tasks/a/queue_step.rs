@@ -1798,27 +1798,64 @@ pub mod edge {
         json(&snap)
     }
 
+    /// `act`, which moves `refname` of `repo` to `new`, said on `ref/` once it has: a push says
+    /// the remote-tracking ref it updates.
+    pub fn moving(
+        e: &Effects,
+        repo: &str,
+        dir: &Path,
+        refname: &str,
+        new: &str,
+        act: impl FnOnce() -> Result<String, String>,
+    ) -> Result<(), String> {
+        let old = spira_config::git_refs::sha_of(dir, refname);
+        act()?;
+        e.refs.moved(repo, refname, old.as_deref(), new);
+        Ok(())
+    }
+
+    /// `act`, a fetch or push that may move the remote-tracking ref of `tracking` (`<remote>/<branch>`).
+    pub fn fetching<T>(
+        refs: &spira_pub::refs::RefBus,
+        repo: &str,
+        dir: &Path,
+        tracking: &str,
+        act: impl FnOnce() -> T,
+    ) -> T {
+        let refname = format!("refs/remotes/{tracking}");
+        refs.around(
+            repo,
+            &refname,
+            || spira_config::git_refs::sha_of(dir, &refname),
+            act,
+        )
+    }
+
     /// The fast-forward of the land ref to the batch's sealed head; non-fast-forward is refused.
-    pub fn push(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn push(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
         let reg = registry()?;
         let dir = root(&reg, &s.repo)?;
         let landref = spira_config::repos::landref(&reg, &s.repo)
             .ok_or_else(|| format!("{}: no land ref", s.repo))?;
         match spira_config::repos::ref_remote(&landref, Some(&s.repo)) {
-            Some(remote) => git(
-                &dir,
-                &[
-                    "push",
-                    &remote,
-                    &format!(
-                        "{}:refs/heads/{}",
-                        s.head,
-                        spira_config::repos::ref_branch(&landref)
-                    ),
-                ],
-                Duration::from_secs(55),
-            )?,
+            Some(remote) => {
+                let branch = spira_config::repos::ref_branch(&landref);
+                moving(
+                    e,
+                    &s.repo,
+                    &dir,
+                    &format!("refs/remotes/{remote}/{branch}"),
+                    &s.head,
+                    || {
+                        git(
+                            &dir,
+                            &["push", &remote, &format!("{}:refs/heads/{branch}", s.head)],
+                            Duration::from_secs(55),
+                        )
+                    },
+                )?
+            }
             None => {
                 git(
                     &dir,
@@ -1831,11 +1868,14 @@ pub mod edge {
                         s.head
                     )
                 })?;
-                git(
-                    &dir,
-                    &["update-ref", &format!("refs/heads/{landref}"), &s.head],
-                    Duration::from_secs(10),
-                )?
+                let refname = format!("refs/heads/{landref}");
+                moving(e, &s.repo, &dir, &refname, &s.head, || {
+                    git(
+                        &dir,
+                        &["update-ref", &refname, &s.head],
+                        Duration::from_secs(10),
+                    )
+                })?
             }
         };
         Ok("{}".into())

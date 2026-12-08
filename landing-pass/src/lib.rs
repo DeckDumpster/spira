@@ -20,6 +20,7 @@ pub mod pr_branch;
 pub mod push;
 pub mod real;
 pub mod records;
+mod ref_moves;
 pub mod report;
 pub mod seam;
 pub mod signals;

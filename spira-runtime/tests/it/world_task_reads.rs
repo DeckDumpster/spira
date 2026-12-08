@@ -343,17 +343,41 @@ fn the_duties_and_asks_moot_rows_wake_on_the_prefixes_they_decide_from_and_not_o
 #[test]
 fn the_live_reads_of_landing_are_all_declared() {
     let (_dir, world, _) = world_told("{}");
-    let read = [("landing".to_string(), ["deliveries/", "lifecycle/", "locks/lifecycle/", "planning/", "readiness/"].iter().map(|s| s.to_string()).collect())].into_iter().collect();
-    let found: Vec<Undeclared> = serde_json::from_str(&world.undeclared_in(&read, spira_runtime::tasks::all()).unwrap()).unwrap();
+    let read = [(
+        "landing".to_string(),
+        [
+            "deliveries/",
+            "lifecycle/",
+            "locks/lifecycle/",
+            "planning/",
+            "readiness/",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect(),
+    )]
+    .into_iter()
+    .collect();
+    let found: Vec<Undeclared> = serde_json::from_str(
+        &world
+            .undeclared_in(&read, spira_runtime::tasks::all())
+            .unwrap(),
+    )
+    .unwrap();
     assert!(found.is_empty(), "{found:?}");
 }
 
 #[test_id(t4yhrj5)]
 #[test]
 fn landing_wakes_on_lifecycle_and_planning_only() {
-    let row = spira_runtime::tasks::all().find(|t| t.name == "landing").unwrap();
+    let row = spira_runtime::tasks::all()
+        .find(|t| t.name == "landing")
+        .unwrap();
     assert_eq!(row.reads.prefixes(), ["lifecycle/", "planning/"]);
-    assert_eq!(row.reads.looks(), ["deliveries/", "readiness/", "locks/lifecycle/"]);
+    assert_eq!(
+        row.reads.looks(),
+        ["deliveries/", "readiness/", "locks/lifecycle/"]
+    );
 }
 
 #[test_id(tund9no)]
@@ -363,22 +387,46 @@ fn the_live_reads_of_suspension_reminders_and_hold_sweep_are_all_declared() {
     let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let read = [
         ("hold-sweep".to_string(), strs(&["history/"])),
-        ("suspension-reminders".to_string(), strs(&["deliveries/", "lifecycle/", "locks/lifecycle/", "readiness/"])),
+        (
+            "suspension-reminders".to_string(),
+            strs(&[
+                "deliveries/",
+                "lifecycle/",
+                "locks/lifecycle/",
+                "readiness/",
+            ]),
+        ),
     ]
     .into_iter()
     .collect();
-    let found: Vec<Undeclared> = serde_json::from_str(&world.undeclared_in(&read, spira_runtime::tasks::all()).unwrap()).unwrap();
+    let found: Vec<Undeclared> = serde_json::from_str(
+        &world
+            .undeclared_in(&read, spira_runtime::tasks::all())
+            .unwrap(),
+    )
+    .unwrap();
     assert!(found.is_empty(), "{found:?}");
 }
 
 #[test_id(tn71ei9)]
 #[test]
 fn suspension_reminders_and_hold_sweep_wake_on_what_they_did_before_and_look_at_the_rest() {
-    let row = |name: &str| spira_runtime::tasks::all().find(|t| t.name == name).unwrap().reads;
+    let row = |name: &str| {
+        spira_runtime::tasks::all()
+            .find(|t| t.name == name)
+            .unwrap()
+            .reads
+    };
     let reminders = row("suspension-reminders");
     assert_eq!(reminders.prefixes(), ["lifecycle/"]);
-    assert_eq!(reminders.looks(), ["deliveries/", "readiness/", "locks/lifecycle/"]);
+    assert_eq!(
+        reminders.looks(),
+        ["deliveries/", "readiness/", "locks/lifecycle/"]
+    );
     let sweep = row("hold-sweep");
     assert_eq!(sweep.prefixes(), ["lifecycle/", "readiness/", "planning/"]);
-    assert_eq!(sweep.looks(), ["locks/lifecycle/", "history/", "deliveries/", "asks/"]);
+    assert_eq!(
+        sweep.looks(),
+        ["locks/lifecycle/", "history/", "deliveries/", "asks/"]
+    );
 }

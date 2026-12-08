@@ -1169,7 +1169,9 @@ fn publish(
         drop_wt();
         return FAIL;
     }
-    w.git.branch_set(path, &batch_br, head, true);
+    super::saying(w, name, path, &format!("refs/heads/{batch_br}"), || {
+        w.git.branch_set(path, &batch_br, head, true)
+    });
     drop_wt();
 
     if a.skip_pregate {
@@ -1372,7 +1374,7 @@ impl PrRequest<'_> {
     /// forge reports failed while a PR is open on the branch is that PR.
     fn push_and_create(&self, w: &World, c: &super::Ctx) -> Result<String, String> {
         let spec = format!("{}:refs/heads/{}", self.head, self.branch);
-        if !w.lib.push(self.path, self.remote, &spec) {
+        if !super::push(w, &c.r.name, self.path, self.remote, &spec) {
             return Err(format!("could not push {}", self.branch));
         }
         let pr = match w.forge.pr_create(

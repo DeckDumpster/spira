@@ -463,7 +463,7 @@ fn send_back(
         }
     };
     let branch = format!("refs/heads/spira/{}", a.id);
-    if !w.git.update_ref(path, &branch, &again, None) {
+    if !super::move_ref(w, &c.r.name, path, &branch, &again, None) {
         w.err(format!(
             "queue {label}: {} is reverted, but {branch} could not be set to {again}",
             a.id
