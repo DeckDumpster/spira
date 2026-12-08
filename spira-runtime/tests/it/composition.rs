@@ -423,3 +423,75 @@ fn the_watch_towers_wanted_sweep_is_retained_on_the_ops_pass_topic_with_its_prom
         "a nominal sweep wants none"
     );
 }
+
+#[test_id(t2bikx1)]
+#[test]
+fn each_persona_rows_real_observe_reads_the_pass_its_handler_hands_it() {
+    use spira_runtime::tasks::f::{persona_ops, trigger_groom, trigger_mimir};
+    let doubles = Doubles::start();
+    let settings = doubles.settings();
+    let hosted = compose(&settings, doubles.edges());
+    let handed = |name: &str, registration, effect: &str, topic: &str, said: serde_json::Value| {
+        let row = spira_runtime::tasks::all()
+            .find(|t| t.name == name)
+            .expect("the row");
+        let reg = spira_runtime::waking(row, &settings, registration);
+        let mut rig = runtime::taskrig::TaskRig::new(1, reg)
+            .unwrap()
+            .with_sweep()
+            .double(effect, |_| Err("not answered here".into()));
+        let change = runtime::TopicChanged {
+            topic: topic.into(),
+            payload: said.to_string(),
+        };
+        rig.deliver(runtime::TOPIC_STREAM, change.kind()).unwrap();
+        rig.tick(row.stream(), (row.boot)().2).unwrap();
+        let asked = rig.requested().iter().rfind(|q| q.name == effect);
+        asked.expect("the observe is asked").input.clone()
+    };
+    let observed = |effect: &str, input: String| {
+        let answer = hosted
+            .run(effect, &input)
+            .unwrap_or_else(|e| panic!("{effect}: {e}"));
+        serde_json::from_str::<serde_json::Value>(&answer).unwrap()
+    };
+    let finished = serde_json::json!({"state": "finished", "at": 1_234, "session": "brokkr"});
+
+    let groom = trigger_groom::TriggerGroom::from_settings(&settings).unwrap();
+    let input = handed(
+        trigger_groom::NAME,
+        groom.registration(),
+        trigger_groom::OBSERVE,
+        spira_pub::persona::GROOM_TOPIC,
+        finished.clone(),
+    );
+    let snap = observed(trigger_groom::OBSERVE, input);
+    assert_eq!(snap["lastpass"], 1_234, "{snap}");
+
+    // Its runner needs a configured release, so its input is read as the type the runner reads.
+    let mimir = trigger_mimir::TriggerMimir::from_settings(&settings).unwrap();
+    let input = handed(
+        trigger_mimir::NAME,
+        mimir.registration(),
+        trigger_mimir::OBSERVE,
+        spira_pub::persona::MIMIR_TOPIC,
+        finished,
+    );
+    let look: trigger_groom::Look = serde_json::from_str(&input).unwrap();
+    assert_eq!(look.lastpass, 1_234);
+
+    let ops = persona_ops::PersonaOps::from_settings(&settings).unwrap();
+    let input = handed(
+        persona_ops::NAME,
+        ops.registration(),
+        persona_ops::OBSERVE,
+        spira_pub::persona::OPS_TOPIC,
+        serde_json::json!({"state": "wanted", "at": 1_234, "prompt": "## head\nbody"}),
+    );
+    let snap = observed(persona_ops::OBSERVE, input);
+    assert_eq!(
+        (&snap["prompt_head"], &snap["prompt"]),
+        (&"## head".into(), &"## head\nbody".into()),
+        "{snap}"
+    );
+}
