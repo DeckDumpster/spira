@@ -67,20 +67,20 @@ fn a_store_call_is_abandoned_at_the_configured_default_and_only_batch_verbs_wait
     };
     assert_eq!(
         watch(&["--wait-ms", "2000"]),
-        std::time::Duration::from_millis(2500)
+        std::time::Duration::from_millis(3500)
     );
-    assert_eq!(watch(&[]), std::time::Duration::from_millis(30_500));
+    assert_eq!(watch(&[]), std::time::Duration::from_millis(31_500));
     assert_eq!(
         watch(&["--wait-ms", "30000"]),
-        std::time::Duration::from_millis(30_500)
+        std::time::Duration::from_millis(31_500)
     );
     assert_eq!(
         watch(&["--wait-ms", "99999"]),
-        std::time::Duration::from_millis(30_500)
+        std::time::Duration::from_millis(31_500)
     );
     assert_eq!(
         watch(&["--wait-ms", "x"]),
-        std::time::Duration::from_millis(30_500)
+        std::time::Duration::from_millis(31_500)
     );
     assert_eq!(d("work"), crate::db::QUERY_DEADLINE);
     let w = |v: &str| dl(&["work".to_string(), "sp-x".to_string(), v.to_string()]);
@@ -183,9 +183,109 @@ fn a_watch_holding_two_seconds_is_not_cut_by_a_one_second_request_cutoff() {
         .expect("the work runs under a bound deadline");
     assert_eq!(
         bound,
-        received + Duration::from_millis(2500),
+        received + Duration::from_millis(3500),
         "the watch is cut at its hold plus margin, not the default"
     );
+}
+
+/// One watch through `call_request`, received `late` before its work can start.
+fn watch_taken_up_late(argv: &[&str], late: Duration, work: super::Work) -> (i32, String) {
+    let received = std::time::Instant::now() - late;
+    let req = super::Request {
+        argv: argv.iter().map(|s| s.to_string()).collect(),
+        stdin: None,
+        caller: Default::default(),
+        task: None,
+        request_id: None,
+    };
+    let peer = super::Peer {
+        pid: None,
+        uid: None,
+    };
+    let called = super::call_request(req, peer, &door_of(work), received, received);
+    (called.ans.code, called.ans.stdout)
+}
+
+#[test_id(tfamt5e)]
+#[test]
+fn a_watch_taken_up_late_is_answered_at_the_end_of_its_hold_not_cut() {
+    let _env = testkit::env_read();
+    use state_store::{Config, Contract, MemBackend, MonotonicClock, Ports};
+    let ports = Ports {
+        mono: Arc::new(MonotonicClock::new()),
+        wall: Arc::new(MonotonicClock::new()),
+        watch_slice: None,
+        watch_page: 16,
+    };
+    let config = Config {
+        min_lock_ttl_ms: 1_000,
+    };
+    let store = Contract::open(MemBackend::new(), ports, config).unwrap();
+    let work: super::Work = Arc::new(move |req| {
+        let wait = crate::flag(&req.argv, "--wait-ms").unwrap();
+        store.watch("p/", 0, wait.parse().unwrap()).unwrap();
+        crate::callers::Answer::out(0, "idle".into())
+    });
+    let got = watch_taken_up_late(
+        &["watch", "p/", "--from-rev", "0", "--wait-ms", "850"],
+        Duration::from_millis(800),
+        work,
+    );
+    assert_eq!(got, (0, "idle".to_string()));
+}
+
+#[test_id(t62p4yb)]
+#[test]
+fn a_watch_taken_up_late_holds_only_until_receipt_plus_its_wait() {
+    let _env = testkit::env_read();
+    let late = Duration::from_millis(800);
+    let handed = |wait: &[&str]| {
+        let work: super::Work = Arc::new(|req| {
+            let wait = crate::flag(&req.argv, "--wait-ms").unwrap_or_default();
+            crate::callers::Answer::out(0, wait)
+        });
+        let argv = [&["watch", "p/", "--from-rev", "0"][..], wait].concat();
+        let before = std::time::Instant::now();
+        let (code, out) = watch_taken_up_late(&argv, late, work);
+        assert_eq!(code, 0, "{out}");
+        (out, late + before.elapsed())
+    };
+    let cases: [(&[&str], u64); 3] = [
+        (&["--wait-ms", "2000"], 2000),
+        (&[], state_store::MAX_WATCH_WAIT_MS),
+        (&["--wait-ms", "500"], 500),
+    ];
+    for (wait, asked) in cases {
+        let asked = Duration::from_millis(asked);
+        let (out, spent_at_most) = handed(wait);
+        let out = Duration::from_millis(out.parse().unwrap());
+        assert!(out <= asked.saturating_sub(late), "{wait:?}: {out:?}");
+        assert!(
+            out + Duration::from_millis(1) > asked.saturating_sub(spent_at_most),
+            "{wait:?}: {out:?}"
+        );
+    }
+    for refused in ["30001", "x"] {
+        assert_eq!(
+            handed(&["--wait-ms", refused]).0,
+            refused,
+            "a wait the store refuses reaches it as sent"
+        );
+    }
+}
+
+#[test_id(t8afrje)]
+#[test]
+fn a_watchs_client_waits_past_its_cut_as_long_as_an_ordinary_calls_client_does() {
+    let _env = testkit::env_read();
+    let room = spira_store::lc_call::DEADLINE - Duration::from_millis(super::MAX_CONFIGURED_MS);
+    for wait in ["0", "6000", "30000"] {
+        let argv = ["watch", "p/", "--from-rev", "0", "--wait-ms", wait].map(String::from);
+        assert!(
+            spira_store::lc_call::call_wait(&argv) >= dl(&argv) + room,
+            "{wait}"
+        );
+    }
 }
 
 #[test_id(tqvecu8)]

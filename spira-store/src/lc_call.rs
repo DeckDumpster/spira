@@ -49,8 +49,8 @@ const SWEEPS: &[&str] = &[
 /// How long a client waits for a sweep: the service's query deadline plus the reply.
 pub const SWEEP_DEADLINE: Duration = Duration::from_secs(12); // batch-job: a sweep the service bounds at its 10 s query deadline
 
-/// How long a client waits for `argv`: a watch waits its own hold and a second to answer, a sweep
-/// the service's query deadline, every other verb [`DEADLINE`].
+/// How long a client waits for `argv`: a watch past the service's cut of it, a sweep the service's
+/// query deadline, every other verb [`DEADLINE`].
 pub fn call_wait(argv: &[String]) -> Duration {
     match argv.first().map(String::as_str) {
         Some("watch") => {
@@ -59,7 +59,7 @@ pub fn call_wait(argv: &[String]) -> Duration {
                 .position(|a| a == "--wait-ms")
                 .and_then(|i| argv.get(i + 1))
                 .and_then(|v| v.parse::<u64>().ok());
-            Duration::from_millis(hold.unwrap_or(WATCH_HOLD_MS)) + WATCH_ANSWER
+            Duration::from_millis(hold.unwrap_or(WATCH_HOLD_MS)) + WATCH_MARGIN + WATCH_ANSWER
         }
         Some(v) if SWEEPS.contains(&v) => SWEEP_DEADLINE,
         _ => DEADLINE,
@@ -76,8 +76,10 @@ fn client_wait(argv: &[String], deadline: Duration) -> Duration {
     }
 }
 
-/// What a watch's client waits beyond the hold for the reply to arrive.
-const WATCH_ANSWER: Duration = Duration::from_secs(1);
+/// What the service gives a watch beyond its hold before cutting it.
+pub const WATCH_MARGIN: Duration = Duration::from_millis(1500);
+/// What a watch's client waits beyond that cut: what [`DEADLINE`] leaves past the service's 3 s.
+const WATCH_ANSWER: Duration = Duration::from_secs(2);
 /// The one hold every watcher sends, and what a watch naming none waits: the service's longest.
 pub const WATCH_HOLD_MS: u64 = 30_000;
 
@@ -1210,7 +1212,7 @@ mod tests {
     }
     #[test_id(t862q11)]
     #[test]
-    fn a_watch_waits_its_hold_and_a_second_and_every_other_verb_keeps_the_deadline() {
+    fn a_watch_waits_past_its_cut_and_every_other_verb_keeps_the_deadline() {
         let argv = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert!(
             call_wait(&argv(&[
@@ -1220,7 +1222,7 @@ mod tests {
                 "7",
                 "--wait-ms",
                 "30000"
-            ])) >= Duration::from_secs(31)
+            ])) >= Duration::from_millis(33_500)
         );
         assert_eq!(
             call_wait(&argv(&[
@@ -1231,11 +1233,11 @@ mod tests {
                 "--wait-ms",
                 "2000"
             ])),
-            Duration::from_secs(3)
+            Duration::from_millis(5500)
         );
         assert!(
             call_wait(&argv(&["watch", "lifecycle/", "--from-rev", "7"]))
-                >= Duration::from_secs(31),
+                >= Duration::from_millis(33_500),
             "a watch that names no hold gets the longest"
         );
         assert_eq!(call_wait(&argv(&["list", "--live"])), DEADLINE);
@@ -1249,7 +1251,7 @@ mod tests {
             "30000",
         ]);
         assert!(
-            client_wait(&watch, DEADLINE) >= Duration::from_secs(31),
+            client_wait(&watch, DEADLINE) >= Duration::from_millis(33_500),
             "the call a default client makes waits out the hold"
         );
         assert_eq!(

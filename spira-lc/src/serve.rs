@@ -115,7 +115,7 @@ impl Deadlines {
     pub(crate) fn of(default: Duration) -> Self {
         Deadlines {
             default,
-            watch_margin: WATCH_MARGIN,
+            watch_margin: spira_store::lc_call::WATCH_MARGIN,
         }
     }
 }
@@ -1694,6 +1694,8 @@ pub(crate) fn call_request(
     let late = late_sink();
     let named = late_name(&holder_verb, &req.argv);
     let run = move || {
+        let mut req = req;
+        spend_watch_wait(&mut req.argv, received.elapsed());
         let _tracking = state_store::phases::track_scoped(worker_rec);
         let _holder = state_store::phases::holder_scoped(&holder_verb, &who);
         *began.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
@@ -2326,8 +2328,6 @@ fn record_span(spans: Option<&spira_otel::Sink>, call: &spira_otel::Call) {
 // batch-job: just under the 310 s the `work` client waits for a tool-running verb.
 pub const TOOL_DEADLINE: Duration = Duration::from_secs(305);
 
-const WATCH_MARGIN: Duration = Duration::from_millis(500);
-
 /// The request's deadline: the configured default, for every store call but a `watch`, which keeps its own hold. `work`'s lane verbs are
 /// batch jobs this service brokers, not calls: they run a harness tool (groomer sweep, bead
 /// filing, mail) for the dwarf, and keep the bound they had.
@@ -2352,6 +2352,30 @@ pub(crate) fn request_deadline(argv: &[String], deadlines: &Deadlines) -> Durati
         // batch-job: a repair sweep over every row, bounded at the query deadline like census's.
         Some(v) if crate::composed::SWEEPS.contains(&v) => crate::db::QUERY_DEADLINE,
         _ => deadlines.default,
+    }
+}
+
+/// A watch's hold ends at receipt plus its `--wait-ms`, so work taken up late is handed what is left.
+fn spend_watch_wait(argv: &mut Vec<String>, spent: Duration) {
+    if argv.first().is_none_or(|v| v != "watch") {
+        return;
+    }
+    let at = argv.iter().position(|a| a == "--wait-ms");
+    let asked = match at {
+        Some(i) => argv.get(i + 1).and_then(|v| v.parse().ok()),
+        None => Some(state_store::MAX_WATCH_WAIT_MS),
+    };
+    // A wait the store refuses is left for it to refuse.
+    let Some(asked) = asked.filter(|ms| *ms <= state_store::MAX_WATCH_WAIT_MS) else {
+        return;
+    };
+    let left = Duration::from_millis(asked)
+        .saturating_sub(spent)
+        .as_millis()
+        .to_string();
+    match at {
+        Some(i) => argv[i + 1] = left,
+        None => argv.extend(["--wait-ms".to_string(), left]),
     }
 }
 
