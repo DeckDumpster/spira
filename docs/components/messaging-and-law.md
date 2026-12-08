@@ -118,7 +118,7 @@ value; such topics are cleared when the thing they describe ends. Every payload 
 | `host/pressure` | `watchtower` | yes | `cpu`, `io`, `cpu_over`, `io_over`, `at` |
 | `release/active` | `release` at activation | yes | `sha`, `at`, `restarted` |
 | `world/state` | `world` (stop, start, drain, resume, cutover-mode) | yes | `state` (`running`, `draining`, `halted`), `by`, `why`, `at`, `halted_planes` |
-| `stop/<scope>` | whoever sets or lifts it: `world`, `queue`, `batcher-cut`, `dwarf`, `dwarves`, `slay`, the runtime's lift effects | yes, cleared on lift | the stop's own record; `<scope>` is the repository, `reserve-<bead>`, the hold's id, or the capacity-pause file's name |
+| `stop/<scope>` | whoever sets or lifts it: `world`, `queue`, `batcher-cut`, `dwarf`, `dwarves`, `slay`, the runtime's lift effects | yes, cleared on lift | the stop's own record; `<scope>` is the repository, `reserve-<bead>`, the hold's id, the capacity-pause file's name, or `incoming` (its record is the lifecycle store's) |
 | `serve/spira-lc` | `spira-lc serve`, once it has bound its socket, and again at each reconnect to the broker | yes | `release`, `at` |
 | `serve/writer-grants` | `spira-lc serve`, when a content store that did not answer its writer-grant check answers | yes | `at` |
 

@@ -165,6 +165,17 @@ for _script in landing.sh slay.sh world.sh deploy.sh; do
     esac
 done
 
+# The incoming hold is the operator's and the Concierge's switch, under `world`'s own name and
+# the store verb behind it.
+if [ -z "$reason" ]; then
+    case "$cmd" in
+        *incoming*)
+            { [ "$(_exec_ctx world "$cmd" "" "hold-incoming,release-incoming")" = "1" ] ||
+                [ "$(_exec_ctx spira-lc "$cmd" "" "incoming-hold")" = "1" ]; } &&
+                reason="dwarves may not set or lift the incoming hold (law-dwarves-never-operate-the-queue): ask the Concierge with work blocked --to concierge; use SPIRA_DWARF_OVERRIDE=1 for Ops incidents" ;;
+    esac
+fi
+
 # release's mutating subcommands (activate, install-tarball, rollback — sp-jsnbm: the
 # release crate's DESIGN.md) replace activate.sh's own fence entry: deploy.sh and
 # land-local are the only callers. build/verify/prune/status/stage/canary stay allowed —

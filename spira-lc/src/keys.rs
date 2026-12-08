@@ -1,6 +1,10 @@
 //! The control plane's key layout. Later work adds keys only under prefixes of its own.
 
 pub const LIFECYCLE: &str = "lifecycle/";
+/// The incoming-hold switch while it is on; absent while off.
+pub const INCOMING_SWITCH: &str = "incoming-hold";
+/// Each hold the switch placed, `incoming-held/<id>`, until a release settles it.
+pub const INCOMING_HELD: &str = "incoming-held/";
 pub const READINESS: &str = "readiness/";
 pub const DELIVERIES: &str = "deliveries/";
 pub const ASKS: &str = "asks/";
@@ -82,6 +86,10 @@ pub fn runtime_table(table: &str) -> String {
 
 pub fn task_reads(task: &str) -> String {
     format!("{TASK_READS}{}", component(task))
+}
+
+pub fn incoming_held(id: &str) -> String {
+    format!("{INCOMING_HELD}{id}")
 }
 
 pub fn lifecycle(id: &str) -> String {

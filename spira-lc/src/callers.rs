@@ -408,7 +408,7 @@ pub fn run(verb: &str, args: &[String], m: &mut dyn Machine) -> Answer {
 }
 
 /// The reason prefix the bead-sweep reads as a manual hold's review date.
-const REVIEW_BY_PREFIX: &str = "review-by:";
+pub(crate) const REVIEW_BY_PREFIX: &str = "review-by:";
 
 /// Split `--reason` / `--evidence` / `--evidence-tip` out of an unhold's argv.
 fn unhold_flags(args: &[String]) -> Result<(Vec<String>, BreakGlass), Answer> {
@@ -460,7 +460,7 @@ fn hold_flags(args: &[String]) -> Result<HoldArgs, Answer> {
     Ok((pos, reason, review_by, purpose))
 }
 
-fn is_iso_date(v: &str) -> bool {
+pub(crate) fn is_iso_date(v: &str) -> bool {
     let b = v.as_bytes();
     let digits = |at: &[usize]| at.iter().all(|&i| b[i].is_ascii_digit());
     let num = |r: std::ops::Range<usize>| v[r].parse::<u8>().unwrap_or(u8::MAX);

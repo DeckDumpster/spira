@@ -4,6 +4,7 @@ extern crate spira_test_id;
 pub mod asks;
 pub mod history;
 pub mod incident;
+pub mod incoming_hold;
 pub mod lc_call;
 pub mod lc_state;
 pub mod lifecycle_row;
