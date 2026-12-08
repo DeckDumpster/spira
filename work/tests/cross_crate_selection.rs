@@ -44,7 +44,9 @@ fn selections(paths: &[&str]) -> Vec<(&'static str, Vec<String>)> {
             Composition::Fences => Vec::new(),
             other => panic!("{other:?}"),
         };
-        out.push((name, crates));
+        // The feature unifier is built with a selection and is no part of what is tested.
+        let tested = crates.into_iter().filter(|c| c != "spira-unify").collect();
+        out.push((name, tested));
     }
     out
 }
