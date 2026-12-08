@@ -145,6 +145,7 @@ mod task_g_unit_ran;
 mod topic_wakes;
 mod transition_topics;
 mod unit_ran_routing;
+mod unit_ran_topics;
 mod untallied_starts;
 mod view_parity;
 mod watcher_asks;

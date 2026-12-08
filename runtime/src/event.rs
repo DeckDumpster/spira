@@ -615,8 +615,10 @@ pub struct Wake {
     pub ignored: Vec<std::path::PathBuf>,
     /// Entries of `files` whose removal is no change to the task: it reads what arrives there.
     pub arrivals: Vec<std::path::PathBuf>,
-    /// Installed units whose `unit.ran` wakes it, whichever stream the run landed on; a name may be a glob pattern, and `*` is every unit.
+    /// Installed units whose end wakes it, heard on `unit/<name>/ran`, which `topics` must also select; a name may be a glob pattern, and `*` is every unit.
     pub units: Vec<String>,
+    /// A declared unit's end waits only its delay, never `min_gap_ms` or an effect in flight.
+    pub units_past_gap: bool,
     /// Forge kinds whose `forge.changed` wakes it.
     pub forge: Vec<ForgeKind>,
     /// MQTT filters; a `topic.changed` naming a topic one selects wakes it, and the run carries the message.

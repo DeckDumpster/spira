@@ -10,8 +10,6 @@ use runtime::engine::StatusBoard;
 use runtime::host::{EffectRunner, Submit, VirtualDriver};
 use runtime::journal::{Boot, Journal, Poison, Turn};
 use runtime::ports::{Clock, VirtualClock};
-use runtime::sources::UNITS_STREAM;
-use runtime::units::{Exit, UnitHandle, UnitRan};
 use runtime::{
     EffectSpec, Event, EventId, FileChanged, MemJournal, NullMarker, NullSink, StoreChanged,
     StreamKey,
@@ -403,17 +401,12 @@ impl World {
                 .filter(|_| self.clock.now_ms() >= self.next_unit_at)
             {
                 self.next_unit_at = self.clock.now_ms() + every;
-                let ran = UnitRan {
-                    handle: UnitHandle::named(UNDECLARED_UNIT),
-                    exit: Exit::Code(0),
-                    duration_ms: 1,
-                };
                 let at = self.clock.now_ms();
                 self.d
                     .submit(Submit::new(
-                        &format!("unit.ran/undeclared/{at}"),
-                        UNITS_STREAM,
-                        ran.event_kind(),
+                        &format!("unit/undeclared/{at}"),
+                        runtime::TOPIC_STREAM,
+                        runtime::units::scripted_end(UNDECLARED_UNIT, "success"),
                     ))
                     .unwrap();
             }
@@ -422,17 +415,12 @@ impl World {
                 .filter(|_| self.clock.now_ms() >= self.next_watchdog_at)
             {
                 self.next_watchdog_at = self.clock.now_ms() + every;
-                let ran = UnitRan {
-                    handle: UnitHandle::named(WATCHDOG_UNIT),
-                    exit: Exit::Code(0),
-                    duration_ms: 1,
-                };
                 let at = self.clock.now_ms();
                 self.d
                     .submit(Submit::new(
-                        &format!("unit.ran/watchdog/{at}"),
-                        UNITS_STREAM,
-                        ran.event_kind(),
+                        &format!("unit/watchdog/{at}"),
+                        runtime::TOPIC_STREAM,
+                        runtime::units::scripted_end(WATCHDOG_UNIT, "success"),
                     ))
                     .unwrap();
             }
@@ -877,25 +865,20 @@ fn an_idle_hour_of_the_production_minute_cadence_starts_no_run_on_the_watchdogs_
 #[test]
 fn a_failed_watchdog_run_or_any_other_unit_ending_still_starts_each_cockpit_tier() {
     let tiers = ["cockpit-tier-5s", "cockpit-tier-60s", "cockpit-tier-600s"];
-    for (unit, exit) in [
-        (WATCHDOG_UNIT, Exit::Code(1)),
-        (UNDECLARED_UNIT, Exit::Code(0)),
-        ("spira-dwarf-x.service", Exit::Code(0)),
+    for (unit, result) in [
+        (WATCHDOG_UNIT, "exit-code"),
+        (UNDECLARED_UNIT, "success"),
+        ("spira-dwarf-x.service", "success"),
     ] {
         let mut w = World::boot(&[]);
         w.run_feeding_the_store(SETTLE_MS);
         w.run_feeding_the_store(HOUR_MS);
         let before: Vec<u64> = tiers.iter().map(|t| runs_of(&w, t)).collect();
         let at = w.clock.now_ms();
-        let ran = UnitRan {
-            handle: UnitHandle::named(unit),
-            exit,
-            duration_ms: 1,
-        };
         w.d.submit(Submit::new(
-            &format!("unit.ran/{unit}/{at}"),
-            UNITS_STREAM,
-            ran.event_kind(),
+            &format!("unit/{unit}/{at}"),
+            runtime::TOPIC_STREAM,
+            runtime::units::scripted_end(unit, result),
         ))
         .unwrap();
         w.run_feeding_the_store(60_000);
@@ -912,7 +895,7 @@ fn a_failed_watchdog_run_or_any_other_unit_ending_still_starts_each_cockpit_tier
         assert_eq!(
             unit_runs,
             [1, 1, 1],
-            "{unit} ending ({exit:?}) must start each tier (runs before: {before:?})"
+            "{unit} ending ({result}) must start each tier (runs before: {before:?})"
         );
     }
 }

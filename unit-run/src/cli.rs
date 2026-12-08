@@ -558,10 +558,7 @@ mod tests {
     }
 
     /// A `PropertiesChanged` of the scripted unit's `iface`.
-    fn changed(
-        iface: &str,
-        fill: impl FnOnce(&mut Vec<u8>),
-    ) -> Vec<u8> {
+    fn changed(iface: &str, fill: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
         let mut body = Vec::new();
         crate::fakebus::str_(&mut body, iface);
         crate::fakebus::array(&mut body, 8, fill);

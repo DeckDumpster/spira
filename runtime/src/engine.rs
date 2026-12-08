@@ -402,6 +402,14 @@ fn is_staged_name(path: &str) -> bool {
     })
 }
 
+/// A unit's end is recorded under the unit that ended, every other message under its topic.
+fn topic_cause(topic: &str) -> RunCause {
+    match spira_pub::units::unit_of(topic) {
+        Some(unit) => RunCause::new(CauseKind::Unit, unit),
+        None => RunCause::new(CauseKind::Topic, topic),
+    }
+}
+
 /// What a run's `Ctx::delivered` carries for each key a `Wake::keys` task declared that moved: this, then the key.
 pub const STORE_KEY_PREFIX: &str = "store:";
 /// What it carries instead when more keys moved than the window, or every view was reloaded.
@@ -555,8 +563,8 @@ impl Ticking {
         );
     }
 
-    /// A forge delivery waits only its delay, never the min-gap, and brings forward a run armed for later.
-    fn arm_forge(&mut self, now: u64, delay_ms: u64, cause: RunCause) {
+    /// Waits only the delay, never the min-gap, and brings forward a run armed for later.
+    fn arm_past_gap(&mut self, now: u64, delay_ms: u64, cause: RunCause) {
         let at = now.saturating_add(delay_ms);
         if self.stream.is_none() || self.signal_at.is_some_and(|armed| armed <= at) {
             return;
@@ -2421,7 +2429,7 @@ impl Engine {
         }
     }
 
-    /// A `unit.ran` reaches a task that declared its unit, one that landed on the task's own stream, or the task that started the unit; any other unit's end is not that task's cause.
+    /// A `unit.ran` reaches the task whose stream it landed on and the task that started the unit; a task that declared the unit hears its end on `unit/<name>/ran`.
     fn hears_unit_ran(&self, name: &str, ev: &Event) -> bool {
         if ev.kind.tag != crate::units::UNIT_RAN {
             return true;
@@ -2432,41 +2440,7 @@ impl Engine {
         let Some(ran) = crate::units::UnitRan::from_event_kind(&ev.kind) else {
             return true;
         };
-        t.stream.as_ref().is_none_or(|own| *own == ev.stream)
-            || ran.key_for(name).is_some()
-            || t.declares_unit(
-                &ran.handle.name,
-                ran.exit == crate::units::Exit::Code(0),
-                &self.routine_units,
-            )
-    }
-
-    /// A `unit.ran` arms the tick of each task that declared a unit pattern its unit matches (`*` is any unit).
-    fn wake_on_unit(&mut self, ev: &Event) {
-        if self.sweep.is_none() {
-            return;
-        }
-        let Some(ran) = crate::units::UnitRan::from_event_kind(&ev.kind) else {
-            return;
-        };
-        let now = self.clock.now_ms();
-        let (clean, routine) = (
-            ran.exit == crate::units::Exit::Code(0),
-            self.routine_units.clone(),
-        );
-        for t in self
-            .ticking
-            .values_mut()
-            .filter(|t| t.declares_unit(&ran.handle.name, clean, &routine))
-        {
-            if let Some(delay) = t.wake.delivery.delay_ms() {
-                t.arm(
-                    now,
-                    delay,
-                    RunCause::new(CauseKind::Unit, ran.handle.name.as_str()),
-                );
-            }
-        }
+        t.stream.as_ref().is_none_or(|own| *own == ev.stream) || ran.key_for(name).is_some()
     }
 
     /// A `forge.changed` arms the tick of each task that declared its kind, for a repository the engine was told of.
@@ -2502,13 +2476,13 @@ impl Engine {
                     t.forge_deferred
                         .get_or_insert((now.saturating_add(delay), cause));
                 } else {
-                    t.arm_forge(now, delay, cause);
+                    t.arm_past_gap(now, delay, cause);
                 }
             }
         }
     }
 
-    /// A `topic.changed` arms the tick of each task that declared a filter selecting its topic, once any effect of the task in flight has ended.
+    /// A `topic.changed` arms the tick of each task that declared a filter selecting its topic, once any effect of the task in flight has ended. A unit's end is heard only by a task whose declared units take it.
     fn wake_on_topic(&mut self, ev: &Event) {
         if self.sweep.is_none() {
             return;
@@ -2518,19 +2492,30 @@ impl Engine {
         };
         let now = self.clock.now_ms();
         let flying: BTreeSet<String> = self.pending.values().map(|p| p.task.clone()).collect();
+        let ended = spira_pub::units::unit_of(&change.topic).map(|unit| {
+            let clean = serde_json::from_str::<spira_pub::units::Ran>(&change.payload)
+                .is_ok_and(|ran| ran.clean());
+            (unit, clean)
+        });
+        let routine = &self.routine_units;
         for (name, t) in self.ticking.iter_mut().filter(|(_, t)| {
             t.wake
                 .topics
                 .iter()
                 .any(|f| filter_selects(f, &change.topic))
+                && ended.is_none_or(|(unit, clean)| {
+                    t.wake.units.is_empty() || t.declares_unit(unit, clean, routine)
+                })
         }) {
             t.pending_topics
                 .insert(change.topic.clone(), change.payload.clone());
             let Some(delay) = t.wake.delivery.delay_ms() else {
                 continue;
             };
-            let cause = RunCause::new(CauseKind::Topic, &change.topic);
-            if flying.contains(name) {
+            let cause = topic_cause(&change.topic);
+            if ended.is_some() && t.wake.units_past_gap {
+                t.arm_past_gap(now, delay, cause);
+            } else if flying.contains(name) {
                 t.topic_deferred.get_or_insert(cause);
             } else {
                 t.arm(now, delay, cause);
@@ -2600,7 +2585,7 @@ impl Engine {
                 .filter(|(n, _)| !flying.contains(n.as_str()))
             {
                 if let Some((at, cause)) = t.forge_deferred.take() {
-                    t.arm_forge(now, at.saturating_sub(now), cause);
+                    t.arm_past_gap(now, at.saturating_sub(now), cause);
                 }
                 if let Some(cause) = t.topic_deferred.take() {
                     t.arm(now, t.wake.delivery.delay_ms().unwrap_or(0), cause);
@@ -2767,9 +2752,6 @@ impl Engine {
         if ev.kind.tag == FILE_CHANGED {
             self.wake_on_file(ev);
         }
-        if ev.kind.tag == crate::units::UNIT_RAN {
-            self.wake_on_unit(ev);
-        }
         if ev.kind.tag == FORGE_CHANGED {
             self.wake_on_forge(ev);
         }
@@ -2903,7 +2885,7 @@ impl Engine {
                         .iter()
                         .find_map(|d| TopicChanged::from_delivery(d))
                     {
-                        cause = RunCause::new(CauseKind::Topic, heard.topic);
+                        cause = topic_cause(&heard.topic);
                     }
                 }
                 self.note_run(name, &cause, now);
@@ -5441,12 +5423,14 @@ mod tests {
         assert_eq!(crate::event::declares_calls(), before);
     }
 
-    #[test_id(tyjugv0)]
+    #[test_id(t0lqzlq)]
     #[test]
-    fn a_unit_ran_wakes_exactly_the_tasks_declaring_that_unit_whichever_stream_it_landed_on() {
+    fn a_units_end_on_its_topic_wakes_exactly_the_tasks_declaring_that_unit_and_a_unit_ran_wakes_none(
+    ) {
         let (clock, changes) = quiet();
         let wake = |units: &[&str]| crate::event::Wake {
             units: units.iter().map(|u| u.to_string()).collect(),
+            topics: units.iter().map(|u| spira_pub::units::filter(u)).collect(),
             ..Default::default()
         };
         let (a, b) = (
@@ -5468,18 +5452,23 @@ mod tests {
             .with_wake(wake(&["y.service"])),
         );
         let mut e = started(vec![a, b], &clock, &changes);
-        let ran = |name: &str| {
-            crate::units::UnitRan {
-                handle: crate::units::UnitHandle::named(name),
-                exit: crate::units::Exit::Code(0),
-                duration_ms: 1,
-            }
-            .event_kind()
+        let ran = crate::units::UnitRan {
+            handle: crate::units::UnitHandle::named("x.service"),
+            exit: crate::units::Exit::Code(0),
+            duration_ms: 1,
         };
-        e.submit("u/1", "units", ran("x.service")).unwrap();
+        e.submit("u/0", "units", ran.event_kind()).unwrap();
+        e.run_until_idle().unwrap();
+        assert_eq!(
+            (runs(&e, "a"), runs(&e, "b")),
+            (1, 1),
+            "the manager's report starts no declaring row: its end is on the topic"
+        );
+        let end = |name: &str| crate::units::scripted_end(name, "success");
+        e.submit("u/1", TOPIC_STREAM, end("x.service")).unwrap();
         e.run_until_idle().unwrap();
         assert_eq!((runs(&e, "a"), runs(&e, "b")), (2, 1));
-        e.submit("u/2", "units", ran("z.service")).unwrap();
+        e.submit("u/2", TOPIC_STREAM, end("z.service")).unwrap();
         e.run_until_idle().unwrap();
         assert_eq!(
             (runs(&e, "a"), runs(&e, "b")),
@@ -5488,10 +5477,9 @@ mod tests {
         );
     }
 
-    #[test_id(tn3mob9)]
+    #[test_id(trg92ua)]
     #[test]
-    fn a_unit_ran_starts_a_run_only_in_a_task_that_declared_the_unit_or_owns_the_stream_it_landed_on(
-    ) {
+    fn a_unit_ran_reaches_only_the_task_that_started_the_unit_or_owns_the_stream_it_landed_on() {
         struct Both([EventKindTag; 2]);
         impl Handler for Both {
             fn interests(&self) -> &[EventKindTag] {
@@ -5504,6 +5492,7 @@ mod tests {
         let (clock, changes) = quiet();
         let wake = |units: &[&str]| crate::event::Wake {
             units: units.iter().map(|u| u.to_string()).collect(),
+            topics: units.iter().map(|u| spira_pub::units::filter(u)).collect(),
             ..Default::default()
         };
         let reg = |name: &'static str, units: &[&str]| {
@@ -5542,8 +5531,8 @@ mod tests {
                 after[1] - before[1],
                 after[2] - before[2]
             ),
-            (2, 0, 0),
-            "only the row declaring the unit runs"
+            (0, 0, 0),
+            "declaring a unit does not hand a row its unit.ran"
         );
         e.submit("u/2", "units", ran("z.service")).unwrap();
         e.run_until_idle().unwrap();
@@ -5551,7 +5540,7 @@ mod tests {
             .iter()
             .map(|t| runs(&e, t))
             .collect();
-        assert_eq!(last, after, "a unit no row declared starts no run");
+        assert_eq!(last, after, "another unit's unit.ran starts no run");
         let own = crate::units::UnitRan {
             handle: crate::units::UnitHandle::of("silent", "k").unwrap(),
             exit: crate::units::Exit::Code(0),

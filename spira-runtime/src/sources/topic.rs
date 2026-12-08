@@ -313,6 +313,10 @@ async fn follow(broker: &mut dyn Broker, filters: &[String], tx: &mpsc::Sender<S
                     if m.retain && !held.insert(m.topic.clone()) {
                         continue;
                     }
+                    // The cockpit's unit probes must read again before the run this end causes.
+                    if spira_pub::units::unit_of(&m.topic).is_some() {
+                        cockpit_collect::probes::inputs::units_moved();
+                    }
                     let change = TopicChanged {
                         topic: m.topic,
                         payload: String::from_utf8_lossy(&m.payload).into_owned(),

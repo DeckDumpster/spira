@@ -49,7 +49,7 @@ machine gets is in [install/README.md](../install/README.md).
 | Web view | `spira-loom.service` | `loom`. Read-only HTTP pages over the stores and the cockpit's snapshot files. |
 | Compiler cache | `sccache-dav.service` | `sccache-dav`. The cache store shared by round builds. Installed only when its address is configured. |
 | Observability stack | `spira-metrics-vm`, `-logs`, `-collector`, `-grafana` | Four containers: the metrics store, the log store, the telemetry collector and the dashboards. |
-| Unit-run recorder | `spira-unit-run-dbus.service` | `unit-run watch`. Records one row per execution of a user unit. |
+| Unit-run recorder | `spira-unit-run-dbus.service` | `unit-run watch`. Records one row per execution of a user unit and publishes how each ended. |
 | Process-start counter | `spira-proc-starts.service` (system unit) | `proc-starts`. Counts process starts in the kernel and pushes them as metrics. |
 
 ### On a timer
@@ -180,6 +180,7 @@ rest are passing events. The main families:
 | `gate/<repo>/<bead>`, `round/<repo>/<batch>` | `gate`, `queue` | judgement in progress and its result |
 | `pr/<repo>/<n>`, `issue/<repo>/<n>` | scheduler tasks | forge state |
 | `ref/<repo>/<refname>` | `queue`, the scheduler's queue step and publish, `landing-pass` | a git ref moved |
+| `unit/<name>/ran` | `unit-run` | how a user unit's last run ended |
 | `watch/<task>/<subject>` | scheduler watch tasks | a standing condition |
 | `alarm/<key>` | `heimdall`, `incident`, `strand`, `watchdog` | a standing alarm |
 | `mail/<mailbox>/<id>` | the scheduler's mail task | unread mail |

@@ -656,6 +656,23 @@ pub trait UnitChanges: Send + Sync {
     fn drain_changes(&self) -> Result<bool>;
 }
 
+/// The `topic.changed` a unit's end arrives as, for a test or the simulator.
+pub fn scripted_end(unit: &str, result: &str) -> crate::EventKind {
+    let ran = spira_pub::units::Ran {
+        unit: unit.into(),
+        result: result.into(),
+        exit_code: None,
+        exit_status: None,
+        ended_at: String::new(),
+        invocation_id: String::new(),
+    };
+    crate::TopicChanged {
+        topic: spira_pub::units::topic(unit),
+        payload: serde_json::to_string(&ran).unwrap_or_default(),
+    }
+    .kind()
+}
+
 /// fnmatch over a unit name: `*`, `?` and `[...]` classes (with `!` or `^` and ranges), as
 /// systemd's unit patterns read them.
 pub fn glob_match(pat: &str, name: &str) -> bool {

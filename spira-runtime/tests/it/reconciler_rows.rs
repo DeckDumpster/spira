@@ -10,8 +10,7 @@ use reconciler_engine::table::{
 };
 use runtime::host::{EffectRunner, Submit, VirtualDriver};
 use runtime::ports::{Clock, VirtualClock};
-use runtime::sources::{ScriptedSource, Sources, UNITS_STREAM};
-use runtime::units::{Exit, UnitHandle, UnitRan};
+use runtime::sources::{ScriptedSource, Sources};
 use runtime::{
     EffectSpec, FileChanged, ForgeChanged, ForgeKind, MemJournal, NullMarker, NullSink,
     StoreChanged,
@@ -243,12 +242,11 @@ fn file_write(id: &str, path: &str) -> Submit {
 }
 
 fn unit_ran(id: &str, unit: &str) -> Submit {
-    let ran = UnitRan {
-        handle: UnitHandle::named(unit),
-        exit: Exit::Code(0),
-        duration_ms: 1,
-    };
-    Submit::new(id, UNITS_STREAM, ran.event_kind())
+    Submit::new(
+        id,
+        runtime::TOPIC_STREAM,
+        runtime::units::scripted_end(unit, "success"),
+    )
 }
 
 fn forge_delivery(id: &str, kind: ForgeKind) -> Submit {
