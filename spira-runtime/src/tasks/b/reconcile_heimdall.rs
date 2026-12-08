@@ -119,6 +119,7 @@ pub const KEYS: &[&str] = &[
     "SPIRA_HEIMDALL_PASS_STALE",
     "SPIRA_HEIMDALL_RED_STREAK",
     "SPIRA_HEIMDALL_NOVERDICT_STREAK",
+    "SPIRA_HEIMDALL_COLD_STREAK",
     "SPIRA_HEIMDALL_STILL_SECS",
 ];
 
@@ -244,6 +245,14 @@ fn num(cfg: &Cfg, key: &str) -> Result<i64, String> {
         .and_then(|v| v.trim().parse::<i64>().ok())
         .filter(|v| *v > 0)
         .ok_or_else(|| format!("{key} must be a positive integer"))
+}
+
+/// A streak length, where 0 turns the check off.
+fn count(cfg: &Cfg, key: &str) -> Result<i64, String> {
+    cfg.get(key)
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .map(i64::from)
+        .ok_or_else(|| format!("{key} must be a non-negative integer"))
 }
 
 /// A threshold whose check is off when it is not a positive number: the check is not run,
@@ -397,22 +406,25 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
         pass_stale: num(cfg, "SPIRA_HEIMDALL_PASS_STALE")?,
         red_streak: optional(cfg, "SPIRA_HEIMDALL_RED_STREAK").unwrap_or(4),
         noverdict_streak: optional(cfg, "SPIRA_HEIMDALL_NOVERDICT_STREAK").unwrap_or(4),
+        cold_streak: count(cfg, "SPIRA_HEIMDALL_COLD_STREAK")?,
         still_secs: optional(cfg, "SPIRA_HEIMDALL_STILL_SECS").unwrap_or(i64::MAX),
     };
     let now = (now_ms / 1000) as i64;
     let mut firing = heimdall::hosted::classify(&readings(snap, now), &th);
+    let held: Vec<String> = if snap.conditions_unread {
+        carry
+            .keys
+            .iter()
+            .filter(|(_, k)| raised(k.phase))
+            .map(|(key, _)| key.clone())
+            .collect()
+    } else {
+        snap.alert_rows.clone()
+    };
     if snap.gate_runs_unread {
-        let held: Vec<String> = if snap.conditions_unread {
-            carry
-                .keys
-                .iter()
-                .filter(|(_, k)| raised(k.phase))
-                .map(|(key, _)| key.clone())
-                .collect()
-        } else {
-            snap.alert_rows.clone()
-        };
         heimdall::streak::hold(&held, &mut firing);
+    } else if th.cold_streak > 0 {
+        heimdall::streak::hold_cold(&held, &snap.gate_runs, &mut firing);
     }
     let alarms = heimdall::alarm::step(&carry.alarms, &firing, |key| unread(snap, key), now);
     let announce = (!alarms.is_empty())
@@ -877,6 +889,7 @@ mod tests {
         ("SPIRA_HEIMDALL_REFRESH", "3600"),
         ("SPIRA_HEIMDALL_PASS_STALE", "600"),
         ("SPIRA_HEIMDALL_STILL_SECS", "300"),
+        ("SPIRA_HEIMDALL_COLD_STREAK", "8"),
     ];
 
     fn cfg() -> Cfg {
@@ -891,6 +904,63 @@ mod tests {
 
     fn due(snap: Snapshot, now_ms: u64) -> Option<u64> {
         due_on(&cfg(), &Carry::default(), &Input::Observed(snap), now_ms)
+    }
+
+    #[test_id(t2qnx61)]
+    #[test]
+    fn an_unset_or_unreadable_cold_streak_length_refuses_the_pass_naming_the_key() {
+        let seen = Input::Observed(snap(r#"{"db_reachable":true}"#));
+        let pass = |value: Option<&str>| {
+            let mut cfg = cfg();
+            match value {
+                Some(v) => cfg.insert("SPIRA_HEIMDALL_COLD_STREAK".into(), v.into()),
+                None => cfg.remove("SPIRA_HEIMDALL_COLD_STREAK"),
+            };
+            decide(&cfg, &Carry::default(), &seen, 5_000).map(|_| ())
+        };
+        for bad in [None, Some(""), Some("eight"), Some("-1")] {
+            let err = pass(bad).unwrap_err();
+            assert!(err.contains("SPIRA_HEIMDALL_COLD_STREAK"), "{bad:?}: {err}");
+        }
+        assert_eq!(pass(Some("0")), Ok(()));
+    }
+
+    #[test_id(tk33ux3)]
+    #[test]
+    fn a_raised_cold_streak_outlives_its_rows_and_clears_at_a_warm_gate() {
+        const KEY: &str = "gate-cold-streak/spira";
+        let seen = |gate_runs: &str| {
+            Input::Observed(snap(&format!(
+                r#"{{"db_reachable":true,"sentinel":{{"armed":true}},"alert_rows":["{KEY}"],"gate_runs":{gate_runs}}}"#
+            )))
+        };
+        let clears = |input: &Input<Snapshot>| {
+            let mut carry = Carry {
+                keys: BTreeMap::from([(
+                    KEY.to_string(),
+                    KeyState {
+                        phase: Phase::Firing,
+                        seen: 2,
+                        first: Some(1_000),
+                        refreshed: Some(1_000),
+                        ..KeyState::default()
+                    },
+                )]),
+                ..Carry::default()
+            };
+            let mut cleared = 0;
+            for now_ms in [60_000, 120_000, 180_000] {
+                let (next, acts) = decide(&cfg(), &carry, input, now_ms).unwrap();
+                cleared += acts.iter().filter(|a| a.name == CLEAR).count();
+                carry = next;
+            }
+            cleared
+        };
+        assert_eq!(clears(&seen("[]")), 0);
+        assert_eq!(
+            clears(&seen(r#"[["spira",[{"build_dir":"warm from abc"}]]]"#)),
+            1
+        );
     }
 
     #[test_id(ta48q80)]

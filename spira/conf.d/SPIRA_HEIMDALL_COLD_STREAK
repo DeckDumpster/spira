@@ -1,0 +1,8 @@
+TYPE=u64
+GROUP=heimdall
+DOC=How many of one repo's newest gates that prepared a build directory must all have built cold before Heimdall raises gate-cold-streak/<repo>; 0 turns the check off.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    # Cold is an ordinary outcome now and then; a run this long means no gate is finding a
+    # builder's directory or a warm one.
+    : "${SPIRA_HEIMDALL_COLD_STREAK:=8}"
+SPIRA_CONF_DEFAULT_EOF

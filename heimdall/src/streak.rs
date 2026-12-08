@@ -1,5 +1,8 @@
-//! The red-streak rule: the newest N gates of one repo all failed branch-red, on N different
-//! beads, at one unit and one line. That is a red the branches share, not N branches each wrong.
+//! The gate streak rules. A red streak: the newest N gates of one repo all failed branch-red, on
+//! N different beads, at one unit and one line. That is a red the branches share, not N branches
+//! each wrong. A cold streak: the newest N build directories of one repo were all cold.
+
+use std::collections::BTreeMap;
 
 use serde_json::Value;
 
@@ -7,6 +10,8 @@ use crate::classify::Firing;
 
 pub const KEY_PREFIX: &str = "gate-red-streak/";
 pub const NOVERDICT_PREFIX: &str = "gate-noverdict-streak/";
+pub const COLD_PREFIX: &str = "gate-cold-streak/";
+const COLD_FIX: &str = "What to fix is the build-directory lease and the warm pool (sp-id2lyk's design, gate/README.md \"Builds\"):\neach cold reason above is <why the builder's directory was not used>/<why the warm pool gave nothing>.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Streak {
@@ -21,7 +26,9 @@ fn field<'a>(row: &'a Value, k: &str) -> &'a str {
 
 /// Whether `key` is one the gate rows decide, so unread rows say nothing about it.
 pub fn is_streak(key: &str) -> bool {
-    key.starts_with(KEY_PREFIX) || key.starts_with(NOVERDICT_PREFIX)
+    [KEY_PREFIX, NOVERDICT_PREFIX, COLD_PREFIX]
+        .iter()
+        .any(|p| key.starts_with(p))
 }
 
 /// `rows` newest first. A streak is `n` consecutive rows, since the repo's last PASS, that are
@@ -128,21 +135,103 @@ pub fn firing_noverdict(repo: &str, s: &NoVerdictStreak) -> Firing {
     }
 }
 
+/// The rows that report a build directory: a gate that prepared none says nothing about it.
+fn built(rows: &[Value]) -> impl Iterator<Item = &Value> {
+    rows.iter().filter(|r| !field(r, "build_dir").is_empty())
+}
+
+fn is_cold(row: &Value) -> bool {
+    field(row, "build_dir") == "cold"
+}
+
+/// `rows` newest first. The newest `n` that report a build directory, when every one is cold.
+pub fn find_cold(rows: &[Value], n: usize) -> Option<Vec<&Value>> {
+    let run: Vec<&Value> = built(rows).take(n).collect();
+    (n > 0 && run.len() == n && run.iter().all(|r| is_cold(r))).then_some(run)
+}
+
+fn cold_evidence(run: &[&Value]) -> String {
+    let mut gates = String::new();
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for r in run {
+        let why = field(r, "cold_reason");
+        gates.push_str(&format!(
+            "  {}  {}  {why}\n",
+            field(r, "bead"),
+            field(r, "ts")
+        ));
+        *counts.entry(why).or_default() += 1;
+    }
+    let counts: String = counts
+        .iter()
+        .map(|(why, n)| format!("  {n} x {why}\n"))
+        .collect();
+    format!("GATES (newest first: bead, time, cold reason)\n{gates}\nCOLD REASONS\n{counts}")
+}
+
+pub fn firing_cold(repo: &str, run: &[&Value]) -> Firing {
+    Firing {
+        key: format!("{COLD_PREFIX}{repo}"),
+        title: format!(
+            "Gates in {repo} are building cold: the newest {} build directories were all cold",
+            run.len()
+        ),
+        evidence: format!(
+            "{}\n{COLD_FIX}\nIt clears at {repo}'s next gate that builds builder or warm.",
+            cold_evidence(run)
+        ),
+    }
+}
+
+/// A raised cold streak ends only at a gate that built `builder` or `warm`: rows ageing out of
+/// the section's window leave the run short without ending it.
+pub fn hold_cold(raised: &[String], runs: &[(String, Vec<Value>)], firing: &mut Vec<Firing>) {
+    for key in raised {
+        let Some(repo) = key.strip_prefix(COLD_PREFIX) else {
+            continue;
+        };
+        let rows = runs
+            .iter()
+            .find(|(r, _)| r == repo)
+            .map_or(&[][..], |(_, rows)| rows.as_slice());
+        let run: Vec<&Value> = built(rows).collect();
+        if firing.iter().any(|f| &f.key == key) || !run.iter().all(|r| is_cold(r)) {
+            continue;
+        }
+        firing.push(Firing {
+            key: key.clone(),
+            title: format!(
+                "Gates in {repo} are still building cold: none has built builder or warm"
+            ),
+            evidence: format!(
+                "{}\n{COLD_FIX}\nIt clears at {repo}'s next gate that builds builder or warm.",
+                cold_evidence(&run)
+            ),
+        });
+    }
+}
+
 /// With the gate rows unreadable, a streak already raised is neither confirmed nor ended: keep
 /// it firing rather than clear it on a read that failed.
 pub fn hold(raised: &[String], firing: &mut Vec<Firing>) {
     for key in raised.iter().filter(|k| is_streak(k)) {
         if !firing.iter().any(|f| &f.key == key) {
-            let what = if key.starts_with(NOVERDICT_PREFIX) {
-                "the gate has passed nothing"
+            let (what, until) = if key.starts_with(COLD_PREFIX) {
+                ("gates are building cold", "a builder or warm gate")
+            } else if key.starts_with(NOVERDICT_PREFIX) {
+                ("the gate has passed nothing", "a PASS")
             } else {
-                "landing is stopped by a red shared across branches"
+                (
+                    "landing is stopped by a red shared across branches",
+                    "a PASS",
+                )
             };
             firing.push(Firing {
                 key: key.clone(),
                 title: format!("{key}: {what} (the gate rows are unreadable; holding)"),
-                evidence: "The Gate section could not be read; this holds until a PASS is seen."
-                    .into(),
+                evidence: format!(
+                    "The Gate section could not be read; this holds until {until} is seen."
+                ),
             });
         }
     }
@@ -231,5 +320,37 @@ mod noverdict_tests {
     #[test]
     fn zero_never_fires() {
         assert_eq!(find_noverdict(&[nv("a", "x")], 0), None);
+    }
+}
+
+#[cfg(test)]
+mod cold_hold_tests {
+    use super::*;
+    use serde_json::json;
+
+    const KEY: &str = "gate-cold-streak/spira";
+
+    fn held(rows: Vec<Value>) -> Vec<Firing> {
+        let mut firing = Vec::new();
+        hold_cold(&[KEY.into()], &[("spira".into(), rows)], &mut firing);
+        firing
+    }
+
+    #[test_id(tpa548h)]
+    #[test]
+    fn a_raised_cold_streak_stands_while_no_builder_or_warm_gate_is_seen() {
+        let cold = json!({ "bead": "sp-a", "build_dir": "cold", "cold_reason": "held/empty" });
+        for rows in [vec![], vec![cold.clone()]] {
+            let f = held(rows.clone());
+            assert_eq!(
+                f.iter().map(|f| f.key.as_str()).collect::<Vec<_>>(),
+                [KEY],
+                "{rows:?}"
+            );
+        }
+        for built in ["builder", "warm from abc"] {
+            let rows = vec![cold.clone(), json!({ "build_dir": built })];
+            assert_eq!(held(rows), [], "{built}");
+        }
     }
 }

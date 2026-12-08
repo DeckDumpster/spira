@@ -43,6 +43,7 @@ pub struct Thresholds {
     pub pass_stale: i64,
     pub red_streak: i64,
     pub noverdict_streak: i64,
+    pub cold_streak: i64,
     pub still_secs: i64,
 }
 
@@ -83,6 +84,9 @@ pub fn classify(r: &Readings, th: &Thresholds) -> Vec<Firing> {
         }
         if let Some(s) = crate::streak::find_noverdict(rows, th.noverdict_streak.max(0) as usize) {
             out.push(crate::streak::firing_noverdict(repo, &s));
+        }
+        if let Some(run) = crate::streak::find_cold(rows, th.cold_streak.max(0) as usize) {
+            out.push(crate::streak::firing_cold(repo, &run));
         }
     }
     for Still {
@@ -247,8 +251,122 @@ mod tests {
         pass_stale: 900,
         red_streak: 4,
         noverdict_streak: 4,
+        cold_streak: 8,
         still_secs: 180,
     };
+
+    /// The episode's rows, newest first: every gate cold, with each miss pair it reported.
+    fn cold_episode() -> Vec<serde_json::Value> {
+        [
+            "taken/discarded",
+            "taken/empty",
+            "unusable/discarded",
+            "unusable/empty",
+            "held/discarded",
+            "held/empty",
+            "none/discarded",
+            "taken/discarded",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, why)| {
+            serde_json::json!({
+                "bead": format!("sp-cold{i}"),
+                "ts": format!("2026-12-05T22:{:02}:00Z", 40 - i),
+                "status": "PASS",
+                "build_dir": "cold",
+                "cold_reason": why,
+            })
+        })
+        .collect()
+    }
+
+    fn cold_firings(rows: Vec<serde_json::Value>, n: i64) -> Vec<Firing> {
+        let r = Readings {
+            sentinel_armed: true,
+            gate_runs: vec![("spira".into(), rows)],
+            ..Readings::default()
+        };
+        classify(
+            &r,
+            &Thresholds {
+                cold_streak: n,
+                ..TH
+            },
+        )
+    }
+
+    #[test_id(tm2d5kc)]
+    #[test]
+    fn a_run_of_cold_gates_fires_naming_each_gate_and_the_count_of_each_cold_reason() {
+        let f = cold_firings(cold_episode(), 8);
+        assert_eq!(
+            f.iter().map(|f| f.key.as_str()).collect::<Vec<_>>(),
+            ["gate-cold-streak/spira"]
+        );
+        assert!(
+            f[0].title.contains("spira") && f[0].title.contains(" 8 "),
+            "{}",
+            f[0].title
+        );
+        let lines: Vec<&str> = f[0].evidence.lines().collect();
+        for row in cold_episode() {
+            let want = [&row["bead"], &row["ts"], &row["cold_reason"]].map(|v| v.as_str().unwrap());
+            assert!(
+                lines.iter().any(|l| want.iter().all(|w| l.contains(w))),
+                "{want:?}: {}",
+                f[0].evidence
+            );
+        }
+        for (why, count) in [
+            ("taken/discarded", 2),
+            ("taken/empty", 1),
+            ("unusable/discarded", 1),
+            ("unusable/empty", 1),
+            ("held/discarded", 1),
+            ("held/empty", 1),
+            ("none/discarded", 1),
+        ] {
+            let want = format!("  {count} x {why}");
+            assert!(lines.contains(&want.as_str()), "{want}: {}", f[0].evidence);
+        }
+        for named in ["build-directory lease", "warm pool", "sp-id2lyk"] {
+            assert!(f[0].evidence.contains(named), "{named}: {}", f[0].evidence);
+        }
+    }
+
+    #[test_id(tyjnddx)]
+    #[test]
+    fn a_builder_or_warm_gate_among_the_newest_ends_the_cold_run() {
+        for built in ["builder", "warm from 0123abc"] {
+            for at in [0, 7] {
+                let mut rows = cold_episode();
+                rows[at]["build_dir"] = built.into();
+                rows.push(cold_episode().remove(0));
+                assert_eq!(cold_firings(rows, 8), [], "{built} at {at}");
+            }
+        }
+    }
+
+    #[test_id(tv28lsg)]
+    #[test]
+    fn seven_cold_gates_or_a_threshold_of_zero_fire_nothing() {
+        assert_eq!(cold_firings(cold_episode()[..7].to_vec(), 8), []);
+        assert_eq!(cold_firings(cold_episode(), 0), []);
+    }
+
+    #[test_id(tf8206x)]
+    #[test]
+    fn a_gate_that_prepared_no_build_directory_neither_counts_nor_ends_the_run() {
+        let mut rows = cold_episode();
+        rows.insert(
+            3,
+            serde_json::json!({ "bead": "sp-nodir", "status": "NO_VERDICT", "build_dir": "" }),
+        );
+        let f = cold_firings(rows, 8);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert!(!f[0].evidence.contains("sp-nodir"), "{}", f[0].evidence);
+    }
 
     // covers: UC-ops-detection-remediation-18
     #[test_id(tg86ckg)]

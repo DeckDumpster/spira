@@ -150,6 +150,22 @@ fn the_newest_rows_of_each_repo_are_published_with_their_red_unit_and_line() {
     assert_eq!(recent[1]["rows"][0]["red_line"], "boom");
 }
 
+#[test_id(tmp3nn3)]
+#[test]
+fn a_recent_row_carries_when_it_ran_and_how_its_build_directory_was_filled() {
+    let r = at_five();
+    let ts = format_rfc3339(FIVE - 60);
+    let rows = vec![
+        json!({ "ts": ts, "repo": "spira", "bead": "a", "status": "PASS", "build_dir": "cold", "cold_reason": "held/empty" }),
+    ];
+    publish(&r, &rows).unwrap();
+    let row = published(&r)["status"]["recent_runs"][0]["rows"][0].clone();
+    assert_eq!(
+        [&row["ts"], &row["build_dir"], &row["cold_reason"]],
+        [ts.as_str(), "cold", "held/empty"]
+    );
+}
+
 #[test_id(t2xqfgy)]
 #[test]
 fn an_hour_with_no_gate_or_no_run_time_publishes_zero() {

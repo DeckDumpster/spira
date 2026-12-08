@@ -12,7 +12,7 @@ use tsd::query::{num, text, ts_of};
 pub const HOUR: u64 = 3_600;
 pub const TARGET_LATENCY: &str = "10m";
 pub const MAX_AGE: &str = "1h";
-/// Rows kept per repo for the red-streak check; any streak length is read from this window.
+/// Rows kept per repo for the streak checks; any streak length is read from this window.
 pub const RECENT_PER_REPO: usize = 16;
 /// How far back the recent rows reach: a repo that gated nothing for an hour still shows its streak.
 pub const RECENT_WINDOW: u64 = 24 * HOUR;
@@ -72,7 +72,7 @@ pub fn measure(rows: &[Value], now: u64) -> Reading {
     }
 }
 
-/// The newest [`RECENT_PER_REPO`] gate rows of each repo within [`RECENT_WINDOW`], newest first, cut to what the red-streak check reads.
+/// The newest [`RECENT_PER_REPO`] gate rows of each repo within [`RECENT_WINDOW`], newest first, cut to what the streak checks read.
 /// A row's time, then its place in the file: rows stamped in one second keep their append order.
 type Stamp = (u64, usize);
 
@@ -97,11 +97,19 @@ fn recent(rows: &[Value], now: u64) -> Vec<(String, Vec<Value>)> {
                 Value::String(text(r, k).unwrap_or("").to_string()),
             )
         };
-        let row: serde_json::Map<String, Value> =
-            ["bead", "status", "reason", "red_unit", "red_line"]
-                .into_iter()
-                .map(keep)
-                .collect();
+        let row: serde_json::Map<String, Value> = [
+            "ts",
+            "bead",
+            "status",
+            "reason",
+            "red_unit",
+            "red_line",
+            "build_dir",
+            "cold_reason",
+        ]
+        .into_iter()
+        .map(keep)
+        .collect();
         by_repo
             .entry(repo.to_string())
             .or_default()
