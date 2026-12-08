@@ -181,7 +181,7 @@ pub(super) fn verdict(
     world.count(&Counted {
         product: pass.repo.clone(),
         verdict: call,
-        seconds: (world.now() - pass.ready).max(0),
+        seconds: (world.now() - world.submitted_at(item).unwrap_or(pass.ready)).max(0),
         adds_mechanism: said.adds_mechanism.unwrap_or_default(),
         existing: said.existing.unwrap_or_default(),
     });

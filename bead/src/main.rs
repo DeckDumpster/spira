@@ -4463,6 +4463,37 @@ mod tests {
         assert!(body.starts_with("Item: sp-new\nRepo: home\n"), "{body}");
     }
 
+    #[test_id(t45lq1r)]
+    #[test]
+    fn an_express_pass_marks_its_item_so_the_landing_files_no_second_one() {
+        let dir = testkit::TempDir::new("bead-steward-express-mark");
+        briefed();
+        let d = install(vec![
+            ("content show sp-req", 0, request_with(None)),
+            ("content show sp-new", 0, r#"[{"id":"sp-new"}]"#),
+            ("content create", 0, "sp-new\n"),
+        ]);
+        let args = ["--drafted-by", "sp-req", "--express"];
+        assert_eq!(file_as(dir.path(), Some("1"), &args), 0, "{}", said());
+        let marks: Vec<Vec<String>> = sent(&d).into_iter().filter(|a| a[0] == "fact").collect();
+        assert_eq!(
+            marks,
+            [argv(&[
+                "fact",
+                "add",
+                "sp-new",
+                "--kind",
+                "steward-pass",
+                "--actor",
+                "bead",
+                "--cause",
+                "express",
+            ])],
+            "{}",
+            said()
+        );
+    }
+
     #[test_id(tklex1z)]
     #[test]
     fn a_steward_session_cannot_file() {

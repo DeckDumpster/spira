@@ -57,17 +57,14 @@ pub fn admit(
     passed
 }
 
-/// Whether the brief selects `tip`, judged or not. A read that fails counts as selected.
+/// [`change_pass::selects`] of `tip` since it forked.
 pub fn selected(w: &World, c: &Ctx, path: &Path, tip: &str) -> bool {
     let Some(from) = forked(w, c, path, tip) else {
         return false;
     };
-    match w.git.read_at(path, tip, spira_config::BRIEF_PATH) {
-        Ok(None) => false,
-        Ok(Some(brief)) => w.git.numstat(path, &from, tip).map_or(true, |stat| {
-            let changed: Vec<String> = stat.into_iter().map(|(p, ..)| p).collect();
-            change_pass::select(&brief, &changed).is_some()
-        }),
-        Err(_) => true,
-    }
+    let brief = w.git.read_at(path, tip, spira_config::BRIEF_PATH);
+    change_pass::selects(brief.map_err(|e| format!("{e:?}")), || {
+        let stat = w.git.numstat(path, &from, tip).ok()?;
+        Some(stat.into_iter().map(|(p, ..)| p).collect())
+    })
 }

@@ -24,7 +24,7 @@ pub const KINDS: [FactKind; 5] = [
     fact_kind::STEWARD_LANDED,
 ];
 
-/// A screen the diff touched, and the screens of which one must have been captured with it.
+/// A screen the diff touched, and the screens the brief names as its siblings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChangedScreen {
     pub name: String,
@@ -56,6 +56,30 @@ fn names(text: &str, name: &str) -> bool {
         })
 }
 
+/// The brief in `rev`'s own tree, read through `git`, which answers a command's stdout.
+pub fn read_brief(
+    rev: &str,
+    git: impl Fn(&[&str]) -> Result<String, String>,
+) -> Result<Option<String>, String> {
+    let listed = git(&["ls-tree", "--name-only", rev, "--", crate::BRIEF_PATH])?;
+    if listed.trim().is_empty() {
+        return Ok(None);
+    }
+    git(&["show", &format!("{rev}:{}", crate::BRIEF_PATH)]).map(Some) // BDQ_READ_CONSIDERED="git show of the brief, no bead store"
+}
+
+/// Whether the brief selects a tip, judged or not. A read that fails counts as selected.
+pub fn selects(
+    brief_at_tip: Result<Option<String>, String>,
+    changed: impl FnOnce() -> Option<Vec<String>>,
+) -> bool {
+    match brief_at_tip {
+        Ok(None) => false,
+        Ok(Some(text)) => changed().is_none_or(|c| select(&text, &c).is_some()),
+        Err(_) => true,
+    }
+}
+
 /// `None` when `changed` touches nothing the brief lists.
 pub fn select(brief_text: &str, changed: &[String]) -> Option<Selection> {
     let listed = brief::listed(brief_text);
@@ -67,11 +91,7 @@ pub fn select(brief_text: &str, changed: &[String]) -> Option<Selection> {
     let screens = surfaces
         .iter()
         .filter(|s| s.page.is_some())
-        .filter(|s| {
-            s.paths
-                .iter()
-                .any(|p| changed.iter().any(|c| under(p, c)))
-        })
+        .filter(|s| s.paths.iter().any(|p| changed.iter().any(|c| under(p, c))))
         .map(|s| ChangedScreen {
             name: s.name.clone(),
             siblings: surfaces
@@ -91,26 +111,23 @@ pub fn select(brief_text: &str, changed: &[String]) -> Option<Selection> {
     Some(Selection { path, screens })
 }
 
-/// Why the captured screens do not carry a verdict on `selection`, if they do not.
+/// Why the captured screens do not carry a verdict on `selection`, if they do not: each changed
+/// screen needs itself and, where the brief names any, one of its siblings.
 pub fn uncaptured(selection: &Selection, captured: &[String]) -> Option<String> {
     let has = |n: &String| captured.iter().any(|c| c.eq_ignore_ascii_case(n));
     selection.screens.iter().find_map(|s| {
-        let wanted: Vec<&String> = if s.siblings.is_empty() {
-            vec![&s.name]
+        let missing = if !has(&s.name) {
+            format!("\"{}\"", s.name)
+        } else if !s.siblings.is_empty() && !s.siblings.iter().any(has) {
+            let quoted: Vec<String> = s.siblings.iter().map(|n| format!("\"{n}\"")).collect();
+            quoted.join(" or ")
         } else {
-            s.siblings.iter().collect()
+            return None;
         };
-        (!wanted.iter().any(|n| has(n))).then(|| {
-            format!(
-                "\"{}\" changed and no capture of {} is recorded at this tip",
-                s.name,
-                wanted
-                    .iter()
-                    .map(|n| format!("\"{n}\""))
-                    .collect::<Vec<_>>()
-                    .join(" or ")
-            )
-        })
+        Some(format!(
+            "\"{}\" changed and no capture of {missing} is recorded at this tip",
+            s.name
+        ))
     })
 }
 
@@ -257,18 +274,23 @@ mod tests {
         for p in ["web/cards.rs", "lib/id.rs", "cli/main.rs"] {
             assert_eq!(select(BRIEF, &changed(&["x", p])).unwrap().path, p);
         }
-        assert_eq!(select(BRIEF, &changed(&["clip/main.rs", "README.md"])), None);
+        assert_eq!(
+            select(BRIEF, &changed(&["clip/main.rs", "README.md"])),
+            None
+        );
     }
 
-    #[test_id(tduboqb)]
+    #[test_id(tlqsu0m)]
     #[test]
-    fn a_screen_change_needs_a_capture_of_a_sibling_the_brief_names() {
+    fn a_screen_change_needs_captures_of_itself_and_of_a_sibling_the_brief_names() {
         let s = select(BRIEF, &changed(&["web/cards.rs"])).unwrap();
         assert_eq!(s.screens.len(), 1);
         assert_eq!(s.screens[0].siblings, ["Decks"]);
         let own = changed(&["Cards"]);
         assert!(uncaptured(&s, &own).unwrap().contains("\"Decks\""));
-        assert_eq!(uncaptured(&s, &changed(&["decks"])), None);
+        let sibling = changed(&["decks"]);
+        assert!(uncaptured(&s, &sibling).unwrap().contains("\"Cards\""));
+        assert_eq!(uncaptured(&s, &changed(&["cards", "decks"])), None);
         let lone = select(BRIEF, &changed(&["web/decks.rs"])).unwrap();
         assert!(uncaptured(&lone, &[]).is_some());
         assert_eq!(uncaptured(&lone, &changed(&["Decks"])), None);
@@ -294,7 +316,13 @@ mod tests {
     fn a_read_that_fails_admits_nothing() {
         let all = || Ok(changed(&["web/cards.rs"]));
         assert!(admit("t", Err("git".into()), all, || Ok(vec![])).is_err());
-        assert!(admit("t", Ok(Some(BRIEF.into())), || Err("git".into()), || Ok(vec![])).is_err());
+        assert!(admit(
+            "t",
+            Ok(Some(BRIEF.into())),
+            || Err("git".into()),
+            || Ok(vec![])
+        )
+        .is_err());
         assert!(admit("t", Ok(Some(BRIEF.into())), all, || Err("lc".into())).is_err());
         assert_eq!(
             admit("t", Ok(None), all, || Err("unread".into())),

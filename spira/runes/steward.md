@@ -50,7 +50,7 @@ land. You read the request, the brief and the diff, never the builder's account 
 verdict is **fits** or **return**, binds that tip, and is given under the item's title.
 
 When a screen changed, capture it beside its siblings first with the `steward look` command
-`show` prints; a verdict with no recorded sibling capture at the tip is refused. Compare them as
+`show` prints; a verdict is refused unless the changed screen and a sibling were captured at the tip. Compare them as
 a user would meet them. Read the diff too for shared code the brief names and the change goes
 around. For Spira itself, read the diff against the tenets and the item's `## Fits with` section.
 

@@ -32,6 +32,17 @@ pub struct Standing {
     pub awaits: bool,
 }
 
+/// The newest applied `Submit` of an `ops-bead` timeline.
+pub(crate) fn last_submit(timeline: &str) -> Option<i64> {
+    let timeline: serde_json::Value = serde_json::from_str(timeline).ok()?;
+    timeline["events"]
+        .as_array()?
+        .iter()
+        .filter(|e| e["event"] == "Submit" && e["applied"] == "1")
+        .filter_map(|e| e["at"].as_str()?.parse().ok())
+        .max()
+}
+
 /// What the broker reads and writes for the steward.
 pub trait World {
     fn row(&self, id: &str) -> Result<Row, String>;
@@ -44,6 +55,8 @@ pub trait World {
     fn record(&mut self, item: &str, kind: FactKind, cause: &str) -> Result<(), String>;
     fn captured(&self, item: &str, tip: &str) -> Result<Vec<String>, String>;
     fn standing(&self, item: &str) -> Result<Standing, String>;
+    /// When the item was last submitted, if its history says.
+    fn submitted_at(&self, item: &str) -> Option<i64>;
     fn send_back(&mut self, item: &str, tip: &str, why: &str) -> Result<(), String>;
     fn is_home(&self, repo: &str) -> Result<bool, String>;
     fn file(
@@ -595,6 +608,13 @@ impl World for Live {
         })
     }
 
+    fn submitted_at(&self, item: &str) -> Option<i64> {
+        match crate::plane::call(&["ops-bead".to_string(), item.to_string()]) {
+            (0, timeline) => last_submit(&timeline),
+            _ => None,
+        }
+    }
+
     fn send_back(&mut self, item: &str, tip: &str, why: &str) -> Result<(), String> {
         match crate::plane::apply(item, steward::RUNE, return_event(tip, why)) {
             (0, _) => Ok(()),
@@ -700,6 +720,7 @@ mod tests {
         facts: spira_config::change_pass::Facts,
         captured: Vec<String>,
         standing: Option<Standing>,
+        submitted: Option<i64>,
         sent_back: Vec<(String, String)>,
     }
 
@@ -770,6 +791,9 @@ mod tests {
         }
         fn standing(&self, _: &str) -> Result<Standing, String> {
             self.standing.clone().ok_or_else(|| "no row".to_string())
+        }
+        fn submitted_at(&self, _: &str) -> Option<i64> {
+            self.submitted
         }
         fn send_back(&mut self, item: &str, _: &str, why: &str) -> Result<(), String> {
             self.sent_back.push((item.into(), why.into()));
@@ -1069,6 +1093,15 @@ mod tests {
     }
 
     const RETURNS: [&str; 5] = ["Draw", "return", "--quote", "draw_cards_by_hand", "-"];
+
+    #[test_id(tcryf1p)]
+    #[test]
+    fn a_verdicts_time_counts_from_the_items_submit_not_the_passes_filing() {
+        let mut w = submitted(&["lib/draw.rs"]);
+        w.submitted = Some(10);
+        say(&mut w, "sp-pass", &["Draw", "fits"], None).unwrap();
+        assert_eq!(w.counted[0].seconds, 150);
+    }
 
     #[test_id(tb951x8)]
     #[test]

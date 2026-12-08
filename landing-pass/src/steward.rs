@@ -21,15 +21,11 @@ fn forked(git: &dyn Git, repo: &Path, base: &str, tip: &str) -> String {
         .unwrap_or_else(|| base.to_string())
 }
 
-/// Whether the brief selects `tip`, judged or not. A read that fails counts as selected.
+/// [`change_pass::selects`] of `tip` since it forked from `base`.
 pub fn selected(git: &dyn Git, repo: &Path, base: &str, tip: &str) -> bool {
-    match git.brief_at(repo, tip) {
-        Ok(None) => false,
-        Ok(Some(brief)) => git
-            .changed_paths(repo, &forked(git, repo, base, tip), tip)
-            .is_none_or(|changed| change_pass::select(&brief, &changed).is_some()),
-        Err(_) => true,
-    }
+    change_pass::selects(git.brief_at(repo, tip), || {
+        git.changed_paths(repo, &forked(git, repo, base, tip), tip)
+    })
 }
 
 /// `Ok` when the tip may land; `Err` is why it may not.
@@ -74,6 +70,8 @@ pub fn follow(lc: &dyn Lc, id: &str, tip: &str, log: &dyn Fn(&str)) {
         Ok(())
     });
     if let Err(e) = moved {
-        log(&format!("{id}: its row was not moved to {tip}, so no pass reads it: {e}"));
+        log(&format!(
+            "{id}: its row was not moved to {tip}, so no pass reads it: {e}"
+        ));
     }
 }

@@ -158,7 +158,9 @@ impl Lc for RealLc {
 
     fn steward_facts(&self, id: &str) -> Result<spira_config::change_pass::Facts, String> {
         let c = client(self.client.as_ref(), self.bin.as_deref())?;
-        let kinds = spira_config::change_pass::KINDS.map(FactKind::as_str).join(",");
+        let kinds = spira_config::change_pass::KINDS
+            .map(FactKind::as_str)
+            .join(",");
         let (rc, so, se) = run(&c, &["fact", "list", "--ids", id, "--kinds", &kinds]);
         if rc != 0 {
             return Err(format!(

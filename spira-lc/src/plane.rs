@@ -287,6 +287,38 @@ mod tests {
         }
     }
 
+    #[test_id(tj6cwa5)]
+    #[test]
+    fn an_items_history_says_when_it_was_submitted() {
+        let s = store();
+        s.create("sp-x", None, None, 100, &Request::new("c1", "test", "t"))
+            .unwrap();
+        let p: Plane<'_, MemBackend> = Plane(&s);
+        let timeline = || crate::ops::bead_timeline(&s, "sp-x").1;
+        assert_eq!(crate::steward_pass::last_submit(&timeline()), None);
+        let before = crate::db::now_epoch();
+        for step in [
+            BeadEventKind::Claim {
+                holder: "dwarf-1".into(),
+                lease_until: before + 3_600,
+                stack: Stack::new(),
+                stack_depth: 0,
+                stack_max_depth: 4,
+                persona: None,
+                directed: None,
+                account: None,
+            },
+            BeadEventKind::Submit {
+                tip: "0123456789abcdef0123456789abcdef01234567".into(),
+            },
+        ] {
+            let (rc, out) = p.apply("sp-x", "dwarf-1", &step);
+            assert_eq!(rc, 0, "{out}");
+        }
+        let at = crate::steward_pass::last_submit(&timeline()).expect("a submit time");
+        assert!((before..=crate::db::now_epoch()).contains(&at), "{at}");
+    }
+
     #[test_id(tnkbd9b)]
     #[test]
     fn no_record_on_the_store_is_no_row_and_an_event_on_it_is_not_applied() {

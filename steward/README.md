@@ -52,8 +52,8 @@ A submitted tip whose diff touches a file the brief at that tip lists under Surf
 in every land mode, only on a fits at that tip (`spira_config::change_pass`; the queue and the landing pass
 both ask it). The runtime's `steward-change` task files the pass at submit, with the item's request, brief,
 diff and branch and no note of the builder's. `work verdict` records fits or return as a fact bound to the
-tip; a return sends the item to REWORK with the citation as a note; a change to a screen is refused without
-a recorded sibling capture. A tip with no verdict by `SPIRA_STEWARD_DEADLINE_SECS` is a retained condition
+tip; a return sends the item to REWORK with the citation as a note; a change to a screen is refused unless
+that screen and a sibling were captured at the tip. A tip with no verdict by `SPIRA_STEWARD_DEADLINE_SECS` is a retained condition
 on `watch/steward-change/<item>`. An express item, or a break-glass landing, is never held: its pass is
 filed once it has landed. Neither path rebases a selected tip while it still merges.
 

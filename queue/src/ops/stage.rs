@@ -819,7 +819,8 @@ pub fn promote(w: &World, by: &str, repo: Option<&str>) -> i32 {
         };
 
         let staged_members = kv.members();
-        let (admitted, blocked_by, skips, provisional) = admit(w, &c, &path, by, staged_members.clone());
+        let (admitted, blocked_by, skips, provisional) =
+            admit(w, &c, &path, by, staged_members.clone());
         let tips_kept = admitted.len() == staged_members.len()
             && admitted.iter().all(|a| {
                 staged_members

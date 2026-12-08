@@ -219,39 +219,22 @@ pub fn filing(title: &str, repo: &str, priority: u8) -> Vec<String> {
 
 /// `<checkout>`'s brief at `land_ref`, `None` when that tree holds none.
 pub fn brief_in(checkout: &Path, land_ref: &str) -> Result<Option<String>, String> {
-    let git = |args: &[&str]| {
-        spira_config::bounded::bounded("git")
+    spira_config::change_pass::read_brief(land_ref, |args| {
+        let out = spira_config::bounded::bounded("git")
             .arg("-C")
             .arg(checkout)
             .args(args)
             .output()
-            .map_err(|e| format!("git {args:?}: {e}"))
-    };
-    let listed = git(&[
-        "ls-tree",
-        "--name-only",
-        land_ref,
-        "--",
-        spira_config::BRIEF_PATH,
-    ])?;
-    if !listed.status.success() {
-        return Err(format!(
-            "cannot read {land_ref} of {}: {}",
-            checkout.display(),
-            String::from_utf8_lossy(&listed.stderr).trim()
-        ));
-    }
-    if listed.stdout.is_empty() {
-        return Ok(None);
-    }
-    let shown = git(&["show", &format!("{land_ref}:{}", spira_config::BRIEF_PATH)])?; // BDQ_READ_CONSIDERED="git show of the brief, no bead store"
-    if !shown.status.success() {
-        return Err(format!(
-            "cannot read the brief at {land_ref}: {}",
-            String::from_utf8_lossy(&shown.stderr).trim()
-        ));
-    }
-    Ok(Some(String::from_utf8_lossy(&shown.stdout).into_owned()))
+            .map_err(|e| format!("git {args:?}: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "cannot read the brief at {land_ref} of {}: {}",
+                checkout.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    })
 }
 
 /// A mapped repository's checkout and landing ref; `None` when it has no checkout, so no

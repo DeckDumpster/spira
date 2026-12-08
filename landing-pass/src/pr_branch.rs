@@ -126,10 +126,8 @@ pub fn run(
         crate::steward::admit(c.git, c.lc, &ask, c.log)
     };
     let asked = c.git.rev_parse(repo, br).unwrap_or_default();
-    let as_it_is = !matches!(
-        admission(&asked),
-        Ok(Passed::Unselected | Passed::Skipped)
-    ) && c.tools.forge_pr_mergeability(repo, br).as_deref() != Some("DIRTY");
+    let as_it_is = !matches!(admission(&asked), Ok(Passed::Unselected | Passed::Skipped))
+        && c.tools.forge_pr_mergeability(repo, br).as_deref() != Some("DIRTY");
     let rb = if as_it_is {
         Rebase {
             ok: true,

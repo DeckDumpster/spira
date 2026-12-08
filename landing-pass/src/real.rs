@@ -1447,14 +1447,11 @@ impl Git for RealGit {
         git_out(c).map(|s| s.lines().map(str::to_string).collect())
     }
     fn brief_at(&self, repo: &Path, rev: &str) -> Result<Option<String>, String> {
-        let mut ls = git(repo);
-        ls.args(["ls-tree", "--name-only", rev, "--", spira_config::BRIEF_PATH]);
-        if git_out(ls).ok_or("git ls-tree")?.trim().is_empty() {
-            return Ok(None);
-        }
-        let mut show = git(repo);
-        show.args(["show", &format!("{rev}:{}", spira_config::BRIEF_PATH)]);
-        git_out(show).map(Some).ok_or_else(|| "git show".into())
+        spira_config::change_pass::read_brief(rev, |args| {
+            let mut c = git(repo);
+            c.args(args);
+            git_out(c).ok_or_else(|| format!("git {}", args[0]))
+        })
     }
     fn log_subjects(&self, repo: &Path, range: &str, paths: &[&str]) -> Option<String> {
         let mut c = git(repo);
