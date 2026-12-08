@@ -23,7 +23,7 @@ pub use ports::tally::{
 
 pub const CALL_TIMEOUT_SECS: &str = "5";
 
-const EXIT_DEADLINE: i32 = 124;
+pub const EXIT_DEADLINE: i32 = 124;
 const EXIT_BAD_DEADLINE: i32 = 125;
 const EXIT_NOT_EXECUTABLE: i32 = 126;
 const EXIT_NOT_FOUND: i32 = 127;

@@ -3,7 +3,7 @@
 //! `rerun-<side>`, a FIFO: the open wakes the gate, and end of file is the end of the rerun.
 
 use crate::ports::{Call, FlipAsk, FlipCall, FlipJudged, JudgeAsk, Judged, Side};
-use spira_config::bounded::{bounded_for, BoundedChild};
+use spira_config::bounded::{bounded_for, BoundedChild, EXIT_DEADLINE};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -12,13 +12,11 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
 
 pub const PROMPT: &str = include_str!("../../spira/runes/gate-judge.md");
 pub const FLIP_PROMPT: &str = include_str!("../../spira/runes/gate-flip-judge.md");
 const EVIDENCE_MAX: usize = 6000;
-/// The exit status a bounded child has when its deadline killed it.
-const EXIT_DEADLINE: i32 = 124;
-
 /// The tools the judge may run: reads, and the cat of its own two rerun requests.
 pub fn allowed_tools(dir: &Path) -> String {
     let d = dir.display();
@@ -228,7 +226,7 @@ pub fn ask(agent: &str, model: &str, scratch: &Path, ask: &JudgeAsk) -> Result<J
         PROMPT,
         scratch,
         &key,
-        ask.deadline_secs,
+        Duration::from_secs(ask.deadline_secs),
         ask.rerun,
         |dir| input(ask, dir),
     )?)
@@ -252,7 +250,7 @@ pub fn ask_flip(
         FLIP_PROMPT,
         scratch,
         &key,
-        ask.deadline_secs,
+        Duration::from_secs(ask.deadline_secs),
         ask.rerun,
         |dir| flip_input(ask, dir),
     )?)
@@ -273,7 +271,7 @@ fn session(
     prompt: &str,
     scratch: &Path,
     key: &str,
-    deadline_secs: u64,
+    deadline: Duration,
     rerun: &dyn Fn(Side) -> String,
     body: impl FnOnce(&Path) -> String,
 ) -> Result<String, String> {
@@ -284,9 +282,10 @@ fn session(
         let path = request(&dir, side);
         mkfifo(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     }
-    let call_ms = (deadline_secs * 1000).to_string();
+    let secs = deadline.as_secs_f64();
+    let call_ms = deadline.as_millis().to_string();
     // The watchdog takes the whole tree: a waiting call need not be in the agent's process group.
-    let mut child = bounded_for(agent, &deadline_secs.to_string())
+    let mut child = bounded_for(agent, &secs.to_string())
         .kill_tree()
         .env("BASH_DEFAULT_TIMEOUT_MS", &call_ms)
         .env("BASH_MAX_TIMEOUT_MS", &call_ms)
@@ -324,7 +323,7 @@ fn session(
     let _ = std::fs::remove_dir_all(&dir);
     let st = status.ok_or("the judge session could not be waited for")?;
     if st.code() == Some(EXIT_DEADLINE) {
-        return Err(format!("the judge missed its {deadline_secs}s deadline"));
+        return Err(format!("the judge missed its {secs}s deadline"));
     }
     if !st.success() {
         return Err(format!("the judge session failed ({st}): {}", err.trim()));
@@ -333,6 +332,8 @@ fn session(
 }
 
 #[cfg(test)]
+// Exception to law-a-unit-test-calls-no-binary: running the agent is the code under test, so the
+// session tests spawn a stand-in script.
 mod tests {
     use super::*;
 
@@ -508,28 +509,50 @@ mod tests {
         let marker = dir.path().join("finished");
         let alive = dir.path().join("alive");
         mkfifo(&alive).unwrap();
+        // The call is in a session of its own, as the agent's tool calls may be, and holds `alive`.
         testkit::write_exe(
             &agent,
             &format!(
-                "#!/bin/sh\nd=$(sed -n 's/^DIR = //p')\nexec 9>{}\ncat \"$d/rerun-base\"\ntouch {}\n",
+                "#!/bin/sh\nd=$(sed -n 's/^DIR = //p')\nexec 9<>{}\nsetsid -w cat \"$d/rerun-base\"\ntouch {}\n",
                 alive.display(),
                 marker.display()
             ),
         );
-        // Returns only once every process of the session, its waiting call included, is gone.
+        let released = std::cell::Cell::new(false);
         let rerun = |_: Side| {
-            std::fs::read_to_string(&alive).unwrap();
+            released.set(hung_up_within(&alive, 5000));
             "too late".to_string()
         };
-        let e = ask(
+        let e = session(
             agent.to_str().unwrap(),
             "m",
+            PROMPT,
             &dir.path().join("scratch"),
-            &ask_with(&rerun, 1),
+            "k",
+            Duration::from_millis(500),
+            &rerun,
+            |d| format!("DIR = {}\n", d.display()),
         )
         .unwrap_err();
-        assert!(e.contains("missed its 1s deadline"), "{e}");
+        assert!(e.contains("missed its 0.5s deadline"), "{e}");
+        assert!(released.get(), "the waiting call outlived the deadline");
         assert!(!marker.exists());
+    }
+
+    /// Whether every writer of the FIFO at `path` is gone within `ms`.
+    fn hung_up_within(path: &Path, ms: i32) -> bool {
+        use std::os::fd::AsRawFd;
+        let f = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+            .unwrap();
+        let mut p = libc::pollfd {
+            fd: f.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        unsafe { libc::poll(&mut p, 1, ms) == 1 }
     }
 
     #[test_id(tmnhv6t)]
@@ -539,7 +562,7 @@ mod tests {
         let agent = dir.path().join("agent");
         testkit::write_exe(
             &agent,
-            "#!/bin/sh\nd=$(sed -n 's/^DIR = //p')\na=$(cat \"$d/rerun-base\")\nb=$(cat \"$d/rerun-base\")\nprintf '{\"result\":\"%s %s %s %s\\\\nVERDICT: flaky\"}' \"$a\" \"$b\" \"$BASH_DEFAULT_TIMEOUT_MS\" \"$BASH_MAX_TIMEOUT_MS\"\n",
+            "#!/bin/sh\nd=$(sed -n 's/^DIR = //p')\na=$(cat \"$d/rerun-base\")\nb=$(cat \"$d/rerun-base\")\nprintf '{\"result\":\"%s %s %s %s\\\\nVERDICT: flaky\"}' \"$a\" \"$b\" \"$BASH_DEFAULT_TIMEOUT_MS\" \"$BASH_MAX_TIMEOUT_MS $CLAUDE_CODE_DISABLE_BACKGROUND_TASKS\"\n",
         );
         let runs = std::cell::Cell::new(0);
         let rerun = |_: Side| {
@@ -553,7 +576,7 @@ mod tests {
             &ask_with(&rerun, 60),
         )
         .unwrap();
-        assert_eq!(got.evidence, "run-1 run-2 60000 60000");
+        assert_eq!(got.evidence, "run-1 run-2 60000 60000 1");
     }
 
     #[test_id(tunsakn)]
