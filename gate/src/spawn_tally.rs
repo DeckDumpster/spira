@@ -171,7 +171,7 @@ pub fn judge(rc: Option<i32>, stdout: &str, stderr: &str, crates: usize) -> Verd
         rc.map_or("killed".to_string(), |c| format!("rc={c}"))
     )];
     lines.append(&mut errors);
-    lines.extend(stderr.lines().map(String::from));
+    lines.extend(crate::rebuilt::quiet(stderr).lines().map(String::from));
     Verdict {
         rc: if unjudged {
             crate::engine::NOVERDICT
@@ -238,6 +238,8 @@ fn clippy(tree: &Path, conf: &Path, target: &Path, scope: &[String]) -> Command 
         .args(scope.iter().flat_map(|c| ["-p", c.as_str()]))
         .args([
             "--message-format=json",
+            // Only a verbose cargo says why it rebuilt ([`crate::rebuilt`]).
+            "--verbose",
             "--",
             "-A",
             "clippy::all",
@@ -293,18 +295,32 @@ fn check(tree: &Path, base: &str) -> Result<Verdict, String> {
     let target = callers.join(TARGET);
     crate::units::forget_unlinted(&target, "spira-linted", &scope)
         .map_err(|e| format!("{}: {e}", target.display()))?;
+    let began = std::time::Instant::now();
     // batch-job: a compile of the scoped crates
     let run = clippy(tree, &conf, &target, &scope)
         .counted()
         .output()
         .map_err(|e| format!("cargo clippy: {e}"))?;
     crate::units::record(&callers, &String::from_utf8_lossy(&run.stdout));
-    Ok(judge(
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    let compiled = compile_line(began.elapsed().as_secs(), &stderr);
+    let mut verdict = judge(
         run.status.code(),
         &String::from_utf8_lossy(&run.stdout),
-        &String::from_utf8_lossy(&run.stderr),
+        &stderr,
         scope.len(),
-    ))
+    );
+    verdict.lines.insert(0, compiled);
+    Ok(verdict)
+}
+
+/// What the gate reads to explain this step's compile in a kept build directory.
+fn compile_line(secs: u64, stderr: &str) -> String {
+    format!(
+        "{} {FENCE} secs={secs} units={}",
+        crate::rebuilt::MARK,
+        crate::rebuilt::groups(stderr)
+    )
 }
 
 /// A toolchain with no clippy judged nothing, and the branch is not what is at fault.
@@ -486,7 +502,7 @@ mod tests {
             &["a".into(), "b".into()],
         );
         let args: Vec<&str> = cmd.get_args().filter_map(|a| a.to_str()).collect();
-        assert_eq!(args.join(" "), "clippy --locked --no-deps --lib -p a -p b --message-format=json -- -A clippy::all -W clippy::disallowed_methods");
+        assert_eq!(args.join(" "), "clippy --locked --no-deps --lib -p a -p b --message-format=json --verbose -- -A clippy::all -W clippy::disallowed_methods");
         let env: Vec<_> = cmd.get_envs().collect();
         assert_eq!(
             env,

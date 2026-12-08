@@ -163,3 +163,35 @@ fn a_start_in_an_unchanged_library_is_still_refused_by_a_second_tally() {
     assert!(again.contains("linked/src/lib.rs:2"), "{again}");
     assert_eq!(compiled, Vec::<String>::new(), "{again}");
 }
+
+#[test_id(tq0zb23)]
+#[test]
+fn the_tally_says_what_clippy_rebuilt_in_cargos_own_words() {
+    let f = fixture("tally-why", "pub fn one() -> u32 {\n    1\n}\n");
+    let (first, said, _) = tally(&f);
+    assert_eq!(first, 0, "{said}");
+    // Cargo reads a source as changed by its mtime, which this puts past the first build's.
+    let lib = f.repo.join("linked/src/lib.rs");
+    write(
+        &f.repo,
+        "linked/src/lib.rs",
+        "pub fn two() -> u32 {\n    2\n}\n",
+    );
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    std::fs::File::options()
+        .append(true)
+        .open(lib)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    git(&f.repo, &["commit", "-q", "-am", "change"]);
+
+    let (second, again, _) = tally(&f);
+
+    assert_eq!(second, 0, "{again}");
+    assert!(
+        again.contains("gate-compile spawn-tally secs=")
+            && again.contains("the_file_`linked/src/lib.rs`_has_changed=linked"),
+        "{again}"
+    );
+}

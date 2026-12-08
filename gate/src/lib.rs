@@ -29,6 +29,7 @@ pub mod parse;
 pub mod ports;
 pub mod publish;
 pub mod real;
+pub mod rebuilt;
 pub mod redcache;
 pub mod section;
 pub mod spawn_tally;

@@ -422,6 +422,7 @@ lc_retry_budget_ms = 1500
 slow_query_ms = 1000
 ops_sweep_keep_days = 1
 gate_builder_dir_wait_secs = 120
+gate_rebuild_explain_secs = 60
 gate_lock_wait = "0"
 gate_timeout = "2700"
 gate_worker = 1
