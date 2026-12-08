@@ -137,7 +137,16 @@ impl Pack<'_> {
             s.batch, s.pass, s.suite
         );
         if let Some(t) = &s.tree {
-            out.push_str(&format!("Pass tree (run the mend's checks here): {t}\n\n"));
+            out.push_str(&format!("Pass tree (the round's merged tree): {t}\n\n"));
+        }
+        out.push_str("## Check of a mend\n\n");
+        match crate::probe::check_command(&s.output) {
+            Some(c) => out.push_str(&format!(
+                "One run of the tests this red names. Run it in your worktree with the mended tip checked out:\n\n    {c}\n\n"
+            )),
+            None => out.push_str(
+                "The output names no failing test: run `work test -p <crate>` for each crate the mend touched.\n\n",
+            ),
         }
         out.push_str(
             "Input, not a verdict: disagree with any of it.\n\n## Suite output (tail)\n\n```\n",
@@ -244,7 +253,7 @@ mod tests {
         }
         .render();
         assert!(
-            text.contains("Pass tree (run the mend's checks here): pass/tree"),
+            text.contains("Pass tree (the round's merged tree): pass/tree"),
             "{text}"
         );
     }

@@ -15,7 +15,7 @@ suite, repository, base, the suite's output, the built tree and the member beads
 | Verb | What it does |
 |---|---|
 | `start <spec>` | Picks up the mending row for this suite with a deadline. |
-| `pack <spec>` | Prints the evidence pack: the tail of the suite output, each member with the files it changed and its diff, environment-signature hits, the output of `paths` and `attribution` (not recorded on the failure), and each member's bead. |
+| `pack <spec>` | Prints the evidence pack: the one `work test` run that checks a mend (the failing tests the output names, with their targets), the tail of the suite output, each member with the files it changed and its diff, environment-signature hits, the output of `paths` and `attribution` (not recorded on the failure), and each member's bead. |
 | `diff <spec> <bead>` | Prints one member's diff against the base. |
 | `bead <id>` | Prints a bead's text, comments, history and any design it names in the wiki. |
 | `members`, `failures`, `passes`, `verdicts`, `landing` | Read-only views: round members, open mending rows, earlier passes, recorded verdicts, the base's recent commits. |

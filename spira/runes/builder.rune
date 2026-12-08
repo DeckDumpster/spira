@@ -124,5 +124,5 @@ RUNE_STATIC_PROMPT=1
 # THE ONE BUILD DIRECTORY (sp-ke0uk8): the builder compiles, so each session leases an owned
 # cargo target under SPIRA_DWARF_BUILD_BASE for its whole bead — the agent's cargo, testenv's
 # unit run and `work checks` all build there. A rune without this flag compiles nothing and
-# leases nothing (ops, warden, mender and the batcher took the old cold slot without one).
+# leases nothing (ops, warden and the batcher took the old cold slot without one).
 RUNE_BUILDS=1

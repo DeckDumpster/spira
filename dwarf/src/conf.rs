@@ -32,6 +32,8 @@ pub struct Rune {
     /// RUNE_BUILDS=1: the persona compiles, so each session leases an owned build directory
     /// (sp-ke0uk8). Every other rune leases none.
     pub builds: bool,
+    /// RUNE_REACTIVE=1: called by an event and over the party's limits.
+    pub reactive: bool,
     /// RUNE_ENV: the extra variables this rune's model environment carries.
     pub env: Vec<String>,
     pub requires_build_spec: bool,
@@ -74,6 +76,7 @@ impl Rune {
             groom_escalation_check: get(v, "RUNE_GROOM_ESCALATION_CHECK") == Some("1"),
             graph_only: get(v, "RUNE_GRAPH_ONLY") == Some("1"),
             builds: get(v, "RUNE_BUILDS") == Some("1"),
+            reactive: get(v, "RUNE_REACTIVE") == Some("1"),
             env: get(v, "RUNE_ENV")
                 .map(|e| {
                     e.split(',')

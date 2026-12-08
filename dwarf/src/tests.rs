@@ -1819,6 +1819,103 @@ pub(crate) mod verdict_run {
         assert!(work.path().join("builds/removed/1").is_dir(), "{lines:?}");
     }
 
+    /// A session of the shipped mender rune beside one idle warm folder of its repository, with
+    /// `others` more folders leased under a ceiling of 1: the log, and the target it built in.
+    fn mender_session(others: usize) -> (Vec<String>, Option<String>) {
+        use spira_config::build_dir as bd;
+        let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
+        let work = testkit::TempDir::new("dwarf-mender-lease");
+        let w = work.path().to_path_buf();
+        let base = w.join("builds");
+        let lease = |who: &str| {
+            let bases = std::slice::from_ref(&base);
+            bd::lease_for(bases, who, "spira", 9, bd::HolderKind::Hand).unwrap()
+        };
+        let held: Vec<_> = (0..others).map(|_| lease("sp-held")).collect();
+        let previous = lease("sp-prev");
+        std::fs::write(previous.dir().join(".rustc_info.json"), "{}").unwrap();
+        previous.release();
+        let toml = spira_config::process::fixture_toml(
+            &w,
+            &[("SPIRA_DWARF_BUILD_FOLDERS_PER_REPO", "1")],
+        );
+        let shipped = testkit::manifest_dir().join("../spira");
+        let rune_vars: BTreeMap<String, String> = ["RUNE_BUILDS", "RUNE_REACTIVE"]
+            .iter()
+            .map(|k| {
+                let v = spira_config::runes::rune_get(&shipped, "mender", k, "");
+                (k.to_string(), v)
+            })
+            .collect();
+        let cap = Capture(Default::default());
+        let sink = Mute::default();
+        let mut vars = super::complete_vars();
+        vars.insert("SPIRA_TOML".into(), toml.display().to_string());
+        vars.insert("SPIRA_REPO".into(), "shared".into());
+        vars.insert("SPIRA_RUN".into(), "run/spira".into());
+        vars.insert("SPIRA_DWARF_BUILD_BASE".into(), base.display().to_string());
+        vars.insert("SPIRA_DWARF_BUILD_BUDGET_GIB".into(), "60".into());
+        let _env = testkit::env(&[(
+            spira_config::process::TOML_ENV,
+            Some(toml.to_str().unwrap()),
+        )]);
+        let cwd = std::env::current_dir().unwrap();
+        let res = spira_config::process::with_fresh(|| {
+            with_run_launching(
+                vars,
+                &NoBd,
+                Dirty(vec![]),
+                &Lc,
+                &|| 0,
+                &Seams(Default::default()),
+                &sink,
+                &cap,
+                "",
+                |r| {
+                    r.rune = Rune::from_vars("mender", &rune_vars);
+                    r.s.logf = Some(w.join("log"));
+                    r.s.repo_name = "spira".into();
+                    let bin = w.join("model-bin");
+                    std::fs::create_dir_all(&bin).unwrap();
+                    testkit::write_exe(bin.join("work"), "#!/bin/sh\n");
+                    r.d.env.set(
+                        spira_config::release_env::MODEL_BIN_OVERRIDE_ENV,
+                        &bin.display().to_string(),
+                    );
+                    r.session(&w).map_err(|a| format!("{a:?}"))
+                },
+            )
+        })
+        .unwrap();
+        std::env::set_current_dir(cwd).unwrap();
+        res.unwrap();
+        drop(held);
+        let target = cap.0.lock().unwrap()[0].get("CARGO_TARGET_DIR").cloned();
+        let lines = sink.0.lock().unwrap().clone();
+        let target = target.map(|t| t.replace(&format!("{}/", base.display()), ""));
+        (lines, target)
+    }
+
+    #[test_id(thzirk0)]
+    #[test]
+    fn a_mender_session_takes_the_repositorys_idle_warm_build_directory() {
+        let (lines, target) = mender_session(0);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("build directory ") && l.ends_with("— warm")),
+            "{lines:?}"
+        );
+        assert_eq!(target.as_deref(), Some("spira/1"), "{lines:?}");
+    }
+
+    #[test_id(t99rlmx)]
+    #[test]
+    fn a_mender_is_never_refused_a_build_directory_by_the_ceiling() {
+        let (lines, target) = mender_session(1);
+        assert_eq!(target.as_deref(), Some("spira/2"), "{lines:?}");
+    }
+
     fn session_env_of(builds: bool) -> BTreeMap<String, String> {
         session_launch(builds, &[], Some("run/spira")).unwrap()
     }

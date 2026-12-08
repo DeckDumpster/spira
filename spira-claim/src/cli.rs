@@ -978,9 +978,10 @@ fn rune_exclude_str(
 }
 
 /// The `repo:<name>` of each repository with no build folder left to lease, for a rune that
-/// leases one; empty for any other. `Err` is never "none is full".
+/// leases one under the ceiling; empty for any other. `Err` is never "none is full".
 fn full_repo_labels(env: &Env, home: &std::path::Path, me: &str) -> Result<Vec<String>, String> {
-    if spira_config::runes::rune_get(home, me, "RUNE_BUILDS", "0") != "1" {
+    let flag = |var| spira_config::runes::rune_get(home, me, var, "0") == "1";
+    if !flag("RUNE_BUILDS") || flag("RUNE_REACTIVE") {
         return Ok(Vec::new());
     }
     let uncounted = |why: String| format!("{me}: build folders cannot be counted: {why}");
