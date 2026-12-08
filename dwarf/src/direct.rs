@@ -572,7 +572,7 @@ mod tests {
             "--setenv=PATH=r/bin",
             "--setenv=HOME=h",
             "--setenv=SPIRA_TOML=c.toml",
-            "--property=TimeoutStartSec=3600",
+            "--property=CPUWeight=20",
             "--property=StandardOutput=append:o/sp-x.log",
             "--property=StandardError=append:o/sp-x.log",
         ] {

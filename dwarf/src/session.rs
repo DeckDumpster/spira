@@ -8,6 +8,7 @@
 //! `Stop`, and the main thread goes straight to teardown with rc 143 — the same outcome.
 
 use spira_config::bounded::Counted as _;
+use spira_config::compile_clock;
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
@@ -117,7 +118,8 @@ pub struct SessionSpec {
     pub log: PathBuf,
     pub cwd: PathBuf,
     pub env: BTreeMap<String, String>,
-    /// RUNE_TIMEOUT_SECONDS: killed after this, rc 124 (`timeout`'s code).
+    /// RUNE_TIMEOUT_SECONDS: killed after this much time not spent compiling, rc 124
+    /// (`timeout`'s code).
     pub timeout: Option<u64>,
     /// The world-halted stamp: while it exists, a signal waits for a turn boundary first.
     pub halted: Option<PathBuf>,
@@ -128,10 +130,51 @@ pub trait Launcher: Send + Sync {
     fn run(&self, spec: &SessionSpec, stop: &Stop) -> i32;
 }
 
+/// One line of the launcher's own in the session's log.
+fn note(log: &Path, line: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = OpenOptions::new().append(true).open(log) {
+        let _ = writeln!(f, "dwarf: {line}");
+    }
+}
+
+/// The time a session's cap is measured against, and whether a compile is running now.
+pub trait SessionClock {
+    fn now(&self) -> Duration;
+    fn compiling(&self, marks: &Path) -> bool;
+    fn pause(&self, d: Duration);
+}
+
+pub struct WallClock(Instant);
+
+impl Default for WallClock {
+    fn default() -> Self {
+        WallClock(Instant::now())
+    }
+}
+
+impl SessionClock for WallClock {
+    fn now(&self) -> Duration {
+        self.0.elapsed()
+    }
+    fn compiling(&self, marks: &Path) -> bool {
+        compile_clock::any_running(marks, &|pid| RealProcs.running_start_of(pid))
+    }
+    fn pause(&self, d: Duration) {
+        std::thread::sleep(d);
+    }
+}
+
 pub struct RealLauncher;
 
 impl Launcher for RealLauncher {
     fn run(&self, spec: &SessionSpec, stop: &Stop) -> i32 {
+        self.run_on(spec, stop, &WallClock::default())
+    }
+}
+
+impl RealLauncher {
+    pub fn run_on(&self, spec: &SessionSpec, stop: &Stop, clock: &dyn SessionClock) -> i32 {
         use std::os::unix::process::CommandExt;
         let Ok(stdin) = std::fs::File::open(&spec.stdin_file) else {
             return 1;
@@ -149,13 +192,23 @@ impl Launcher for RealLauncher {
             .stdout(out)
             .stderr(err)
             .process_group(0);
+        let marks = spec.timeout.map(|_| spec.log.with_extension("compiling"));
+        cmd.env_remove(compile_clock::DIR_ENV);
+        if let Some(marks) = &marks {
+            match std::fs::create_dir_all(marks) {
+                Ok(()) => {
+                    cmd.env(compile_clock::DIR_ENV, marks);
+                }
+                Err(e) => note(
+                    &spec.log,
+                    &format!("compile time will count against the session cap: {e}"),
+                ),
+            }
+        }
         let mut child = match cmd.counted().spawn() {
             Ok(c) => c,
             Err(e) => {
-                if let Ok(mut f) = OpenOptions::new().append(true).open(&spec.log) {
-                    use std::io::Write;
-                    let _ = writeln!(f, "dwarf: cannot start {}: {e}", spec.prog);
-                }
+                note(&spec.log, &format!("cannot start {}: {e}", spec.prog));
                 return 127;
             }
         };
@@ -163,7 +216,9 @@ impl Launcher for RealLauncher {
         if stop.signalled().is_some() {
             stop.kill_session();
         }
-        let start = Instant::now();
+        let start = clock.now();
+        let mut last = start;
+        let mut compiled = Duration::ZERO;
         let mut timed_out = false;
         let mut forwarded = false;
         let mut signalled_at: Option<Instant> = None;
@@ -173,13 +228,32 @@ impl Launcher for RealLauncher {
                 Ok(None) => {}
                 Err(_) => break 1,
             }
-            if !timed_out
-                && spec
-                    .timeout
-                    .is_some_and(|t| start.elapsed() >= Duration::from_secs(t))
-            {
-                timed_out = true;
-                stop.kill_session();
+            let now = clock.now();
+            if let Some(m) = marks.as_deref().filter(|m| clock.compiling(m)) {
+                let before = compiled.as_secs();
+                compiled += now - last;
+                if compiled.as_secs() != before {
+                    let _ = util::write_atomic(
+                        &m.join(compile_clock::COMPILED_SECS_FILE),
+                        compiled.as_secs().to_string().as_bytes(),
+                    );
+                }
+            }
+            last = now;
+            let elapsed = now - start;
+            if let Some(cap) = spec.timeout.filter(|_| !timed_out) {
+                if elapsed - compiled >= Duration::from_secs(cap) {
+                    timed_out = true;
+                    note(
+                        &spec.log,
+                        &format!(
+                            "session cap of {cap}s reached: {}s elapsed, {}s of them compiling",
+                            elapsed.as_secs(),
+                            compiled.as_secs()
+                        ),
+                    );
+                    stop.kill_session();
+                }
             }
             if !forwarded && stop.signalled().is_some() {
                 let at = *signalled_at.get_or_insert_with(Instant::now);
@@ -192,9 +266,12 @@ impl Launcher for RealLauncher {
                     stop.kill_session();
                 }
             }
-            std::thread::sleep(Duration::from_millis(100));
+            clock.pause(Duration::from_millis(100));
         };
         stop.pgid.store(0, Ordering::SeqCst);
+        if let Some(marks) = &marks {
+            let _ = std::fs::remove_dir_all(marks);
+        }
         if timed_out {
             124
         } else {

@@ -152,8 +152,8 @@ fn t5_a_full_fleet_calls_nobody_and_an_open_one_calls_the_ready_rune() {
     );
 }
 
-/// A dwarf call starts under `call_argv`'s properties: the rune's timeout as `TimeoutStartSec`,
-/// no IO class or weight, and no `ExecStopPost` re-exec.
+/// A dwarf call starts under `call_argv`'s properties: no time bound, no IO class or weight,
+/// and no `ExecStopPost` re-exec.
 #[test_id(tqbn2oy)]
 #[test]
 fn t5_a_dwarf_call_carries_call_argvs_properties() {
@@ -161,7 +161,6 @@ fn t5_a_dwarf_call_carries_call_argvs_properties() {
     assert_eq!(
         p,
         runtime::units::UnitProps {
-            start_timeout_ms: Some(3_600_000),
             cpu_weight: Some(20),
             ..Default::default()
         }

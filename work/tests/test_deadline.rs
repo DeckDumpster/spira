@@ -1,8 +1,8 @@
 #[macro_use]
 extern crate spira_test_id;
 use std::path::PathBuf;
-use testkit::gone;
 use std::process::Command;
+use testkit::gone;
 
 const SLEEP_SECS: u64 = 600;
 const HANG_SECS_UNUSED: u64 = 3333;
@@ -25,7 +25,14 @@ impl Fixture {
     fn new() -> Fixture {
         let dir = testkit::TempDir::new("work-test-deadline");
         let p = dir.path();
-        for d in ["src", "tests", "tools/test-sandbox", "marks", "target"] {
+        for d in [
+            "src",
+            "tests",
+            "tools/test-sandbox",
+            "marks",
+            "marks/compiling",
+            "target",
+        ] {
             std::fs::create_dir_all(p.join(d)).unwrap();
         }
         for f in ["runner", "cargo-config.toml"] {
@@ -56,6 +63,14 @@ impl Fixture {
         git(&["add", "-A"]);
         git(&["commit", "-q", "-m", "base"]);
         Fixture { dir }
+    }
+
+    fn marks_dir(&self) -> PathBuf {
+        self.dir.path().join("marks/compiling")
+    }
+
+    fn compile_marks(&self) -> usize {
+        std::fs::read_dir(self.marks_dir()).unwrap().count()
     }
 
     fn marked(&self, name: &str) -> bool {
@@ -111,6 +126,7 @@ impl Fixture {
             .env(spira_config::process::TOML_ENV, &toml)
             .env("SPIRA_HOME", spira_config::process::fixture_home())
             .env("CARGO_TARGET_DIR", self.dir.path().join("target"))
+            .env(spira_config::compile_clock::DIR_ENV, self.marks_dir())
             .output()
             .unwrap();
         Ran {
@@ -258,4 +274,32 @@ fn a_test_run_longer_than_the_compile_guard_is_left_to_its_own_deadline() {
         "{}",
         r.out
     );
+}
+
+#[test_id(tyzqc00)]
+#[test]
+fn a_compile_is_marked_for_the_session_clock_while_it_runs_and_not_while_tests_do() {
+    let f = Fixture::new();
+    let count = |into: &str| {
+        format!("let marks = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/marks/\"); let n = std::fs::read_dir(format!(\"{{marks}}compiling\")).unwrap().count(); std::fs::write(format!(\"{{marks}}{into}\"), n.to_string()).unwrap();")
+    };
+    std::fs::write(
+        f.dir.path().join("build.rs"),
+        format!("fn main() {{ {} }}\n", count("during_compile")),
+    )
+    .unwrap();
+    std::fs::write(
+        f.dir.path().join("src/lib.rs"),
+        format!(
+            "#[cfg(test)]\nmod t {{\n    #[test] fn looks() {{ {} }}\n}}\n",
+            count("during_test")
+        ),
+    )
+    .unwrap();
+    let r = f.work_test((30, 1, 30, 1), &["--lib"]);
+    assert_eq!(r.code, 0, "{}", r.out);
+    let seen = |name: &str| std::fs::read_to_string(f.dir.path().join("marks").join(name)).unwrap();
+    assert_eq!(seen("during_compile"), "1", "{}", r.out);
+    assert_eq!(seen("during_test"), "0", "{}", r.out);
+    assert_eq!(f.compile_marks(), 0);
 }
