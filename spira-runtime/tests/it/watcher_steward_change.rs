@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use runtime::taskrig::TaskRig;
 use runtime::RuntimeError;
+use spira_otel::metrics::{fixture::Capture, MetricsSink};
 use spira_runtime::watchers::steward_change::*;
 use spira_runtime::watchers::WATCH_PUBLISH;
 use spira_store::lc_call::LcClient;
@@ -20,10 +21,12 @@ struct Store {
     tip: String,
     facts: Vec<(String, String)>,
     filed: Vec<String>,
+    unreadable: bool,
 }
 
 struct World {
-    _dir: testkit::TempDir,
+    dir: testkit::TempDir,
+    metrics: Capture,
     store: Arc<Mutex<Store>>,
     rig: TaskRig,
     base: String,
@@ -41,6 +44,7 @@ fn answer(store: &Mutex<Store>, argv: &[String]) -> Option<String> {
         ["list", "--state", wanted] if *wanted == s.state => row(&s),
         ["list", "--state", _] => "[]".into(),
         ["list", ..] => row(&s),
+        ["content", "show", ..] if s.unreadable => return None,
         ["content", "show", ..] => {
             serde_json::json!([{ "title": "Draw", "priority": 1, "labels": ["repo:deck"] }])
                 .to_string()
@@ -117,6 +121,8 @@ fn world(changed: &str) -> World {
         })
     };
     let (observing, acting) = (door.clone(), door);
+    let metrics = Capture::start();
+    let endpoint = metrics.addr.clone();
     let rig = TaskRig::new(1, StewardChange.registration())
         .unwrap()
         .double(OBSERVE, move |input| {
@@ -125,11 +131,17 @@ fn world(changed: &str) -> World {
         })
         .double(ACT, move |input| {
             let action: Action = serde_json::from_str(input).map_err(|e| e.to_string())?;
-            looking(&acting, &|at| act(&action, at, &|_, _| {}))
+            let sink = MetricsSink::for_component(Some(&endpoint), NAME);
+            looking(&acting, &|at| {
+                act(&action, at, &|product, captures| {
+                    count_landed(&sink, product, captures)
+                })
+            })
         })
         .double(WATCH_PUBLISH, |_| Ok(String::new()));
     World {
-        _dir: dir,
+        dir,
+        metrics,
         store,
         rig,
         base,
@@ -225,4 +237,83 @@ fn an_express_item_whose_pass_was_filed_with_it_gets_no_second_one() {
     w.rig.advance(CADENCE_MS * 3).unwrap();
     w.rig.advance(CADENCE_MS * 3).unwrap();
     assert!(w.filed().is_empty(), "{:?}", w.filed());
+}
+
+#[test_id(t09eala)]
+#[test]
+fn a_tip_that_cannot_be_read_is_a_retained_condition_once_its_deadline_passes() {
+    let mut w = world("web/cards.rs");
+    w.store.lock().unwrap().unreadable = true;
+    w.boot();
+    assert!(w.published().is_empty());
+    w.rig.advance(ALLOWED_SECS * 2000).unwrap();
+    let said = w.published().join("\n");
+    assert!(said.contains("sp-x") && said.contains("OVERDUE"), "{said}");
+}
+
+#[test_id(tipq91z)]
+#[test]
+fn a_tip_the_item_was_reworked_off_is_not_read_or_counted_when_another_lands() {
+    let mut w = world("web/cards.rs");
+    let repo = w.dir.path().join("repo");
+    git(&repo, &["checkout", "-qb", "rework", "main"]);
+    std::fs::write(repo.join("notes.md"), "x\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "reworked"]);
+    let reworked = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+    git(&repo, &["checkout", "-q", "main"]);
+    git(&repo, &["merge", "-q", "--ff-only", "rework"]);
+    {
+        let mut s = w.store.lock().unwrap();
+        let skipped = format!("{} {} express", s.tip, w.base);
+        s.facts.push(("steward-skipped".into(), skipped));
+        s.tip = reworked;
+        s.state = "LANDED".into();
+    }
+    w.boot();
+    w.rig.advance(CADENCE_MS * 3).unwrap();
+    assert!(w.filed().is_empty(), "{:?}", w.filed());
+    let s = w.store.lock().unwrap();
+    assert!(
+        s.facts.iter().all(|(k, _)| k != "steward-landed"),
+        "{:?}",
+        s.facts
+    );
+}
+
+#[test_id(tml0t3c)]
+#[test]
+fn a_selected_landing_is_counted_by_product_and_whether_it_had_captures() {
+    for captured in [false, true] {
+        let mut w = world("web/cards.rs");
+        let repo = w.dir.path().join("repo");
+        // Landed from a rebased tip: the mark is on the landing ref, the row's tip is not it.
+        git(&repo, &["checkout", "-q", "main"]);
+        git(&repo, &["merge", "-q", "--ff-only", "spira/sp-x"]);
+        {
+            let mut s = w.store.lock().unwrap();
+            let mark = format!("{} fits", s.tip);
+            if captured {
+                let shots =
+                    spira_config::change_pass::shot_dir(&w.dir.path().join("run"), "sp-x", &s.tip);
+                std::fs::create_dir_all(&shots).unwrap();
+                std::fs::write(shots.join("look"), "Web\n").unwrap();
+            }
+            s.facts.push(("steward-verdict".into(), mark));
+            s.tip = "0".repeat(40);
+            s.state = "LANDED".into();
+        }
+        w.boot();
+        w.rig.advance(CADENCE_MS * 3).unwrap();
+        let counted = w.metrics.samples(1);
+        let one = counted
+            .iter()
+            .find(|x| x.name == "spira_steward_landed")
+            .unwrap_or_else(|| panic!("not counted"));
+        assert_eq!(one.label("product"), Some("deck"));
+        assert_eq!(
+            one.label("captures"),
+            Some(if captured { "yes" } else { "no" })
+        );
+    }
 }

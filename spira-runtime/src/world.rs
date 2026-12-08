@@ -1402,23 +1402,14 @@ impl World {
     }
 
     pub fn steward_change_act(&self, input: &str) -> Result<String, String> {
-        use spira_otel::metrics::{MetricsSink, Point};
-        let action: crate::watchers::steward_change::Action =
+        use crate::watchers::steward_change::{act, count_landed, Action, NAME};
+        let action: Action =
             serde_json::from_str(input).map_err(|e| format!("steward-change input: {e}"))?;
-        let sink = MetricsSink::for_component(
-            self.metrics_endpoint.as_deref(),
-            crate::watchers::steward_change::NAME,
-        );
+        let sink =
+            spira_otel::metrics::MetricsSink::for_component(self.metrics_endpoint.as_deref(), NAME);
         self.steward_change(|at| {
-            crate::watchers::steward_change::act(&action, at, &|product, captures| {
-                let captures = if captures { "yes" } else { "no" };
-                sink.push(
-                    &[Point::Count {
-                        name: "spira_steward_landed",
-                        value: 1,
-                    }],
-                    &[("product", product), ("captures", captures)],
-                );
+            act(&action, at, &|product, captures| {
+                count_landed(&sink, product, captures)
             })
         })
     }

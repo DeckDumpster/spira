@@ -258,9 +258,9 @@ pub fn diff_is_text_only(
     crate::text_only::is_text_only(&paths, &s.text_only)
 }
 
-/// Whether `tip` lands by lint: its whole diff is declared text and it fast-forwards from
-/// `base`. A text-only tip that has fallen behind goes the gate-and-round way, which rebases it;
-/// so does one the product brief selects, where the steward's verdict admits it.
+/// Whether the cut leaves `tip` to land by lint: its whole diff is declared text and it
+/// fast-forwards from `base`. A text-only tip that has fallen behind goes the gate-and-round way,
+/// which rebases it; so does one the product brief selects, whose submit may have found it held.
 pub fn lands_by_lint(w: &World, c: &Ctx, path: &std::path::Path, base: &str, tip: &str) -> bool {
     text_only_fast_forward(w, &c.s, path, base, tip)
         && !super::steward::selected(w, c, path, tip)
@@ -285,16 +285,16 @@ fn text_only_fast_forward(
 /// through to the gate and the round, which rebase it.
 fn land_by_lint(w: &World, c: &Ctx, path: &std::path::Path, id: &str, tip: &str) -> Option<i32> {
     let base = c.r.landref.clone()?;
-    if !lands_by_lint(w, c, path, &base, tip) {
-        if text_only_fast_forward(w, &c.s, path, &base, tip)
-            && !super::steward::selected(w, c, path, tip)
-        {
-            if let Err(why) = super::land::lent_bins(w, &c.s, &c.r.name, path, tip) {
-                w.err(format!(
-                    "queue submit: {id} is text-only but cannot land by lint: {why}; it lands in the next round"
-                ));
-            }
-        }
+    // A held tip goes to the gate and waits there; an express or a judged one lands here.
+    if !text_only_fast_forward(w, &c.s, path, &base, tip)
+        || super::steward::admit(w, c, path, id, tip, None).is_err()
+    {
+        return None;
+    }
+    if let Err(why) = super::land::lent_bins(w, &c.s, &c.r.name, path, tip) {
+        w.err(format!(
+            "queue submit: {id} is text-only but cannot land by lint: {why}; it lands in the next round"
+        ));
         return None;
     }
     let tree = w.git.rev_parse(path, &format!("{tip}^{{tree}}"))?;

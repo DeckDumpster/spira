@@ -196,6 +196,26 @@ fn a_selected_text_only_tip_does_not_land_by_lint() {
         .any(|c| c.starts_with("gate ")));
 }
 
+#[test_id(tfsqerl)]
+#[test]
+fn a_selected_text_only_tip_that_is_express_or_fits_still_lands_by_lint() {
+    for express in [true, false] {
+        let t = T::new(LandMode::QueueLocal);
+        super::text_branch(&t, &[("docs/y.md", 1, 1)]);
+        t.git.files.borrow_mut().insert(
+            "t1:.spira/product.md".into(),
+            "## Surfaces\n- Docs: served by `docs/y.md`\n".into(),
+        );
+        if express {
+            t.lc.express.borrow_mut().push("sp-a".into());
+        } else {
+            verdict(&t, "sp-a", "t1 fits");
+        }
+        assert_eq!(t.run(&["submit", "spira/sp-a"]), 0, "{}", t.err());
+        assert_eq!(t.landed_ref().as_deref(), Some("t1"), "{}", t.out());
+    }
+}
+
 #[test_id(tkjvtwc)]
 #[test]
 fn a_forge_batch_leaves_out_a_selected_member_until_the_steward_says_fits() {

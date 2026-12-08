@@ -86,7 +86,7 @@ pub fn run(
         Some("open") if !c.git.is_ancestor(repo, base_fq, br) => {
             refresh = 1;
             (c.log)(&format!(
-                "{id}: {br} is behind {baseref} — rebasing its pull request onto it"
+                "{id}: {br} is behind {baseref} — refreshing its pull request"
             ));
         }
         Some("open") if c.tools.forge_pr_mergeability(repo, br).as_deref() == Some("DIRTY") => {
@@ -245,7 +245,11 @@ pub fn run(
 
     // ── open or refresh the pull request ───────────────────────────────────────────────
     if land_pr(c, repo, br, id, name, &remote, &base_branch) {
-        if refresh > 0 {
+        if refresh > 0 && as_it_is {
+            (c.log)(&format!(
+                "refreshed {br} in {name} — pushed as it is, not rebased: the steward reads this tip"
+            ));
+        } else if refresh > 0 {
             (c.log)(&format!(
                 "refreshed {br} onto {baseref} in {name} — rebased and force-pushed"
             ));
@@ -1407,6 +1411,20 @@ mod tests {
         assert_eq!(f.run("spira/sp-a", "sp-a", "t1"), 0);
         assert!(f.lib.has("force_push origin spira/sp-a"));
         assert!(!f.lib.has("rebase"));
+    }
+
+    #[test_id(tcq80iw)]
+    #[test]
+    fn a_judged_pull_request_behind_its_base_is_not_reported_as_rebased() {
+        let f = selected_pr();
+        *f.tools.pr_state.borrow_mut() = Some("open".into());
+        f.lc.facts
+            .borrow_mut()
+            .push(("steward-verdict".into(), "t1 fits".into()));
+        assert_eq!(f.run("spira/sp-a", "sp-a", "t1"), 0);
+        let logs = f.logs.borrow().join("\n");
+        assert!(logs.contains("pushed as it is, not rebased"), "{logs}");
+        assert!(!logs.contains("rebased and force-pushed"), "{logs}");
     }
 
     #[test_id(tzyeca5)]

@@ -14,6 +14,7 @@ use spira_config::change_pass::{self, Facts};
 use spira_config::fact_kind::{
     STEWARD_LANDED, STEWARD_PASS, STEWARD_SKIPPED, STEWARD_VERDICT, STEWARD_WANTED,
 };
+use spira_otel::metrics::{MetricsSink, Point};
 use spira_store::lc_call::LcClient;
 use spira_store::lc_state::{self, Row};
 
@@ -110,6 +111,16 @@ pub struct Snapshot {
     pub unselected: Vec<String>,
     /// Candidates whose read failed.
     pub unreadable: Vec<String>,
+    /// The in-flight ones among them: the landing paths hold them, so their deadline still runs.
+    pub blind: Vec<Blind>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Blind {
+    pub id: String,
+    pub tip: String,
+    pub due_ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -255,15 +266,28 @@ impl Looking<'_> {
         Ok(())
     }
 
-    /// A landed item the landing paths marked: the newest mark names the tip that landed.
-    fn landed(&self, id: &str, snap: &mut Snapshot) -> Result<(), String> {
+    /// A landed item the landing paths marked. A mark names what landed only when its tip is the
+    /// row's or is on the landing ref: the item may have been reworked off an earlier one.
+    fn landed(&self, row: &Row, snap: &mut Snapshot) -> Result<(), String> {
+        let id = row.bead_id.as_str();
+        let content = self.content(id)?;
+        let checkout = match content.repo.as_deref() {
+            Some(repo) => (self.repo_of)(repo)?,
+            None => None,
+        };
+        let on_base = |tip: &str| {
+            checkout.as_ref().is_some_and(|(at, land_ref)| {
+                git(at, &["merge-base", "--is-ancestor", tip, land_ref]).is_ok()
+            })
+        };
         let facts = self.facts(id)?;
         let marks = [STEWARD_SKIPPED, STEWARD_WANTED, STEWARD_VERDICT].map(|k| k.as_str());
         let Some(tip) = facts
             .iter()
             .rev()
-            .find(|(k, _)| marks.contains(&k.as_str()))
-            .and_then(|(_, cause)| cause.split_whitespace().next())
+            .filter(|(k, _)| marks.contains(&k.as_str()))
+            .filter_map(|(_, cause)| cause.split_whitespace().next())
+            .find(|tip| row.tip.as_deref() == Some(*tip) || on_base(tip))
         else {
             return Ok(());
         };
@@ -271,7 +295,7 @@ impl Looking<'_> {
         let filed_with_item = facts
             .iter()
             .any(|(k, cause)| k == STEWARD_PASS.as_str() && cause == change_pass::FILED_WITH_ITEM);
-        let mut item = self.item(id, tip, &facts, self.content(id)?);
+        let mut item = self.item(id, tip, &facts, content);
         item.base = skipped.map_or_else(String::new, |(_, base)| base.to_string());
         item.landed = true;
         item.read_after = skipped.is_some() && !filed_with_item;
@@ -304,6 +328,14 @@ pub fn observe(asked: &Asked, at: &Looking) -> Result<String, String> {
         for row in lc_state::list_state_on(at.lc, state)? {
             flying.insert(row.bead_id.clone());
             if at.in_flight(&row, asked, &mut snap).is_err() {
+                if !row.express {
+                    let since = row.since.unwrap_or_default().max(0) as u64;
+                    snap.blind.push(Blind {
+                        id: row.bead_id.clone(),
+                        tip: row.tip.unwrap_or_default(),
+                        due_ms: (since + at.allowed_secs) * 1000,
+                    });
+                }
                 snap.unreadable.push(row.bead_id);
             }
         }
@@ -320,7 +352,7 @@ pub fn observe(asked: &Asked, at: &Looking) -> Result<String, String> {
     let moved: Vec<String> = moved.into_iter().collect();
     if !moved.is_empty() {
         for row in lc_state::list_bare_ids_on(at.lc, &moved)? {
-            if row.state.starts_with("LANDED") && at.landed(&row.bead_id, &mut snap).is_err() {
+            if row.state.starts_with("LANDED") && at.landed(&row, &mut snap).is_err() {
                 snap.unreadable.push(row.bead_id);
             }
         }
@@ -346,7 +378,10 @@ fn dispatch(item: &Item, at: &Looking) -> Result<(), String> {
     let short: String = item.tip.chars().take(10).collect();
     let title = format!("Steward pass: {} {short}", item.id);
     let request = bead::steward::filing(&title, &item.repo, item.priority);
-    let filed = at.lc.call_stdin(&request, &body).map_err(|e| e.to_string())?;
+    let filed = at
+        .lc
+        .call_stdin(&request, &body)
+        .map_err(|e| e.to_string())?;
     if filed.code != 0 {
         return Err(format!("work file {title:?}: {}", filed.why()));
     }
@@ -372,6 +407,18 @@ fn fact(at: &Looking, id: &str, kind: &str, cause: &str) -> Result<(), String> {
         ])
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+/// One selected landing, by product and whether it had captures.
+pub fn count_landed(sink: &MetricsSink, product: &str, captures: bool) {
+    let captures = if captures { "yes" } else { "no" };
+    sink.push(
+        &[Point::Count {
+            name: "spira_steward_landed",
+            value: 1,
+        }],
+        &[("product", product), ("captures", captures)],
+    );
 }
 
 /// Files the owed pass, or records the selected landing; `count` is the telemetry of one.
@@ -426,6 +473,13 @@ fn overdue(i: &Item) -> String {
     )
 }
 
+fn unread(b: &Blind) -> String {
+    format!(
+        "Item {} — OVERDUE: tip {} cannot be read to ask for a steward verdict, and the pass's deadline has passed; it stays out of landing",
+        b.id, b.tip
+    )
+}
+
 /// The carry after `snap`, what is to be done about it, and the condition effect if one moved.
 pub fn decide(
     carry: &Carry,
@@ -468,11 +522,16 @@ pub fn decide(
             line: overdue(i),
         })
         .collect();
-    held.extend(
-        snap.unreadable
-            .iter()
-            .filter_map(|id| carry.watch.find(id, id).cloned()),
-    );
+    held.extend(snap.unreadable.iter().filter_map(|id| {
+        carry.watch.find(id, id).cloned().or_else(|| {
+            let b = snap.blind.iter().find(|b| &b.id == id)?;
+            (now_ms >= b.due_ms).then(|| Standing {
+                id: id.clone(),
+                subject: id.clone(),
+                line: unread(b),
+            })
+        })
+    }));
     let effect = next.watch.pass(NAME, held, now_ms);
     (next, actions, effect)
 }
@@ -539,8 +598,10 @@ impl Handler for StewardChange {
         let due = snap
             .items
             .iter()
-            .filter(|i| i.held() && i.due_ms > ev.at)
+            .filter(|i| i.held())
             .map(|i| i.due_ms)
+            .chain(snap.blind.iter().map(|b| b.due_ms))
+            .filter(|due| *due > ev.at)
             .min()
             .map(|at| Command::Due { at });
         let mut out = Vec::new();
