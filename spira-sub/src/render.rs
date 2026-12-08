@@ -77,7 +77,15 @@ fn said(topic: &str, value: &Value) -> String {
     if let Some(line) = duty(topic, value) {
         return line;
     }
-    let fields = fields(value);
+    // A round's progress is for its readers: a line says the event.
+    let mut value = value.clone();
+    if let (true, Value::Object(map)) = (
+        topics::filter_selects(spira_pub::round::FILTER, topic),
+        &mut value,
+    ) {
+        map.remove(spira_pub::round::PROGRESS);
+    }
+    let fields = fields(&value);
     if fields.is_empty() {
         topic.to_string()
     } else {

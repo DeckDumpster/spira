@@ -14,6 +14,7 @@ pub mod link;
 mod publisher;
 pub mod report;
 mod retained;
+pub mod round;
 mod socket_watch;
 mod telemetry;
 pub mod topics;

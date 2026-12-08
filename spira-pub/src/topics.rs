@@ -130,10 +130,13 @@ pub fn filter_selects(filter: &str, topic: &str) -> bool {
 }
 
 /// The fields that make two state values of `topic` the same value; none means all of it. A
-/// restarted bridge says a bead's state again without who moved it or from where.
+/// restarted bridge says a bead's state again without who moved it or from where, and a round's
+/// event stands while its pass's progress moves beside it.
 pub fn identity(topic: &str) -> &'static [&'static str] {
     if filter_selects("bead/+/state", topic) {
         &["state", "at"]
+    } else if filter_selects(crate::round::FILTER, topic) {
+        &["kind", "by", "at", "fields"]
     } else {
         &[]
     }

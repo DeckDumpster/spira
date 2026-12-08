@@ -389,6 +389,8 @@ pub struct Effects {
     /// The VM pool the cockpit document's VM rows are read from; none reads as an error row.
     pub vm_pool: Option<Arc<round_vm::pool::Pool>>,
     pub overrides_held: wiki_git::Held,
+    /// Where the gate worker's moves of the gate queue are said, built at its first use.
+    pub gate_say: OnceLock<landing_pass::gateq::Say>,
     /// The publishers of `pr/<repo>/<n>`, one per task that reads a pull request.
     pub pr_topics: pr_topics::PrPublishers,
     /// What publish last read from each repo's forge.
@@ -451,6 +453,13 @@ impl Effects {
         mail::cmds::send(&bd, env, &args, format!("## Note\n{}\n", note.body))
             .map(|o| o.delivered_path.display().to_string())
             .inspect_err(|_| eprintln!("flow.watch: concierge alert failed for: {}", note.subject))
+    }
+
+    pub(crate) fn gate_say(&self) -> landing_pass::gateq::Say {
+        let dial = self.dial.clone();
+        self.gate_say
+            .get_or_init(|| landing_pass::gateq::say_on(move || dial.publisher("gate.worker")))
+            .clone()
     }
 
     fn issue_topics(&self) -> Option<&resident_topics::ResidentTopics> {
