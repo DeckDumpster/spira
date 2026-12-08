@@ -6,6 +6,15 @@ run = 'cargo clippy --config profile.dev.incremental=false --config build.warnin
 budget_ms = 900000
 
 [[check]]
+name = "plain-build"
+# The build fence of gate.steps, run here: default features, non-test targets, the changed crates
+# and their dependents. Clippy's `integration` and test targets hide what only a plain build sees.
+# Left to the round: the release profile, and features unified over the whole workspace.
+run = "env SPIRA_GATE_BASE=refs/heads/local/main SPIRA_FENCE_TARGET_DIR=target bash spira/build-fence.sh"
+budget_ms = 600000
+deferred_to = "round"
+
+[[check]]
 name = "spira-lint"
 # The lint step of gate.steps with the gate's inputs, on this branch's diff: never a second copy of it.
 run = "gate lint-run --tree . --base refs/heads/local/main"

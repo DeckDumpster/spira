@@ -202,3 +202,16 @@ fn build_fence_checks_a_changed_list_past_the_pipe_buffer_whose_first_line_is_a_
         "a build-surface diff past 64 KiB skipped cargo check"
     );
 }
+
+#[test_id(ta7sz48)]
+#[test]
+fn build_fence_checks_a_change_to_a_build_script_or_cargo_config_alone() {
+    let f = Fence::new();
+    f.stub("gate", "exit 75");
+    for path in ["spira-otel/build.rs", ".cargo/config.toml"] {
+        std::fs::write(f.dir.join("changed"), format!("M\t{path}\n")).unwrap();
+        let _ = std::fs::remove_file(f.dir.join("cargo.args"));
+        f.run_fence();
+        assert!(f.dir.join("cargo.args").exists(), "{path} skipped cargo check");
+    }
+}
