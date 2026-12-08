@@ -37,6 +37,20 @@ fn is_full_sha(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// What reading the tip's `.spira/testenv.toml` found. `Absent` is only ever said of a commit that
+/// exists: the receipt is keyed by tip alone, so a read that failed must not pass as "no tiers".
+pub enum Declaration {
+    Text(String),
+    Absent,
+    Unreadable { repo: PathBuf, why: String },
+}
+
+impl From<Option<&str>> for Declaration {
+    fn from(text: Option<&str>) -> Self {
+        text.map_or(Self::Absent, |t| Self::Text(t.to_string()))
+    }
+}
+
 /// The lint tiers the tip's own declaration names; empty when it declares none.
 pub fn declared(decl_text: Option<&str>) -> Result<Vec<String>, String> {
     match decl_text {
@@ -51,7 +65,7 @@ pub fn ensure(
     run: &Path,
     tip: &str,
     verify: bool,
-    decl_text: Option<&str>,
+    decl: impl Into<Declaration>,
     run_tiers: &dyn Fn(&[String]) -> (i32, String),
 ) -> (i32, String) {
     if !is_full_sha(tip) {
@@ -66,7 +80,21 @@ pub fn ensure(
     if verify {
         return (RC_RED, format!("refused: {tip} has not passed its repository's compile-and-lint check — run `testenv lint {tip}` first"));
     }
-    let tiers = match declared(decl_text) {
+    let decl_text = match decl.into() {
+        Declaration::Text(t) => Some(t),
+        Declaration::Absent => None,
+        Declaration::Unreadable { repo, why } => {
+            return (
+                RC_FAULT,
+                format!(
+                    "lint: {tip}: Git could not read {} in {}: {why} — nothing recorded",
+                    foreign::DECL,
+                    repo.display()
+                ),
+            )
+        }
+    };
+    let tiers = match declared(decl_text.as_deref()) {
         Ok(t) => t,
         Err(e) => return (RC_FAULT, format!("lint: {e}")),
     };
@@ -106,19 +134,44 @@ pub fn ensure(
     }
 }
 
-fn git_show(repo: &Path, tip: &str) -> Option<String> {
+fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
     let o = Command::new("timeout")
         .arg("5")
         .arg("git")
         .arg("-C")
         .arg(repo)
-        .args(["show", &format!("{tip}:{}", foreign::DECL)])
+        .args(args)
         .counted()
         .output()
-        .ok()?;
-    o.status
-        .success()
-        .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+        .map_err(|e| format!("cannot run git: {e}"))?;
+    if o.status.success() {
+        return Ok(String::from_utf8_lossy(&o.stdout).into_owned());
+    }
+    let err = String::from_utf8_lossy(&o.stderr);
+    Err(match err.lines().find(|l| !l.trim().is_empty()) {
+        Some(l) => l.to_string(),
+        None if o.status.code() == Some(124) => "git timed out after 5s".to_string(),
+        None => format!("git ended with {}", o.status),
+    })
+}
+
+fn read_declaration(repo: &Path, tip: &str) -> Declaration {
+    // `ls-tree` answers an absent file with success and no entry, and a missing commit with failure.
+    let commit = format!("{tip}^{{commit}}");
+    let read = git(
+        repo,
+        &["ls-tree", "--full-tree", &commit, "--", foreign::DECL],
+    )
+    .and_then(|entry| {
+        if entry.is_empty() {
+            return Ok(Declaration::Absent);
+        }
+        git(repo, &["show", &format!("{tip}:{}", foreign::DECL)]).map(Declaration::Text)
+    });
+    read.unwrap_or_else(|why| Declaration::Unreadable {
+        repo: repo.to_path_buf(),
+        why,
+    })
 }
 
 pub fn main(args: &[String], run: &Path, resolve: &dyn Fn(&str) -> Option<PathBuf>) -> i32 {
@@ -140,7 +193,7 @@ pub fn main(args: &[String], run: &Path, resolve: &dyn Fn(&str) -> Option<PathBu
             }
         }
     };
-    let decl = git_show(&repo, tip);
+    let decl = read_declaration(&repo, tip);
     let exe = match std::env::current_exe() {
         Ok(e) => e,
         Err(e) => {
@@ -167,7 +220,7 @@ pub fn main(args: &[String], run: &Path, resolve: &dyn Fn(&str) -> Option<PathBu
             Err(e) => (RC_FAULT, format!("cannot run testenv: {e}")),
         }
     };
-    let (rc, msg) = ensure(run, tip, verify, decl.as_deref(), &run_tiers);
+    let (rc, msg) = ensure(run, tip, verify, decl, &run_tiers);
     if rc == 0 {
         println!("{msg}");
     } else {
@@ -245,5 +298,24 @@ mod tests {
             ensure(&run, "abc", false, None, &|_| (0, String::new())).0,
             2
         );
+    }
+
+    #[test_id(tjneub5)]
+    #[test]
+    fn an_unreadable_declaration_is_a_fault_and_records_nothing() {
+        let tmp = dir("unreadable");
+        let run = tmp.path().to_path_buf();
+        let never = |_: &[String]| panic!("no tier runs for an unreadable declaration");
+        let unreadable = || Declaration::Unreadable {
+            repo: PathBuf::from("/some/repo"),
+            why: "fatal: Not a valid object name".to_string(),
+        };
+        let (rc, msg) = ensure(&run, TIP, false, unreadable(), &never);
+        assert_eq!(rc, 2, "{msg}");
+        for named in [TIP, "/some/repo", "fatal: Not a valid object name"] {
+            assert!(msg.contains(named), "{named}: {msg}");
+        }
+        assert_eq!(recorded(&run, TIP), None);
+        assert_eq!(ensure(&run, TIP, true, unreadable(), &never).0, 1);
     }
 }
