@@ -144,7 +144,8 @@ pub(crate) fn pinned_deadlines() -> Result<Deadlines, String> {
 }
 
 enum Entry {
-    InFlight,
+    /// Holds the working send's recorder, whose observations a re-send waiting on it shares.
+    InFlight(Arc<state_store::phases::Recorder>),
     Done(Answer, Instant),
 }
 
@@ -362,6 +363,7 @@ impl Ledger {
         id: &str,
         wait: Duration,
         handed_out: &mut bool,
+        recorder: &Arc<state_store::phases::Recorder>,
         work: impl FnOnce() -> Answer + Send + 'static,
     ) -> Result<Answer, NoAnswer> {
         let end = Instant::now() + wait;
@@ -381,9 +383,12 @@ impl Ledger {
                     }
                     return Ok(ans);
                 }
-                Some(Entry::InFlight) => {
+                Some(Entry::InFlight(first)) => {
                     let left = end.saturating_duration_since(Instant::now());
                     if left.is_zero() {
+                        if first.content_unreachable() {
+                            recorder.note_content_unreachable();
+                        }
                         return Err(NoAnswer::Timeout);
                     }
                     slots = self
@@ -407,7 +412,7 @@ impl Ledger {
             }
             kept.begin(id);
         }
-        slots.insert(id.to_string(), Entry::InFlight);
+        slots.insert(id.to_string(), Entry::InFlight(recorder.clone()));
         drop(slots);
         let mut settle = Settle {
             ledger: self.clone(),
@@ -1721,7 +1726,9 @@ pub(crate) fn call_request(
     let in_time = match ledgered {
         Some(id) => {
             let mut handed_out = false;
-            let answer = door.ledger.answer_in_time(&id, wait, &mut handed_out, run);
+            let answer = door
+                .ledger
+                .answer_in_time(&id, wait, &mut handed_out, &recorder, run);
             resent = !handed_out;
             answer
         }
@@ -1903,6 +1910,7 @@ pub(crate) fn count_answer(called: &Called, answered: Duration) {
         holder: called.cut_holder.clone(),
         waited,
         restart: crate::slow::restarting_at(called.read_at),
+        content_unreachable: called.recorder.content_unreachable(),
     };
     crate::slow::request_done(
         measured,

@@ -2,11 +2,12 @@
 //! connections; forking the `dolt` CLI per query cost a process start on every call. The
 //! lifecycle machine itself never touches this: it lives in the control store.
 
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use crate::reach::Reach;
 use crate::wire::Wire;
 
 /// A query's server-side deadline: a statement that has not answered in this long is
@@ -77,6 +78,14 @@ fn left_before(until: Option<Instant>) -> Result<Option<Duration>, ScriptFailure
 /// backoff, gets the same answer.
 fn refused_for_good(e: &ScriptFailure) -> bool {
     matches!(e, ScriptFailure::CannotTell(m) if m.starts_with("Error 1049 ") || m.starts_with("Error 1045 "))
+}
+
+/// The failure is the server's own error packet or its refusal of a transaction.
+fn server_answered(e: &ScriptFailure) -> bool {
+    match e {
+        ScriptFailure::LostRace => true,
+        ScriptFailure::CannotTell(m) => m.starts_with("Error "),
+    }
 }
 
 fn refused_login(e: &ScriptFailure) -> bool {
@@ -153,7 +162,7 @@ impl Conn {
             password: Mutex::new(password),
             password_file: Some(password_file.to_string()).filter(|p| !p.is_empty()),
             database: database.to_string(),
-            sessions: Sessions::new(READER_SESSIONS),
+            sessions: Sessions::observing(READER_SESSIONS, Reach::of(host, port)),
             io_timeout: QUERY_DEADLINE,
         })
     }
@@ -168,7 +177,7 @@ impl Conn {
         database: &str,
     ) -> Result<Conn, String> {
         Ok(Conn {
-            sessions: Sessions::new(1),
+            sessions: Sessions::observing(1, Reach::of(host, port)),
             ..Conn::reader(host, port, user, password_file, database)?
         })
     }
@@ -185,10 +194,12 @@ impl Conn {
                 |wire| {
                     let mut tx = WireTx {
                         wire,
+                        reach: &self.sessions.reach,
                         healthy: true,
                     };
                     let out = f(&mut tx);
                     if tx.healthy {
+                        self.sessions.reach.answered();
                         crate::admin_writer::content_answered();
                     }
                     (out, tx.healthy)
@@ -209,7 +220,7 @@ impl Conn {
             password: Mutex::new(password),
             password_file: None,
             database: String::new(),
-            sessions: Sessions::new(1),
+            sessions: Sessions::observing(1, Reach::of(host, port)),
             io_timeout: ADMIN_IO_TIMEOUT,
         }
     }
@@ -242,7 +253,12 @@ impl Conn {
             match self.connect_once() {
                 Ok(w) => return Ok(w),
                 Err(e) if refused_for_good(&e) => return Err(e),
-                Err(e) => failure = Some(e),
+                Err(e) => {
+                    if !server_answered(&e) {
+                        self.sessions.reach.lost();
+                    }
+                    failure = Some(e);
+                }
             }
         }
         Err(failure.expect("CONNECT_ATTEMPTS is at least one"))
@@ -324,6 +340,10 @@ pub(crate) trait Session {
     fn limit(&mut self, until: Option<Instant>) -> bool;
     fn idle_too_long(&self) -> bool;
     fn ping(&mut self) -> bool;
+    /// The connection itself failed, not just the statement or its time limit.
+    fn lost(&self) -> bool {
+        false
+    }
 }
 
 impl Session for Wire {
@@ -339,6 +359,9 @@ impl Session for Wire {
     fn ping(&mut self) -> bool {
         Wire::ping(self)
     }
+    fn lost(&self) -> bool {
+        Wire::lost(self)
+    }
 }
 
 struct Pool<S> {
@@ -351,11 +374,18 @@ pub(crate) struct Sessions<S> {
     cap: usize,
     pool: Mutex<Pool<S>>,
     released: Condvar,
+    reach: Arc<Reach>,
 }
 
 impl<S: Session> Sessions<S> {
+    #[cfg(test)]
     pub(crate) fn new(cap: usize) -> Self {
+        Sessions::observing(cap, Default::default())
+    }
+
+    fn observing(cap: usize, reach: Arc<Reach>) -> Self {
         Sessions {
+            reach,
             cap,
             pool: Mutex::new(Pool {
                 idle: Vec::new(),
@@ -391,7 +421,13 @@ impl<S: Session> Sessions<S> {
                 session.exec(script)
             });
             let took = started.elapsed();
-            crate::slow::record(took, script);
+            let lost = session.lost();
+            if lost {
+                self.reach.lost();
+            } else if out.as_ref().err().is_none_or(server_answered) {
+                self.reach.answered();
+            }
+            crate::slow::record_statement(took, script, lost);
             state_store::phases::record_content_statement(took, || crate::slow::shape(script));
             let healthy = out.is_ok() && session.limit(None);
             (out, healthy)
@@ -432,6 +468,7 @@ impl<S: Session> Sessions<S> {
         open: impl Fn() -> Result<S, ScriptFailure>,
         f: impl FnOnce(&mut S) -> (T, bool),
     ) -> Result<T, ScriptFailure> {
+        let _working = self.reach.working();
         let waiting = state_store::phases::begin(state_store::phases::Phase::ContentWait);
         let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
         let idle = loop {
@@ -461,6 +498,7 @@ impl<S: Session> Sessions<S> {
         #[allow(clippy::manual_filter)]
         let ready = slot.session.take().and_then(|mut s| {
             if s.idle_too_long() && !s.ping() {
+                self.reach.lost();
                 None
             } else {
                 Some(s)
@@ -504,6 +542,7 @@ impl<S: Session> Drop for Slot<'_, S> {
 
 struct WireTx<'a> {
     wire: &'a mut Wire,
+    reach: &'a Reach,
     healthy: bool,
 }
 
@@ -514,7 +553,11 @@ impl crate::content_write::Tx for WireTx<'_> {
             self.wire.exec(sql)
         });
         let took = started.elapsed();
-        crate::slow::record(took, sql);
+        let lost = self.wire.lost();
+        if lost {
+            self.reach.lost();
+        }
+        crate::slow::record_statement(took, sql, lost);
         state_store::phases::record_content_statement(took, || crate::slow::shape(sql));
         out.map(|_| ()).map_err(|e| match e {
             ScriptFailure::LostRace => crate::content_write::Fail::Conflict,

@@ -660,3 +660,31 @@ fn a_request_the_drain_refuses_at_its_bound_is_logged_cut_with_the_restart_mark(
     );
     drop(hold);
 }
+
+#[test_id(t8lnhpp)]
+#[test]
+fn a_resent_write_waiting_on_a_send_that_cannot_reach_the_content_store_is_marked() {
+    use std::sync::{mpsc, Arc, Mutex};
+    use std::time::Duration;
+    let dir = testkit::TempDir::new("lc-resent-unreachable");
+    let log = dir.join("slow.log");
+    let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
+    let (release, released) = mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    let work: super::Work = Arc::new(move |_| {
+        let _ = crate::db::Conn::unreachable().query("SELECT 1");
+        let _ = released.lock().unwrap().recv();
+        crate::callers::Answer::out(0, String::new())
+    });
+    let door = Arc::new(door_of(work, Duration::from_millis(100)));
+    let first = super::send(&door, &["note-it"], Some("one"));
+    let again = super::send(&door, &["note-it"], Some("one"));
+    release.send(()).unwrap();
+    assert_eq!((first.0, again.0), (2, 2));
+    let text = std::fs::read_to_string(&log).unwrap();
+    let marked = text
+        .lines()
+        .filter(|l| l.contains("REQUEST-CUT") && l.ends_with("\tcontent_store_unreachable=1"))
+        .count();
+    assert_eq!(marked, 2, "{text}");
+}

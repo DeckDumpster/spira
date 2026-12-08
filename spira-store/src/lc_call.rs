@@ -37,6 +37,12 @@ pub const RESTART_CUT_MESSAGE: &str = "spira-lc stopped for a restart before thi
 pub const DEADLINE_MESSAGE: &str = "deadline";
 pub const DEADLINE_ANSWER: &str = "cannot tell: deadline";
 
+/// The marks a slow-query line ends with when it raises no alarm: work of the service's own
+/// restart, and work run while the service could not reach the content store.
+pub const RESTART_MARK: &str = "restart=1";
+pub const CONTENT_UNREACHABLE_MARK: &str = "content_store_unreachable=1";
+pub const UNALARMED_MARKS: [&str; 2] = [RESTART_MARK, CONTENT_UNREACHABLE_MARK];
+
 /// The repair sweeps over every row, which the service bounds at its query deadline.
 const SWEEPS: &[&str] = &[
     "reconcile-asks",

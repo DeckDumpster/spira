@@ -83,17 +83,27 @@ fn a_second_arrival_waits_only_to_its_own_deadline_and_the_worker_still_records_
     let first = {
         let ledger = ledger.clone();
         std::thread::spawn(move || {
-            ledger.answer_in_time("r", Duration::from_secs(10), &mut false, move || {
-                started.send(()).unwrap();
-                release_rx.recv().unwrap();
-                crate::callers::Answer::out(0, "real".to_string())
-            })
+            ledger.answer_in_time(
+                "r",
+                Duration::from_secs(10),
+                &mut false,
+                &Default::default(),
+                move || {
+                    started.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    crate::callers::Answer::out(0, "real".to_string())
+                },
+            )
         })
     };
     started_rx.recv().unwrap();
-    let second = ledger.answer_in_time("r", Duration::from_millis(30), &mut false, || {
-        panic!("a second arrival never runs the work")
-    });
+    let second = ledger.answer_in_time(
+        "r",
+        Duration::from_millis(30),
+        &mut false,
+        &Default::default(),
+        || panic!("a second arrival never runs the work"),
+    );
     assert!(
         matches!(second, Err(super::super::NoAnswer::Timeout)),
         "only a timeout is logged as a cut"
@@ -101,9 +111,13 @@ fn a_second_arrival_waits_only_to_its_own_deadline_and_the_worker_still_records_
     release.send(()).unwrap();
     assert_eq!(first.join().unwrap().unwrap().stdout, "real");
     let replay = ledger
-        .answer_in_time("r", Duration::from_secs(1), &mut false, || {
-            panic!("a recorded answer is replayed, not run again")
-        })
+        .answer_in_time(
+            "r",
+            Duration::from_secs(1),
+            &mut false,
+            &Default::default(),
+            || panic!("a recorded answer is replayed, not run again"),
+        )
         .unwrap();
     assert_eq!(replay.stdout, "real");
 }
@@ -248,23 +262,37 @@ fn a_refusal_that_outlived_its_send_is_given_to_the_next_one_before_it_is_judged
         ..Default::default()
     };
     let (release, release_rx) = std::sync::mpsc::channel::<()>();
-    let cut = ledger.answer_in_time("r", Duration::from_millis(30), &mut false, move || {
-        release_rx.recv().unwrap();
-        refusal()
-    });
+    let cut = ledger.answer_in_time(
+        "r",
+        Duration::from_millis(30),
+        &mut false,
+        &Default::default(),
+        move || {
+            release_rx.recv().unwrap();
+            refusal()
+        },
+    );
     assert!(cut.is_err(), "the judging outlived the send");
     release.send(()).unwrap();
     assert!(ledger.await_done("r", Duration::from_secs(5)));
     let late = ledger
-        .answer_in_time("r", Duration::from_secs(1), &mut false, || {
-            panic!("the stored refusal is owed to this send")
-        })
+        .answer_in_time(
+            "r",
+            Duration::from_secs(1),
+            &mut false,
+            &Default::default(),
+            || panic!("the stored refusal is owed to this send"),
+        )
         .unwrap();
     assert_eq!(late.stderr, "refused");
     let fresh = ledger
-        .answer_in_time("r", Duration::from_secs(1), &mut false, || {
-            crate::callers::Answer::out(0, "filed".to_string())
-        })
+        .answer_in_time(
+            "r",
+            Duration::from_secs(1),
+            &mut false,
+            &Default::default(),
+            || crate::callers::Answer::out(0, "filed".to_string()),
+        )
         .unwrap();
     assert_eq!(fresh.stdout, "filed");
 }

@@ -8,7 +8,8 @@
 //! open at the cut, when one was. A cut while waiting for the store's writer goes on with
 //! `held_by=`, the job holding it (`-` for none), and a hold of the writer past the threshold is
 //! its own line, shape `WRITER-HOLD`, naming the holder. The caller is the peer's `/proc/<pid>/comm`, never its cmdline.
-//! A line for work begun while the service was starting or draining ends `restart=1`, which raises no alarm.
+//! A line for work begun while the service was starting or draining ends `restart=1`, and one for work
+//! run while the content store could not be reached carries `content_store_unreachable=1`; neither raises an alarm.
 //! `stats_json` is the per-verb and per-caller counter of what this process has served.
 
 use std::cell::RefCell;
@@ -17,6 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use spira_store::lc_call::{CONTENT_UNREACHABLE_MARK, RESTART_MARK};
 use state_store::phases::{Phase, WriterHold};
 
 thread_local! {
@@ -319,9 +321,7 @@ pub fn restarting_at(at: Instant) -> bool {
 
 /// [`restarting_at`] the start of something that took `took` and has just ended.
 fn began_restarting(took: Duration) -> bool {
-    Instant::now()
-        .checked_sub(took)
-        .is_some_and(restarting_at)
+    Instant::now().checked_sub(took).is_some_and(restarting_at)
 }
 
 /// The verb a request's line carries.
@@ -348,6 +348,8 @@ pub struct Ending<'a> {
     pub waited: Option<Duration>,
     /// The service was starting or draining when the request was made.
     pub restart: bool,
+    /// The request's content work ran while the content store could not be reached.
+    pub content_unreachable: bool,
 }
 
 pub fn request_done(
@@ -383,6 +385,7 @@ pub fn request_done(
         .waited
         .map(|w| format!("\twaited_ms={}", w.as_millis()))
         .unwrap_or_default();
+    let waited = format!("{waited}{}", unreachable_field(ending.content_unreachable));
     if ending.cut {
         let logged = match ending.open {
             Some(open) => format!("{logged}@{open}"),
@@ -1014,7 +1017,20 @@ pub fn line(epoch: i64, verb: &str, caller: &str, took: Duration, sql: &str) -> 
     )
 }
 
+fn unreachable_field(unreachable: bool) -> String {
+    if unreachable {
+        format!("\t{CONTENT_UNREACHABLE_MARK}")
+    } else {
+        String::new()
+    }
+}
+
 pub fn record(took: Duration, sql: &str) {
+    record_statement(took, sql, false);
+}
+
+/// A statement's line; `unreachable` when its connection was lost under it.
+pub fn record_statement(took: Duration, sql: &str, unreachable: bool) {
     let verb = VERB.with(|v| v.borrow().clone());
     if limits().is_some_and(|l| l.waits(&verb)) {
         return;
@@ -1030,21 +1046,17 @@ pub fn record(took: Duration, sql: &str) {
     } else {
         caller
     };
-    append(took, &verb, &caller, sql);
+    append_with(
+        took,
+        &verb,
+        &caller,
+        sql,
+        &unreachable_field(unreachable),
+        began_restarting(took),
+    );
 }
 
-fn append(took: Duration, verb: &str, caller: &str, sql: &str) {
-    append_with(took, verb, caller, sql, "", began_restarting(took));
-}
-
-fn append_with(
-    took: Duration,
-    verb: &str,
-    caller: &str,
-    sql: &str,
-    fields: &str,
-    restart: bool,
-) {
+fn append_with(took: Duration, verb: &str, caller: &str, sql: &str, fields: &str, restart: bool) {
     let limit = match threshold() {
         Ok(t) => t,
         Err(e) => {
@@ -1062,9 +1074,9 @@ fn append_with(
 fn write_stamped(l: &str, restart: bool) {
     let Some(path) = log_path() else { return };
     let mark = if restart {
-        "\trestart=1"
+        format!("\t{RESTART_MARK}")
     } else {
-        ""
+        String::new()
     };
     crate::disk::log_line(&path, format!("{}{mark}\n", l.trim_end_matches('\n')));
 }
@@ -2163,6 +2175,7 @@ mod tests {
             holder,
             waited: None,
             restart: false,
+            content_unreachable: false,
         };
         request_done(
             "journal",
