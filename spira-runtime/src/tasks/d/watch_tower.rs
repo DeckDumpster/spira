@@ -21,12 +21,12 @@
 //! | pipeline counters `SP_*` | `run/cockpit/cockpit.env` (`collect.rs:192-217`) | the cockpit projection (S7b) |
 //! | last landing, WORKING / SUBMITTED rows | `spira-lc list --state X` (`lc.rs:48-72`, `collect.rs:220,301`) | `LcClient` list (S7a) |
 //! | gate wait / slow / silence | `run/gate.log` (`collect.rs:228-232`) | file read |
-//! | yield | `strand::yield_report` over `run/gate-yield/*` and `run/gate.log` | file read |
-//! | no-verdict streaks | `run/noverdict/*` (`collect.rs:268-287`) | file read |
+//! | yield | `strand::yield_report` over `run/gate-yield/*` and `run/gate.log` | file read, woken by `gate/+/yield/record` |
+//! | no-verdict streaks | `run/noverdict/*` (`collect.rs:268-287`) | file read, woken by `gate/+/+/noverdict` |
 //! | dwarves live / ready by rune | `strand::probe::dwarf_count`; `spira_claim::cli::bulk_ready_by_rune` when `run/dwarf-ledger.log` exists (`seams.rs`) | ready counts projection (S7b) |
 //! | disk / mem / tmp | `df /`, `df /tmp`, `/proc/meminfo` (`collect.rs:313-314,413`) | statvfs + procfs |
-//! | throttle stamp | `run/queue-throttled` (`collect.rs:318`) | file read |
-//! | lapsed dwarves | `run/lapsed/` against `run/lapsed.swept` (`collect.rs:342`) | file read |
+//! | throttle stamp | `run/queue-throttled` (`collect.rs:318`) | file read, woken by `throttle/queue` |
+//! | lapsed dwarves | `run/lapsed/` against `run/lapsed.swept` (`collect.rs:342`) | file read, woken by `claim/+/lapsed` |
 //! | branch guard | `watchtower::branch_guard`, git only for a moved ref | the same |
 //! | release status (hotfix) | `release::activate::status` | the same |
 //!

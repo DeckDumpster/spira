@@ -183,6 +183,10 @@ mod tests {
     fn a_record_the_real_writer_wrote_parses_in_the_reader() {
         let d = testkit::TempDir::new("wt-lapsed-writer");
         spira_claim::write_lapse_record(
+            &spira_pub::report::Reporter {
+                bus: spira_pub::report::Bus::Off,
+                name: "test".into(),
+            },
             d.path(),
             "sp-g8real",
             "600",

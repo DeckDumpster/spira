@@ -996,7 +996,7 @@ impl<'a> Pass<'a> {
             return Flow::Next;
         }
         self.files.forget_marked(br);
-        self.files.clear_noverdict(br);
+        self.files.clear_noverdict(name, br);
         self.out.progress(&format!("certified {br} in {name} by lint — text-only, no gate; the batch PR's CI is the remaining judge"));
         Flow::Next
     }
@@ -1363,7 +1363,7 @@ impl<'a> Pass<'a> {
                 "CHECK6 {id}: certification PASS on {br} in {name} — this tree had already passed"
             ));
         }
-        self.files.clear_noverdict(br);
+        self.files.clear_noverdict(name, br);
         self.files.note_gate_judged(br);
         self.settle_unjudged(name, br, &tip, "pass");
         let (closed, st) = self.handed_on_now(id);

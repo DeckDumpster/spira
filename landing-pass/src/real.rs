@@ -257,6 +257,8 @@ pub struct RealLib<'a> {
     /// `ask_*`/`noverdict` methods need, that the seam used to resolve inside lib.sh.
     pub s: Settings,
     pub beads: RealBeads,
+    /// Where a no-verdict is said.
+    pub bus: spira_pub::report::Bus,
 }
 
 fn p(p: &Path) -> String {
@@ -264,6 +266,24 @@ fn p(p: &Path) -> String {
 }
 
 impl<'a> RealLib<'a> {
+    /// The streak just counted, on the bead's [`spira_pub::topics::NOVERDICTS`] topic.
+    fn say_noverdict(
+        &self,
+        id: &str,
+        branch: &str,
+        repo: &str,
+        reason: &str,
+        outcome: &str,
+        count: u64,
+    ) {
+        let to = spira_pub::report::Reporter {
+            bus: self.bus.clone(),
+            name: "landing-pass".into(),
+        };
+        let value = serde_json::json!({"branch": branch, "reason": reason, "outcome": outcome, "count": count, "at": unix_now()});
+        to.say(&spira_pub::topics::noverdict(repo, id), Some(&value));
+    }
+
     /// The store, in-process: the beads reader's client.
     fn lc(&self) -> Result<spira_store::lc_call::LcClient, String> {
         self.beads.lc()
@@ -515,6 +535,7 @@ impl<'a> Lib for RealLib<'a> {
                 .unwrap_or(0)
                 + 1;
             let _ = crate::util::atomic_write(&file, &n.to_string());
+            self.say_noverdict(id, branch, repo, reason, outcome, n);
             let existing = std::fs::read_to_string(&branches_file).unwrap_or_default();
             if !existing.lines().any(|l| l == branch) {
                 let mut f = existing;
@@ -559,6 +580,7 @@ impl<'a> Lib for RealLib<'a> {
             .unwrap_or(0)
             + 1;
         let _ = crate::util::atomic_write(&file, &n.to_string());
+        self.say_noverdict(id, branch, repo, reason, outcome, n);
         if n >= max && !asked.exists() {
             match self.ask_machinery(id, branch, repo, outcome, reason, n as u32, out) {
                 Ok(()) => {
@@ -2346,6 +2368,46 @@ mod store_tests {
         assert!(e.contains("not JSON"), "{e}");
     }
 
+    #[cfg(feature = "integration")]
+    #[test_id(tvk92ke)]
+    #[test]
+    fn a_no_verdict_is_published_retained_for_its_bead_and_a_pass_publishes_it_empty() {
+        let t = testkit::TempDir::new("noverdict-topic");
+        let broker = testkit::broker::Broker::up();
+        let bus = spira_pub::report::Bus::At(broker.socket().to_path_buf());
+        let out = Reporter::stdout(None);
+        let (_s, c) = store(|_| (0, String::new()));
+        let lib = RealLib {
+            seam: SeamRunner {
+                home: t.path().to_path_buf(),
+                out: &out,
+            },
+            s: Settings::for_run(t.path().to_path_buf()),
+            beads: beads(&c),
+            bus: bus.clone(),
+        };
+
+        lib.noverdict("sp-a", "spira/sp-a", "spira", "conflict", "NO_VERDICT", "");
+
+        assert!(
+            t.path().join("noverdict/spira-sp-a-conflict").is_file(),
+            "positive control: the counter was written"
+        );
+        let held = broker.retained("gate/+/+/noverdict");
+        assert_eq!(held.len(), 1, "{held:?}");
+        assert_eq!(held[0].0, "gate/spira/sp-a/noverdict");
+        let value: serde_json::Value = serde_json::from_str(&held[0].1).unwrap();
+        assert_eq!(
+            (value["reason"].as_str(), value["count"].as_u64()),
+            (Some("conflict"), Some(1)),
+            "{value}"
+        );
+
+        let files = crate::records::Files::new(t.path()).publishing(bus);
+        files.clear_noverdict("spira", "spira/sp-a");
+        assert_eq!(broker.retained("gate/+/+/noverdict"), []);
+    }
+
     #[test_id(tvwjyx6)]
     #[test]
     fn a_delivery_goes_to_the_store_and_a_refusal_is_reported_not_swallowed() {
@@ -2374,6 +2436,7 @@ mod store_tests {
             },
             s: st,
             beads: beads(&c),
+            bus: spira_pub::report::Bus::Off,
         };
         lib.deliver_delivered("sp-a", "abc");
         assert!(!lib.deliver_pr_merged(Path::new("r"), "sp-b", "spira/sp-b", "def"));
@@ -2422,6 +2485,7 @@ mod store_tests {
             },
             s: Settings::for_run(t.path().to_path_buf()),
             beads: beads(&c),
+            bus: spira_pub::report::Bus::Off,
         };
         assert!(lib.content_on_base("sp-a", proof));
         let seen = s.seen.lock().unwrap();
@@ -2454,6 +2518,7 @@ mod store_tests {
             },
             s: Settings::for_run(t.path().to_path_buf()),
             beads: beads(&c),
+            bus: spira_pub::report::Bus::Off,
         };
         assert!(!lib.content_on_base("sp-a", "p"));
         let seen = s.seen.lock().unwrap();
@@ -2487,6 +2552,7 @@ mod store_tests {
             },
             s: Settings::for_run(t.path().to_path_buf()),
             beads: beads(&c),
+            bus: spira_pub::report::Bus::Off,
         };
         assert!(!lib.content_on_base("sp-a", "p"));
         let lines = out.lines();
@@ -2519,6 +2585,7 @@ mod store_tests {
             },
             s: Settings::for_run(t.path().to_path_buf()),
             beads: beads(&c),
+            bus: spira_pub::report::Bus::Off,
         };
         assert!(!lib.content_on_base("sp-a", "p"));
         assert!(

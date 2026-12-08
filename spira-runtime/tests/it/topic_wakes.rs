@@ -394,6 +394,96 @@ fn a_write_of_world_halted_wakes_no_row_and_a_delivered_world_state_runs_trigger
     assert_eq!(groomed, 1);
 }
 
+#[test_id(tqb8ekl)]
+#[test]
+fn each_small_state_topic_runs_watch_tower_once_and_a_write_of_a_published_file_wakes_no_row() {
+    const PAST_EVERY_GAP_MS: u64 = 86_400_000;
+    let s = spira_runtime::settings::fixture();
+    let runs = Runs::default();
+    let regs: Vec<Registration> = tasks::all()
+        .map(|t| {
+            let only_causes = Task { period: None, ..*t };
+            spira_runtime::waking(
+                &only_causes,
+                &s,
+                Registration::new(t.name, Probe(t.name, [t.name], runs.clone())),
+            )
+        })
+        .collect();
+    let clock = VirtualClock::new(0);
+    let changes = Arc::new(ScriptedChanges::default());
+    changes.set(1);
+    let mut engine = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1)
+        .unwrap()
+        .with_sweep(100 * PAST_EVERY_GAP_MS, changes);
+    for t in tasks::all() {
+        engine.start_at(
+            &format!("task.{}", t.name),
+            EventKind::new(t.name, ""),
+            BOOT_AT_MS,
+        );
+    }
+    let settle = |engine: &mut Engine| {
+        engine.run_until_idle().unwrap();
+        clock.advance(PAST_EVERY_GAP_MS);
+        engine.run_until_idle().unwrap();
+        std::mem::take(&mut *runs.lock().unwrap())
+    };
+    assert!(
+        settle(&mut engine).iter().any(|r| r.0 == "watch.tower"),
+        "positive control: the row booted"
+    );
+
+    for (seq, file) in ["queue-throttled", "gate-yield", "noverdict", "lapsed"]
+        .iter()
+        .enumerate()
+    {
+        let written = runtime::FileChanged {
+            seq: seq as u64 + 1,
+            paths: vec![s.world.run_dir.join(file).display().to_string()],
+            ..Default::default()
+        }
+        .submit();
+        engine
+            .submit(&written.id, &written.stream, written.kind)
+            .unwrap();
+        let woken: Vec<&str> = settle(&mut engine).iter().map(|r| r.0).collect();
+        assert_eq!(woken, Vec::<&str>::new(), "{file}");
+    }
+
+    // A lift publishes empty, and wakes as the set did.
+    for (n, (topic, payload)) in [
+        ("gate/spira/yield/record", "{}"),
+        ("gate/spira/sp-a/noverdict", "{}"),
+        ("throttle/queue", "{}"),
+        ("throttle/queue", ""),
+        ("claim/sp-a/lapsed", "{}"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let change = TopicChanged {
+            topic: topic.into(),
+            payload: payload.into(),
+        };
+        engine
+            .submit(
+                &format!("topic.changed/{n}"),
+                runtime::TOPIC_STREAM,
+                change.kind(),
+            )
+            .unwrap();
+        let mut woken: Vec<&str> = settle(&mut engine).iter().map(|r| r.0).collect();
+        woken.sort();
+        let want: &[&str] = if topic == "throttle/queue" {
+            &["sentinel-call", "watch.tower"]
+        } else {
+            &["watch.tower"]
+        };
+        assert_eq!(woken, want, "{topic} {payload:?}");
+    }
+}
+
 async fn payload_of(rx: &mut mpsc::Receiver<Submit>) -> String {
     let said = next(rx).await;
     assert_eq!(said.kind.tag.as_str(), TOPIC_CHANGED, "{}", said.kind.body);

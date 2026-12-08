@@ -253,6 +253,8 @@ impl DeferredRecord {
 pub struct Files {
     pub run: PathBuf,
     release: String,
+    /// Where a lifted no-verdict streak is said.
+    bus: spira_pub::report::Bus,
 }
 
 impl Files {
@@ -263,7 +265,12 @@ impl Files {
         Files {
             run: run.to_path_buf(),
             release: release.to_string(),
+            bus: spira_pub::report::Bus::Off,
         }
+    }
+    pub fn publishing(mut self, bus: spira_pub::report::Bus) -> Files {
+        self.bus = bus;
+        self
     }
     pub fn graph_dir(&self) -> PathBuf {
         self.run.join("landing-graph")
@@ -305,11 +312,15 @@ impl Files {
     }
 
     /// A PASS clears the machinery-fault counters for this branch.
-    pub fn clear_noverdict(&self, branch: &str) {
+    pub fn clear_noverdict(&self, repo: &str, branch: &str) {
         let _ = fs::remove_file(self.backoff_file(branch));
         let _ = fs::remove_file(self.dead_file(branch));
         let _ = fs::remove_file(self.exhaust_file(branch));
-        spira_config::branch_key::clear_noverdict(&self.run, branch);
+        let to = spira_pub::report::Reporter {
+            bus: self.bus.clone(),
+            name: "landing-pass".into(),
+        };
+        spira_pub::noverdict::clear(&to, &self.run, || Some(repo.to_string()), branch);
     }
 
     fn exhaust_file(&self, branch: &str) -> PathBuf {
@@ -826,7 +837,7 @@ mod tests {
         assert!(f.backing_off("spira/sp-a", "t1", "b0", 399));
         assert!(!f.backing_off("spira/sp-a", "t1", "b0", 400));
         assert!(!f.backing_off("spira/sp-a", "t2", "b0", 150));
-        f.clear_noverdict("spira/sp-a");
+        f.clear_noverdict("spira", "spira/sp-a");
         assert!(!f.backing_off("spira/sp-a", "t1", "b0", 150));
     }
 
@@ -907,7 +918,7 @@ mod tests {
         for n in ["spira-sp-a-conflict", "spira-sp-ab-conflict"] {
             fs::write(d.join("noverdict").join(n), "2").unwrap();
         }
-        f.clear_noverdict("spira/sp-a");
+        f.clear_noverdict("spira", "spira/sp-a");
         assert!(!d.join("noverdict/spira-sp-a-conflict").exists());
         assert!(d.join("noverdict/spira-sp-ab-conflict").exists());
     }

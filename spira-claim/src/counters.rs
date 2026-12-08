@@ -17,6 +17,7 @@
 
 use serde_json::Value;
 use spira_config::fact_kind::{self, FactKind};
+use spira_pub::report::Reporter;
 
 use crate::store::Store;
 use crate::unpoison::bounded_cause;
@@ -102,8 +103,10 @@ fn utc_stamp() -> String {
 }
 
 /// `$run_dir/lapsed/<bead>-<ts>`, best-effort: a `run_dir` that cannot be created, or a
-/// write that fails, is silent — bash's own `mkdir -p ... || return 0`.
+/// write that fails, is silent — bash's own `mkdir -p ... || return 0`. A record written is also
+/// said on the bead's [`spira_pub::topics::LAPSES`] topic.
 pub fn write_lapse_record(
+    to: &Reporter,
     run_dir: &std::path::Path,
     bead: &str,
     quiet: &str,
@@ -115,10 +118,14 @@ pub fn write_lapse_record(
         return;
     }
     let ts = utc_stamp();
-    let _ = std::fs::write(
+    let written = std::fs::write(
         dir.join(format!("{bead}-{ts}")),
         lapse_record_content(bead, quiet, last, tip),
     );
+    if written.is_ok() {
+        let value = serde_json::json!({"quiet": quiet, "last": last, "tip": tip, "at": ts});
+        to.say(&spira_pub::topics::lapsed(bead), Some(&value));
+    }
 }
 
 // =========================================================================================

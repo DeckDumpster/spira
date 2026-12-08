@@ -845,7 +845,7 @@ fn destroy_branch_with_state(
         return Err(DestroyBranchErr::Failed(msg));
     }
     if !g.branch_exists(br) {
-        clear_counters(run, reaplog_path, id, br);
+        clear_counters(run, reaplog_path, id, br, repo);
         return Ok(());
     }
     // CERTIFIED/BATCHED GUARD. No caller bypass: even the Hel must not race verdict.sh's
@@ -909,12 +909,13 @@ fn destroy_branch_with_state(
         return Err(DestroyBranchErr::Failed(err));
     }
     reaplog(reaplog_path, "REMOVED", id, &format!("branch {br}"));
-    clear_counters(run, reaplog_path, id, br);
+    clear_counters(run, reaplog_path, id, br, repo);
     Ok(())
 }
 
-fn clear_counters(run: &Path, reaplog_path: &Path, id: &str, br: &str) {
-    let cleared = spira_config::branch_key::clear_noverdict(run, br);
+fn clear_counters(run: &Path, reaplog_path: &Path, id: &str, br: &str, repo: &Path) {
+    let to = spira_pub::report::Reporter::new("hel");
+    let cleared = spira_pub::noverdict::clear(&to, run, || registered_name(repo), br);
     if !cleared.is_empty() {
         reaplog(
             reaplog_path,
@@ -926,6 +927,17 @@ fn clear_counters(run: &Path, reaplog_path: &Path, id: &str, br: &str) {
             ),
         );
     }
+}
+
+/// The name the registry gives the checkout at `repo`.
+fn registered_name(repo: &Path) -> Option<String> {
+    let home = spira_config::resolve::locate_home_for_process().ok()?;
+    let reg = spira_config::repos::Registry::from_env(std::env::vars().collect(), &home);
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    reg.all().into_iter().find(|n| {
+        reg.root(n)
+            .is_some_and(|r| real(Path::new(&r)) == real(repo))
+    })
 }
 
 /// The checkout `destroy-branch` acts on: a registered name resolves to its root first (a bare
@@ -1554,6 +1566,55 @@ mod tests {
         assert!(nv.join("spira-sp-gone2-conflict").exists());
         let logged = std::fs::read_to_string(&log).unwrap();
         assert!(logged.contains("spira-sp-gone-conflict.asked"), "{logged}");
+    }
+
+    #[cfg(feature = "integration")]
+    #[test_id(ttgyz2u)]
+    #[test]
+    fn destroying_a_branch_publishes_its_beads_noverdict_empty() {
+        let run = tempdir();
+        let repo = fixture_repo(&run);
+        let broker = testkit::broker::Broker::up();
+        let map = run.join("repos.map");
+        std::fs::write(&map, format!("planted|{}|push|main||\n", repo.display())).unwrap();
+        let toml = spira_config::process::fixture_toml(
+            &run,
+            &[
+                ("SPIRA_RUN", run.to_str().unwrap()),
+                ("SPIRA_BROKER_SOCKET", broker.socket().to_str().unwrap()),
+                ("SPIRA_REPO_MAP", map.to_str().unwrap()),
+            ],
+        );
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", toml.to_str()),
+            ("SPIRA_REPO_MAP", map.to_str()),
+        ]);
+        testkit::broker::retain(
+            broker.socket(),
+            &[("gate/planted/sp-gone/noverdict".into(), "{}".into())],
+        );
+        std::fs::create_dir_all(run.join("noverdict")).unwrap();
+        std::fs::write(run.join("noverdict/spira-sp-gone-conflict"), "3").unwrap();
+        assert_eq!(
+            broker.retained("gate/+/+/noverdict").len(),
+            1,
+            "positive control"
+        );
+
+        destroy_branch(
+            &run,
+            &run.join("reap.log"),
+            "sp-gone",
+            "spira/sp-gone",
+            &repo,
+            "test",
+            "hel",
+            None,
+            &open(),
+        )
+        .unwrap();
+
+        assert_eq!(broker.retained("gate/+/+/noverdict"), []);
     }
 
     #[test_id(twjh0nr)]

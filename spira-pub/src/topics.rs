@@ -52,6 +52,33 @@ pub fn stop(scope: &str) -> String {
     format!("stop/{}", crate::segment(scope))
 }
 
+/// What the gate last recorded of a repository's reds, retained: `{branch, bead, tree, reason,
+/// verdict, at}`. Four levels, so [`GATE_JOBS`] does not read it as a job.
+pub const GATE_YIELDS: &str = "gate/+/yield/record";
+
+/// A bead's standing no-verdict streak, retained and cleared with its counters: `{branch, reason,
+/// outcome, count, at}`.
+pub const NOVERDICTS: &str = "gate/+/+/noverdict";
+
+pub fn noverdict(repo: &str, bead: &str) -> String {
+    format!(
+        "gate/{}/{}/noverdict",
+        crate::segment(repo),
+        crate::segment(bead)
+    )
+}
+
+/// The queue's admission throttle, retained while engaged and cleared when lifted:
+/// `{since, depth, since_land_m}`.
+pub const QUEUE_THROTTLE: &str = "throttle/queue";
+
+/// Each bead's latest lapsed claim, retained: `{quiet, last, tip, at}`.
+pub const LAPSES: &str = "claim/+/lapsed";
+
+pub fn lapsed(bead: &str) -> String {
+    format!("claim/{}/lapsed", crate::segment(bead))
+}
+
 /// Every bead's lifecycle state, retained: `{state, from, actor, at}`.
 pub const BEAD_STATES: &str = "bead/+/state";
 

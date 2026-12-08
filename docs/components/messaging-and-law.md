@@ -116,6 +116,10 @@ value; such topics are cleared when the thing they describe ends. Every payload 
 | `release/active` | `release` at activation | yes | `sha`, `at`, `restarted` |
 | `world/state` | `world` (stop, start, drain, resume, cutover-mode) | yes | `state` (`running`, `draining`, `halted`), `by`, `why`, `at`, `halted_planes` |
 | `stop/<scope>` | whoever sets or lifts it: `world`, `queue`, `batcher-cut`, `dwarf`, `dwarves`, `slay`, the runtime's lift effects | yes, cleared on lift | the stop's own record; `<scope>` is the repository, `reserve-<bead>`, the hold's id, or the capacity-pause file's name |
+| `gate/<repo>/yield/record` | `yield.sh`, at each write of a gate-red record | yes | `branch`, `bead`, `tree`, `reason`, `outcome`, `verdict`, `at` |
+| `gate/<repo>/<bead>/noverdict` | `landing-pass` at each counted no-verdict; cleared by `landing-pass` and `hel` when they remove the counters | yes, cleared on removal | `branch`, `reason`, `outcome`, `count`, `at` |
+| `throttle/queue` | the sentinel's throttle check | yes, cleared on lift | `since`, `depth`, `since_land_m` |
+| `claim/<bead>/lapsed` | `spira-claim lapse-record`, from a dwarf's teardown | yes | `quiet`, `last`, `tip`, `at` |
 | `serve/writer-grants` | `spira-lc serve`, when a content store that did not answer its writer-grant check answers | yes | `at` |
 
 The store also listens to everything: its topic tap subscribes to `#` and records, per family, which

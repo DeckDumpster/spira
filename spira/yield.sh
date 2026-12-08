@@ -163,6 +163,29 @@ prune() {
     find "$YDIR" -maxdepth 1 -type f -mtime "+$KEEP_DAYS" -delete 2>/dev/null || true
 }
 
+# json <text> -> a JSON string literal.
+json() {
+    local s="${1//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    printf '"%s"' "$(printf '%s' "$s" | tr '\000-\037' ' ')"
+}
+
+# say <record> — the record as it now stands, retained on gate/<repo>/yield/record. The file is
+# authoritative: a publish that fails is said and changes nothing.
+say() {
+    local k topic
+    load "$1"
+    topic="gate/$(printf '%s' "${REC[repo]:-}" | tr '/+#' '---')/yield/record"
+    {
+        printf '{'
+        for k in branch bead tree reason outcome verdict; do
+            printf '%s:%s,' "$(json "$k")" "$(json "${REC[$k]:-}")"
+        done
+        printf '"at":%s}' "$(date +%s)"
+    } | spira-pub --as yield --topic "$topic" --class state >/dev/null \
+        || echo "yield: $topic not published" >&2
+}
+
 # ---------------------------------------------------------------------------------------
 # record — a gate refused a branch.
 # ---------------------------------------------------------------------------------------
@@ -197,7 +220,7 @@ cmd_record() {
         # would be a ratio of how many times each branch was gated.
         local seen; seen="$(get "$f" seen)" || seen=1
         case "$seen" in ''|*[!0-9]*) seen=1 ;; esac
-        sed -i "s/^seen=.*/seen=$((seen+1))/; s/^last=.*/last=$now/" "$f" 2>/dev/null
+        sed -i "s/^seen=.*/seen=$((seen+1))/; s/^last=.*/last=$now/" "$f" 2>/dev/null && say "$f"
         return 0
     fi
     { printf 'at=%s\n'      "$now"
@@ -214,7 +237,7 @@ cmd_record() {
       printf 'by=%s\n'      "$by"
       printf 'why=%s\n'     "$why"
       [ -z "$detail" ] || printf 'detail=%s\n' "${detail//$'\n'/ | }"
-    } > "$f.part" 2>/dev/null && mv -f "$f.part" "$f" 2>/dev/null
+    } > "$f.part" 2>/dev/null && mv -f "$f.part" "$f" 2>/dev/null && say "$f"
     prune
 }
 
@@ -255,7 +278,7 @@ set_verdict() {          # set_verdict <file> <verdict> <by> <why...>
     # sed over the three fields rather than a rewrite, so a concurrent reader never sees a
     # record without a verdict — which `report` would count as neither, silently shrinking
     # the denominator.
-    sed -i "s|^verdict=.*|verdict=$v|; s|^by=.*|by=$by|; s|^why=.*|why=$why|" "$f" 2>/dev/null
+    sed -i "s|^verdict=.*|verdict=$v|; s|^by=.*|by=$by|; s|^why=.*|why=$why|" "$f" 2>/dev/null && say "$f"
 }
 
 # ---------------------------------------------------------------------------------------

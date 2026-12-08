@@ -7,8 +7,9 @@ autotests = false
 description = "hel — the Hel: delete the branch and worktree of every bead whose work has landed, and nothing else. Replaces spira/hel.sh (sp-arpjt)."
 
 [features]
-integration = ["cockpit-collect/integration", "forge/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "spira-test-id/integration"]
+integration = ["cockpit-collect/integration", "forge/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "spira-test-id/integration", "spira-pub/integration"]
 [dependencies]
+spira-pub = { path = "../spira-pub" }
 system-paths = { path = "../system-paths" }
 serde_json = { version = "1", features = ["preserve_order"] }
 spira-config = { path = "../spira-config" }
