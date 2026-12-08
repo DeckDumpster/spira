@@ -198,3 +198,89 @@ fn a_run_leaves_the_tree_of_a_run_still_inside_its_fence() {
     first.pipes().0.unwrap().read_to_string(&mut said).unwrap();
     assert_eq!(said, "intact\n");
 }
+
+#[test_id(ty63km5)]
+#[test]
+fn a_kept_tree_takes_the_new_tip_and_leaves_an_unchanged_files_time_alone() {
+    let f = fixture(
+        "fence-kept",
+        "step true && test ! -e left && echo > left && echo \"$(cat moved) $(stat -c %.9Y gate.steps)\"\n",
+    );
+    std::fs::write(f.repo.join("moved"), "one\n").unwrap();
+    git(&f.repo, &["add", "moved"]);
+    git(&f.repo, &["commit", "-q", "-m", "one"]);
+    let trees = f.dir.join("trees");
+    let run = || {
+        let out = fence_run(&f, &f.repo, "HEAD", "main")
+            .env("SPIRA_FENCE_TREES", &trees)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let first = run();
+    std::fs::write(f.repo.join("moved"), "two\n").unwrap();
+    git(&f.repo, &["commit", "-q", "-am", "two"]);
+    let second = run();
+
+    let (was, time) = first.trim().split_once(' ').unwrap();
+    assert_eq!(was, "one");
+    assert_eq!(second.trim(), format!("two {time}"));
+    assert!(trees.join("true").is_dir() && entries(&f.tmp).is_empty());
+}
+
+#[test_id(tuvw4s6)]
+#[test]
+fn a_red_lint_run_judges_the_base_in_the_kept_checkout() {
+    let f = fixture(
+        "lint-base-kept",
+        "bin SPIRA_LINT_BIN spira-lint\nstep \"$SPIRA_LINT_BIN\"\n",
+    );
+    git(&f.repo, &["checkout", "-q", "-b", "topic"]);
+    git(&f.repo, &["commit", "-q", "--allow-empty", "-m", "topic"]);
+    let release = f.dir.join("release");
+    std::fs::create_dir_all(release.join("bin")).unwrap();
+    let spira = testkit::manifest_dir().join("../spira");
+    std::os::unix::fs::symlink(spira, release.join("spira")).unwrap();
+    testkit::write_exe(release.join("bin/test-registry"), "#!/bin/sh\n");
+    // One finding wherever it runs, and the directory it ran in.
+    let lint = f.dir.join("lint.sh");
+    testkit::write_exe(
+        &lint,
+        &format!(
+            "#!/bin/sh\npwd >> '{}'\necho '{{\"rule\":\"r\",\"path\":\"p\",\"message\":\"m\"}}' > \"$2\"\nexit 1\n",
+            f.dir.join("ran-in").display()
+        ),
+    );
+    let trees = f.dir.join("trees");
+    let out = fence_run(&f, &f.repo, "HEAD", "main");
+    let envs: Vec<_> = out.get_envs().collect();
+    let out = Command::new(testkit::bin_exe("gate"))
+        .args(["lint-run", "--tree", ".", "--base", "main", "--lint"])
+        .arg(&lint)
+        .current_dir(&f.repo)
+        .env_clear()
+        .envs(envs.into_iter().filter_map(|(k, v)| Some((k, v?))))
+        .env(spira_config::RELEASE_ENV, &release)
+        .env("SPIRA_FENCE_TREES", &trees)
+        .output()
+        .unwrap();
+
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{said}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(said.contains("1 finding(s) are on the base too"), "{said}");
+    let ran_in = std::fs::read_to_string(f.dir.join("ran-in")).unwrap();
+    assert_eq!(
+        ran_in.lines().nth(1),
+        trees.join("lint-base").to_str(),
+        "{ran_in}"
+    );
+}

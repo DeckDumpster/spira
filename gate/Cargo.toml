@@ -78,3 +78,8 @@ required-features = ["integration"]
 name = "fence_checkout"
 path = "tests/fence_checkout.rs"
 required-features = ["integration"]
+
+[[test]]
+name = "spawn_tally_reuse"
+path = "tests/spawn_tally_reuse.rs"
+required-features = ["integration"]

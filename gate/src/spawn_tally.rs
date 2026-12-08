@@ -15,6 +15,9 @@ pub const FENCE: &str = "spawn-tally";
 /// The crate whose normal-dependency closure is judged.
 const ROOT: &str = "spira-runtime";
 const CONF_DIR: &str = "gate/spawn-tally";
+/// Its own build directory under the caller's: sharing one, this run and an all-lints clippy
+/// rewrite each other's units, each having the other's `CLIPPY_ARGS`.
+const TARGET: &str = "spawn-tally";
 const LINT: &str = "clippy::disallowed_methods";
 const EXITS: &str = "a program started here is not counted — start it with .counted() (ports::Counted), ports::SysProc or spira_config::bounded, or mark a deliberate exception #[allow(clippy::disallowed_methods)] with its reason";
 
@@ -225,7 +228,12 @@ fn conf_dir(tree: &Path) -> Result<PathBuf, String> {
     Ok(conf)
 }
 
-fn clippy(tree: &Path, conf: &Path, scope: &[String]) -> Command {
+fn target(tree: &Path, caller: Option<std::ffi::OsString>) -> PathBuf {
+    tree.join(caller.map_or_else(|| PathBuf::from("target"), PathBuf::from))
+        .join(TARGET)
+}
+
+fn clippy(tree: &Path, conf: &Path, target: &Path, scope: &[String]) -> Command {
     let mut cmd = Command::new("cargo");
     cmd.args(["clippy", "--locked", "--no-deps", "--lib"])
         .args(scope.iter().flat_map(|c| ["-p", c.as_str()]))
@@ -238,6 +246,7 @@ fn clippy(tree: &Path, conf: &Path, scope: &[String]) -> Command {
             LINT,
         ])
         .env("CLIPPY_CONF_DIR", conf)
+        .env("CARGO_TARGET_DIR", target)
         .current_dir(tree);
     cmd
 }
@@ -281,11 +290,16 @@ fn check(tree: &Path, base: &str) -> Result<Verdict, String> {
         "gate {FENCE}: cargo clippy --lib over {} crates",
         scope.len()
     );
+    let target = target(tree, std::env::var_os("CARGO_TARGET_DIR"));
+    crate::units::forget_unlinted(&target, "spira-linted", &scope)
+        .map_err(|e| format!("{}: {e}", target.display()))?;
     // batch-job: a compile of the scoped crates
-    let run = clippy(tree, &conf, &scope)
+    let run = clippy(tree, &conf, &target, &scope)
         .counted()
         .output()
         .map_err(|e| format!("cargo clippy: {e}"))?;
+    let record = std::env::var_os(crate::units::ROW_UNITS_ENV).map(PathBuf::from);
+    crate::units::record(record.as_deref(), &String::from_utf8_lossy(&run.stdout));
     Ok(judge(
         run.status.code(),
         &String::from_utf8_lossy(&run.stdout),
@@ -469,12 +483,19 @@ mod tests {
         let cmd = clippy(
             Path::new("tree"),
             Path::new("conf"),
+            Path::new("build"),
             &["a".into(), "b".into()],
         );
         let args: Vec<&str> = cmd.get_args().filter_map(|a| a.to_str()).collect();
         assert_eq!(args.join(" "), "clippy --locked --no-deps --lib -p a -p b --message-format=json -- -A clippy::all -W clippy::disallowed_methods");
         let env: Vec<_> = cmd.get_envs().collect();
-        assert_eq!(env, [("CLIPPY_CONF_DIR".as_ref(), Some("conf".as_ref()))]);
+        assert_eq!(
+            env,
+            [
+                ("CARGO_TARGET_DIR".as_ref(), Some("build".as_ref())),
+                ("CLIPPY_CONF_DIR".as_ref(), Some("conf".as_ref()))
+            ]
+        );
         assert_eq!(cmd.get_current_dir(), Some(Path::new("tree")));
     }
 

@@ -327,9 +327,24 @@ fn on_base(
         }
     };
     let fork = git(&["merge-base", base, "HEAD"])?;
-    let dir = scratch.join("base");
+    // A kept checkout, so the base's linter is not rebuilt for the same sources at a new path.
+    let kept = var(step.env, crate::fences::TREES_ENV)
+        .map(|trees| {
+            crate::fences::Checkout::of(
+                &tree.display().to_string(),
+                &fork,
+                "lint-base",
+                Some(Path::new(trees)),
+            )
+        })
+        .transpose()?;
+    let dir = kept
+        .as_ref()
+        .map_or_else(|| scratch.join("base"), |c| c.tree.clone());
     let at = dir.display().to_string();
-    git(&["worktree", "add", "-q", "--detach", &at, &fork])?;
+    if kept.is_none() {
+        git(&["worktree", "add", "-q", "--detach", &at, &fork])?;
+    }
     let ran = (|| {
         let lint = if built {
             // Its own directory: in the tip's, cargo would take the base's newer artefacts for the
@@ -352,7 +367,9 @@ fn on_base(
             (code, text) => Err(format!("the lint of {fork} exited {code}: {text}")),
         }
     })();
-    let _ = git(&["worktree", "remove", "--force", &at]);
+    if kept.is_none() {
+        let _ = git(&["worktree", "remove", "--force", &at]);
+    }
     ran
 }
 
@@ -378,7 +395,7 @@ fn target(tree: &Path, env: &Env) -> PathBuf {
 fn build(tree: &Path, env: &Env) -> Result<String, String> {
     // batch-job: a cargo build, bounded by the caller
     let status = std::process::Command::new("cargo")
-        .args(["build", "-q"])
+        .args(["build", "-q", "--message-format=json-render-diagnostics"])
         .args(spira_config::build::one_shot("dev"))
         .args([
             "-p",
@@ -393,6 +410,10 @@ fn build(tree: &Path, env: &Env) -> Result<String, String> {
         .counted()
         .output()
         .map_err(|e| format!("cannot run cargo: {e}"))?;
+    crate::units::record(
+        var(env, crate::units::ROW_UNITS_ENV).map(Path::new),
+        &String::from_utf8_lossy(&status.stdout),
+    );
     if !status.status.success() {
         return Err(format!(
             "this tree's {} did not build: {}",

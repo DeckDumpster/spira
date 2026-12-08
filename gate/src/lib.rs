@@ -40,6 +40,7 @@ pub mod testevents;
 pub mod tier;
 pub mod toolkey;
 pub mod unitrecord;
+pub mod units;
 pub mod warm;
 
 pub const USAGE: &str = "usage:

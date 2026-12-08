@@ -85,3 +85,8 @@ required-features = ["integration"]
 name = "checks_fix"
 path = "tests/checks_fix.rs"
 required-features = ["integration"]
+
+[[test]]
+name = "checks_reuse"
+path = "tests/checks_reuse.rs"
+required-features = ["integration"]
