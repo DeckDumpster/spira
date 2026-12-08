@@ -851,11 +851,12 @@ fn a_published_issue_state_is_retained_as_resident_intake_ghs() {
     use testkit::broker::{Broker, Subscriber};
     let broker = Broker::up();
     let fx = spira_runtime::Effects::default();
-    let options = Options::new(
+    let mut options = Options::new(
         broker.socket(),
         Arc::new(VirtualClock::new(0)),
         Box::new(SeededRng::new(1)),
     );
+    options.connect_deadline = LONG_CONNECT;
     assert!(fx
         .issue_topics
         .set(Some(ResidentTopics::new(
