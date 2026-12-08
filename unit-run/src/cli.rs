@@ -165,8 +165,7 @@ impl Watcher {
         endpoint: Option<&str>,
         family: &str,
         instance: &str,
-        resume: &[serde_json::Value],
-        marks: &[serde_json::Value],
+        (resume, marks): (&[serde_json::Value], &[serde_json::Value]),
         proc: &'static dyn Proc,
         ends: Ends,
     ) -> Result<Watcher, String> {
@@ -291,8 +290,7 @@ fn watch_cmd(family: &str) -> Result<(), String> {
         endpoint.as_deref(),
         family,
         &instance,
-        &resume,
-        &marks,
+        (&resume, &marks),
         &Spawn,
         Ends::new(Some(bus)),
     )?;
@@ -407,8 +405,7 @@ mod tests {
             Some(store.addr()),
             FAMILY,
             "test-instance",
-            &resume,
-            &marks,
+            (&resume, &marks),
             &NO_SYSTEMCTL,
             Ends::default(),
         )
@@ -518,8 +515,7 @@ mod tests {
             Some(store.addr()),
             FAMILY,
             "test-instance",
-            &[],
-            &[],
+            (&[], &[]),
             &NO_SYSTEMCTL,
             Ends::default(),
         )
@@ -598,8 +594,7 @@ mod tests {
             Some(store.addr()),
             FAMILY,
             "test-instance",
-            &[],
-            &[],
+            (&[], &[]),
             &NO_SYSTEMCTL,
             ends,
         )
