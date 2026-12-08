@@ -573,8 +573,8 @@ fn two_branches_each_adding_a_task_in_the_same_gap_merge_clean_and_both_files_ke
             "spira/testlib/complete.toml",
         ] {
             let body = read(t.path(), f).replacen(
-                "asks.moot=act\n",
-                &format!("{task}=act\nasks.moot=act\n"),
+                "asks.verify=act\n",
+                &format!("{task}=act\nasks.verify=act\n"),
                 1,
             );
             w(f, &body);

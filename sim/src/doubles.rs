@@ -413,15 +413,6 @@ pub const TASK_EFFECTS: &[(&str, &[&str])] = &[
             "sweep.reclaim.cap_log",
         ],
     ),
-    (
-        "asks.moot",
-        &[
-            "asks.moot.observe",
-            "asks.moot.check",
-            "asks.moot.resolve",
-            "asks.moot.withdraw",
-        ],
-    ),
     ("mail.tidy", &["mail.tidy.observe", "mail.tidy.archive"]),
     ("sweep.tsd", &["sweep.tsd.observe", "sweep.tsd.prune"]),
     (

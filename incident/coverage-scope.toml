@@ -10,7 +10,7 @@ functions = ["of_file", "undelivered", "counts"]
 
 [[scope]]
 path = "incident/src/alarms_pass.rs"
-functions = ["deliver", "seen", "raised", "page_all", "floor", "condition", "publish", "run", "floor_cleared", "probe", "probe_health", "MaildirFallback::deliver"]
+functions = ["deliver", "seen", "raised", "page_all", "floor", "condition", "publish", "run", "probe", "probe_health", "MaildirFallback::deliver"]
 
 [[scope]]
 path = "tsd/src/alarm.rs"

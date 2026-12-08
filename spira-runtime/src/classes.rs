@@ -13,10 +13,6 @@ use runtime::pools::EffectClass::{self, Broker, Container, Forge, Git, Host, Sto
 
 /// Every registered effect by name, with its class.
 pub const CLASSES: &[(&str, EffectClass)] = &[
-    ("asks.moot.check", Host),
-    ("asks.moot.observe", Store),
-    ("asks.moot.resolve", Store),
-    ("asks.moot.withdraw", Store),
     ("asks.observe", Store),
     ("asks.verify.check", Host),
     ("asks.verify.close", Store),

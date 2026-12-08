@@ -98,7 +98,6 @@ mod task_b_mail_reconcile;
 mod task_b_reconcile_content;
 mod task_b_reconcile_heimdall;
 mod task_b_reconcile_section;
-mod task_c_asks_moot;
 mod task_c_hel_reap_stale;
 mod task_c_hel_reap_terminal;
 mod task_c_hel_sweep;

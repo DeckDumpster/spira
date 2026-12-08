@@ -1655,18 +1655,6 @@ fn sp_plukb4_a_pause_held_past_its_bound_with_its_lift_spent_asks_once_per_pause
         assert!(acts[0].input.contains(want), "{want}: {}", acts[0].input);
     }
     assert_eq!(acts[0].key, format!("spira:pause:{t}"));
-    assert!(
-        acts[0]
-            .input
-            .contains("MOOT-WHEN: batcher pause-show --repo spira"),
-        "{}",
-        acts[0].input
-    );
-    assert!(
-        acts[0].input.contains(&t.to_string()),
-        "the predicate names this pause's since: {}",
-        acts[0].input
-    );
     let (carry, acts) = decide_with(&pinned_lift(400), &carry, &snap);
     assert!(
         acts.is_empty(),

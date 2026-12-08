@@ -616,7 +616,6 @@ pub fn contract_page(name: &str) -> String {
 /// hides the home the brain lives in. A contract added there is added here in the commit that
 /// adds its task. The three `source-*` pages are the sources in `tasks::g`, not rows.
 pub const CONTRACT_PAGES: &[&str] = &[
-    "asks-moot",
     "asks-verify",
     "batcher-forge",
     "batcher-local",

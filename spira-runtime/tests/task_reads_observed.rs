@@ -239,10 +239,6 @@ const ACTS_NOT_RUN: &[(&[&str], &str)] = &[
         "mails the operator, and the rig builds no mail environment",
     ),
     (
-        &["asks.moot.check", "asks.moot.resolve"],
-        "resolves through the cockpit database, which the rig does not hold",
-    ),
-    (
         &["broker.exec.run"],
         "runs through the broker journal, which the door does not serve",
     ),
@@ -300,11 +296,6 @@ const UNREACHED: &[(&str, &str, &str)] = &[
     ),
     (
         "asks.verify.observe",
-        "composed verb",
-        "reads the content store, which the door does not hold",
-    ),
-    (
-        "asks.moot.observe",
         "composed verb",
         "reads the content store, which the door does not hold",
     ),
@@ -387,11 +378,6 @@ const UNREACHED: &[(&str, &str, &str)] = &[
         "content.close.close",
         "composed verb",
         "its reconcile-content verb is composed, which the door does not serve",
-    ),
-    (
-        "asks.moot.withdraw",
-        "composed verb",
-        "its withdraw-ask verb is composed, which the door does not serve",
     ),
     (
         "watch.throughput.close",
@@ -490,10 +476,6 @@ const ACT_INPUTS: &[(&str, ActInput)] = &[
         |b| serde_json::json!({"id": b[1], "kind": "reclaimed", "cause": "stale-lease"}),
     ),
     (
-        "asks.moot.withdraw",
-        |b| serde_json::json!({"ask": "ask-1", "works": [b[1]]}),
-    ),
-    (
         "content.close.close",
         |b| serde_json::json!({"id": b[2], "reason": "r", "why": "w"}),
     ),
@@ -575,7 +557,6 @@ const SILENT: &[&str] = &[
     "hel.reap_terminal",
     "roundvm.section",
     "mail.tidy",
-    "asks.moot",
     "broker.exec",
     "watch.mend",
     "watch.refusals",

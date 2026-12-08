@@ -158,7 +158,6 @@ reconciler_cancel_wait_secs = 125
 reconciler_hold_sweep_secs = 610
 runtime_socket = "/fixture/userhome/spira/run/runtime-control.sock"
 task_modes = """
-asks.moot=act
 asks.verify=act
 asks=act
 batcher.forge=act

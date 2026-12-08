@@ -10,7 +10,6 @@
 //!   incident settle                   close incidents whose fixes landed and whose detector is quiet
 //!   incident collapse <dup> --of <keep>  mark <dup> a duplicate of <keep> and label it for the meter
 //!   incident alarms-pass [--no-fallback]  the alarms component's minute pass
-//!   incident floor-cleared            exit 0 once the goodput rate is back at its floor
 //!   incident page --no-fallback --probe <mailbox> [--interval S] | --probe-health [--max-age S]
 //!
 //! `backfill-ref-labels`, `retire-unsatisfiable-delivers` and `repair-mismatch-delivers`
@@ -282,19 +281,6 @@ fn cmd_alarms_pass(env: &Env, args: &[String]) -> ExitCode {
     }
 }
 
-/// `incident floor-cleared`: 0 when the goodput rate is at least its floor, 1 while it is not or
-/// cannot be told, so a MOOT-WHEN never reads a blind check as cleared.
-fn cmd_floor_cleared() -> ExitCode {
-    match spira_lc().and_then(|lc| incident::alarms_pass::floor_cleared(&lc)) {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
-        Err(e) => {
-            eprintln!("incident: floor-cleared: {e}");
-            ExitCode::from(2)
-        }
-    }
-}
-
 /// `incident page --no-fallback --probe <mailbox> [--interval S]` sends the probe through the
 /// primary path alone, once or every S seconds; `incident page --probe-health [--max-age S]` exits
 /// 0 only when the latest probe delivered within S seconds.
@@ -359,7 +345,6 @@ fn main() -> ExitCode {
 
     match args.first().map(String::as_str) {
         Some("alarms-pass") => return cmd_alarms_pass(&env_cfg, &args[1..]),
-        Some("floor-cleared") => return cmd_floor_cleared(),
         Some("page") => return cmd_page(&env_cfg, &args[1..]),
         _ => {}
     }
@@ -473,7 +458,7 @@ fn main() -> ExitCode {
             }
         }
         _ => {
-            eprintln!("incident.sh — turn a production event into a bead Ops can claim\n\n  incident systemd <unit>           file an incident for a failed systemd user unit\n  incident file <title> [-|<file>]  file one from an arbitrary payload\n  incident alarm <title> [-|<file>]  note a detector's condition, no bead\n  incident alarm --clear <reference>  the condition ended\n  incident retry [<reference>]      make refused and unread rows pending again\n  incident list                     open incidents, then the unfiled rows\n  incident settle                   close incidents whose fix landed and detector is quiet\n  incident collapse <dup> --of <keep>  mark a duplicate incident\n  incident alarms-pass [--no-fallback]  the alarms component's minute pass\n  incident floor-cleared            exit 0 once the goodput rate is back at its floor\n  incident page --no-fallback --probe <mailbox> [--interval S] | --probe-health [--max-age S]");
+            eprintln!("incident.sh — turn a production event into a bead Ops can claim\n\n  incident systemd <unit>           file an incident for a failed systemd user unit\n  incident file <title> [-|<file>]  file one from an arbitrary payload\n  incident alarm <title> [-|<file>]  note a detector's condition, no bead\n  incident alarm --clear <reference>  the condition ended\n  incident retry [<reference>]      make refused and unread rows pending again\n  incident list                     open incidents, then the unfiled rows\n  incident settle                   close incidents whose fix landed and detector is quiet\n  incident collapse <dup> --of <keep>  mark a duplicate incident\n  incident alarms-pass [--no-fallback]  the alarms component's minute pass\n  incident page --no-fallback --probe <mailbox> [--interval S] | --probe-health [--max-age S]");
             ExitCode::from(1)
         }
     }

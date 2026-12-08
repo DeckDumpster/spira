@@ -25,7 +25,6 @@ pub struct Opts {
     pub by: Option<String>,
     pub reason: Option<String>,
     pub all: bool,
-    pub held_since: Option<u64>,
     pub out: Option<PathBuf>,
     pub json: bool,
     pub bead: Option<String>,
@@ -71,13 +70,6 @@ pub fn parse(argv: &[String]) -> Result<Opts, String> {
                 o.bead = Some(bead.to_string())
             }
             "--out" => o.out = Some(val()?.into()),
-            "--held-since" => {
-                o.held_since = Some(
-                    val()?
-                        .parse()
-                        .map_err(|_| "--held-since takes epoch seconds".to_string())?,
-                )
-            }
             other => return Err(format!("unknown flag {other}")),
         }
     }

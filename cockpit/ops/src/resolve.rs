@@ -290,7 +290,7 @@ pub fn run(id: &str, reason: &str, db: &Path, closer: &dyn Closer) -> Outcome {
     let r = closer.close(db, id, reason);
     if r.success {
         // A RESOLVED ASK IS A QUESTION CLOSED WITHOUT THE OPERATOR'S ANSWER (sp-v62vn
-        // follow-up): the agent established it, or moot-sweep found its condition cleared.
+        // follow-up): the agent established it.
         // `work ask` held the asking bead and only a Reply or an AskWithdrawn lifts it, so a
         // resolve emits withdraw-ask for every work bead the ask names. Exit 1 (no row) and 3
         // (no ask hold) are not failures; a cannot-tell fails the resolve: the ask is closed but the bead is still held.

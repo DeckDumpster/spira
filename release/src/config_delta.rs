@@ -1179,6 +1179,7 @@ mod retire_tests {
             "watch.warm_full",
             "sweep.nix_gc",
             "persona.archivist",
+            "asks.moot",
         ] {
             assert!(
                 delta.removed_tasks.iter().any(|t| t == task),

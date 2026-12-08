@@ -762,18 +762,6 @@ These tasks watch the harness itself, raise conditions and alarms, and apply bou
 
 **On failure:** A command that fails or times out leaves the ask open. An already closed ask or a terminal work bead is a quiet no-op.
 
-#### `asks.moot` (c)
-
-**Trigger:** Cadence `SPIRA_RUNTIME_ASKS_MOOT_SECS`; early wake on `planning/`; `lifecycle/` is a look (the acts' `show` and `withdraw-ask`) and wakes nothing
-
-**Reads:** Open asks carrying a `MOOT-WHEN:` predicate
-
-**Writes or publishes:** Runs each predicate as a child shell under `SPIRA_MOOT_TIMEOUT`; on exit 0 resolves the ask and withdraws it from each work bead
-
-**Library:** `cockpit-ops`, `spira-store`
-
-**On failure:** Exit 124 is a timeout and any other exit means still live; neither writes. An id that is a work bead is refused.
-
 #### `design-asks` (CORE)
 
 **Trigger:** Cadence `SPIRA_RUNTIME_DESIGN_ASKS_SECS`; early wake on `planning/`, `lifecycle/`
