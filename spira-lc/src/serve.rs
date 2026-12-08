@@ -98,7 +98,7 @@ fn metrics_pass(metrics: &spira_otel::metrics::MetricsSink, pushed: &mut Metrics
     crate::slow::push_rss(metrics);
 }
 
-const DEADLINE_KEY: &str = "SPIRA_LC_REQUEST_DEADLINE_MS";
+pub(crate) const DEADLINE_KEY: &str = "SPIRA_LC_REQUEST_DEADLINE_MS";
 /// The receiver stops 3 s after receiving (law-calls-have-deadlines); no configured deadline may exceed it.
 /// `spira/testlib/complete.toml` carries it for every test-started serve; `a_test_started_serve_runs_under_the_ceiling_the_complete_fixture_carries` pins the two together.
 pub(crate) const MAX_CONFIGURED_MS: u64 = 3000;
@@ -667,7 +667,8 @@ pub fn run(args: &[String]) -> i32 {
     startup.mark("content-check");
     crate::admin_writer::record_check();
     startup.mark("writer-grants");
-    // A content write's guard gives the policy one step of its deadline: a cold load does not fit.
+    // A content write's guard gives each load one step of its deadline: a cold one may not fit.
+    crate::composed::Content::registry(&crate::composed::LiveContent);
     if let Err(e) = crate::composed::Content::policy(&crate::composed::LiveContent) {
         eprintln!(
             "spira-lc serve: the filing policy is unloaded until a content write loads it: {e}"

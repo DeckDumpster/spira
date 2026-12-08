@@ -131,13 +131,30 @@ fn a_filing_whose_policy_cannot_be_read_is_cannot_tell() {
     assert!(state(&w, "sp-new").is_none(), "nothing was filed");
 }
 
-/// [`Filing`] over a store whose `show` reads take `stall_ms` of `clock` and are counted.
+/// [`Filing`] over a store whose `show` reads take `stall_ms` of `clock` and are counted, and
+/// whose label reads take `label_ms`.
 struct Slow<'w> {
     filing: Filing<'w>,
     clock: ports::VirtualClock,
     stall_ms: u64,
+    label_ms: u64,
+    shown: &'static str,
     shows: std::cell::Cell<usize>,
     registries: std::cell::Cell<usize>,
+}
+
+impl<'w> Slow<'w> {
+    fn new(w: &'w World, stall_ms: u64) -> Self {
+        Slow {
+            filing: Filing(w, "sp-new"),
+            clock: ports::VirtualClock::new(0),
+            stall_ms,
+            label_ms: 0,
+            shown: "",
+            shows: Default::default(),
+            registries: Default::default(),
+        }
+    }
 }
 
 impl crate::composed::Content for Slow<'_> {
@@ -145,6 +162,7 @@ impl crate::composed::Content for Slow<'_> {
         if args.first().map(String::as_str) == Some("show") {
             self.shows.set(self.shows.get() + 1);
             self.clock.advance(self.stall_ms);
+            return Ok(self.shown.to_string());
         }
         self.filing.read(args)
     }
@@ -162,7 +180,12 @@ impl crate::composed::Content for Slow<'_> {
         self.filing.delete(ids)
     }
     fn ask_label(&self) -> Result<String, String> {
+        self.clock.advance(self.label_ms);
         self.filing.ask_label()
+    }
+    fn incident_label(&self) -> Result<String, String> {
+        self.clock.advance(self.label_ms);
+        Ok(String::new())
     }
     fn registry(&self) -> spira_config::repos::Registry {
         self.registries.set(self.registries.get() + 1);
@@ -180,17 +203,13 @@ impl crate::composed::Content for Slow<'_> {
 #[test]
 fn a_guard_step_over_its_deadline_answers_cannot_tell_naming_the_step() {
     let w = World::new();
-    let slow = Slow {
-        filing: Filing(&w, "sp-new"),
-        clock: ports::VirtualClock::new(0),
-        stall_ms: 60,
-        shows: Default::default(),
-        registries: Default::default(),
-    };
+    let slow = Slow::new(&w, 60);
     let ans = served_with(&w, &slow, &["content", "dep", "add", "sp-a", "sp-b"], "");
     assert_eq!(ans.code, spira_store::lc_call::CANNOT_TELL, "{ans:?}");
     assert_eq!(
-        ans.stderr, "spira-lc content: cannot tell: show\n",
+        ans.stderr,
+        "spira-lc content: cannot tell: show: the step took 60 ms against its bound of 20 ms \
+         (SPIRA_LC_REQUEST_DEADLINE_MS)\n",
         "{ans:?}"
     );
     assert_eq!(
@@ -204,13 +223,7 @@ fn a_guard_step_over_its_deadline_answers_cannot_tell_naming_the_step() {
 #[test]
 fn one_request_reads_a_beads_show_row_once_for_every_guard_that_wants_it() {
     let w = World::new();
-    let slow = Slow {
-        filing: Filing(&w, "sp-new"),
-        clock: Default::default(),
-        stall_ms: 0,
-        shows: Default::default(),
-        registries: Default::default(),
-    };
+    let slow = Slow::new(&w, 0);
     served_with(&w, &slow, &["content", "dep", "add", "sp-a", "sp-a"], "");
     assert_eq!(slow.shows.get(), 1);
 }
@@ -219,15 +232,119 @@ fn one_request_reads_a_beads_show_row_once_for_every_guard_that_wants_it() {
 #[test]
 fn one_request_reads_the_repo_map_once_however_many_guards_ask_for_it() {
     let w = World::new();
-    let slow = Slow {
-        filing: Filing(&w, "sp-new"),
-        clock: Default::default(),
-        stall_ms: 0,
-        shows: Default::default(),
-        registries: Default::default(),
-    };
+    let slow = Slow::new(&w, 0);
     served_with(&w, &slow, &CREATE, "## Build\nthe artifact, and where\n");
     assert_eq!(slow.registries.get(), 1);
+}
+
+#[test_id(tv9v5vh)]
+#[test]
+fn a_guard_step_the_spent_budget_never_started_says_so_and_how_much_was_spent() {
+    let w = World::new();
+    let slow = Slow {
+        label_ms: 20,
+        shown: r#"{"parent":"sp-b"}"#,
+        ..Slow::new(&w, 20)
+    };
+    let ans = served_with(&w, &slow, &["content", "dep", "add", "sp-a", "sp-b"], "");
+    assert_eq!(ans.code, spira_store::lc_call::CANNOT_TELL, "{ans:?}");
+    assert_eq!(
+        ans.stderr,
+        "spira-lc content: cannot tell: policy: the step did not start, 80 ms already spent \
+         against the request's guard budget of 60 ms (SPIRA_LC_REQUEST_DEADLINE_MS)\n",
+        "{ans:?}"
+    );
+}
+
+/// [`Filing`] whose registry is the one lc-serve answers with, over a fixture installation.
+struct Installed<'w> {
+    filing: Filing<'w>,
+    dir: testkit::TempDir,
+    _env: testkit::EnvGuard,
+}
+
+impl<'w> Installed<'w> {
+    fn new(w: &'w World, tag: &str) -> Self {
+        let dir = testkit::TempDir::new(tag);
+        let map = spira_config::process::fixture_repo_map(&dir, &["spira"]);
+        let toml = spira_config::process::fixture_toml(
+            &dir,
+            &[
+                ("SPIRA_REPO_MAP", &map.display().to_string()),
+                ("SPIRA_HOME_REPO", "spira"),
+            ],
+        );
+        Installed {
+            filing: Filing(w, "sp-new"),
+            _env: testkit::env(&[("SPIRA_TOML", toml.to_str())]),
+            dir,
+        }
+    }
+
+    fn create(&self, w: &World, repo: &str) -> crate::callers::Answer {
+        let labels = format!("builder-lane,repo:{repo}");
+        let mut argv = CREATE;
+        argv[4] = &labels;
+        served_with(w, self, &argv, SPEC)
+    }
+}
+
+impl crate::composed::Content for Installed<'_> {
+    fn read(&self, args: &[String]) -> Result<String, crate::composed::ReadError> {
+        self.filing.read(args)
+    }
+    fn write(&self, args: &[&str]) -> Result<String, String> {
+        self.filing.write(args)
+    }
+    fn write_stdin(
+        &self,
+        args: &[String],
+        stdin: Option<&str>,
+    ) -> Result<String, crate::content_sql::Failure> {
+        self.filing.write_stdin(args, stdin)
+    }
+    fn mutate(
+        &self,
+        m: &crate::content_write::Mutation,
+    ) -> Result<String, crate::content_sql::Failure> {
+        self.filing.mutate(m)
+    }
+    fn delete(&self, ids: &[String]) -> Result<(), String> {
+        self.filing.delete(ids)
+    }
+    fn ask_label(&self) -> Result<String, String> {
+        self.filing.ask_label()
+    }
+    fn registry(&self) -> spira_config::repos::Registry {
+        crate::composed::LiveContent.registry()
+    }
+    fn policy(&self) -> Result<bead::filing::Policy, String> {
+        self.filing.policy()
+    }
+}
+
+#[test_id(t6077yh)]
+#[test]
+fn two_creates_resolve_the_installations_registry_once() {
+    let w = World::new();
+    let installed = Installed::new(&w, "lc-held-registry-once");
+    for _ in 0..2 {
+        let ans = installed.create(&w, "spira");
+        assert_eq!(ans.code, 0, "{ans:?}");
+    }
+    assert_eq!(crate::composed::LiveContent::held_registry().resolves(), 1);
+}
+
+#[test_id(tgruae4)]
+#[test]
+fn a_repo_added_to_the_map_is_admitted_by_the_next_create() {
+    let w = World::new();
+    let installed = Installed::new(&w, "lc-held-registry-map");
+    let ans = installed.create(&w, "newer");
+    assert_eq!(ans.code, bead::guard::REFUSED, "{ans:?}");
+    spira_config::process::fixture_repo_map(&installed.dir, &["spira", "newer"]);
+    let ans = installed.create(&w, "newer");
+    assert_eq!(ans.code, 0, "{ans:?}");
 }
 
 type Check = std::sync::Arc<dyn Fn(&str) -> Result<bead::filing::CheckRun, String> + Send + Sync>;

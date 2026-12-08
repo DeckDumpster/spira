@@ -368,7 +368,7 @@ const RACY_SECS: u64 = 2;
 
 /// A path's identity and write times; `None` fields never compare equal across a write git makes.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Stamp {
+pub struct Stamp {
     ino: u64,
     len: u64,
     mtime: (i64, i64),
@@ -377,7 +377,7 @@ struct Stamp {
 
 impl Stamp {
     /// The stamp, and whether the write it dates is old enough that a later one must move it.
-    fn of(m: &fs::Metadata) -> (Stamp, bool) {
+    pub fn of(m: &fs::Metadata) -> (Stamp, bool) {
         use std::os::unix::fs::MetadataExt;
         let settled = m.modified().is_ok_and(|t| {
             t <= std::time::SystemTime::now() - std::time::Duration::from_secs(RACY_SECS)
