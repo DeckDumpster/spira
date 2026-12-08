@@ -44,9 +44,8 @@ fn an_idle_hour_after_warm_up_logs_zero_git_and_a_moved_ref_wakes_only_its_own_r
     let (before_hour, after) = (START + 59 * MINUTE, warm + HOUR);
     let m = |n: u64| after + n * MINUTE;
     let (quiet_a, quiet_b) = (after - 7 * MINUTE, after - 4 * MINUTE);
-    let mut marks: Vec<u64> = (0..=60).map(|k| warm + k * MINUTE).chain([before_hour, quiet_a, quiet_b, m(3), m(6), m(8), m(9), m(10), m(12), m(15), m(16), m(18), m(21)]).collect();
-    marks.sort();
-    marks.dedup();
+    // One mark per instant the closure reads or writes: the log is cumulative, so a start between two marks still counts.
+    let marks = [warm, before_hour, quiet_a, quiet_b, after, m(3), m(6), m(8), m(9), m(10), m(12), m(15), m(16), m(18), m(21)];
     run_hours_waking(&f, &names, (&sentinel, warm + HOUR - 10 * MINUTE), &marks, true, &mut |t, _| {
         let _ = reconciler::observe_untagged_images(&reconciled);
         for days_after in [0, 1] {

@@ -924,7 +924,7 @@ fn audits_newest_reads_only_the_newest_chunk_of_a_long_log() {
         &req("d"),
     )
     .unwrap();
-    long_log(&s, 1, 4 * CHUNK_REVS as u32, now - 2_000);
+    long_log(&s, 1, 2 * CHUNK_REVS as u32, now - 2_000);
     let landed = BeadEventKind::Delivered {
         merge_sha: TIP.into(),
         proof: "p".into(),
@@ -938,6 +938,11 @@ fn audits_newest_reads_only_the_newest_chunk_of_a_long_log() {
         .unwrap();
     assert!(matches!(out, Outcome::Applied { .. }), "{out:?}");
 
+    let revisions = s.contract().head().unwrap();
+    assert!(
+        revisions > 2 * CHUNK_REVS,
+        "a whole read of {revisions} revisions would fit the bound below"
+    );
     counter.store(0, Ordering::SeqCst);
     assert_eq!(
         call(&s, &["audits", "--newest"]),
@@ -946,7 +951,7 @@ fn audits_newest_reads_only_the_newest_chunk_of_a_long_log() {
     let read = counter.load(Ordering::SeqCst);
     assert!(
         read as u64 <= 2 * CHUNK_REVS,
-        "--newest read {read} keys of a 400-audit log"
+        "--newest read {read} keys of a {revisions}-revision log"
     );
     assert_eq!(
         call(&s, &["audits", "--newest", "--window", "5"]),

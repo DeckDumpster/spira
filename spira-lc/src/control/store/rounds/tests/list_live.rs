@@ -141,24 +141,30 @@ fn list_ids_read_transactions_do_not_grow_with_the_ids_on_the_real_store() {
 #[test_id(tpo3qtz)]
 #[test]
 fn list_live_never_asks_one_read_for_more_than_a_record_chunk() {
-    const PER_STATE: usize = RECORD_CHUNK + 1;
-    const BEADS: usize = 2 * PER_STATE;
+    // One past a chunk of WORKING rows, all blocking the one READY row: every read `list --live`
+    // makes by key or by page has more to ask for than a chunk holds.
+    const WORKING: usize = RECORD_CHUNK + 1;
+    const LEASE: i64 = AT + 3_600;
     let r = Rig::on(Counting::default(), &clock());
     let id = |i: usize| format!("sp-{i:04}");
-    for i in 0..BEADS {
-        r.ok(&["create-bead", &id(i), "--repo", "spira", "--ready"]);
+    // A row either side of the chunk boundary holds a claim lock. Its record is then rewritten
+    // with no lease, so the lease listed can only be the lock read's.
+    let locked = [id(0), id(RECORD_CHUNK)];
+    let claim = format!(r#"{{"Claim":{{"holder":"dwarf-1","lease_until":{LEASE}}}}}"#);
+    for held in &locked {
+        r.ok(&["create-bead", held, "--repo", "spira", "--ready"]);
+        r.bead_event(held, "READY", "0", &claim);
     }
-    for i in 0..PER_STATE {
-        r.bead_event(
-            &id(i),
-            "READY",
-            "0",
-            r#"{"Claim":{"holder":"dwarf-1","lease_until":1767229200}}"#,
-        );
-    }
-    for i in PER_STATE..BEADS {
-        r.ok(&["set-claim-inputs", &id(i), "--block", &id(i - PER_STATE)]);
-    }
+    let working: Vec<_> = (0..WORKING)
+        .map(|i| (id(i), "spira", BeadState::Working))
+        .collect();
+    put_records(&r, &working);
+    let ready = id(WORKING);
+    r.ok(&["create-bead", &ready, "--repo", "spira", "--ready"]);
+    let blockers: Vec<String> = (0..WORKING).map(id).collect();
+    let mut block = vec!["set-claim-inputs", ready.as_str()];
+    block.extend(blockers.iter().flat_map(|b| ["--block", b.as_str()]));
+    r.ok(&block);
     r.s.contract().backend().take_widths();
     let (rc, out) = r.lc(&["list", "--live"]);
     assert_eq!(rc, 0, "{out}");
@@ -171,15 +177,19 @@ fn list_live_never_asks_one_read_for_more_than_a_record_chunk() {
         widest.1
     );
     let rows: Vec<serde_json::Value> = serde_json::from_str(&out).unwrap();
-    assert_eq!(rows.len(), BEADS);
+    assert_eq!(rows.len(), WORKING + 1);
     assert!(
         !out.contains("\"error\""),
         "a claim view could not be read: {out}"
     );
     let working = rows.iter().filter(|x| x["state"] == "WORKING").count();
     let ready = rows.iter().filter(|x| x["state"] == "READY").count();
-    assert_eq!((working, ready), (PER_STATE, PER_STATE), "{:?}", rows[0]);
-    let all: Vec<String> = (0..BEADS).map(id).collect();
+    assert_eq!((working, ready), (WORKING, 1), "{:?}", rows[0]);
+    for held in &locked {
+        let row = rows.iter().find(|x| x["bead_id"] == held.as_str()).unwrap();
+        assert_eq!(row["lease_until"], LEASE.to_string(), "{row}");
+    }
+    let all: Vec<String> = (0..=WORKING).map(id).collect();
     let (rc, by_key) = r.lc(&["list", "--ids", &all.join(",")]);
     assert_eq!(rc, 0, "{by_key}");
     assert_eq!(
