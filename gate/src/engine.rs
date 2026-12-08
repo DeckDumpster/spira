@@ -350,6 +350,7 @@ fn rerun_red_tests<W: World>(
         at.bead.to_string()
     };
     let (mut notes, mut judged, mut held, mut charged) = (String::new(), 0, Vec::new(), Vec::new());
+    let mut ruled_ours: Vec<String> = Vec::new();
     for t in cleared {
         let first = parse::red_kind(at.out, &t);
         if let Some((killed_at, rerun)) = load_kill(at.out, &again, &t) {
@@ -393,12 +394,16 @@ fn rerun_red_tests<W: World>(
             Ok(j) => (j.call, j.evidence),
             Err(why) => {
                 relabel(at.reruns, "branch");
+                ruled_ours.push(t.clone());
                 charged.push(format!("gate: the gate judge gave no verdict on {t} ({why}); a test {how} on a rerun is the branch's red without one"));
                 continue;
             }
         };
         match call {
-            FlipCall::Branch => relabel(at.reruns, "branch"),
+            FlipCall::Branch => {
+                ruled_ours.push(t.clone());
+                relabel(at.reruns, "branch");
+            }
             FlipCall::Host => relabel(at.reruns, "host"),
             FlipCall::Test => {}
         }
@@ -433,7 +438,7 @@ fn rerun_red_tests<W: World>(
         if red_beside_tests(at.out, at.tiers) {
             return Ok(RerunNote {
                 text: format!("\n{}", notes.trim_end()),
-                charged: false,
+                charged: Vec::new(),
                 settled: true,
             });
         }
@@ -481,7 +486,7 @@ fn rerun_red_tests<W: World>(
     }
     Ok(RerunNote {
         text: format!("\n{}", tail.trim_end()),
-        charged: !held.is_empty() || !charged.is_empty(),
+        charged: [ruled_ours, held].concat(),
         settled: false,
     })
 }
@@ -637,9 +642,9 @@ fn disable_test<W: World>(
 struct RerunNote {
     /// What a `branch-red` FAIL appends.
     text: String,
-    /// A cleared test was held by the cap or ruled the branch's, or no ruling came: the red is the
+    /// Cleared tests held by the cap, ruled the branch's, or given no ruling: any makes the red the
     /// branch's whatever the base shows.
-    charged: bool,
+    charged: Vec<String>,
     /// The rerun and the judge cleared every failing test, and something else is red.
     settled: bool,
 }
@@ -1859,6 +1864,10 @@ impl<'w, W: World> Trial<'w, W> {
             ));
             rerun_env
         };
+        let beside = red_beside_tests(&out, &tiers);
+        // A NO_VERDICT about the tests, held while the rest of the red is judged: a red of the
+        // branch's own still fails the gate.
+        let mut unsettled: Option<Verdict> = None;
         let rerun = {
             let timeout_left = eff(self.s.test_secs);
             let tree_id = if self.s.branch_tree.is_empty() {
@@ -1889,6 +1898,15 @@ impl<'w, W: World> Trial<'w, W> {
             };
             match rerun_red_tests(w, attempt, &name, &cmd) {
                 Ok(note) => note,
+                Err(verdict) if verdict.status == NOVERDICT && beside && !w.signalled() => {
+                    let note = RerunNote {
+                        text: format!("\n{}", verdict.msg),
+                        charged: Vec::new(),
+                        settled: true,
+                    };
+                    unsettled = Some(verdict);
+                    note
+                }
                 Err(verdict) => return verdict,
             }
         };
@@ -2121,11 +2139,10 @@ impl<'w, W: World> Trial<'w, W> {
         }
         let spaced = |v: &[String]| v.join(" ");
         let unit = matches!(comp, Composition::Unit { .. });
-        let beside = red_beside_tests(&out, &tiers);
         let base_reds = parse::red_units(&base_out, &base_tiers);
         // A held flip passed its rerun, so no base comparison can clear it.
         let attribute = |red: &str| {
-            if rerun.charged {
+            if !rerun.charged.is_empty() {
                 let units = parse::red_units(red, &tiers);
                 let own = units.iter().find(|u| !base_reds.contains(u));
                 Attribution::BranchRed(
@@ -2163,7 +2180,7 @@ impl<'w, W: World> Trial<'w, W> {
         let mut attribution = attribute(&red);
         let mut judged_note = String::new();
         let asks_shared = base_ran
-            && !rerun.charged
+            && rerun.charged.is_empty()
             && !rerun.settled
             && matches!(attribution, Attribution::BranchRed(_));
         if let Some(shared) = asks_shared
@@ -2215,17 +2232,32 @@ impl<'w, W: World> Trial<'w, W> {
                 }
             }
             let cleared = match asked {
-                Ok(Judged { call: Call::Base, evidence }) => Some(self.judged_base(&shared.flips, &evidence)),
-                Ok(Judged { call: Call::Flaky, evidence }) => match self.judged_flaky(&shared.flips, &name, &evidence) {
+                Ok(Judged {
+                    call: Call::Base,
+                    evidence,
+                }) => Some(self.judged_base(&shared.flips, &evidence)),
+                Ok(Judged {
+                    call: Call::Flaky,
+                    evidence,
+                }) => match self.judged_flaky(&shared.flips, &name, &evidence) {
                     Ok(text) => Some(text),
+                    Err(Stop::Verdict(verdict)) if beside => {
+                        let text = verdict.msg.clone();
+                        unsettled = Some(verdict);
+                        Some(text)
+                    }
                     Err(Stop::Verdict(verdict)) => return verdict,
                     Err(Stop::Branch(why)) => {
                         judged_note = format!("\ngate: the gate judge ruled the red flaky, but {why}; it is charged to this branch");
                         None
                     }
                 },
-                Ok(Judged { call: Call::Branch, evidence }) => {
-                    judged_note = format!("\ngate: the gate judge ruled the red this branch's: {evidence}");
+                Ok(Judged {
+                    call: Call::Branch,
+                    evidence,
+                }) => {
+                    judged_note =
+                        format!("\ngate: the gate judge ruled the red this branch's: {evidence}");
                     None
                 }
                 Err(why) => {
@@ -2244,6 +2276,11 @@ impl<'w, W: World> Trial<'w, W> {
                 judged_note = format!("\n{}", text.trim_end());
                 red = without_test_phase(&out);
                 attribution = attribute(&red);
+            }
+        }
+        if !matches!(attribution, Attribution::BranchRed(_)) {
+            if let Some(verdict) = unsettled {
+                return verdict;
             }
         }
         let failed = parse::failed_tests(&out);
@@ -2267,17 +2304,17 @@ impl<'w, W: World> Trial<'w, W> {
                             spaced(&own)
                         ));
                     }
-                    if rerun.charged {
+                    if !rerun.charged.is_empty() {
                         said.push_str(&format!(
                             "\ngate: charged to this branch without a base comparison: {}",
-                            spaced(&failed)
+                            spaced(&rerun.charged)
                         ));
                     }
                     return v(FAIL, "branch-red", format!(
                         "gate: {name}'s own gate failed: {cmd}\n{out}{said}\ngate: inherited, not judged (red on {base} too): {}\ngate: {base} is red on: {}{}{judged_note}",
                         spaced(&inherited), spaced(&base_reds), rerun.text));
                 }
-                let closing = if !base_ran && rerun.charged {
+                let closing = if !base_ran && !rerun.charged.is_empty() {
                     let said = if base_out.trim().is_empty() {
                         String::new()
                     } else {
@@ -2290,12 +2327,14 @@ impl<'w, W: World> Trial<'w, W> {
                 } else if unit && failed.is_empty() {
                     format!("gate: {base}'s fences pass, so the red is charged to this branch.")
                 } else if unit && beside {
-                    format!(
-                        "gate: {base}'s fences pass, so the fence red is charged to this branch: {}",
-                        spaced(&against_base)
-                    )
+                    let named = if against_base.is_empty() {
+                        ".".to_string()
+                    } else {
+                        format!(": {}", spaced(&against_base))
+                    };
+                    format!("gate: {base}'s fences pass, so the fence red is charged to this branch{named}")
                 } else if unit {
-                    format!("gate: the base trial runs {base}'s fences only and judges no test: each red test stands on its rerun of the same tree.")
+                    format!("gate: the base trial runs {base}'s fences only and judges no test: each red test is listed below by what its rerun of the same tree showed, and one the rerun did not clear stays red.")
                 } else {
                     format!("gate: the same command passes against {base}, so this is the branch's own.")
                 };
@@ -2684,8 +2723,9 @@ impl<'w, W: World> Trial<'w, W> {
                     .eprint(&format!("gate: could not file the base red of {test}: {e}"));
             }
         }
-        let mut text =
-            format!("gate: the gate judge ruled the red the base's, not this branch's: {evidence}\n");
+        let mut text = format!(
+            "gate: the gate judge ruled the red the base's, not this branch's: {evidence}\n"
+        );
         for (t, beads) in flips {
             text.push_str(&format!("gate: not judged against this branch — {t} also failed on {} with disjoint diffs in the last 7d\n", beads.join(", ")));
         }

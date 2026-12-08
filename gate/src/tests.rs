@@ -4845,7 +4845,7 @@ fn a_red_fence_that_printed_no_gate_step_line_keeps_the_gate_red_after_a_flip() 
     assert_eq!(rerun_cmds(&f).len(), 1);
     assert_eq!(f.registry_rows.borrow().len(), 1);
     assert!(
-        verdict_message(&f).contains("the fence red is charged to this branch"),
+        verdict_message(&f).contains("the fence red is charged to this branch.\n"),
         "{}",
         verdict_message(&f)
     );
@@ -4967,6 +4967,104 @@ fn a_red_in_a_tests_target_is_rerun_there_and_judged() {
     assert!(
         cmds.len() == 1 && cmds[0].contains(" --test '*' -E 'test(=t::t0aaaaa)'"),
         "{cmds:?}"
+    );
+}
+
+#[test_id(tn0hwa3)]
+#[test]
+fn a_red_fence_still_fails_the_gate_when_the_rerun_beside_it_is_cut_or_its_row_refused() {
+    let cut = red_fence_beside(RERUN_RED, RERUN_GREEN);
+    cut.unit_runs
+        .borrow_mut()
+        .insert((MERGE_SHA.into(), "test-rerun"), (124, String::new()));
+    let refused = red_fence_beside(RERUN_RED, RERUN_GREEN);
+    *refused.row_refused.borrow_mut() = Some("registry busy".into());
+    for (f, why) in [
+        (cut, "phase `test-rerun` was running"),
+        (refused, "registry busy"),
+    ] {
+        assert_eq!(f.run(), FAIL, "{}", f.stderr());
+        assert!(
+            f.verdict_line().ends_with("suite=fence-f"),
+            "{}",
+            f.verdict_line()
+        );
+        let said = verdict_message(&f);
+        assert!(said.contains(why), "{said}");
+    }
+}
+
+#[test_id(tgklc8c)]
+#[test]
+fn a_cut_rerun_beside_a_fence_the_base_is_red_on_too_is_no_verdict() {
+    let f = red_fence_beside(RERUN_RED, RERUN_GREEN);
+    f.runs
+        .borrow_mut()
+        .insert(BASE.into(), (1, "gate-step RED rc=1 :: fence-f".into()));
+    f.unit_runs
+        .borrow_mut()
+        .insert((MERGE_SHA.into(), "test-rerun"), (124, String::new()));
+    assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
+    assert_eq!(certified(&f, "pass"), 0);
+}
+
+#[test_id(tykowwt)]
+#[test]
+fn only_the_tests_the_branch_is_charged_with_are_listed_as_charged_without_a_base_comparison() {
+    let first = "        FAIL [   0.010s] (1/2) bin/t t::t0aaaaa\n        FAIL [   0.010s] (2/2) bin/t t::t0bbbbb\n     Summary [   0.010s] 2 tests run: 0 passed, 2 failed, 0 skipped\n";
+    let again = "        PASS [   0.010s] (1/2) bin/t t::t0aaaaa\n        PASS [   0.010s] (2/2) bin/t t::t0bbbbb\n";
+    let f = red_fence_beside(first, again);
+    f.runs
+        .borrow_mut()
+        .insert(BASE.into(), (1, "gate-step RED rc=1 :: fence-f".into()));
+    *f.flip_judge_for.borrow_mut() = vec![("t::t0aaaaa".into(), flip_ruling(FlipCall::Branch))];
+    assert_eq!(f.run(), FAIL, "{}", f.stderr());
+    assert!(
+        verdict_message(&f)
+            .contains("charged to this branch without a base comparison: t::t0aaaaa\n"),
+        "{}",
+        verdict_message(&f)
+    );
+}
+
+fn shared_beside_an_inherited_fence(call: Call) -> Fake {
+    let f = flip_fake_with(
+        FLIP_OUT_NEXTEST,
+        Ok(vec![
+            other_nextest_red("sp-x", "t1", "a.rs"),
+            other_nextest_red("sp-y", "t2", "b.rs"),
+        ]),
+    );
+    for at in [MERGE_SHA, BASE] {
+        f.runs
+            .borrow_mut()
+            .insert(at.into(), (1, "gate-step RED rc=1 :: fence-f".into()));
+    }
+    *f.judge.borrow_mut() = Ok(Judged {
+        call,
+        evidence: "ran the base".into(),
+    });
+    f
+}
+
+#[test_id(thqr0b4)]
+#[test]
+fn a_shared_red_beside_a_fence_the_base_is_red_on_too_is_judged_and_the_ruling_decides() {
+    let cleared = shared_beside_an_inherited_fence(Call::Base);
+    assert_eq!(cleared.run(), PASS, "{}", cleared.stderr());
+    assert!(
+        cleared
+            .stderr()
+            .contains("ruled the red the base's, not this branch's: ran the base"),
+        "{}",
+        cleared.stderr()
+    );
+    let charged = shared_beside_an_inherited_fence(Call::Branch);
+    assert_eq!(charged.run(), FAIL, "{}", charged.stderr());
+    assert!(
+        verdict_message(&charged).contains("ruled the red this branch's: ran the base"),
+        "{}",
+        verdict_message(&charged)
     );
 }
 

@@ -325,7 +325,9 @@ many flips is the host and no base comparison can clear a test that passed its r
 cannot be filed or whose registry row cannot be written is `NO_VERDICT reason=flip-unrecorded`; a flip is
 never passed without its record. A flipped test with no test id cannot hold a row and stays the branch's red.
 When every failing test flipped and none was held back, the tests are settled: the verdict is PASS when
-nothing else is red, and otherwise it is decided by what remains.
+nothing else is red, and otherwise it is decided by what remains. With something else red, a rerun that is cut or
+a flip that cannot be recorded does not hide it: a red of the branch's own still fails the gate, and
+anything else is the `NO_VERDICT` the tests gave.
 
 Remaining reds go to the base trial. It checks the pinned landing commit out into the same worktree and runs
 the landing ref's own definition with its own tools, but only its fences: neither a unit nor a suites
