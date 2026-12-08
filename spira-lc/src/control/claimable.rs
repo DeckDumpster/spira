@@ -259,6 +259,24 @@ pub trait Inputs {
     fn running_start(&self, pid: u32) -> Option<u64> {
         spira_config::admission::RealProcs.running_start_of(pid)
     }
+    /// `pid`'s argv; None when it cannot be read.
+    fn command_line(&self, pid: u32) -> Option<Vec<String>> {
+        let raw = std::fs::read(format!("{}/{pid}/cmdline", system_paths::PROC)).ok()?;
+        Some(
+            raw.split(|b| *b == 0)
+                .map(|a| String::from_utf8_lossy(a).into_owned())
+                .collect(),
+        )
+    }
+    /// The longest a compile may stand outside a deadline.
+    fn compile_bound_s(&self) -> Result<u64, String> {
+        let key = spira_config::unit_tier::COMPILE_HANG_KEY;
+        let said = spira_config::process::cfg(key)?;
+        said.parse()
+            .ok()
+            .filter(|s| *s > 0)
+            .ok_or_else(|| format!("{key} is {said:?}, not a positive number of seconds"))
+    }
     /// What a verb that tells a mailbox sends under.
     fn mail_env(&self) -> Result<mail::env::Env, String> {
         mail::env::Env::load()
@@ -360,6 +378,14 @@ impl<I: Inputs> Pinned<I> {
 impl<I: Inputs> Inputs for Pinned<I> {
     fn running_start(&self, pid: u32) -> Option<u64> {
         self.inner.running_start(pid)
+    }
+
+    fn command_line(&self, pid: u32) -> Option<Vec<String>> {
+        self.inner.command_line(pid)
+    }
+
+    fn compile_bound_s(&self) -> Result<u64, String> {
+        self.inner.compile_bound_s()
     }
 
     fn mail_env(&self) -> Result<mail::env::Env, String> {

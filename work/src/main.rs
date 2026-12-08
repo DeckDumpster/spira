@@ -704,40 +704,51 @@ impl RowCompile {
         if persona.ok()? != "mender" {
             return None;
         }
-        let held = RowCompile {
-            bound: std::env::var("SPIRA_WORK_BEAD_ID").ok()?,
-            start: RealProcs.start_of(std::process::id())?,
-        };
-        held.say("begin").then_some(held)
-    }
-
-    fn say(&self, edge: &str) -> bool {
-        let req = [
-            "work",
-            &self.bound,
-            "compile",
-            edge,
-            "--pid",
-            &std::process::id().to_string(),
-            "--start",
-            &self.start.to_string(),
-            "--actor",
-            "mender",
-        ]
-        .map(String::from);
-        let why = match send(&req, REPLY_WAIT) {
-            Ok((0, _)) => return true,
-            Ok((_, out)) => out,
-            Err(e) => e.to_string(),
-        };
-        eprintln!("work test: the mending deadline was not told this compile's {edge}: {why}");
-        false
+        let bound = std::env::var("SPIRA_WORK_BEAD_ID").ok()?;
+        let start = RealProcs.start_of(std::process::id())?;
+        // Built only once the row took the begin: dropping it sends the end.
+        if !say(&bound, start, "begin") {
+            return None;
+        }
+        Some(RowCompile { bound, start })
     }
 }
 
+fn say(bound: &str, start: u64, edge: &str) -> bool {
+    let req = [
+        "work",
+        bound,
+        "compile",
+        edge,
+        "--pid",
+        &std::process::id().to_string(),
+        "--start",
+        &start.to_string(),
+        "--actor",
+        "mender",
+    ]
+    .map(String::from);
+    let why = match send(&req, REPLY_WAIT) {
+        Ok((0, _)) => return true,
+        Ok((_, out)) => out,
+        Err(e) => e.to_string(),
+    };
+    eprintln!("work test: the mending deadline was not told this compile's {edge}: {why}");
+    false
+}
+
+/// An end the row never hears leaves the tests that follow uncounted, so it is sent again.
+const END_SENDS: u32 = 5;
+const END_PAUSE: Duration = Duration::from_secs(1);
+
 impl Drop for RowCompile {
     fn drop(&mut self) {
-        self.say("end");
+        for sent in 1..=END_SENDS {
+            if say(&self.bound, self.start, "end") || sent == END_SENDS {
+                return;
+            }
+            std::thread::sleep(END_PAUSE);
+        }
     }
 }
 

@@ -4638,3 +4638,111 @@ fn the_stewards_verdict_on_a_built_screen_needs_its_captures_and_a_return_moves_
         "{facts}"
     );
 }
+
+#[test_id(ttrc8z3)]
+#[test]
+fn a_compile_sent_as_work_test_sends_it_moves_the_served_mending_deadline() {
+    use spira_config::admission::{Procs, RealProcs};
+    use std::os::unix::process::CommandExt;
+
+    let Some(store) = Store::up() else { return };
+    let calls = "sp-calls1";
+    store.sql(&format!(
+        "INSERT INTO issues (id, title, description, design, acceptance_criteria, notes) VALUES ('{calls}', 'mend', 'Batch: b-1\nPass: 1\nSuite: test-a.sh\n', '', '', '')"
+    ));
+    let mut lc = Lc::new(&store, "mc", "");
+    provision(&lc);
+    lc.serve();
+    let ok = |args: &[&str]| {
+        let (rc, out) = lc.settled(args, None);
+        assert_eq!(rc, 0, "{args:?}: {out}");
+        out
+    };
+    let version = || {
+        let shown: serde_json::Value =
+            serde_json::from_str(&ok(&["show-batch", "b-1"])).expect("show-batch is JSON");
+        shown["version"].to_string()
+    };
+    let event = |machine: &str, key: &str, expect: &str, version: &str, kind: &str| {
+        ok(&[
+            "event",
+            machine,
+            key,
+            "--expect",
+            expect,
+            "--version",
+            version,
+            "--actor",
+            "test",
+            "--kind",
+            kind,
+        ])
+    };
+    let tip = "1111111111111111111111111111111111111111";
+    ok(&["create-bead", "sp-a", "--repo", "spira", "--ready"]);
+    let claim = r#"{"Claim":{"holder":"dwarf-1","lease_until":4102444800}}"#;
+    event("bead", "sp-a", "READY", "0", claim);
+    let submit = format!(r#"{{"Submit":{{"tip":"{tip}"}}}}"#);
+    event("bead", "sp-a", "WORKING", "1", &submit);
+    let member = format!("sp-a:{tip}");
+    ok(&[
+        "cut",
+        "b-1",
+        "--repo",
+        "spira",
+        "--head",
+        "H",
+        "--base",
+        "B",
+        "--members",
+        &member,
+        "--actor",
+        "test",
+    ]);
+    let started = r#"{"PassStarted":{"n":1,"head":"H"}}"#;
+    event("batch", "b-1", "OPEN", &version(), started);
+    let suites = r#"{"SuitesStarted":{"n":1}}"#;
+    event("batch", "b-1", "CI_RUNNING", &version(), suites);
+    let failed = r#"{"Failed":{"suite":"test-a.sh","n":1}}"#;
+    event("batch", "b-1", "CI_RUNNING", &version(), failed);
+    let row = ["b-1", "--pass", "1", "--suite", "test-a.sh"];
+    let mut pickup = vec!["mending", "pickup"];
+    pickup.extend(row);
+    pickup.extend(["--deadline-secs", "300", "--actor", "mender"]);
+    ok(&pickup);
+
+    // A process whose argv is `work test`, held open on its stdin.
+    let cwd = store.dir.join("reporter");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::write(cwd.join("test"), "read held\n").unwrap();
+    let mut reporter = Command::new("/bin/sh")
+        .arg0("work")
+        .arg("test")
+        .current_dir(&cwd)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = reporter.id().to_string();
+    let start = RealProcs.start_of(reporter.id()).unwrap().to_string();
+    let compile = |edge: &str| {
+        ok(&[
+            "work", calls, "compile", edge, "--pid", &pid, "--start", &start, "--actor", "mender",
+        ])
+    };
+    // One send: `settled` takes a reply naming a deadline for the request's own.
+    let listed = || {
+        let (rc, out) = lc.run(&["mending", "list", "--batch", "b-1"], None);
+        assert_eq!(rc, 0, "{out}");
+        let rows: serde_json::Value = serde_json::from_str(&out).unwrap();
+        rows[0].clone()
+    };
+    let before = listed()["deadline"].as_i64().unwrap();
+    compile("begin");
+    assert_eq!(listed()["compile"]["reporters"][0]["pid"], reporter.id());
+    compile("end");
+    let after = listed();
+    assert!(after["compile"].is_null(), "{after}");
+    assert!(after["deadline"].as_i64().unwrap() >= before, "{after}");
+    drop(reporter.stdin.take());
+    reporter.wait().unwrap();
+}

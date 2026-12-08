@@ -242,6 +242,15 @@ impl<B: Backend> Mender<'_, B> {
             .collect()
     }
 
+    fn is_work_test(&self, r: Reporter) -> bool {
+        self.inputs.running_start(r.pid) == Some(r.start)
+            && self.inputs.command_line(r.pid).is_some_and(|argv| {
+                let program = argv.first().map(|a| std::path::Path::new(a).file_name());
+                program.flatten().is_some_and(|n| n == "work")
+                    && argv.get(1).is_some_and(|v| v == "test")
+            })
+    }
+
     fn compile(&self, args: &[String]) -> Reply {
         let actor = actor(args, "mending compile")?;
         let number = |f: &str| flag(args, f).and_then(|v| v.parse::<u64>().ok());
@@ -256,7 +265,21 @@ impl<B: Backend> Mender<'_, B> {
         };
         let by = Reporter { pid, start };
         let kind = if begins {
-            MendingEventKind::CompileStarted { at: self.now, by }
+            if !self.is_work_test(by) {
+                return Err((
+                    REFUSED,
+                    format!("mending compile: process {pid} is not a running `work test`"),
+                ));
+            }
+            let bound_s = self
+                .inputs
+                .compile_bound_s()
+                .map_err(|e| (CANNOT_TELL, format!("mending compile: {e}")))?;
+            MendingEventKind::CompileStarted {
+                at: self.now,
+                by,
+                bound_s,
+            }
         } else {
             MendingEventKind::CompileEnded {
                 at: self.now,

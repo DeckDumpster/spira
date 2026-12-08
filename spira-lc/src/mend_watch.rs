@@ -273,6 +273,7 @@ mod tests {
             m.row.deadline = Some(deadline);
             m.row.compile = since.map(|since| Compile {
                 since,
+                until: since + 3600,
                 reporters: vec![Reporter { pid: 41, start: 7 }],
             });
             put(&s, &keys::mending(&m.row.key()), encode(&m).unwrap());

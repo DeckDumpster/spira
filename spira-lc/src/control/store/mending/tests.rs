@@ -39,6 +39,17 @@ impl Inputs for Mailed {
     fn running_start(&self, pid: u32) -> Option<u64> {
         (!self.1.borrow().contains(&pid)).then_some(7)
     }
+    /// Every pid but 1 is a `work test`.
+    fn command_line(&self, pid: u32) -> Option<Vec<String>> {
+        let argv: [&str; 2] = match pid {
+            1 => ["/sbin/init", "test"],
+            _ => ["/r/model-bin/work", "test"],
+        };
+        Some(argv.map(String::from).to_vec())
+    }
+    fn compile_bound_s(&self) -> Result<u64, String> {
+        Ok(1_000)
+    }
     fn mail_env(&self) -> Result<mail::env::Env, String> {
         let root = self.0.path();
         let home = spira_config::resolve::locate_home_for_process()?;
@@ -873,6 +884,30 @@ fn a_compile_whose_reporter_ended_without_a_word_stops_moving_the_deadline() {
     assert_eq!(swept(&r, AT + 390), "1");
 }
 
+#[test_id(t4h0m3h)]
+#[test]
+fn a_process_that_is_not_a_running_work_test_cannot_stop_the_deadline() {
+    let r = picked_300();
+    r.mail.1.borrow_mut().push(41);
+    for pid in ["1", "41"] {
+        let sent = ["begin", "--pid", pid, "--start", "7", "--actor", "mender"].map(String::from);
+        let argv = crate::work::compile_argv(CALLS, &sent).unwrap();
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let (rc, out) = r.lc_at(AT + 10, &argv);
+        assert_eq!(rc, crate::REFUSED, "{pid}: {out}");
+    }
+    assert_eq!(swept(&r, AT + 300), "1");
+}
+
+#[test_id(t6ajkke)]
+#[test]
+fn a_compile_nobody_ends_stops_moving_the_deadline_at_the_hang_guard() {
+    let r = picked_300();
+    reported(&r, AT + 10, "begin", "41");
+    assert_eq!(listed_deadline(&r, AT + 5_000), AT + 1_300);
+    assert_eq!(swept(&r, AT + 1_300), "1");
+}
+
 #[test_id(t9sugg2)]
 #[test]
 fn only_work_test_reports_a_compile() {
@@ -886,7 +921,7 @@ fn only_work_test_reports_a_compile() {
         "--suite",
         "test-a.sh",
         "--kind",
-        r#"{"CompileStarted":{"at":0,"by":{"pid":1,"start":1}}}"#,
+        r#"{"CompileStarted":{"at":0,"by":{"pid":1,"start":1},"bound_s":9}}"#,
         "--actor",
         "mender",
     ]);

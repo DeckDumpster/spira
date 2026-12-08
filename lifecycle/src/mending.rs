@@ -84,10 +84,12 @@ pub struct Reporter {
     pub start: u64,
 }
 
-/// Overlapping compiles are one stretch of time: it runs from `since` until no reporter is left.
+/// Overlapping compiles are one stretch of time: it runs from `since` until no reporter is left,
+/// and past `until` it counts again, whatever its reporters say.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Compile {
     pub since: i64,
+    pub until: i64,
     pub reporters: Vec<Reporter>,
 }
 
@@ -258,7 +260,7 @@ impl MendingRow {
         let running = self
             .compile
             .as_ref()
-            .map_or(0, |c| now.saturating_sub(c.since).max(0));
+            .map_or(0, |c| now.min(c.until).saturating_sub(c.since).max(0));
         self.deadline.map(|d| d.saturating_add(running))
     }
 
@@ -324,10 +326,11 @@ pub enum MendingEventKind {
         at: i64,
         deadline_s: u64,
     },
-    /// While MENDING: `by` began compiling. Refused at or past the deadline.
+    /// While MENDING: `by` began compiling, for at most `bound_s`. Refused at or past the deadline.
     CompileStarted {
         at: i64,
         by: Reporter,
+        bound_s: u64,
     },
     /// While MENDING: these reporters' compiles are over, by their own word or because the
     /// process is gone.
@@ -463,7 +466,7 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
             new.probes.push(record.clone());
             Outcome::applied(new)
         }
-        (MendingState::Mending, MendingEventKind::CompileStarted { at, by })
+        (MendingState::Mending, MendingEventKind::CompileStarted { at, by, bound_s })
             if !row.compile.iter().any(|c| c.reporters.contains(by)) =>
         {
             match past_deadline(*at) {
@@ -471,13 +474,17 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
                     Outcome::refuse(row.clone(), Refusal::DeadlinePassed { deadline, at: *at })
                 }
                 None => {
-                    new.compile
-                        .get_or_insert_with(|| Compile {
-                            since: *at,
-                            reporters: Vec::new(),
-                        })
-                        .reporters
-                        .push(*by);
+                    let bound = i64::try_from(*bound_s).unwrap_or(i64::MAX);
+                    let c = new.compile.get_or_insert_with(|| Compile {
+                        since: *at,
+                        until: *at,
+                        reporters: Vec::new(),
+                    });
+                    // What the stretch has earned so far is banked, so a lapsed gap stays counted.
+                    new.deadline = row.deadline_at(*at);
+                    c.since = *at;
+                    c.until = c.until.max(at.saturating_add(bound));
+                    c.reporters.push(*by);
                     Outcome::applied(new)
                 }
             }
@@ -614,6 +621,7 @@ fn event_probes() -> Vec<MendingEventKind> {
         MendingEventKind::CompileStarted {
             at: 50,
             by: Reporter { pid: 1, start: 1 },
+            bound_s: PROBE_DEADLINE as u64,
         },
         MendingEventKind::CompileEnded {
             at: 50,
@@ -1210,7 +1218,11 @@ mod tests {
     const OTHER: Reporter = Reporter { pid: 42, start: 9 };
 
     fn started(at: i64, by: Reporter) -> MendingEventKind {
-        MendingEventKind::CompileStarted { at, by }
+        MendingEventKind::CompileStarted {
+            at,
+            by,
+            bound_s: 3600,
+        }
     }
 
     fn ended(at: i64, by: Reporter) -> MendingEventKind {
@@ -1244,7 +1256,7 @@ mod tests {
     #[test]
     fn a_running_compile_holds_the_deadline_off_and_overlapping_ones_count_once() {
         let r = step(&picked(1000), started(1290, BUILD));
-        assert!(!r.overdue(9000));
+        assert!(!r.overdue(4000));
         assert_eq!(r.deadline_at(1500), Some(1510));
         let r = step(&r, started(1400, OTHER));
         let r = step(&r, ended(1500, BUILD));
@@ -1267,6 +1279,23 @@ mod tests {
                 at: 1300
             }
         );
+    }
+
+    #[test_id(tczyz5h)]
+    #[test]
+    fn a_compile_that_never_ends_stops_moving_the_deadline_at_its_bound() {
+        let begin = |at, by| MendingEventKind::CompileStarted {
+            at,
+            by,
+            bound_s: 100,
+        };
+        let r = step(&picked(1000), begin(1010, BUILD));
+        assert_eq!(r.deadline_at(9000), Some(1400));
+        assert!(r.overdue(1400));
+        // A second compile long after the first lapsed does not win back the gap.
+        let r = step(&r, begin(1300, OTHER));
+        assert_eq!(r.deadline_at(1300), Some(1400));
+        assert_eq!(r.deadline_at(9000), Some(1500));
     }
 
     #[test_id(t142x45)]

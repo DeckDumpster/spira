@@ -321,8 +321,12 @@ fn a_compile_is_marked_for_the_session_clock_while_it_runs_and_not_while_tests_d
     assert_eq!(f.compile_marks(), 0);
 }
 
-/// Answers every request with "ok" and keeps its argv; a connection that sends nothing ends it.
-fn store_at(sock: &std::path::Path) -> std::thread::JoinHandle<Vec<Vec<String>>> {
+/// Refuses the requests numbered in `refused`, answers "ok" to the rest and keeps each argv; a
+/// connection that sends nothing ends it.
+fn store_at(
+    sock: &std::path::Path,
+    refused: &'static [usize],
+) -> std::thread::JoinHandle<Vec<Vec<String>>> {
     let listener = UnixListener::bind(sock).unwrap();
     std::thread::spawn(move || {
         let mut sent = Vec::new();
@@ -339,9 +343,9 @@ fn store_at(sock: &std::path::Path) -> std::thread::JoinHandle<Vec<Vec<String>>>
                 head["argv"].clone()
             };
             sent.push(serde_json::from_value(argv).unwrap());
-            stream
-                .write_all(b"{\"exit_code\":0,\"len\":2}\nok")
-                .unwrap();
+            let code = u8::from(refused.contains(&(sent.len() - 1)));
+            let reply = format!("{{\"exit_code\":{code},\"len\":2}}\nok");
+            stream.write_all(reply.as_bytes()).unwrap();
         }
         sent
     })
@@ -353,7 +357,7 @@ fn a_menders_compile_is_reported_when_it_starts_and_when_it_ends() {
     let mut f = Fixture::new();
     f.persona = Some("mender");
     let sock = f.dir.path().join("lc.sock");
-    let store = store_at(&sock);
+    let store = store_at(&sock, &[]);
     let r = f.work_test((30, 1, 30, 1), &["--lib", "--", "unit_quick"]);
     assert_eq!(r.code, 0, "{}", r.out);
     drop(UnixStream::connect(&sock).unwrap());
@@ -369,4 +373,28 @@ fn a_menders_compile_is_reported_when_it_starts_and_when_it_ends() {
         assert_eq!(call[6], "--start", "{sent:?}");
         assert_eq!(call[8..], ["--actor", "mender"], "{sent:?}");
     }
+}
+
+/// What a mender's one-step run sent to a store that refused the requests numbered in `refused`.
+fn edges_sent(refused: &'static [usize]) -> Vec<String> {
+    let mut f = Fixture::new();
+    f.persona = Some("mender");
+    let sock = f.dir.path().join("lc.sock");
+    let store = store_at(&sock, refused);
+    let r = f.work_test((30, 1, 30, 1), &["--lib", "--", "unit_quick"]);
+    assert_eq!(r.code, 0, "{}", r.out);
+    drop(UnixStream::connect(&sock).unwrap());
+    store.join().unwrap().iter().map(|c| c[3].clone()).collect()
+}
+
+#[test_id(tt8ygjr)]
+#[test]
+fn an_end_the_store_did_not_take_is_sent_again() {
+    assert_eq!(edges_sent(&[1]), ["begin", "end", "end"]);
+}
+
+#[test_id(tozpx9k)]
+#[test]
+fn a_refused_begin_sends_no_end() {
+    assert_eq!(edges_sent(&[0]), ["begin"]);
 }
