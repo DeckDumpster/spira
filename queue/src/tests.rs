@@ -6440,12 +6440,14 @@ fn settle_asks_only_the_open_round_whether_a_pass_holds_the_hypervisor() {
 #[test_id(tc17wv3)]
 #[test]
 fn settle_defers_the_cut_while_round_progress_is_live_and_fresh() {
-    let t = T::new(LandMode::QueueLocal);
+    let mut t = T::new(LandMode::QueueLocal);
     publishable(&t);
     *t.forge.pr.borrow_mut() = Some("78".into());
-    fs::create_dir_all(t.dir.join("run")).unwrap();
-    let prog = t.dir.join("run/round-progress.json");
-    fs::write(&prog, "{\"phase\":\"suites\",\"updated_at\":900}\n").unwrap();
+    retain_progress(
+        &mut t,
+        serde_json::json!({"phase": "suites", "updated_at": 900}),
+    );
+    assert!(!t.dir.join("run/round-progress.json").exists());
     assert_eq!(t.run(&["publish-settle"]), 0, "{}", t.err());
     assert!(
         t.out().contains("a round pass holds the hypervisor"),
@@ -6461,7 +6463,10 @@ fn settle_defers_the_cut_while_round_progress_is_live_and_fresh() {
         "{:?}",
         t.forge.calls.borrow()
     );
-    fs::write(&prog, "{\"phase\":\"suites\",\"updated_at\":100}\n").unwrap();
+    retain_progress(
+        &mut t,
+        serde_json::json!({"phase": "suites", "updated_at": 100}),
+    );
     assert_eq!(t.run(&["publish-settle"]), 0, "{}", t.err());
     assert!(
         t.forge
@@ -6469,18 +6474,28 @@ fn settle_defers_the_cut_while_round_progress_is_live_and_fresh() {
             .borrow()
             .iter()
             .any(|c| c.starts_with("pr-create")),
-        "a stale file does not hold the cut: {:?}",
+        "a stale value does not hold the cut: {:?}",
         t.forge.calls.borrow()
     );
 }
 
-fn live_progress(t: &T, place: &str, updated_at: u64) {
-    fs::create_dir_all(t.dir.join("run")).unwrap();
-    fs::write(
-        t.dir.join("run/round-progress.json"),
-        format!("{{\"phase\":\"suites\",\"place\":\"{place}\",\"updated_at\":{updated_at}}}\n"),
-    )
-    .unwrap();
+/// The broker retains `progress` beside one open round's event.
+fn retain_progress(t: &mut T, progress: serde_json::Value) {
+    let value = serde_json::json!({"kind": "open", "progress": progress}).to_string();
+    t.rounds = crate::round_bus::RoundBus::off().reading(move || {
+        Ok(
+            [("round/spira/r-1".to_string(), value.clone().into_bytes())]
+                .into_iter()
+                .collect(),
+        )
+    });
+}
+
+fn live_progress(t: &mut T, place: &str, updated_at: u64) {
+    retain_progress(
+        t,
+        serde_json::json!({"phase": "suites", "place": place, "updated_at": updated_at}),
+    );
 }
 
 fn reruns(t: &T) -> usize {
@@ -6505,7 +6520,7 @@ fn red_publish_awaiting_rerun(t: &T) {
 #[test_id(t71jxy3)]
 #[test]
 fn settle_runs_after_the_deferral_bound_while_local_passes_run_back_to_back() {
-    let t = T::new(LandMode::QueueLocal);
+    let mut t = T::new(LandMode::QueueLocal);
     red_publish_awaiting_rerun(&t);
     for _ in 0..3 {
         t.forge
@@ -6514,11 +6529,11 @@ fn settle_runs_after_the_deferral_bound_while_local_passes_run_back_to_back() {
             .push(Some("harness_fault\n".into()));
     }
     for tick in 1..=3 {
-        live_progress(&t, "proxmox", 900);
+        live_progress(&mut t, "proxmox", 900);
         assert_eq!(t.run(&["publish-settle"]), 0, "{}", t.err());
         assert_eq!(reruns(&t), 0, "tick {tick} defers: {}", t.out());
     }
-    live_progress(&t, "proxmox", 900);
+    live_progress(&mut t, "proxmox", 900);
     assert_eq!(t.run(&["publish-settle"]), 0, "{}", t.err());
     assert_eq!(reruns(&t), 1, "{}", t.out());
     assert!(t.out().contains("deferred 3 ticks"), "{}", t.out());
@@ -6534,7 +6549,7 @@ fn settle_refuses_naming_the_key_when_the_deferral_bound_does_not_resolve() {
         .status
         .borrow_mut()
         .push(Some("harness_fault\n".into()));
-    live_progress(&t, "proxmox", 900);
+    live_progress(&mut t, "proxmox", 900);
     assert_ne!(t.run(&["publish-settle"]), 0, "{}", t.out());
     assert!(
         t.err().contains("SPIRA_PUBLISH_SETTLE_DEFER_MAX"),
@@ -6547,7 +6562,7 @@ fn settle_refuses_naming_the_key_when_the_deferral_bound_does_not_resolve() {
 #[test_id(ta8xgzt)]
 #[test]
 fn a_tick_that_does_not_defer_restarts_the_deferral_count() {
-    let t = T::new(LandMode::QueueLocal);
+    let mut t = T::new(LandMode::QueueLocal);
     red_publish_awaiting_rerun(&t);
     for _ in 0..3 {
         t.forge
@@ -6555,10 +6570,10 @@ fn a_tick_that_does_not_defer_restarts_the_deferral_count() {
             .borrow_mut()
             .push(Some("harness_fault\n".into()));
     }
-    live_progress(&t, "proxmox", 900);
+    live_progress(&mut t, "proxmox", 900);
     assert_eq!(t.run(&["publish-settle"]), 0, "{}", t.err());
     assert!(t.qfile("publish-deferred").exists());
-    fs::remove_file(t.dir.join("run/round-progress.json")).unwrap();
+    t.rounds = crate::round_bus::RoundBus::off();
     assert_eq!(t.run(&["publish-settle"]), 0, "{}", t.err());
     assert!(!t.qfile("publish-deferred").exists());
 }

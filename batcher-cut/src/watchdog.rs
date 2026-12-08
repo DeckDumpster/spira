@@ -1,5 +1,5 @@
-//! The round watchdog: judges whether the pass `round-progress.json` reports has stopped. A
-//! pass past its phase's cap plus slack, or whose driver process is gone, is not coming back.
+//! The round watchdog: judges whether the pass a round's retained progress reports has stopped.
+//! A pass past its phase's cap plus slack, or whose driver process is gone, is not coming back.
 
 use std::path::Path;
 
@@ -8,7 +8,7 @@ use serde_json::Value;
 pub const PROGRESS_FILE: &str = "round-progress.json";
 
 /// Why the open round whose head is `head` is stalled, from the progress `body`; `None` when
-/// the file is not this round's, the pass is done, or it is still moving.
+/// the progress is of another head, the pass is done, or it is still moving.
 pub fn stalled(
     body: &str,
     head: &str,
@@ -36,10 +36,22 @@ pub fn pid_alive(pid: u64) -> bool {
     Path::new(system_paths::PROC).join(pid.to_string()).exists()
 }
 
-/// [`stalled`] for the progress file under `run`.
-pub fn stalled_in(run: &Path, head: &str, now: u64, slack: u64) -> Option<String> {
-    let body = std::fs::read_to_string(run.join(PROGRESS_FILE)).ok()?;
-    stalled(&body, head, now, slack, pid_alive)
+/// [`stalled`] for what `rounds` retains of round `batch`'s pass. A broker that cannot be read
+/// judges nothing.
+pub fn stalled_in(
+    rounds: &dyn Fn() -> Result<spira_pub::Values, String>,
+    batch: &str,
+    head: &str,
+    now: u64,
+    slack: u64,
+) -> Option<String> {
+    let values = rounds()
+        .inspect_err(|e| eprintln!("batcher rounds: round {batch} is not judged: {e}"))
+        .ok()?;
+    let pass = spira_pub::round::passes(&values)
+        .into_iter()
+        .find(|p| p.batch == batch)?;
+    stalled(&pass.progress.to_string(), head, now, slack, pid_alive)
 }
 
 pub fn clear(run: &Path) {
@@ -84,27 +96,46 @@ mod tests {
         assert!(stalled("not json", "h1", 99999, 600, |_| false).is_none());
     }
 
-    #[test_id(ty6surd)]
+    #[test_id(ti8nvpl)]
     #[test]
-    fn the_progress_file_under_the_run_dir_is_judged_by_a_real_pid_and_cleared_on_request() {
-        let t = testkit::TempDir::new("watchdog-files");
-        let write = |pid: u64| {
-            std::fs::write(t.path().join(PROGRESS_FILE), body("build", 1000, Some(pid))).unwrap()
+    fn a_rounds_retained_progress_is_judged_by_a_real_pid_with_no_progress_file() {
+        let retained = |pid: u64| {
+            let value = format!(
+                r#"{{"kind":"open","progress":{}}}"#,
+                body("build", 1000, Some(pid))
+            );
+            move || -> Result<spira_pub::Values, String> {
+                Ok([("round/r/b1".to_string(), value.clone().into_bytes())]
+                    .into_iter()
+                    .collect())
+            }
         };
-        write(u64::from(std::process::id()));
-        assert!(
-            stalled_in(t.path(), "h1", 1001, 600).is_none(),
+        let judged = |pid: u64, batch: &str| stalled_in(&retained(pid), batch, "h1", 1001, 600);
+        assert_eq!(
+            judged(u64::from(std::process::id()), "b1"),
+            None,
             "a live driver inside its cap"
         );
-        write(u64::from(u32::MAX));
-        assert!(stalled_in(t.path(), "h1", 1001, 600)
+        assert!(judged(u64::from(u32::MAX), "b1")
             .unwrap()
             .contains("no longer exists"));
+        assert_eq!(
+            judged(u64::from(u32::MAX), "b2"),
+            None,
+            "another round's pass"
+        );
+        assert_eq!(
+            stalled_in(&|| Err("no broker".into()), "b1", "h1", 99999, 600),
+            None
+        );
+    }
+
+    #[test_id(thln8jm)]
+    #[test]
+    fn a_cleared_run_dir_holds_no_progress_file() {
+        let t = testkit::TempDir::new("watchdog-files");
+        std::fs::write(t.path().join(PROGRESS_FILE), "{}").unwrap();
         clear(t.path());
         assert!(!t.path().join(PROGRESS_FILE).exists());
-        assert!(
-            stalled_in(t.path(), "h1", 1001, 600).is_none(),
-            "no file, no verdict"
-        );
     }
 }

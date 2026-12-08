@@ -100,9 +100,9 @@ value; such topics are cleared when the thing they describe ends. Every payload 
 | `ask/<id>` | store bridge | yes, cleared after closing | open: `state`, `subject`, `class`, `work_bead`, `default`, `at`; closed: `state`, `work_bead`, `closed_by`, `quote`, `channel`, `at` |
 | `session/<bead>/state` | `dwarf` | yes, cleared at end | `state` (`started`, `lingering`, `ended`) with `bead`, `rune`, `started_at`, `sessions`, or `rc`, `wall_s`, `at` |
 | `session/<bead>/age/<15m\|30m\|60m>` | `dwarf` | yes, cleared at end | `at`, `sessions` |
-| `round/<repo>/<batch>` | `queue` | yes, cleared when the round ends | `kind`, `by`, `at`, `fields` |
+| `round/<repo>/<batch>` | `queue` (the round's event), `round-vm` (the pass's progress) | yes, cleared when the round ends | `kind`, `by`, `at`, `fields`, and `progress` while a pass has said one; the stall watchdog, `loom`, the publish hold and `watch.transitions` read `progress` |
 | `ref/<repo>/<full refname>` | whoever moved the ref: `queue`, the runtime's `queue.step` and `publish`, `landing-pass` | yes | `repo`, `ref`, `old` (null for a new ref), `new`; also said by each of their fetches, pushes and rebases that moves one. A deleted ref keeps its last value: subscribers take the message as a wake and read the ref itself |
-| `gate/<repo>/<bead>` | `gate` | yes | `status`, `rc`, `reason`, `over_cap`, `killed_by` |
+| `gate/<repo>/<bead>` | `gate` (a trial's result), `landing-pass` and `gate.worker` (the job's moves) | yes | a move: `phase` (`queued`, `claimed`, `verdict`, `dropped`), `branch`, `tip`; a result, on its own or in a `verdict`: `status`, `rc`, `reason`, `over_cap`, `killed_by` |
 | `test/<id>/red` | `gate` | no | `tree`, `touches_crate`, `at` |
 | `pr/<repo>/<n>` | runtime task that read the pull request: `queue.step` for `spira/queue/` batch pull requests, `publish` for `spira/publish/` ones | yes | `state`, `sha`, `at`, `fail` |
 | `issue/<repo>/<number>` | runtime task `intake.gh` | yes | `state`, `reason`, `commit`, `pr`, `at` |

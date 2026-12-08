@@ -884,7 +884,33 @@ impl Handler for GateWorker {
 // in this process; the branch tip is a `git` child; the legs run as transient units.
 
 fn queue(e: &crate::Effects) -> landing_pass::gateq::GateQueue {
-    landing_pass::gateq::GateQueue::new(&e.world.run_dir)
+    landing_pass::gateq::GateQueue::new(&e.world.run_dir).announcing(e.gate_say())
+}
+
+/// The gate worker publishes `gate/<repo>/<bead>`: a claim is driven on a job queued for it.
+pub fn declared() -> Vec<crate::compose::Declared> {
+    use crate::compose::{Declared, Delivery};
+    let drive = |hosted: &crate::compose::Hosted, drive: &crate::compose::Drive| {
+        let job = landing_pass::gateq::Job::new("probe", "spira/sp-probe", "sp-probe", "t1", false);
+        landing_pass::gateq::GateQueue::new(&drive.settings.world.run_dir)
+            .enqueue(&job)
+            .map_err(|e| e.to_string())?;
+        crate::compose::run_with(
+            hosted,
+            CLAIM,
+            &SlotJob {
+                slot: 0,
+                job: task_job(&job),
+            },
+        )
+    };
+    vec![Declared {
+        delivers: Delivery::Topic {
+            family: "gate/<repo>/<bead>",
+            sample: "gate/probe/sp-probe",
+        },
+        drive,
+    }]
 }
 
 fn task_job(j: &landing_pass::gateq::Job) -> Job {

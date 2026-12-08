@@ -48,6 +48,8 @@ pub struct Pass<'a> {
     pub lc: &'a dyn crate::lifecycle::Lc,
     pub lc_state: std::cell::OnceCell<Result<Vec<crate::lifecycle::Waiting>, String>>,
     pub out: &'a Reporter,
+    /// Where the gate queue's moves are said.
+    pub gate_say: crate::gateq::Say,
     pub refs: &'a spira_pub::refs::RefBus,
     pub files: Files,
     pub start: u64,
@@ -1118,7 +1120,7 @@ impl<'a> Pass<'a> {
             ));
             return;
         }
-        let q = GateQueue::new(&self.s.run);
+        let q = self.gate_queue();
         if q.peek_done(name, br, &tip)
             .is_some_and(|d| d.run.unjudged())
         {
@@ -1164,11 +1166,15 @@ impl<'a> Pass<'a> {
         }
     }
 
+    pub(crate) fn gate_queue(&self) -> GateQueue {
+        GateQueue::new(&self.s.run).announcing(self.gate_say.clone())
+    }
+
     /// Hand the gate to `gate-worker`: apply the verdict it filed for this tip, or queue the
     /// branch and move on. The pass never waits on a gate, so no budget can cut it short.
     fn certify_queued(&self, w: &Walk, br: &str, id: &str, bead: &BeadRow, tip: &str) -> Flow {
         let name = &w.repo.name;
-        let q = GateQueue::new(&self.s.run);
+        let q = self.gate_queue();
         if q.peek_done(name, br, tip).is_some_and(|d| d.run.unjudged()) {
             drop(q.take_done(name, br, tip));
             self.log(&format!(

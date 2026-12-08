@@ -1895,8 +1895,9 @@ fn paced_cut(env_: &Env, name: &str, one: &Opts) -> Result<(), pace::CutError> {
             .and_then(|rs| rs.into_iter().find(|r| r.id == id))
             .map(|r| r.head)
     };
+    let rounds = spira_pub::round::mirror("batcher-rounds", spira_config::process::cfg);
     let stalled =
-        |id: &str| watchdog::stalled_in(&env_.run, &head_of(id)?, now(), env_.round_slack);
+        |id: &str| watchdog::stalled_in(&rounds, id, &head_of(id)?, now(), env_.round_slack);
     let abandon = |id: &str, why: &str| {
         let gone = io::round_abandon(
             env_,

@@ -723,6 +723,8 @@ struct H {
     clock: std::rc::Rc<FakeClock>,
     lc: FakeLc,
     out: Reporter,
+    /// What the gate queue said, in order.
+    said: std::sync::Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>,
     refs: spira_pub::refs::RefBus,
 }
 
@@ -784,6 +786,7 @@ impl H {
             clock,
             lc,
             out,
+            said: Default::default(),
             refs: spira_pub::refs::RefBus::off(),
         }
     }
@@ -814,6 +817,14 @@ impl H {
     fn pass(&self) -> Pass<'_> {
         self.pass_with(&self.tools)
     }
+    fn gate_say(&self) -> crate::gateq::Say {
+        let said = self.said.clone();
+        std::sync::Arc::new(move |topic, payload| {
+            said.lock()
+                .unwrap()
+                .push((topic.to_string(), payload.clone()))
+        })
+    }
     fn pass_with<'p>(&'p self, tools: &'p dyn Tools) -> Pass<'p> {
         Pass {
             s: &self.s,
@@ -827,6 +838,7 @@ impl H {
             lc: &self.lc,
             lc_state: std::cell::OnceCell::new(),
             out: &self.out,
+            gate_say: self.gate_say(),
             refs: &self.refs,
             files: Files::new(&self.s.run),
             start: 1000,
@@ -4300,6 +4312,23 @@ fn a_pass_with_a_gate_worker_queues_every_branch_and_no_budget_can_cut_it() {
     let q = crate::gateq::GateQueue::new(&h.s.run);
     assert_eq!(q.queued().len(), 4);
     assert!(!h.lib.has("CERTIFIED"));
+}
+
+#[test_id(tpaa8iz)]
+#[test]
+fn a_pass_publishes_queued_on_the_beads_gate_topic_as_it_enqueues_and_not_again() {
+    let h = h_worker(LandMode::QueueLocal);
+    h.closed("sp-a", "t1");
+    h.run();
+    h.run();
+    let said = h.said.lock().unwrap().clone();
+    assert_eq!(
+        said,
+        [(
+            "gate/spira/sp-a".to_string(),
+            serde_json::json!({"phase": "queued", "branch": "spira/sp-a", "tip": "t1"})
+        )]
+    );
 }
 
 #[test_id(t4ugows)]

@@ -51,15 +51,12 @@ fn gate_worker_files(s: &Settings) -> Vec<PathBuf> {
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(1);
     let mut files = vec![
-        gate.join("inbox"),
-        gate.join("claimed"),
         gate.join("legs"),
         spira_config::admission::Pool::Gate.dir(&s.world.run_dir),
     ];
     files.push(s.world.run_dir.join("rounds"));
     files.push(s.world.repo_map.clone());
     for n in 0..slots {
-        files.push(gate.join("claimed").join(n.to_string()));
         files.push(gate.join("legs").join(n.to_string()));
     }
     files
@@ -313,7 +310,6 @@ pub static TASKS: &[Task] = &[
                 super::repo_dirs(|r| s.world.run_dir.join("rounds-pace").join(r)),
                 super::repo_dirs(|r| s.world.queue_dir.join(r)),
                 vec![
-                    s.world.run_dir.join("gate-worker/done"),
                     s.world.run_dir.join("rounds"),
                     s.world.run_dir.join("worktree"),
                 ],
@@ -322,7 +318,11 @@ pub static TASKS: &[Task] = &[
         },
         units: |_| vec![],
         forge: &[],
-        topics: &[super::LAND_REF_TOPICS, super::SPIRA_BRANCH_TOPICS],
+        topics: &[
+            spira_pub::topics::GATE_JOBS,
+            super::LAND_REF_TOPICS,
+            super::SPIRA_BRANCH_TOPICS,
+        ],
         period: None,
         effects: batcher_local::EFFECTS,
         runners: {
@@ -527,7 +527,7 @@ pub static TASKS: &[Task] = &[
         files: gate_worker_files,
         units: |_| vec![],
         forge: &[],
-        topics: &[super::ALL_REF_TOPICS],
+        topics: &[spira_pub::topics::GATE_JOBS, super::ALL_REF_TOPICS],
         period: None,
         effects: gate_worker::EFFECTS,
         runners: {

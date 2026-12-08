@@ -1,11 +1,12 @@
 //! The running pass's live progress, `<run>/round-progress.json`: rewritten atomically on every
-//! finished suite and at each phase change, whoever drives the pass.
+//! finished suite and at each phase change, whoever drives the pass. Each write is also said,
+//! beside the round's event, on its retained `round/<repo>/<batch>` ([`spira_pub::round`]).
 
 use spira_config::bounded::Counted as _;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
@@ -16,6 +17,30 @@ pub const FILE: &str = "round-progress.json";
 pub const UNIT_FILE: &str = "unit-progress";
 pub const INTEGRATION_FILE: &str = "integration-progress";
 pub const UNIT_BUILD_FILE: &str = "unit-build";
+
+/// Says one written progress body for the round `batch`.
+pub type Say = Arc<dyn Fn(&str, &Value) + Send + Sync>;
+
+/// A [`Say`] on the broker `make` names, connected at its first use. Progress is telemetry of
+/// the pass: a refusal is logged and never fails it.
+pub fn say_on(
+    run_dir: PathBuf,
+    make: impl Fn() -> Result<spira_pub::Publisher, spira_pub::PubError> + Send + Sync + 'static,
+) -> Say {
+    let publisher: OnceLock<Option<spira_pub::Publisher>> = OnceLock::new();
+    Arc::new(move |batch, body| {
+        let made = publisher.get_or_init(|| {
+            make()
+                .map_err(|e| eprintln!("round-vm run: no progress is published: {e}"))
+                .ok()
+        });
+        if let Some(p) = made {
+            if let Err(e) = spira_pub::round::say_progress(p, &run_dir, batch, body) {
+                eprintln!("round-vm run: round {batch}'s progress was not published: {e}");
+            }
+        }
+    })
+}
 
 /// Seconds a phase may go without a change of phase or detail before it reports itself stalled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +60,7 @@ impl Budgets {
 }
 
 type Counts = (usize, usize, Vec<String>);
+type Said = Box<dyn Fn(&Value) + Send>;
 
 /// A progress file's line, `k M [red names...]`. The VM rewrites it in place, so a read that
 /// is empty or lacks its newline is torn and is not a reading; a count past its total is clamped.
@@ -132,6 +158,7 @@ pub struct Progress {
     phases: Vec<(String, u64)>,
     on_red: Option<Vec<String>>,
     notified: HashSet<String>,
+    said: Option<Said>,
 }
 
 fn result_names(dir: &Path) -> Vec<(String, String)> {
@@ -244,6 +271,7 @@ impl Progress {
             phases: Vec::new(),
             on_red: None,
             notified: HashSet::new(),
+            said: None,
         };
         p.write(results_dir, None);
         p
@@ -261,6 +289,15 @@ impl Progress {
     /// does not wait for it.
     pub fn on_red(mut self, argv: Option<Vec<String>>) -> Progress {
         self.on_red = argv.filter(|a| !a.is_empty());
+        self
+    }
+
+    /// `say` is handed the body written last, and each one written from now on.
+    pub fn saying(mut self, say: impl Fn(&Value) + Send + 'static) -> Progress {
+        if let Some(Ok(body)) = self.unpublished.as_deref().map(serde_json::from_str) {
+            say(&body);
+        }
+        self.said = Some(Box::new(say));
         self
     }
 
@@ -446,6 +483,9 @@ impl Progress {
             eprintln!("round-vm run: progress: {e}");
         }
         self.unpublished = Some(body.to_string());
+        if let Some(say) = &self.said {
+            say(&body);
+        }
     }
 
     /// The newest body not yet handed out, for the batch row.
@@ -481,21 +521,20 @@ pub fn verdict_for(rc: i32) -> &'static str {
 }
 
 /// A run cut by a signal: whatever the file last said becomes `done` with verdict `killed`.
-pub fn mark_killed(run_dir: &Path) {
+/// Answers the body written, if one was.
+pub fn mark_killed(run_dir: &Path) -> Option<Value> {
     let path = run_dir.join(FILE);
-    let Some(mut v) = fs::read_to_string(&path)
+    let mut v = fs::read_to_string(&path)
         .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-    else {
-        return;
-    };
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())?;
     if v["phase"] == "done" {
-        return;
+        return None;
     }
     v["phase"] = json!("done");
     v["verdict"] = json!("killed");
     v["updated_at"] = json!(now_secs());
-    let _ = write_atomic(&path, &format!("{v}\n"));
+    write_atomic(&path, &format!("{v}\n")).ok()?;
+    Some(v)
 }
 
 #[cfg(test)]
@@ -633,6 +672,57 @@ mod tests {
         p.update(&res);
         assert!(p.take_suites_began());
         assert!(!p.take_suites_began());
+    }
+
+    #[cfg(feature = "integration")]
+    #[test_id(tmvs53v)]
+    #[test]
+    fn an_update_and_a_phase_change_are_each_published_beside_the_rounds_event() {
+        let broker = testkit::broker::Broker::up();
+        let d = TempDir::new();
+        let (run, res) = (d.path().join("run"), d.path().join("res"));
+        fs::create_dir_all(&res).unwrap();
+        spira_pub::round::keep(
+            &run,
+            &spira_pub::round::Kept {
+                repo: "spira".into(),
+                batch: "r-1".into(),
+                event: json!({"kind": "open", "by": "t", "at": 5, "fields": []}),
+            },
+        )
+        .unwrap();
+        let mut sub = testkit::broker::Subscriber::to(broker.socket(), &["round/spira/r-1"]);
+        let socket = broker.socket().to_path_buf();
+        let say = say_on(run.clone(), move || {
+            let clock = Arc::new(ports::VirtualClock::new(0));
+            let mut options =
+                spira_pub::Options::new(&socket, clock, Box::new(ports::SeededRng::new(1)));
+            options.connect_deadline = std::time::Duration::from_secs(3600);
+            let p = spira_pub::Publisher::with("round-vm", options)?;
+            p.connect()?;
+            Ok(p)
+        });
+        let mut next = || -> Value { serde_json::from_slice(&sub.recv().payload).unwrap() };
+
+        let mut p = Progress::start(&run, &res, "head", "tree", 2, 9, BUDGETS)
+            .saying(move |body| say("r-1", body));
+        let v = next();
+        assert_eq!(
+            (v["kind"].as_str(), v["progress"]["phase"].as_str()),
+            (Some("open"), Some("vm"))
+        );
+        p.enter(&res, "build", None);
+        assert_eq!(next()["progress"]["phase"], "build");
+        fs::write(res.join("a.result"), "ok 1 3 - p e 0\n").unwrap();
+        p.update(&res);
+        let v = next();
+        assert_eq!(
+            (
+                v["progress"]["phase"].as_str(),
+                v["progress"]["done"].as_u64()
+            ),
+            (Some("suites"), Some(1))
+        );
     }
 
     #[test_id(tfhu9j1)]

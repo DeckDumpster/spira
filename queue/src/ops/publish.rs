@@ -944,7 +944,7 @@ const PROGRESS_FRESH_SECS: u64 = 600;
 /// running when its progress file is in a live phase and fresh, or its batch is CI_RUNNING; an
 /// unreadable round record or batch state counts as running.
 fn round_pass_holds_hypervisor(w: &World, c: &Ctx) -> bool {
-    if progress_live(&c.s.run, w.clock.now()) {
+    if progress_live(w, w.clock.now()) {
         return true;
     }
     let Ok(open) = crate::ops::round::live_records(w, c) else {
@@ -958,11 +958,14 @@ fn round_pass_holds_hypervisor(w: &World, c: &Ctx) -> bool {
         })
 }
 
-fn progress_live(run: &std::path::Path, now: u64) -> bool {
-    let Some(v) = std::fs::read_to_string(run.join("round-progress.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-    else {
+/// Whether the pass that wrote last, of all the open rounds', is still at work.
+fn progress_live(w: &World, now: u64) -> bool {
+    let passes = w
+        .rounds
+        .passes()
+        .inspect_err(|e| w.err(format!("queue: no round pass can be read: {e}")))
+        .unwrap_or_default();
+    let Some(v) = spira_pub::round::newest(&passes) else {
         return false;
     };
     let live = v["phase"]

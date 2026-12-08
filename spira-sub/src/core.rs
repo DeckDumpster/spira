@@ -1435,6 +1435,21 @@ mod tests {
         c.message(topic, value.to_string().as_bytes(), false, Mode::Spending)
     }
 
+    #[test_id(t1rrxkm)]
+    #[test]
+    fn a_rounds_moving_progress_is_no_news_and_its_events_line_leaves_progress_out() {
+        let (mut c, _) = core();
+        c.add("round/#", "", false, Mode::Spending).unwrap();
+        let value = |kind: &str, at: u64, done: u64| json!({"kind": kind, "by": "t", "at": at, "fields": [], "progress": {"done": done}});
+        let first = say(&mut c, "round/spira/r-1", value("open", 5, 0));
+        assert_eq!(first.lines.len(), 1, "{:?}", first.lines);
+        let moved = say(&mut c, "round/spira/r-1", value("open", 5, 7));
+        assert_eq!(moved.lines, Vec::<String>::new());
+        let next = say(&mut c, "round/spira/r-1", value("green", 9, 7));
+        assert_eq!(next.lines.len(), 1, "{:?}", next.lines);
+        assert!(!next.lines[0].contains("progress"), "{:?}", next.lines);
+    }
+
     #[test_id(t8oxs9z)]
     #[test]
     fn a_malformed_filter_is_refused_and_one_matching_nothing_published_is_taken_with_a_warning() {

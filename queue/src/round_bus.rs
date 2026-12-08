@@ -1,12 +1,14 @@
 //! The retained `round/<repo>/<batch>` topic: each open round's current event, kept under
 //! `run/rounds/<batch>.event` so any process that connects can republish it. A round's ending
-//! is published and then cleared from the broker, so only open rounds stay retained there.
+//! is published and then cleared from the broker, so only open rounds stay retained there. The
+//! running pass's progress stands beside the event ([`spira_pub::round`]).
 
 use serde_json::{json, Value};
+use spira_pub::round::{self, kept, kept_path, Kept};
 use spira_pub::{Class, PubError, Publisher};
 use std::cell::OnceCell;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// The event kinds after which a round is no longer open.
 const ENDING: [&str; 3] = ["land", "abandon", "discard"];
@@ -19,62 +21,6 @@ pub fn payload(kind: &str, by: &str, at: u64, fields: &[(&str, String)]) -> Valu
         .map(|(k, v)| (k.to_string(), Value::from(v.clone())))
         .collect();
     json!({"kind": kind, "by": by, "at": at, "fields": fields})
-}
-
-/// One open round's kept event.
-#[derive(Debug, Clone, PartialEq)]
-struct Kept {
-    repo: String,
-    batch: String,
-    event: Value,
-}
-
-impl Kept {
-    fn topic(&self) -> String {
-        format!("round/{}/{}", self.repo, self.batch)
-    }
-}
-
-fn kept_path(run: &Path, batch: &str) -> PathBuf {
-    run.join("rounds").join(format!("{batch}.event"))
-}
-
-fn kept(run: &Path) -> Vec<Kept> {
-    let mut paths: Vec<PathBuf> = fs::read_dir(run.join("rounds"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "event"))
-        .collect();
-    paths.sort();
-    paths
-        .iter()
-        .filter_map(|p| {
-            let v: Value = serde_json::from_str(&fs::read_to_string(p).ok()?).ok()?;
-            Some(Kept {
-                repo: v["repo"].as_str()?.into(),
-                batch: v["batch"].as_str()?.into(),
-                event: v["event"].clone(),
-            })
-        })
-        .collect()
-}
-
-fn keep(run: &Path, k: &Kept) {
-    let text = json!({"repo": k.repo, "batch": k.batch, "event": k.event}).to_string();
-    let written = fs::create_dir_all(run.join("rounds"))
-        .map_err(|e| e.to_string())
-        .and_then(|()| {
-            crate::records::write_atomic(&kept_path(run, &k.batch), &text)
-                .map_err(|e| e.to_string())
-        });
-    if let Err(e) = written {
-        eprintln!(
-            "queue: round {}'s event was not kept, so no reconnect republishes it: {e}",
-            k.batch
-        );
-    }
 }
 
 /// Forgets the kept rounds that ended with no event of their own: those their repo's listing
@@ -90,36 +36,58 @@ fn forget_ended(run: &Path, open: &dyn Fn(&str) -> Result<Vec<String>, String>) 
     });
     for k in &forgotten {
         let _ = fs::remove_file(kept_path(run, &k.batch));
+        round::forget_progress(run, &k.batch);
     }
     forgotten
 }
 
-/// The process's one publisher, named `queue`, made at its first round event.
+/// The retained round values, as the broker holds them.
+type Retained = Box<dyn Fn() -> Result<spira_pub::Values, String>>;
+
+/// The process's one publisher, named `queue`, made at its first round event, and its reader of
+/// what stands retained.
 pub struct RoundBus {
     make: Option<Make>,
     publisher: OnceCell<Option<Publisher>>,
+    retained: Retained,
 }
 
 impl RoundBus {
     /// On the broker the configuration names.
     pub fn configured() -> RoundBus {
         RoundBus::with(|| Publisher::new("queue"))
+            .reading(round::mirror("queue-rounds", spira_config::process::cfg))
     }
 
     /// On the publisher `make` builds.
     pub fn with(make: impl Fn() -> Result<Publisher, PubError> + 'static) -> RoundBus {
         RoundBus {
             make: Some(Box::new(make)),
-            publisher: OnceCell::new(),
+            ..RoundBus::off()
         }
     }
 
-    /// Publishes nothing.
+    /// Publishes nothing and holds nothing.
     pub fn off() -> RoundBus {
         RoundBus {
             make: None,
             publisher: OnceCell::new(),
+            retained: Box::new(|| Ok(Default::default())),
         }
+    }
+
+    /// Reading what stands retained from `retained`.
+    pub fn reading(
+        mut self,
+        retained: impl Fn() -> Result<spira_pub::Values, String> + 'static,
+    ) -> RoundBus {
+        self.retained = Box::new(retained);
+        self
+    }
+
+    /// Each open round's running pass.
+    pub fn passes(&self) -> Result<Vec<round::Pass>, String> {
+        (self.retained)().map(|values| round::passes(&values))
     }
 
     fn publisher(&self, run: &Path) -> Option<&Publisher> {
@@ -132,7 +100,11 @@ impl RoundBus {
                 let run = run.to_path_buf();
                 publisher.on_connect(move |again| {
                     for k in kept(&run) {
-                        if let Err(e) = again.publish(Class::State, &k.topic(), &k.event) {
+                        if let Err(e) = again.publish(
+                            Class::State,
+                            &k.topic(),
+                            &round::value(&run, &k.batch, &k.event),
+                        ) {
                             eprintln!("queue: round {} was not republished: {e}", k.batch);
                         }
                     }
@@ -179,6 +151,8 @@ impl RoundBus {
         event: Value,
         open: &dyn Fn(&str) -> Result<Vec<String>, String>,
     ) {
+        let _held =
+            round::lock(run).map_err(|e| eprintln!("queue: round {batch} is said unlocked: {e}"));
         // Gone before the connect, so the republish never repeats this round's previous event.
         let _ = fs::remove_file(kept_path(run, batch));
         let forgotten = forget_ended(run, open);
@@ -188,17 +162,31 @@ impl RoundBus {
             event,
         };
         let ended = ENDING.contains(&kind);
+        if ended {
+            round::forget_progress(run, batch);
+        }
         if let Some(p) = self.publisher(run) {
             for gone in &forgotten {
                 let _ = p.clear(&gone.topic());
             }
-            let _ = p.publish(Class::State, &now.topic(), &now.event);
+            let _ = p.publish(
+                Class::State,
+                &now.topic(),
+                &round::value(run, batch, &now.event),
+            );
             if ended {
                 let _ = p.clear(&now.topic());
             }
+            // Taken by the broker before the lock goes, so the runner's next say lands after it.
+            let _ = p.flush(round::FLUSH);
         }
         if !ended {
-            keep(run, &now);
+            if let Err(e) = round::keep(run, &now) {
+                eprintln!(
+                    "queue: round {}'s event was not kept, so no reconnect republishes it: {e}",
+                    now.batch
+                );
+            }
         }
     }
 }
@@ -225,14 +213,15 @@ mod tests {
     fn a_kept_round_is_forgotten_only_when_its_repos_listing_answers_without_it() {
         let dir = testkit::TempDir::new("round-bus");
         for (repo, batch) in [("r", "open-1"), ("r", "gone-2"), ("unread", "u-3")] {
-            keep(
+            round::keep(
                 &dir,
                 &Kept {
                     repo: repo.into(),
                     batch: batch.into(),
                     event: json!({}),
                 },
-            );
+            )
+            .unwrap();
         }
         let forgotten = forget_ended(&dir, &|repo| match repo {
             "r" => Ok(vec!["open-1".into()]),

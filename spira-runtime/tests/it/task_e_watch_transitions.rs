@@ -853,26 +853,105 @@ fn a_delivery_stall_pages_when_the_round_reports_a_failed_action_despite_a_fresh
     );
 }
 
-#[test_id(txmsr05)]
-#[test]
-fn a_round_progress_file_becomes_the_owner_and_a_stalled_detail_is_its_failure() {
-    let ok = round_owner(r#"{"phase":"vm","detail":"VM 109 ready","updated_at":1700}"#).unwrap();
-    assert_eq!(
-        ok,
-        Owner {
-            beat: Some(1700),
-            failed: None
+fn woken_row() -> runtime::event::Registration {
+    spira_runtime::waking(
+        acc::row(spira_runtime::tasks::e::watch_transitions::NAME),
+        &acc::pinned_settings(&[]).unwrap(),
+        WatchTransitions::new(config()).registration(),
+    )
+}
+
+/// The row as the engine hosts it, so a delivered topic wakes it.
+fn hosted_over(world: Arc<Mutex<Snapshot>>) -> TaskRig {
+    let (_, stream, kind) = WatchTransitions::boot();
+    let mut r = TaskRig::new(1, woken_row())
+        .unwrap()
+        .with_sweep()
+        .double(OBSERVE, move |input| {
+            let now = serde_json::from_str::<serde_json::Value>(input).unwrap()["now"]
+                .as_u64()
+                .unwrap();
+            let mut s = world.lock().unwrap().clone();
+            s.horizon = s.horizon + now - T0;
+            s.beads
+                .iter_mut()
+                .for_each(|b| b.since = b.since + now - T0);
+            s.last
+                .values_mut()
+                .flat_map(|k| k.values_mut())
+                .for_each(|t| *t = *t + now - T0);
+            Ok(serde_json::to_string(&s).unwrap())
+        })
+        .double(WATCH_PUBLISH, |_| Ok("published".into()))
+        .double(LOG_APPEND, |_| Ok("appended".into()));
+    r.advance(T0 * 1000).unwrap();
+    r.tick(stream, kind).unwrap();
+    r
+}
+
+fn round_progress_said(r: &mut TaskRig, beat: u64, detail: &str) {
+    let payload = serde_json::json!({"kind": "open", "progress":
+        {"phase": "vm", "detail": detail, "updated_at": beat}});
+    r.deliver(
+        runtime::TOPIC_STREAM,
+        runtime::TopicChanged {
+            topic: "round/spira/r-1".into(),
+            payload: payload.to_string(),
         }
-    );
-    let bad =
-        round_owner(r#"{"detail":"stalled: no progress in 300s","updated_at":1800}"#).unwrap();
-    assert_eq!(bad.failed.as_deref(), Some("stalled: no progress in 300s"));
+        .kind(),
+    )
+    .unwrap();
+    r.advance(HOUR * 1000).unwrap();
+}
+
+#[test_id(tt93gjm)]
+#[test]
+fn a_delivered_round_progress_becomes_the_owner_and_a_stalled_detail_is_its_failure() {
+    let world = Arc::new(Mutex::new(healthy(T0)));
+    let mut r = hosted_over(world.clone());
+    let beating = T0 + 100 * HOUR;
+    round_progress_said(&mut r, beating, "VM 109 ready");
+    *world.lock().unwrap() = stuck_delivery(T0);
+    round_progress_said(&mut r, beating, "VM 109 ready, again");
+    let delivery = |r: &TaskRig| {
+        stalls(r)
+            .into_iter()
+            .filter(|l| l.contains(DELIVERY_EDGE))
+            .count()
+    };
     assert_eq!(
-        round_owner(r#"{"detail":"x"}"#),
-        None,
-        "no updated_at is no heartbeat"
+        delivery(&r),
+        0,
+        "the delivered round is beating: {:?}",
+        stalls(&r)
     );
-    assert_eq!(round_owner("not json"), None);
+    round_progress_said(&mut r, beating, "stalled: no progress in 300s");
+    assert_eq!(delivery(&r), 1, "{:?}", stalls(&r));
+}
+
+#[test_id(tbf4nc5)]
+#[test]
+fn the_round_heard_before_a_restart_still_owns_the_delivery_edge_after_it() {
+    let world = Arc::new(Mutex::new(healthy(T0)));
+    let mut r = hosted_over(world.clone());
+    round_progress_said(&mut r, T0 + 100 * HOUR, "VM 109 ready");
+    let rows = spira_runtime::tasks::a::kit::assert_kept_as_rows(
+        &r,
+        spira_runtime::tasks::e::watch_transitions::NAME,
+    );
+    assert!(rows.iter().any(|k| k == "round"), "{rows:?}");
+    r.reopen(woken_row()).unwrap();
+    *world.lock().unwrap() = stuck_delivery(T0);
+    let observes = |r: &TaskRig| r.requested().iter().filter(|q| q.name == OBSERVE).count();
+    let before = observes(&r);
+    r.boot_again().unwrap();
+    r.advance(HOUR * 1000).unwrap();
+    assert!(observes(&r) > before, "the restarted row observed");
+    assert!(
+        !stalls(&r).iter().any(|l| l.contains(DELIVERY_EDGE)),
+        "{:?}",
+        stalls(&r)
+    );
 }
 
 fn rounds_in(repo: &str, n: u64) -> BTreeMap<String, u64> {
