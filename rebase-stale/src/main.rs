@@ -23,6 +23,8 @@ use rebase_stale::said::said;
 use rebase_stale::seam::{LibSeam, Seam};
 use spira_config::process::cfg;
 
+const LOCK_WAIT: Duration = Duration::from_secs(60);
+
 fn die2(msg: &str) -> ExitCode {
     eprintln!("rebase-stale: {msg}");
     ExitCode::from(2)
@@ -52,7 +54,7 @@ fn branch_config() -> Result<BranchConfig, String> {
         git_name: cfg("SPIRA_GIT_NAME")?,
         git_email: cfg("SPIRA_GIT_EMAIL")?,
         format_timeout: Duration::from_secs(format_timeout),
-        lock_wait: Duration::from_secs(60),
+        lock_wait: LOCK_WAIT,
     })
 }
 
@@ -162,7 +164,7 @@ fn dispatch() -> ExitCode {
         log,
         git_name,
         git_email,
-        lock_wait: Duration::from_secs(60),
+        lock_wait: LOCK_WAIT,
         run: run.clone(),
     };
     let (lc, queue) = match spira_store::lifecycle_row::lc_bin()
